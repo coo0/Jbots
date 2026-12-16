@@ -136,6 +136,9 @@ jobs:
             "import { desktopReleaseBranch } from './scripts/release-channel.mjs'; console.log(desktopReleaseBranch(process.argv[1]));" "${TAG}")"
           BETA_TAG="$(node --input-type=module -e \
             "import { resolveReleaseChannel } from './scripts/release-channel.mjs'; console.log(resolveReleaseChannel('beta', process.argv[1]).githubChannelTag);" "${VERSION}")"
+          if [[ "$TAG" == v2.0.0-preview ]]; then
+            BETA_TAG=channel-v2-preview
+          fi
           if [[ "${GITHUB_REPOSITORY_ID}" == "1147866277" ]]; then
             git fetch origin --tags --force "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
           else
@@ -350,7 +353,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Project beta build version
-        if: steps.capabilities.outputs.prebuilt_ui == 'true' && needs.prepare.outputs.release_channel == 'beta'
+        if: steps.capabilities.outputs.prebuilt_ui == 'true' && (needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview')
         run: node scripts/set-build-version.mjs --version "${{ needs.prepare.outputs.version }}"
 
       - name: Verify release version metadata
@@ -657,7 +660,7 @@ jobs:
         run: bash scripts/ci/setup-macos-signing.sh
 
       - name: Project beta build version
-        if: needs.prepare.outputs.release_channel == 'beta'
+        if: needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview'
         shell: bash
         env:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -826,7 +829,7 @@ jobs:
           }
 
       - name: Archive Windows portable update for 2.0 Beta
-        if: runner.os == 'Windows' && needs.prepare.outputs.beta_tag == 'channel-v2-beta'
+        if: runner.os == 'Windows' && (needs.prepare.outputs.beta_tag == 'channel-v2-beta' || needs.prepare.outputs.version == '2.0.0-preview')
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -1124,7 +1127,8 @@ jobs:
       needs.prepare.outputs.upload_to_release == 'true' &&
       needs.prepare.outputs.target_platform == 'all' &&
       (inputs.artifact_run_ids ||
-       (needs.package.result == 'success' &&
+       (needs.prepare.outputs.version != '2.0.0-preview' &&
+        needs.package.result == 'success' &&
         needs.linux-binaries.result == 'success' &&
         needs.cli-binaries.result == 'success'))
     runs-on: ubuntu-latest
@@ -1136,9 +1140,9 @@ jobs:
       # update package; `darwin-<arch>` carries the same signed archive for
       # installed Tauri builds (the upgrade bridge). Windows Installer updates
       # use the native-only key. Linux in-app updates are enabled for 2.0 Beta.
-      REQUIRED_UPDATER_PLATFORMS: darwin-aarch64-nsh,darwin-x86_64-nsh,darwin-aarch64,darwin-x86_64,windows-x86_64-nsh${{ needs.prepare.outputs.beta_tag == 'channel-v2-beta' && ',linux-x86_64-nsh,linux-aarch64-nsh' || '' }}
+      REQUIRED_UPDATER_PLATFORMS: darwin-aarch64-nsh,darwin-x86_64-nsh,darwin-aarch64,darwin-x86_64,windows-x86_64-nsh${{ (needs.prepare.outputs.beta_tag == 'channel-v2-beta' || needs.prepare.outputs.version == '2.0.0-preview') && ',linux-x86_64-nsh,linux-aarch64-nsh' || '' }}
       BRIDGE_UPDATER_PLATFORMS: darwin-aarch64,darwin-x86_64
-      FORBIDDEN_UPDATER_PLATFORM_PREFIXES: ${{ needs.prepare.outputs.beta_tag != 'channel-v2-beta' && 'linux-' || '' }}
+      FORBIDDEN_UPDATER_PLATFORM_PREFIXES: ${{ needs.prepare.outputs.beta_tag != 'channel-v2-beta' && needs.prepare.outputs.version != '2.0.0-preview' && 'linux-' || '' }}
       REQUIRED_MANUAL_PLATFORMS: darwin-aarch64,darwin-x86_64,windows-x86_64,linux-x86_64,linux-aarch64
 
     steps:
@@ -1224,7 +1228,7 @@ jobs:
           node scripts/desktop-release-assets.mjs release-assets "${{ needs.prepare.outputs.version }}" > desktop-packages.txt
           mapfile -t assets < desktop-packages.txt
           expected=5
-          if [[ "${{ needs.prepare.outputs.beta_tag }}" == channel-v2-beta ]]; then expected=6; fi
+          if [[ "${{ needs.prepare.outputs.beta_tag }}" == channel-v2-beta || "${{ needs.prepare.outputs.version }}" == 2.0.0-preview ]]; then expected=6; fi
           if [[ "${#assets[@]}" -ne "$expected" ]]; then
             echo "Expected $expected desktop packages, found ${#assets[@]}." >&2
             cat desktop-packages.txt >&2
@@ -1414,6 +1418,15 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ "$BETA_TAG" == channel-v2-preview ]]; then
+            jq -e '.version == "2.0.0-preview"' latest.published.json >/dev/null
+            jq -e '.version == "2.0.0-beta.6" or .version == "2.0.0-preview"' current.beta.json >/dev/null
+            curl -fsSL --retry 5 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/channel-v2-beta/latest-v1.json" \
+              | jq -e '.version == "2.0.0-beta.6"' >/dev/null
+            echo 'promote=true' >>"$GITHUB_OUTPUT"
+            echo 'candidate_version=2.0.0-preview' >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "${BETA_TAG}" == "channel-v2-beta" ]]; then
             jq -e '.version | test("^2[.]0[.]0-beta[.][1-9][0-9]*$")' latest.published.json >/dev/null
             if [[ -s current.beta.json ]]; then
@@ -1527,7 +1540,7 @@ jobs:
           echo "Mirror sync requested for ${RELEASE_TAG}."
 
       - name: Notify homebrew-tap (post-publication)
-        if: needs.prepare.outputs.release_channel == 'stable'
+        if: needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.version != '2.0.0-preview'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_DISPATCH_TOKEN }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}

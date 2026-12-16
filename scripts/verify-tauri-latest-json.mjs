@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { isV2Beta } from './release-channel.mjs';
+import { supportsPortableDesktop } from './release-channel.mjs';
 import { readFileSync } from 'fs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -79,7 +79,7 @@ for (const platform of Object.keys(manifest.platforms)) {
 
 const manualInstallers = manifest.manual_installers || {};
 for (const [platform, entry] of Object.entries(manifest.platforms)) {
-  const betaWindows = isV2Beta(manifest.version) && platform.startsWith('windows-');
+  const betaWindows = supportsPortableDesktop(manifest.version) && platform.startsWith('windows-');
   if (betaWindows && (!/-windows(?:-x64|-arm64)?\.zip$/.test(entry.url) || !entry.setup)) {
     fail(`2.0 Beta requires both signed Windows packages for ${platform}`);
   }

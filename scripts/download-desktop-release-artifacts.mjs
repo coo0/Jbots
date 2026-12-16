@@ -6,7 +6,7 @@ import { desktopReleaseBranch, isDesktopReleaseRun } from './release-channel.mjs
 
 // Recovery runs must satisfy the same complete producer set as a normal run.
 export function planReleaseArtifactDownloads(repository, tag, runs, linuxRunId = '') {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag)) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^v(?:\d+\.\d+\.\d+(?:-beta\.\d+)?|2\.0\.0-preview)$/.test(tag)) {
     throw new Error('Invalid release repository or tag');
   }
   const expected = [

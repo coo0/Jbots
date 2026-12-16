@@ -23,7 +23,14 @@ export function isV2Beta(version) {
   return /^2\.0\.0-beta\.[1-9]\d*$/.test(version);
 }
 
+export const PREVIEW_VERSION = '2.0.0-preview';
+
+export function supportsPortableDesktop(version) {
+  return isV2Beta(version) || version === PREVIEW_VERSION;
+}
+
 export function desktopReleaseBranch(tag) {
+  if (tag === `v${PREVIEW_VERSION}`) return 'release/2.0.0-preview';
   return isV2Beta(tag.replace(/^v/, '')) ? '2.0.0-beta-prerelease' : 'main';
 }
 
@@ -66,7 +73,7 @@ export function validateReleaseVersion(channelValue, versionValue) {
   // The 1.0 launch keeps its beta spelling but is a public Latest release.
   // Numbered beta candidates still require the prerelease channel.
   const valid = channel === 'stable'
-    ? (stablePattern.test(version) || version === '1.0.0-beta')
+    ? (stablePattern.test(version) || version === '1.0.0-beta' || version === PREVIEW_VERSION)
     : channel === 'beta'
       ? betaPattern.test(version)
       : nightlyPattern.test(version);

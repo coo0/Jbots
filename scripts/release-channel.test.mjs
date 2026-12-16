@@ -73,6 +73,15 @@ test('release versions must match their channel', () => {
   );
 });
 
+test('the exact Preview tag builds on the release branch and follows Latest', () => {
+  const version = '2.0.0-preview';
+  assert.equal(desktopReleaseBranch('v' + version), 'release/2.0.0-preview');
+  assert.equal(validateReleaseVersion('stable', version), version);
+  assert.throws(() => validateReleaseVersion('beta', version));
+  assert.throws(() => validateReleaseVersion('stable', '2.0.1-preview'));
+  assert.match(resolveReleaseChannel('stable', version).primaryUpdaterEndpoint, /releases\/latest\/download/);
+});
+
 test('release public key export accepts raw and legacy base64 values', () => {
   const expected = `${RAW_PUBLIC_KEY}\n`;
   assert.equal(decodeMinisignPublicKey(RAW_PUBLIC_KEY), expected);

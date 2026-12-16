@@ -20,7 +20,7 @@
 //          [--required-manual-platforms <keys>] [--notes-file <file>]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import { isV2Beta } from './release-channel.mjs';
+import { supportsPortableDesktop } from './release-channel.mjs';
 import {
   classifyDesktopReleaseAsset,
   legacyBridgePlatform,
@@ -35,7 +35,7 @@ const repo = requireArg(args, 'repo');
 const out = requireArg(args, 'out');
 const requiredPlatforms = parseListArg(args['required-platforms'] || '');
 const requiredManualPlatforms = parseListArg(args['required-manual-platforms'] || '');
-const betaPortableWindows = isV2Beta(version);
+const betaPortableWindows = supportsPortableDesktop(version);
 const installerAssetsDir = args['installer-assets-dir'];
 const notesFile = args['notes-file'];
 

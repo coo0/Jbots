@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isV2Beta } from './release-channel.mjs';
+import { supportsPortableDesktop } from './release-channel.mjs';
 import { releaseFiles, releasePlatforms } from './release-assets.mjs';
 
 export function publicDesktopAssetName(file) {
@@ -13,7 +13,7 @@ export function publicDesktopAssetName(file) {
   const asset = classifyDesktopReleaseAsset(name.replace(/\.sig$/, ''));
   if (!['manual', 'windows-setup', 'native-updater'].includes(asset.kind)) return name;
   const platform = releasePlatforms.find(({ key }) => key === asset.platform.replace(/-nsh$/, ''));
-  if (platform?.os === 'windows' && asset.kind === 'manual' && isV2Beta(asset.version)) {
+  if (platform?.os === 'windows' && asset.kind === 'manual' && supportsPortableDesktop(asset.version)) {
     return releaseFiles(asset.version, platform).installer.replace(/\.exe$/, '.zip') + suffix;
   }
   if (!platform || (asset.kind === 'manual' && platform.os === 'windows')) {
@@ -157,7 +157,7 @@ if (existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPa
     const file = join(entry.parentPath, entry.name);
     const asset = classifyDesktopReleaseAsset(file);
     if (asset.version !== version) continue;
-    if (asset.kind === 'manual' && asset.platform.startsWith('windows-') && !isV2Beta(version)) continue;
+    if (asset.kind === 'manual' && asset.platform.startsWith('windows-') && !supportsPortableDesktop(version)) continue;
     if (asset.kind === 'native-updater' && !mode) continue;
     console.log(file);
   }

@@ -1593,7 +1593,7 @@ test('Desktop packaging keeps beta identity explicit and stable-safe', () => {
   assert.ok(patchIndex >= 0 && patchIndex < verifyIndex);
   assert.equal(
     packageJob.steps[patchIndex].if,
-    "needs.prepare.outputs.release_channel == 'beta'",
+    "needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview'",
   );
 
   const uploadSteps = workflow.jobs['upload-release-assets'].steps;
@@ -1707,7 +1707,13 @@ test('stable and beta publication require every producer, while artifact-only ru
   for (const file of ['linux-binaries-v1.json', 'cli-binaries-v1.json', 'OpenBitFun-CLI-*', 'SHA256SUMS']) {
     assert.ok(step('Stage release assets').run.includes(`cli-release-assets/${file}`), file);
   }
-  assert.equal(step('Notify homebrew-tap (post-publication)').if, "needs.prepare.outputs.release_channel == 'stable'");
+  assert.equal(step('Notify homebrew-tap (post-publication)').if,
+    "needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.version != '2.0.0-preview'");
+  const success = { result: 'success' };
+  assert.equal(condition(jobs['upload-release-assets'], {
+    prepare: { ...success, outputs: { upload_to_release: 'true', target_platform: 'all', version: '2.0.0-preview' } },
+    package: success, 'linux-binaries': success, 'cli-binaries': success,
+  }), false, 'Preview requires verified artifact finalization');
 });
 
 test('Desktop release and nightly share native Linux desktop build dependencies before building', () => {
@@ -1834,7 +1840,7 @@ test('Desktop releases publish a verified Inno Setup installer without the old W
 
   const release = jobs['upload-release-assets'].steps;
   const portable = steps.find((entry) => entry.name === 'Archive Windows portable update for 2.0 Beta');
-  assert.equal(portable?.if, "runner.os == 'Windows' && needs.prepare.outputs.beta_tag == 'channel-v2-beta'");
+  assert.equal(portable?.if, "runner.os == 'Windows' && (needs.prepare.outputs.beta_tag == 'channel-v2-beta' || needs.prepare.outputs.version == '2.0.0-preview')");
   assert.match(portable.run, /Compress-Archive/);
   assert.match(recovery.steps[2].run, /scripts\/release-assets\.mjs .* x86_64-pc-windows-msvc installer/);
 });
@@ -2194,9 +2200,9 @@ test('Desktop finalization enables portable updater keys only for the isolated 2
   // `darwin-<arch>-nsh` is the native updater; `darwin-<arch>` carries the same
   // archive to installed Tauri builds. Only v2 Beta can use portable updater keys.
   assert.match(job.env.REQUIRED_UPDATER_PLATFORMS, /^darwin-aarch64-nsh,darwin-x86_64-nsh,darwin-aarch64,darwin-x86_64/);
-  assert.ok(job.env.REQUIRED_UPDATER_PLATFORMS.includes("windows-x86_64-nsh${{ needs.prepare.outputs.beta_tag == 'channel-v2-beta' && ',linux-x86_64-nsh,linux-aarch64-nsh'"));
+  assert.ok(job.env.REQUIRED_UPDATER_PLATFORMS.includes("windows-x86_64-nsh${{ (needs.prepare.outputs.beta_tag == 'channel-v2-beta' || needs.prepare.outputs.version == '2.0.0-preview') && ',linux-x86_64-nsh,linux-aarch64-nsh'"));
   assert.equal(job.env.BRIDGE_UPDATER_PLATFORMS, 'darwin-aarch64,darwin-x86_64');
-  assert.ok(job.env.FORBIDDEN_UPDATER_PLATFORM_PREFIXES.includes("beta_tag != 'channel-v2-beta' && 'linux-'"));
+  assert.ok(job.env.FORBIDDEN_UPDATER_PLATFORM_PREFIXES.includes("beta_tag != 'channel-v2-beta' && needs.prepare.outputs.version != '2.0.0-preview' && 'linux-'"));
   assert.equal(workflow.on.push, undefined);
   assert.equal(job.env.REQUIRED_MANUAL_PLATFORMS, 'darwin-aarch64,darwin-x86_64,windows-x86_64,linux-x86_64,linux-aarch64');
   const step = (name) => job.steps.find((entry) => entry.name === name);
