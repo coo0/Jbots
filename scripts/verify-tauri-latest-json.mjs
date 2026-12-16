@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { supportsPortableDesktop } from './release-channel.mjs';
+import { previewLegacyPackages } from './desktop-release-assets.mjs';
+import { PREVIEW_VERSION, supportsPortableDesktop } from './release-channel.mjs';
 import { readFileSync } from 'fs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -67,23 +68,31 @@ for (const platform of bridgePlatforms) {
   }
 }
 
+const legacy = manifest.version === PREVIEW_VERSION ? previewLegacyPackages : {};
+for (const [key, name] of Object.entries(legacy)) {
+  const expected = new URL(name, manifest.platforms['windows-x86_64-nsh'].url).href;
+  if (manifest.platforms[key]?.url !== expected || manifest.platforms[key].setup) {
+    fail(`Incorrect Preview migration package for ${key}`);
+  }
+}
 for (const platform of Object.keys(manifest.platforms)) {
   const prefix = forbiddenPlatformPrefixes.find((candidate) => platform.startsWith(candidate));
   if (prefix) {
     fail(`Platform ${platform} is not allowed in this manifest (forbidden prefix ${prefix})`);
   }
-  if (/^(windows|linux)-/.test(platform) && !/^(windows|linux)-(aarch64|x86_64)-nsh$/.test(platform)) {
+  if (!Object.hasOwn(legacy, platform) && /^(windows|linux)-/.test(platform) && !/^(windows|linux)-(aarch64|x86_64)-nsh$/.test(platform)) {
     fail(`Portable updater ${platform} must use a native platform key`);
   }
 }
 
 const manualInstallers = manifest.manual_installers || {};
 for (const [platform, entry] of Object.entries(manifest.platforms)) {
-  const betaWindows = supportsPortableDesktop(manifest.version) && platform.startsWith('windows-');
-  if (betaWindows && (!/-windows(?:-x64|-arm64)?\.zip$/.test(entry.url) || !entry.setup)) {
-    fail(`2.0 Beta requires both signed Windows packages for ${platform}`);
+  if (Object.hasOwn(legacy, platform)) continue;
+  const portableWindows = supportsPortableDesktop(manifest.version) && platform.startsWith('windows-');
+  if (portableWindows && (!/-windows(?:-x64|-arm64)?\.zip$/.test(entry.url) || !entry.setup)) {
+    fail(`This release requires both signed Windows packages for ${platform}`);
   }
-  const installerUrl = betaWindows ? entry.setup.url : entry.url;
+  const installerUrl = portableWindows ? entry.setup.url : entry.url;
   if (/^(windows|linux)-/.test(platform) &&
       manualInstallers[platform.slice(0, -4)]?.url !== installerUrl) {
     fail(`Portable updater ${platform} does not match its installer URL`);

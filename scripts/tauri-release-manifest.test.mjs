@@ -355,7 +355,7 @@ test('stages GitHub release assets in a flat directory', () => {
 });
 
 test('the download table and the updater point to the same signed, staged release', (t) => {
-  const version = '2.0.0-beta.6';
+  const version = '2.0.0-preview';
   const release = nativeRelease(t, version);
   const tag = `v${version}`;
   const repo = 'GCWing/OpenBitFun';
@@ -363,9 +363,26 @@ test('the download table and the updater point to the same signed, staged releas
   writeSigned(path.join(release.assets, 'windows-x64', `OpenBitFun-nsh_${version}_x64-windows.zip`), 'portable');
   assert.equal(collect(release, version).status, 0);
   const keys = `${NATIVE_UPDATER_PLATFORMS},windows-x86_64-nsh,linux-x86_64-nsh,linux-aarch64-nsh`;
-  const generated = generate(release, version, ['--required-platforms', keys]);
+  const legacy = ['windows-x64-from-v1.exe',
+    ...['x64', 'arm64'].flatMap(arch => ['deb', 'rpm', 'AppImage'].map(ext => `linux-${arch}.${ext}`)),
+  ].map(suffix => path.join(release.temp, `OpenBitFun-Desktop-${version}-${suffix}`));
+  const args = ['--required-platforms', keys, '--preview-assets-dir', release.temp];
+  assert.match(generate(release, version, args).stderr, /Missing signed Preview package/);
+  for (const file of legacy) writeSigned(file, 'legacy update');
+  const generated = generate(release, version, args);
   assert.equal(generated.status, 0, generated.stderr);
   const manifest = JSON.parse(fs.readFileSync(release.out, 'utf8'));
+  assert.equal(Object.keys(manifest.platforms).length, 14);
+  const verifyPreview = () => run('scripts/verify-tauri-latest-json.mjs', [
+    '--manifest', release.out, '--version', version, '--required-platforms', keys,
+  ]);
+  const checked = verifyPreview();
+  assert.equal(checked.status, 0, checked.stderr);
+  const bad = structuredClone(manifest);
+  bad.platforms['linux-aarch64-deb'] = bad.platforms['linux-aarch64-nsh'];
+  fs.writeFileSync(release.out, JSON.stringify(bad));
+  assert.match(verifyPreview().stderr, /Incorrect Preview migration package/);
+  fs.writeFileSync(release.out, JSON.stringify(manifest));
   const selected = run('scripts/desktop-release-assets.mjs', [release.assets, version]);
   assert.equal(selected.status, 0, selected.stderr);
   const packages = selected.stdout.trim().split('\n');
@@ -386,6 +403,7 @@ test('the download table and the updater point to the same signed, staged releas
   const staged = path.join(release.temp, 'staged');
   const result = run('scripts/stage-github-release-assets.mjs', [
     '--out-dir', staged, ...updaters, ...installers, ...cliAssets, release.out,
+    ...legacy.flatMap(file => [file, file + '.sig']),
   ]);
   assert.equal(result.status, 0, result.stderr);
   const assets = fs.readdirSync(staged);

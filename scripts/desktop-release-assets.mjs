@@ -4,8 +4,21 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { supportsPortableDesktop } from './release-channel.mjs';
+import { PREVIEW_VERSION, supportsPortableDesktop } from './release-channel.mjs';
 import { releaseFiles, releasePlatforms } from './release-assets.mjs';
+
+// Legacy clients choose by bundle type. Never advertise the NSH installer
+// or the portable tarball to a Tauri client.
+const previewStem = `OpenBitFun-Desktop-${PREVIEW_VERSION}`;
+export const previewLegacyPackages = {
+  'windows-x86_64': `${previewStem}-windows-x64-from-v1.exe`,
+  'linux-x86_64': `${previewStem}-linux-x64.AppImage`,
+  'linux-x86_64-deb': `${previewStem}-linux-x64.deb`,
+  'linux-x86_64-rpm': `${previewStem}-linux-x64.rpm`,
+  'linux-aarch64': `${previewStem}-linux-arm64.AppImage`,
+  'linux-aarch64-deb': `${previewStem}-linux-arm64.deb`,
+  'linux-aarch64-rpm': `${previewStem}-linux-arm64.rpm`,
+};
 
 export function publicDesktopAssetName(file) {
   const name = basename(file);

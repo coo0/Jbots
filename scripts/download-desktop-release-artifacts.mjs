@@ -90,7 +90,10 @@ function main() {
       throw new Error(`Tag push ${run.id} built a different commit`);
     }
   }
-  for (const item of plan) {
+  const platform = option('--desktop-platform');
+  const selected = platform ? plan.filter(item => item.directory === `release-assets/${platform}`) : plan;
+  if (platform && selected.length !== 1) throw new Error('Invalid desktop package selection');
+  for (const item of selected) {
     fs.mkdirSync(item.directory, { recursive: true });
     command('gh', ['run', 'download', item.runId, '--repo', repository, '--name', item.name, '--dir', item.directory], true);
   }

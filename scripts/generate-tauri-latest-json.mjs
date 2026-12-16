@@ -20,11 +20,12 @@
 //          [--required-manual-platforms <keys>] [--notes-file <file>]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import { supportsPortableDesktop } from './release-channel.mjs';
+import { PREVIEW_VERSION, supportsPortableDesktop } from './release-channel.mjs';
 import {
   classifyDesktopReleaseAsset,
   legacyBridgePlatform,
   publicDesktopAssetName,
+  previewLegacyPackages,
 } from './desktop-release-assets.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -35,7 +36,7 @@ const repo = requireArg(args, 'repo');
 const out = requireArg(args, 'out');
 const requiredPlatforms = parseListArg(args['required-platforms'] || '');
 const requiredManualPlatforms = parseListArg(args['required-manual-platforms'] || '');
-const betaPortableWindows = supportsPortableDesktop(version);
+const portableWindows = supportsPortableDesktop(version);
 const installerAssetsDir = args['installer-assets-dir'];
 const notesFile = args['notes-file'];
 
@@ -93,7 +94,7 @@ if (installerAssetsDir) {
     if (asset.version !== version) continue;
     const nativeKey = `${asset.platform}-nsh`;
     const windowsSetup = asset.kind === 'windows-setup';
-    if (betaPortableWindows && asset.kind === 'manual' && asset.platform.startsWith('windows-') &&
+    if (portableWindows && asset.kind === 'manual' && asset.platform.startsWith('windows-') &&
         requiredPlatforms.includes(nativeKey)) {
       if (windowsPortableUpdates[nativeKey]) fail(`Duplicate ${nativeKey} portable update: ${file}`);
       const signaturePath = `${file}.sig`;
@@ -124,12 +125,21 @@ if (installerAssetsDir) {
   }
 }
 
-if (betaPortableWindows) {
+if (portableWindows) {
   for (const platform of requiredPlatforms.filter(key => key.startsWith('windows-'))) {
     const setup = platforms[platform]?.setup;
     const portable = windowsPortableUpdates[platform];
     if (!setup || !portable) fail(`Missing signed Windows setup or portable update for ${platform}`);
     platforms[platform] = { ...portable, setup };
+  }
+}
+
+if (version === PREVIEW_VERSION) {
+  const legacy = requireArg(args, 'preview-assets-dir');
+  for (const [key, filename] of Object.entries(previewLegacyPackages)) {
+    const file = join(legacy, filename);
+    if (!existsSync(file) || !existsSync(file + '.sig')) fail(`Missing signed Preview package: ${filename}`);
+    platforms[key] = { url: releaseUrl(filename), signature: readFileSync(file + '.sig', 'utf8').trim() };
   }
 }
 

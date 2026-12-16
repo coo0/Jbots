@@ -1602,7 +1602,7 @@ test('Desktop packaging keeps beta identity explicit and stable-safe', () => {
   const release = uploadSteps.find((step) => step.name === 'Upload to release');
   assert.equal(
     release.env.RELEASE_PRERELEASE,
-    "${{ needs.prepare.outputs.release_channel == 'beta' }}",
+    "${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview' }}",
   );
   const verifyIndexPublished = uploadSteps.findIndex(
     (step) => step.name === 'Verify published updater manifest',
@@ -1694,7 +1694,7 @@ test('stable and beta publication require every producer, while artifact-only ru
   assert.equal(cli.with.checkout_ref, '${{ needs.prepare.outputs.checkout_ref }}');
   assert.equal(cli.with.tag_name, '${{ needs.prepare.outputs.release_tag }}');
   assert.equal(cli.with.prebuilt_web_ui_artifact, jobs['linux-binaries'].with.prebuilt_web_ui_artifact);
-  assert.deepEqual(jobs['upload-release-assets'].needs, ['prepare', 'package', 'linux-binaries', 'cli-binaries']);
+  assert.deepEqual(jobs['upload-release-assets'].needs, ['prepare', 'package', 'linux-binaries', 'cli-binaries', 'preview-compat']);
   const steps = jobs['upload-release-assets'].steps;
   const step = (name) => steps.find((item) => item.name === name);
   for (const name of ['Download Linux binary artifacts', 'Download macOS and Windows CLI artifacts']) {
@@ -1712,7 +1712,7 @@ test('stable and beta publication require every producer, while artifact-only ru
   const success = { result: 'success' };
   assert.equal(condition(jobs['upload-release-assets'], {
     prepare: { ...success, outputs: { upload_to_release: 'true', target_platform: 'all', version: '2.0.0-preview' } },
-    package: success, 'linux-binaries': success, 'cli-binaries': success,
+    package: success, 'linux-binaries': success, 'cli-binaries': success, 'preview-compat': success,
   }), false, 'Preview requires verified artifact finalization');
 });
 
@@ -2420,12 +2420,34 @@ test('Linux Rust workflows do not install an unused native OpenSSL toolchain', (
 });
 
 
+test('Preview requires every migration job and verifies the Beta.6 feed before changing Latest', () => {
+  const { jobs } = yaml.parse(readFileSync(path.join(repoRoot, '.github/workflows/desktop-package.yml'), 'utf8'));
+  const publish = jobs['upload-release-assets'];
+  assert.deepEqual(jobs['preview-compat'].strategy.matrix.include.map(row => row.platform).sort(),
+    ['linux-arm64', 'linux-x64', 'windows-x64']);
+  const needs = { prepare: { result: 'success', outputs: {
+    version: '2.0.0-preview', upload_to_release: 'true', target_platform: 'all',
+  } } };
+  for (const result of ['failure', 'cancelled', 'skipped', 'success']) {
+    needs['preview-compat'] = { result };
+    const condition = publish.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]');
+    const allowed = Function('needs', 'inputs', 'always', `return Boolean(${condition});`)(needs, { artifact_run_ids: '123' }, () => true);
+    assert.equal(allowed, result === 'success');
+  }
+  const step = name => publish.steps.find(item => item.name === name);
+  const promote = step('Promote verified Preview to Latest and confirm both migration paths');
+  assert.ok(publish.steps.indexOf(promote) > publish.steps.indexOf(step('Publish beta channel manifest')));
+  assert.match(promote.run, /channel-v2-beta.*cmp - bridge[.]json/);
+  assert.match(promote.run, /channel-v2-preview.*cmp - latest[.]published[.]json/);
+  assert.match(promote.run, /--prerelease=false --latest=true/);
+});
+
 test('public beta launch uses Latest while legacy updater feeds stay on the pinned notice manifest', () => {
   const workflow = yaml.parse(readFileSync(path.join(repoRoot, '.github/workflows/desktop-package.yml'), 'utf8'));
   const steps = workflow.jobs['upload-release-assets'].steps;
   const upload = steps.find((step) => step.name === 'Upload to release');
-  assert.equal(upload.env.RELEASE_LATEST, "${{ needs.prepare.outputs.release_channel == 'stable' }}");
-  assert.equal(upload.env.RELEASE_PRERELEASE, "${{ needs.prepare.outputs.release_channel == 'beta' }}");
+  assert.equal(upload.env.RELEASE_LATEST, "${{ needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.version != '2.0.0-preview' }}");
+  assert.equal(upload.env.RELEASE_PRERELEASE, "${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview' }}");
   const preserve = steps.find((step) => step.name === 'Preserve legacy update feeds');
   assert.equal(preserve.if, "needs.prepare.outputs.release_channel == 'stable'");
   assert.ok(steps.indexOf(preserve) < steps.indexOf(upload));

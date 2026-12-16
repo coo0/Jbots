@@ -158,6 +158,26 @@ For the optional Homebrew notification after stable publication, set
 `HOMEBREW_TAP_DISPATCH_TOKEN`. Existing token-only configurations still target
 `GCWing/homebrew-tap`.
 
+## Publishing 2.0.0 Preview
+
+Dispatch Desktop Package from `release/2.0.0-preview` with the original
+`v2.0.0-preview` tag, `stable` channel, signed uploads and all platforms.
+The first run only builds artifacts. Finalize with `artifact_run_ids` after
+the ten native desktop and CLI producers succeed. The tag supplies the program
+and the workflow branch supplies packaging and migration checks.
+
+The 1.x updater needs signed DEB, RPM, AppImage and Windows NSIS payloads.
+The Windows migration installer hands the existing directory to Inno Setup.
+Linux packages start a per-user native bundle on first launch so future
+updates can replace that bundle without writing to a system directory.
+Beta.6 uses native tarballs, the Windows portable ZIP or the signed Inno
+installer. Both macOS updater keys share the notarized app archive.
+
+The release is first verified as a prerelease. Check the published
+`latest-v1.json` against both GitHub Latest and `channel-v2-preview` after
+promotion. Keep `channel-v2-beta` on Beta.6 so older Beta clients can migrate.
+Preview itself follows Latest. The obsolete unversioned notice feeds stay pinned.
+
 ## Recovering one Desktop package
 
 For an existing immutable tag, dispatch `Desktop Package` from that release's

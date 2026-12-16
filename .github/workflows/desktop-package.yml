@@ -1118,14 +1118,75 @@ jobs:
       tag_name: ${{ needs.prepare.outputs.release_tag }}
       prebuilt_web_ui_artifact: ${{ needs.build-ui.outputs.prebuilt_ui == 'true' && format('openbitfun-shared-ui-{0}-common', needs.prepare.outputs.release_tag) || '' }}
 
+  preview-compat:
+    name: Verify 1.x upgrade (${{ matrix.platform }})
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.version == '2.0.0-preview' && inputs.artifact_run_ids &&
+      needs.prepare.outputs.upload_to_release == 'true'
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x64, os: windows-latest }
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Restore verified Preview desktop
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN_IDS: ${{ inputs.artifact_run_ids }}
+          LINUX_RUN_ID: ${{ inputs.linux_artifact_run_id }}
+        run: |
+          node scripts/download-desktop-release-artifacts.mjs --repo "$GITHUB_REPOSITORY" \
+            --tag v2.0.0-preview --run-ids "$ARTIFACT_RUN_IDS" --linux-run-id "$LINUX_RUN_ID" \
+            --desktop-platform "${{ matrix.platform }}"
+      - name: Build and test Linux migration packages
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/preview/linux.sh
+      - name: Connect Certum for the 1.x Windows update installer
+        if: runner.os == 'Windows'
+        uses: dismine/windows-app-signing-setup-action@89ae3b032d4bc7a5b98d1a42a34e61ecb6faad64
+        with:
+          certum-username: ${{ secrets.CERTUM_USERNAME }}
+          certum-otp-uri: ${{ secrets.CERTUM_OTP_URI }}
+          certum-key-id: ${{ secrets.CERTUM_KEY_ID }}
+          capture-diagnostics: 'false'
+      - name: Build and test Windows migration installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.CERTUM_KEY_ID }}
+        run: ./scripts/ci/preview/windows.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: preview-compat-${{ matrix.platform }}
+          path: preview-assets/
+          if-no-files-found: error
+          compression-level: 0
+
   upload-release-assets:
     name: Upload Release Assets
-    needs: [prepare, package, linux-binaries, cli-binaries]
+    needs: [prepare, package, linux-binaries, cli-binaries, preview-compat]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.upload_to_release == 'true' &&
       needs.prepare.outputs.target_platform == 'all' &&
+      (needs.prepare.outputs.version != '2.0.0-preview' || needs.preview-compat.result == 'success') &&
       (inputs.artifact_run_ids ||
        (needs.prepare.outputs.version != '2.0.0-preview' &&
         needs.package.result == 'success' &&
@@ -1188,6 +1249,14 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run-ids "$ARTIFACT_RUN_IDS" \
             --linux-run-id "$LINUX_ARTIFACT_RUN_ID"
 
+      - name: Download verified 1.x migration packages
+        if: needs.prepare.outputs.version == '2.0.0-preview'
+        uses: actions/download-artifact@v7
+        with:
+          pattern: preview-compat-*
+          path: preview-assets
+          merge-multiple: true
+
       - name: List release assets
         run: |
           echo "Release assets:"
@@ -1234,6 +1303,13 @@ jobs:
             cat desktop-packages.txt >&2
             exit 1
           fi
+          if [[ "${{ needs.prepare.outputs.version }}" == 2.0.0-preview ]]; then
+            node --input-type=module <<'NODE' >> desktop-packages.txt
+          import { previewLegacyPackages } from './scripts/desktop-release-assets.mjs';
+          for (const file of Object.values(previewLegacyPackages)) console.log('preview-assets/' + file);
+          NODE
+            mapfile -t assets < desktop-packages.txt
+          fi
           bash scripts/sign-release-assets.sh "${assets[@]}"
 
           # Publish the public key alongside the signatures: a signature nobody
@@ -1249,6 +1325,7 @@ jobs:
           node scripts/generate-tauri-latest-json.mjs \
             --assets-dir release-updater-assets \
             --installer-assets-dir release-assets \
+            --preview-assets-dir preview-assets \
             --version "${{ needs.prepare.outputs.version }}" \
             --tag "${{ needs.prepare.outputs.release_tag }}" \
             --repo "${{ github.repository }}" \
@@ -1295,14 +1372,31 @@ jobs:
             release-upload-assets/linux-binaries.json
           node -e 'const fs=require("node:fs");for(const f of ["release-upload-assets/latest.json","release-upload-assets/linux-binaries.json"]){const m=JSON.parse(fs.readFileSync(f,"utf8"));if(f.endsWith("latest.json")){if(m.version!=="0.2.20"||typeof m.notes!=="string"||m.notes.length===0)process.exit(1);}else if(m.version!=="0.2.19")process.exit(1);}'
 
+      - name: Check Preview migration baselines
+        if: needs.prepare.outputs.version == '2.0.0-preview'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
+          curl -fsSL --retry 5 "$base/latest/download/latest-v1.json" > latest.before.json
+          jq -e '.version == "1.0.13"' latest.before.json
+          curl -fsSL --retry 5 "$base/download/v2.0.0-beta.6/latest-v1.json" > bridge.json
+          jq -e '.version == "2.0.0-beta.6"' bridge.json
+          for channel in channel-v2-beta channel-v2-preview; do
+            curl -fsSL --retry 5 "$base/download/$channel/latest-v1.json" | cmp - bridge.json
+          done
+          for tag in v1.0.13 v2.0.0-beta.6; do
+            curl -fsSL --retry 5 "$base/download/$tag/minisign.pub" | cmp - release-assets/minisign.pub
+          done
+
       - name: Upload to release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          RELEASE_PRERELEASE: ${{ needs.prepare.outputs.release_channel == 'beta' }}
-          RELEASE_LATEST: ${{ needs.prepare.outputs.release_channel == 'stable' }}
+          RELEASE_PRERELEASE: ${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview' }}
+          RELEASE_LATEST: ${{ needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.version != '2.0.0-preview' }}
         run: |
           set -euo pipefail
           # The immutable tag was checked before building. Do not send
@@ -1513,6 +1607,26 @@ jobs:
             if [[ "${attempt}" -lt "${max_readback_attempts}" ]]; then sleep 5; fi
           done
           echo "Beta channel manifest did not converge to ${CANDIDATE_VERSION}." >&2
+          exit 1
+
+      - name: Promote verified Preview to Latest and confirm both migration paths
+        if: needs.prepare.outputs.version == '2.0.0-preview'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
+          curl -fsSL --retry 5 "$base/download/channel-v2-preview/latest-v1.json" | cmp - latest.published.json
+          curl -fsSL --retry 5 "$base/download/channel-v2-beta/latest-v1.json" | cmp - bridge.json
+          curl -fsSL --retry 5 "$base/latest/download/latest-v1.json" | cmp - latest.before.json
+          gh release edit v2.0.0-preview --repo "$GITHUB_REPOSITORY" --prerelease=false --latest=true
+          for attempt in {1..60}; do
+            if curl -fsSL --max-time 30 "$base/latest/download/latest-v1.json" | cmp -s - latest.published.json; then
+              exit 0
+            fi
+            sleep 5
+          done
           exit 1
 
       # Nudge the configured download mirror to sync now instead of on its next
