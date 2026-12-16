@@ -131,20 +131,6 @@ export function deviceMenuItems(node: DeviceTreeNode): DropdownMenuItem[] {
       onSelect: () => void openUpdate(node),
     });
   }
-  const checkUpdate = fleetDeviceById(node.deviceId)?.actions?.checkUpdate;
-  if (checkUpdate) {
-    const checking = checkingDeviceUpdates().has(node.deviceId);
-    items.push({
-      id: `device-check-update-${id}`,
-      accessibilityLabel: `device-check-update-${id}`,
-      label: tr(checking ? "shell.updates.checking" : "shell.updates.check"),
-      icon: "refresh",
-      disabled: checking || !checkUpdate.allowed,
-      hint: checkUpdate.reason === "device_offline" ? tr("state.offline")
-        : checkUpdate.reason === "device_update_required" ? tr("device.updateNeeded") : undefined,
-      onSelect: () => void checkDeviceUpdate(node.deviceId),
-    });
-  }
   items.push(
     {
       id: `device-new-workspace-${id}`,
@@ -206,6 +192,20 @@ export function deviceMenuItems(node: DeviceTreeNode): DropdownMenuItem[] {
     separator: true,
     onSelect: () => settingsOf(node),
   });
+  const checkUpdate = fleetDeviceById(node.deviceId)?.actions?.checkUpdate;
+  if (checkUpdate) {
+    const checking = checkingDeviceUpdates().has(node.deviceId);
+    items.push({
+      id: `device-check-update-${id}`,
+      accessibilityLabel: `device-check-update-${id}`,
+      label: tr(checking ? "shell.updates.checking" : "shell.updates.check"),
+      icon: "refresh",
+      disabled: checking || !checkUpdate.allowed,
+      hint: checkUpdate.reason === "device_offline" ? tr("state.offline")
+        : checkUpdate.reason === "device_update_required" ? tr("device.updateNeeded") : undefined,
+      onSelect: () => void checkDeviceUpdate(node.deviceId),
+    });
+  }
   if (fleetActive() && node.deviceId) {
     items.push(
       {

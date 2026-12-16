@@ -167,6 +167,9 @@ test("a peer menu checks that device even before it has offered an update", asyn
   await showDevices(app);
   expect(app.shows("id:sidebar-device-update-dev-b")).toBe(false);
   await deviceMenu(app, "dev-b");
+  const checkY = app.layout("device-check-update-dev-b")!.y;
+  expect(app.layout("device-settings-dev-b")!.y).toBeLessThan(checkY);
+  expect(checkY).toBeLessThan(app.layout("device-menu-rename-dev-b")!.y);
   await app.press("device-check-update-dev-b");
   await app.waitUntil(() => host.calls.some(call => call.command === "fleet_check_peer_update"));
   expect(host.calls.find(call => call.command === "fleet_check_peer_update")?.args).toMatchObject({
