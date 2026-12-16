@@ -8,7 +8,8 @@
 //                                   installed Tauri build updates through
 //   Windows/Linux native entries are emitted when requested with
 //   --required-platforms. Windows points to Inno Setup and duplicates it in
-//   `setup` for installed clients that read that field. Linux uses the tarball.
+//   `setup` for installed clients that read that field. The 2.0 Beta primary
+//   Windows entry carries the portable ZIP. Linux uses the tarball.
 //   manual_installers["darwin-<arch>"]    the DMG
 //   manual_installers["windows-x86_64"]   the Windows Installer
 //   manual_installers["linux-<arch>"]     the native Linux tarball
@@ -19,6 +20,7 @@
 //          [--required-manual-platforms <keys>] [--notes-file <file>]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
+import { isV2Beta } from './release-channel.mjs';
 import {
   classifyDesktopReleaseAsset,
   legacyBridgePlatform,
@@ -33,6 +35,7 @@ const repo = requireArg(args, 'repo');
 const out = requireArg(args, 'out');
 const requiredPlatforms = parseListArg(args['required-platforms'] || '');
 const requiredManualPlatforms = parseListArg(args['required-manual-platforms'] || '');
+const betaPortableWindows = isV2Beta(version);
 const installerAssetsDir = args['installer-assets-dir'];
 const notesFile = args['notes-file'];
 
@@ -80,15 +83,29 @@ const manifest = {
 // and Linux native packages. Declaring them lets the website and the mirror
 // offer them instead of deriving filenames themselves.
 const manualInstallers = {};
+const windowsPortableUpdates = {};
 if (installerAssetsDir) {
   if (!existsSync(installerAssetsDir)) {
     fail(`Installer assets directory does not exist: ${installerAssetsDir}`);
   }
   for (const file of walkFiles(installerAssetsDir)) {
     const asset = classifyDesktopReleaseAsset(file);
+    if (asset.version !== version) continue;
+    const nativeKey = `${asset.platform}-nsh`;
     const windowsSetup = asset.kind === 'windows-setup';
+    if (betaPortableWindows && asset.kind === 'manual' && asset.platform.startsWith('windows-') &&
+        requiredPlatforms.includes(nativeKey)) {
+      if (windowsPortableUpdates[nativeKey]) fail(`Duplicate ${nativeKey} portable update: ${file}`);
+      const signaturePath = `${file}.sig`;
+      if (!existsSync(signaturePath)) fail(`Missing signed Windows portable update pair: ${file} and ${signaturePath}`);
+      windowsPortableUpdates[nativeKey] = {
+        url: releaseUrl(publicDesktopAssetName(file)),
+        signature: readFileSync(signaturePath, 'utf8').trim(),
+      };
+      continue;
+    }
     const manual = asset.kind === 'manual' && !asset.platform.startsWith('windows-');
-    if ((!windowsSetup && !manual) || asset.version !== version) {
+    if (!windowsSetup && !manual) {
       continue;
     }
     if (manualInstallers[asset.platform]) {
@@ -100,11 +117,19 @@ if (installerAssetsDir) {
     }
     const url = releaseUrl(publicDesktopAssetName(file));
     manualInstallers[asset.platform] = { url, signature_url: `${url}.sig` };
-    const nativeKey = `${asset.platform}-nsh`;
     if ((windowsSetup || asset.platform.startsWith('linux-')) && requiredPlatforms.includes(nativeKey)) {
       const entry = { url, signature: readFileSync(signaturePath, 'utf8').trim() };
       platforms[nativeKey] = windowsSetup ? { ...entry, setup: entry } : entry;
     }
+  }
+}
+
+if (betaPortableWindows) {
+  for (const platform of requiredPlatforms.filter(key => key.startsWith('windows-'))) {
+    const setup = platforms[platform]?.setup;
+    const portable = windowsPortableUpdates[platform];
+    if (!setup || !portable) fail(`Missing signed Windows setup or portable update for ${platform}`);
+    platforms[platform] = { ...portable, setup };
   }
 }
 

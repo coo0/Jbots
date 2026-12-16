@@ -55,6 +55,14 @@ case "$RELEASE_CHANNEL" in
     CHANNEL_PATH="/beta"
     GITHUB_RELEASE_ROOT="https://github.com/openBitFun/OpenBitFun/releases/download/channel-v1-beta"
     ;;
+  v2-beta)
+    CHANNEL_PATH="/v2/beta"
+    GITHUB_RELEASE_ROOT="https://github.com/openBitFun/OpenBitFun/releases/download/channel-v2-beta"
+    ;;
+  v2-preview)
+    CHANNEL_PATH="/v2/preview"
+    GITHUB_RELEASE_ROOT="https://github.com/openBitFun/OpenBitFun/releases/download/channel-v2-preview"
+    ;;
   *)
     echo "Unsupported OPENBITFUN_RELEASE_CHANNEL: $RELEASE_CHANNEL" >&2
     exit 1
@@ -240,8 +248,8 @@ def describe(url):
         return {"fileName": name, "format": "dmg", "kind": "installer"}
     if lower.endswith(".exe"):
         return {"fileName": name, "format": "exe", "kind": "installer"}
-    if lower.endswith("-windows.zip"):
-        root = name.split("-nsh_", 1)[0]
+    if lower.endswith(("-windows.zip", "-windows-x64.zip", "-windows-arm64.zip")):
+        root = name.split("-nsh_", 1)[0].split("-Desktop-", 1)[0]
         return {"fileName": name, "format": "zip", "kind": "archive", "entry": f"{root}/openbitfun-desktop.exe"}
     if lower.endswith(("-linux.tar.gz", "-linux-x64.tar.gz", "-linux-arm64.tar.gz")):
         root = name.split("-nsh_", 1)[0].split("-Desktop-", 1)[0]
@@ -610,6 +618,15 @@ main() {
     exit 1
   }
   log "Latest version: $VERSION"
+  if [ "$RELEASE_CHANNEL" = "v2-beta" ] && ! [[ "$VERSION" =~ ^2\.0\.0-beta\.[1-9][0-9]*$ ]]; then
+    log "ERROR: The 2.0 Beta feed returned an invalid version: $VERSION"
+    exit 1
+  fi
+
+  if [ "$RELEASE_CHANNEL" = "v2-preview" ] && [[ "$VERSION" != "2.0.0-beta.6" && "$VERSION" != "2.0.0-preview" ]]; then
+    log "ERROR: The bridge feed returned an invalid version: $VERSION"
+    exit 1
+  fi
 
   PUBLISHED_VERSION=""
   if [ -f "${WEBSITE_RELEASE_DIR}/latest-v1.json" ]; then
@@ -704,6 +721,10 @@ for p, info in data.get('platforms', {}).items():
     url = info['url']
     fname = url.split('/')[-1]
     print(f'{url}\t{fname}')
+    setup_url = info.get('setup', {}).get('url')
+    if setup_url:
+        setup_filename = setup_url.rsplit('/', 1)[-1]
+        print(f'{setup_url}\t{setup_filename}')
 ") || {
     log "ERROR: Failed to extract asset list from latest-v1.json"
     exit 1

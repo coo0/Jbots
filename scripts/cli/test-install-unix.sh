@@ -11,6 +11,8 @@ TARGET="$1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TEST_ROOT="$(mktemp -d)"
+# install_bundle uses pwd -P. Match its mv source even when /var is a symlink.
+TEST_ROOT="$(cd "$TEST_ROOT" && pwd -P)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
 ORIGINAL_HOME="$HOME"

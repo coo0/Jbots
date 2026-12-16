@@ -160,13 +160,19 @@ For the optional Homebrew notification after stable publication, set
 
 ## Recovering one Desktop package
 
-For an existing immutable tag, dispatch `Desktop Package` from the current
-`main` workflow with `target_platform=macos-arm64`, `macos-x64`, or `windows-x64`. Keep
+For an existing immutable tag, dispatch `Desktop Package` from that release's
+workflow branch (`main` for 1.x, `2.0.0-beta-prerelease` for 2.0 Beta) with
+`target_platform=macos-arm64`, `macos-x64`, or `windows-x64`. Keep
 `release_channel` equal to the original build and enable `upload_to_release`
 to require release signing and produce updater signatures. This target option
 uploads Actions artifacts for the selected platform; it never publishes a
 GitHub Release, rebuilds standalone CLI binaries, or changes an
 update feed. `all`, the default, retains the complete release gate.
+
+To recover a standalone CLI artifact from the same tag, select
+`cli-macos-arm64`, `cli-macos-x64`, or `cli-windows-x64`. This runs the CLI
+installer tests and produces only the requested CLI package. The original
+Desktop and other CLI artifacts remain available for finalization.
 
 Recovery runs have a separate concurrency group per target, so they can
 finish alongside an existing full matrix without cancelling it. Build source
@@ -180,14 +186,18 @@ and the install-and-launch test, download the `openbitfun-<tag>-windows-x64-inst
 artifact and attach its `.exe` and `.sig` to that release. The installer recovery
 artifact contains only those two files.
 
-To finalize a complete release after recovery, dispatch the same workflow with `target_platform=all`, the
-original tag/channel, `upload_to_release=true`, and `artifact_run_ids` containing
+To finalize a complete release after recovery, dispatch the same workflow with
+`target_platform=all`, the original tag/channel, `upload_to_release=true`, and `artifact_run_ids` containing
 the original and recovery run IDs separated by commas. This skips all builders
 and runs the normal full release publisher. It requires exactly one artifact
 for each of the five Desktop and five CLI targets. Every source must be a
 protected-main Desktop Package run with a successful Prepare job and successful
 artifact producer. Missing, duplicate, expired, or unverified producers stop
 finalization before publication. Use `artifact_run_ids` with `target_platform=all`.
+
+If a `linux-release-assets` recovery replaces an earlier Linux build, pass its
+run ID in `linux_artifact_run_id` as well as `artifact_run_ids`. The release
+takes both Linux desktop bundles and the CLI archives from that run.
 
 macOS verification uploads a DMG once, records its submission ID and SHA256 in
 `<dmg>.notary-submission.json`, then waits for that submission. A transient
@@ -271,6 +281,43 @@ for users who subscribe to repository releases.
 
 ## Beta
 
+### 2.0 Desktop Beta
+
+Merge the tested upstream `main` into `2.0.0-beta-prerelease`. Push the
+immutable numbered `v2.0.0-beta.N` tag at the resulting commit. Dispatch
+`Desktop Package` on the prerelease branch with that tag, `release_channel=beta`,
+`upload_to_release=true`, and `target_platform=all`. The workflow checks the
+tag against the prerelease branch history and derives the payload version from it.
+
+The workflow publishes the signed assets to the version's GitHub pre-release
+and advances `channel-v2-beta/latest-v1.json` after verification. Official
+builds fall back to `https://openbitfun.com/release/v2/beta/latest-v1.json`.
+Keep that channel and its mirror at `2.0.0-beta.6` for older installations.
+The bridge itself checks `channel-v2-preview/latest-v1.json` and
+`https://openbitfun.com/release/v2/preview/latest-v1.json`. The workflow seeds
+and verifies this feed before promoting Beta.6. When publishing `2.0.0-preview`,
+advance this feed and keep the old Beta pointer on Beta.6. Fork builds use the fork for both endpoints.
+The mutable channel tag defaults to the repository's default branch. The
+versioned tag on the prerelease branch supplies all build inputs.
+The first version is installed manually. Windows installations created with the
+signed setup executable upgrade through Inno Setup. The signed Windows ZIP is
+kept as the update asset for existing portable installs. Linux also uses a
+signed archive for Beta updates. Portable Windows and Linux
+users extract the full bundle into a user-writable application directory. On
+Linux the installation's parent filesystem needs atomic directory exchange.
+The portable updater stages the signed bundle and replaces the installation directory.
+Keep sessions, workspaces and personal files outside the application directory.
+
+The automatic check runs about five seconds after startup and every six hours
+after a successful check. Discovery offers a download, and the UI asks for
+confirmation after the package is verified. Before the first public beta,
+exercise a signed test upgrade on
+macOS arm64/x64, Windows x64 and Linux arm64/x64 using a test feed and isolated
+profiles. Also check rollback or refusal on a damaged package or unwritable
+installation, and confirm that the GitHub Latest and 1.x Beta checks return 1.x.
+
+### 1.x Desktop Beta
+
 Run `Desktop Package` manually with:
 
 - `tag_name`: the immutable release tag, for example `v1.0.1-beta.1`;
@@ -320,8 +367,10 @@ The mirror script defaults to stable. Run a separate beta sync with:
 OPENBITFUN_RELEASE_CHANNEL=beta scripts/openbitfun-release-sync.sh
 ```
 
-The beta invocation writes below `/release/beta` and intentionally skips the
-stable-only CLI manifests.
+The beta invocation writes below `/release/beta`. Run a separate
+`OPENBITFUN_RELEASE_CHANNEL=v2-beta scripts/openbitfun-release-sync.sh` for
+`/release/v2/beta` and `OPENBITFUN_RELEASE_CHANNEL=v2-preview scripts/openbitfun-release-sync.sh`
+for `/release/v2/preview`. These syncs skip the stable CLI manifests.
 
 Production cron must run this in-repo script from the OpenBitFun checkout. Do not
 create a detached copy. Host-specific Nginx and restore paths belong to your own

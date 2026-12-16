@@ -19,8 +19,33 @@ const CHANNELS = {
   },
 };
 
-export function resolveReleaseChannel(value = 'stable') {
+export function isV2Beta(version) {
+  return /^2\.0\.0-beta\.[1-9]\d*$/.test(version);
+}
+
+export function desktopReleaseBranch(tag) {
+  return isV2Beta(tag.replace(/^v/, '')) ? '2.0.0-beta-prerelease' : 'main';
+}
+
+export function isDesktopReleaseRun(event, tag) {
+  return ['workflow_dispatch', 'release'].includes(event) ||
+    (event === 'push' && tag.startsWith('v') && isV2Beta(tag.slice(1)));
+}
+
+export function resolveReleaseChannel(value = 'stable', version = '') {
   const channel = String(value || 'stable').trim().toLowerCase();
+  if (channel === 'beta' && isV2Beta(version)) {
+    // Publishing the bridge and checking for its successor use different tags.
+    const feed = version === '2.0.0-beta.6' ? 'preview' : 'beta';
+    return {
+      channel,
+      updaterTag: `channel-v2-${feed}`,
+      primaryUpdaterEndpoint:
+        `https://github.com/openBitFun/OpenBitFun/releases/download/channel-v2-${feed}/latest-v1.json`,
+      fallbackUpdaterEndpoint: `https://openbitfun.com/release/v2/${feed}/latest-v1.json`,
+      githubChannelTag: 'channel-v2-beta',
+    };
+  }
   const config = CHANNELS[channel];
   if (!config) {
     throw new Error(

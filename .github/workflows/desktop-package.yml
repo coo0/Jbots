@@ -31,12 +31,16 @@ on:
         description: "Finalize from complete verified artifacts in previous Desktop Package runs (comma-separated IDs); skips rebuilding."
         required: false
         type: string
+      linux_artifact_run_id:
+        description: "When replacing Linux assets, select their producer from artifact_run_ids."
+        required: false
+        type: string
       verification_recovery_run_id:
         description: "Restore a failed Mac verification archive and verify without compiling; select one Mac target."
         required: false
         type: string
       target_platform:
-        description: "Build one Desktop platform as signed artifacts only; all retains full release publication."
+        description: "Build one Desktop or CLI platform or all Linux assets separately, or build and publish all assets."
         required: false
         default: all
         type: choice
@@ -45,6 +49,10 @@ on:
           - macos-arm64
           - macos-x64
           - windows-x64
+          - linux-release-assets
+          - cli-macos-arm64
+          - cli-macos-x64
+          - cli-windows-x64
 
 permissions:
   actions: write
@@ -66,6 +74,7 @@ jobs:
       upload_to_release: ${{ steps.meta.outputs.upload_to_release }}
       checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
       release_channel: ${{ steps.meta.outputs.release_channel }}
+      beta_tag: ${{ steps.meta.outputs.beta_tag }}
       target_platform: ${{ inputs.target_platform || 'all' }}
       package_matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
@@ -123,12 +132,20 @@ jobs:
             "import { validateReleaseVersion } from './scripts/release-channel.mjs'; validateReleaseVersion(process.argv[1], process.argv[2]);" \
             "${CHANNEL}" "${VERSION}"
 
-          git fetch origin main --tags --force
+          BRANCH="$(node --input-type=module -e \
+            "import { desktopReleaseBranch } from './scripts/release-channel.mjs'; console.log(desktopReleaseBranch(process.argv[1]));" "${TAG}")"
+          BETA_TAG="$(node --input-type=module -e \
+            "import { resolveReleaseChannel } from './scripts/release-channel.mjs'; console.log(resolveReleaseChannel('beta', process.argv[1]).githubChannelTag);" "${VERSION}")"
+          if [[ "${GITHUB_REPOSITORY_ID}" == "1147866277" ]]; then
+            git fetch origin --tags --force "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+          else
+            git fetch origin --tags --force
+          fi
           CHECKOUT_SHA="$(git rev-parse "${CHECKOUT_REF}^{commit}")"
           # The official repository ID survives an owner or name change.
           if [[ "${GITHUB_REPOSITORY_ID}" == "1147866277" ]] && \
-             ! git merge-base --is-ancestor "${CHECKOUT_SHA}" origin/main; then
-            echo "Ref ${CHECKOUT_REF} (${CHECKOUT_SHA}) is not part of the protected main history." >&2
+             ! git merge-base --is-ancestor "${CHECKOUT_SHA}" "origin/${BRANCH}"; then
+            echo "Ref ${CHECKOUT_REF} (${CHECKOUT_SHA}) is not part of the protected ${BRANCH} history." >&2
             exit 1
           fi
           TAG_SHA="$(git rev-parse --verify --quiet "${TAG}^{commit}" || true)"
@@ -147,6 +164,7 @@ jobs:
           echo "upload_to_release=$UPLOAD" >> "$GITHUB_OUTPUT"
           echo "checkout_ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
           echo "release_channel=$CHANNEL"  >> "$GITHUB_OUTPUT"
+          echo "beta_tag=$BETA_TAG"         >> "$GITHUB_OUTPUT"
 
       - name: Verify stable release notes
         if: >-
@@ -173,6 +191,7 @@ jobs:
         env:
           TARGET_PLATFORM: ${{ inputs.target_platform || 'all' }}
           ARTIFACT_RUN_IDS: ${{ inputs.artifact_run_ids }}
+          LINUX_ARTIFACT_RUN_ID: ${{ inputs.linux_artifact_run_id }}
           VERIFICATION_RECOVERY_RUN_ID: ${{ inputs.verification_recovery_run_id }}
           UPLOAD_TO_RELEASE: ${{ steps.meta.outputs.upload_to_release }}
         run: |
@@ -184,7 +203,12 @@ jobs:
               (!/^\d+(,\d+)*$/.test(process.env.ARTIFACT_RUN_IDS) || target !== 'all')) {
             throw new Error('Artifact finalization requires run IDs and target all');
           }
-          if (!['all', 'macos-arm64', 'macos-x64', 'windows-x64'].includes(target)) {
+          if (process.env.LINUX_ARTIFACT_RUN_ID &&
+              !process.env.ARTIFACT_RUN_IDS?.split(',').includes(process.env.LINUX_ARTIFACT_RUN_ID)) {
+            throw new Error('The Linux artifact run must appear in artifact_run_ids');
+          }
+          if (!['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'linux-release-assets',
+                'cli-macos-arm64', 'cli-macos-x64', 'cli-windows-x64'].includes(target)) {
             throw new Error(`Unsupported Desktop recovery target: ${target}`);
           }
           if (process.env.VERIFICATION_RECOVERY_RUN_ID &&
@@ -193,7 +217,8 @@ jobs:
                process.env.UPLOAD_TO_RELEASE !== 'true')) {
             throw new Error('Verification recovery requires one Mac target, signing, and no other recovery mode');
           }
-          const selected = target === 'all' ? all : all.filter((platform) => platform.name === target);
+          const selected = target === 'all' ? all : all.filter(({ name }) =>
+            target === 'linux-release-assets' ? name.startsWith('linux-') : name === target.replace(/^cli-/, ''));
           if (selected.length === 0) throw new Error('No Desktop package platforms selected');
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(selected)}\n`);
           NODE
@@ -395,11 +420,12 @@ jobs:
     name: Package (${{ matrix.platform.name }})
     runs-on: ${{ matrix.platform.os }}
     needs: [prepare, build-ui]
-    if: ${{ !inputs.artifact_run_ids && !inputs.verification_recovery_run_id }}
+    if: ${{ !inputs.artifact_run_ids && !inputs.verification_recovery_run_id && !startsWith(needs.prepare.outputs.target_platform, 'cli-') }}
     env:
       NODE_OPTIONS: --max-old-space-size=6144
       OPENBITFUN_ENABLE_UPDATER_ARTIFACTS: ${{ needs.prepare.outputs.upload_to_release }}
       OPENBITFUN_RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+      OPENBITFUN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       TAURI_UPDATER_ENDPOINT: ${{ github.repository_id != '1147866277' && (needs.prepare.outputs.release_channel == 'beta' && format('https://github.com/{0}/releases/download/channel-v1-beta/latest-v1.json', github.repository) || format('https://github.com/{0}/releases/latest/download/latest-v1.json', github.repository)) || '' }}
       TAURI_UPDATER_FALLBACK_ENDPOINT: ${{ github.repository_id != '1147866277' && (needs.prepare.outputs.release_channel == 'beta' && format('https://github.com/{0}/releases/download/channel-v1-beta/latest-v1.json', github.repository) || format('https://github.com/{0}/releases/latest/download/latest-v1.json', github.repository)) || '' }}
       # The native updater verifies packages with the release key compiled into
@@ -485,6 +511,11 @@ jobs:
             libtesseract-dev \
             tesseract-ocr \
             tesseract-ocr-eng
+
+      - name: Install LLVM tools for a standalone Linux build
+        if: runner.os == 'Linux' && needs.build-ui.outputs.prebuilt_ui != 'true'
+        shell: bash
+        run: sudo apt-get install -y --no-install-recommends clang llvm
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -627,7 +658,19 @@ jobs:
 
       - name: Project beta build version
         if: needs.prepare.outputs.release_channel == 'beta'
-        run: node scripts/set-build-version.mjs --version "${{ needs.prepare.outputs.version }}"
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Recovery dispatches keep the original tagged tree while using the
+          # version projector from the workflow that selected it.
+          git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+          version_tool="$(mktemp -d)"
+          trap 'rm -rf "$version_tool"' EXIT
+          git show "$WORKFLOW_SHA:scripts/set-build-version.mjs" > "$version_tool/set-build-version.mjs"
+          node "$version_tool/set-build-version.mjs" --root "$GITHUB_WORKSPACE" --version "$RELEASE_VERSION"
 
       - name: Verify release version metadata
         run: node scripts/verify-release-version-sync.mjs --version "${{ needs.prepare.outputs.version }}"
@@ -647,6 +690,22 @@ jobs:
       - name: Build plugin Host resources
         if: needs.build-ui.outputs.prebuilt_ui != 'true'
         run: pnpm run plugin-host:prepare
+
+      - name: Install LLVM tools for the NSH browser runtime on macOS
+        if: runner.os == 'macOS' && needs.build-ui.outputs.prebuilt_ui != 'true'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          llvm_bin="$(brew --prefix llvm@18)/bin"
+          if [[ ! -x "${llvm_bin}/clang" ]]; then
+            llvm_bin="$(brew --prefix llvm)/bin"
+          fi
+          if [[ ! -x "${llvm_bin}/clang" ]]; then
+            brew install llvm
+          fi
+          echo "CC_wasm32_unknown_unknown=${llvm_bin}/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=${llvm_bin}/llvm-ar" >> "$GITHUB_ENV"
 
       - name: Build desktop app
         env:
@@ -766,6 +825,16 @@ jobs:
             if (Test-Path $path) { & ./scripts/ci/sign-windows.ps1 -Path (Resolve-Path $path).Path }
           }
 
+      - name: Archive Windows portable update for 2.0 Beta
+        if: runner.os == 'Windows' && needs.prepare.outputs.beta_tag == 'channel-v2-beta'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "target/desktop-nsh/OpenBitFun-nsh_${env:RELEASE_VERSION}_x64-windows.zip"
+          Compress-Archive -Path 'target/desktop-nsh/windows/OpenBitFun' -DestinationPath $archive -Force
+
       - name: Build and sign Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -837,7 +906,12 @@ jobs:
           OPENBITFUN_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           OPENBITFUN_SIGNING_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           OPENBITFUN_SIGNING_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
-        run: bash scripts/ci/package-native-macos-release.sh "${{ matrix.platform.target }}" "${{ needs.prepare.outputs.version }}"
+        run: |
+          # Use the same notarization policy for the app and DMG on tag rebuilds.
+          git fetch --no-tags --depth=1 origin "${{ github.workflow_sha }}"
+          git restore --source="${{ github.workflow_sha }}" -- \
+            scripts/ci/package-native-macos-release.sh scripts/ci/macos-ticket-network.sh
+          bash scripts/ci/package-native-macos-release.sh "${{ matrix.platform.target }}" "${{ needs.prepare.outputs.version }}"
 
       # Launches the signed app on a scratch profile and drives its loopback
       # OBP owner connection, then quits it and requires a clean exit.
@@ -888,6 +962,7 @@ jobs:
             target/*/release/bundle
             target/desktop-nsh/OpenBitFun-Desktop-*-windows-x64.exe
             target/desktop-nsh/OpenBitFun-Desktop-*-linux-*.tar.gz
+            target/desktop-nsh/OpenBitFun-nsh_*-windows.zip
 
   sign-windows-installer:
     name: Sign Windows Installer Recovery Asset
@@ -1009,7 +1084,7 @@ jobs:
     name: Linux CLI
     needs: [prepare, build-ui]
     if: >-
-      needs.prepare.outputs.target_platform == 'all' &&
+      (needs.prepare.outputs.target_platform == 'all' || needs.prepare.outputs.target_platform == 'linux-release-assets') &&
       !inputs.artifact_run_ids
     uses: ./.github/workflows/linux-binaries.yml
     secrets:
@@ -1027,7 +1102,7 @@ jobs:
     name: macOS and Windows CLI
     needs: [prepare, build-ui]
     if: >-
-      needs.prepare.outputs.target_platform == 'all' &&
+      (needs.prepare.outputs.target_platform == 'all' || startsWith(needs.prepare.outputs.target_platform, 'cli-')) &&
       !inputs.artifact_run_ids
     uses: ./.github/workflows/cli-package.yml
     secrets:
@@ -1036,6 +1111,7 @@ jobs:
       TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
     with:
       checkout_ref: ${{ needs.prepare.outputs.checkout_ref }}
+      target_platform: ${{ needs.prepare.outputs.target_platform }}
       tag_name: ${{ needs.prepare.outputs.release_tag }}
       prebuilt_web_ui_artifact: ${{ needs.build-ui.outputs.prebuilt_ui == 'true' && format('openbitfun-shared-ui-{0}-common', needs.prepare.outputs.release_tag) || '' }}
 
@@ -1059,10 +1135,10 @@ jobs:
       # The desktop ships as the native app. `darwin-<arch>-nsh` is its in-app
       # update package; `darwin-<arch>` carries the same signed archive for
       # installed Tauri builds (the upgrade bridge). Windows Installer updates
-      # use the native-only key. Linux remains a manual download on this feed.
-      REQUIRED_UPDATER_PLATFORMS: darwin-aarch64-nsh,darwin-x86_64-nsh,darwin-aarch64,darwin-x86_64,windows-x86_64-nsh
+      # use the native-only key. Linux in-app updates are enabled for 2.0 Beta.
+      REQUIRED_UPDATER_PLATFORMS: darwin-aarch64-nsh,darwin-x86_64-nsh,darwin-aarch64,darwin-x86_64,windows-x86_64-nsh${{ needs.prepare.outputs.beta_tag == 'channel-v2-beta' && ',linux-x86_64-nsh,linux-aarch64-nsh' || '' }}
       BRIDGE_UPDATER_PLATFORMS: darwin-aarch64,darwin-x86_64
-      FORBIDDEN_UPDATER_PLATFORM_PREFIXES: linux-
+      FORBIDDEN_UPDATER_PLATFORM_PREFIXES: ${{ needs.prepare.outputs.beta_tag != 'channel-v2-beta' && 'linux-' || '' }}
       REQUIRED_MANUAL_PLATFORMS: darwin-aarch64,darwin-x86_64,windows-x86_64,linux-x86_64,linux-aarch64
 
     steps:
@@ -1101,10 +1177,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_RUN_IDS: ${{ inputs.artifact_run_ids }}
+          LINUX_ARTIFACT_RUN_ID: ${{ inputs.linux_artifact_run_id }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
           node scripts/download-desktop-release-artifacts.mjs \
-            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run-ids "$ARTIFACT_RUN_IDS"
+            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run-ids "$ARTIFACT_RUN_IDS" \
+            --linux-run-id "$LINUX_ARTIFACT_RUN_ID"
 
       - name: List release assets
         run: |
@@ -1145,8 +1223,10 @@ jobs:
           set -euo pipefail
           node scripts/desktop-release-assets.mjs release-assets "${{ needs.prepare.outputs.version }}" > desktop-packages.txt
           mapfile -t assets < desktop-packages.txt
-          if [[ "${#assets[@]}" -ne 5 ]]; then
-            echo "Expected 5 desktop packages, found ${#assets[@]}." >&2
+          expected=5
+          if [[ "${{ needs.prepare.outputs.beta_tag }}" == channel-v2-beta ]]; then expected=6; fi
+          if [[ "${#assets[@]}" -ne "$expected" ]]; then
+            echo "Expected $expected desktop packages, found ${#assets[@]}." >&2
             cat desktop-packages.txt >&2
             exit 1
           fi
@@ -1267,10 +1347,21 @@ jobs:
           cmp release-upload-assets/linux-binaries.json legacy-linux-binaries.json
 
       - name: Verify published updater manifest
+        shell: bash
         run: |
-          curl -fsSL --retry 5 --retry-delay 3 \
-            "https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.release_tag }}/latest-v1.json" \
-            -o latest.published.json
+          set -euo pipefail
+          for ((attempt = 1; ; attempt++)); do
+            if curl -fsSL --max-time 30 \
+              "https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.release_tag }}/latest-v1.json" \
+              -o latest.published.json && cmp -s release-updater-assets/latest-v1.json latest.published.json; then
+              break
+            fi
+            if [[ "$attempt" -ge 60 ]]; then
+              echo 'Published updater manifest did not converge to the staged manifest.' >&2
+              exit 1
+            fi
+            sleep 5
+          done
           node scripts/verify-tauri-latest-json.mjs \
             --manifest latest.published.json \
             --version "${{ needs.prepare.outputs.version }}" \
@@ -1290,6 +1381,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BETA_TAG: ${{ needs.prepare.outputs.beta_tag }}
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
         run: |
           set -euo pipefail
@@ -1299,13 +1391,15 @@ jobs:
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H 'Accept: application/vnd.github+json' \
             -H 'X-GitHub-Api-Version: 2022-11-28' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/channel-v1-beta")"
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${BETA_TAG}")"
           case "${channel_status}" in
             200)
               echo "channel_exists=true" >>"$GITHUB_OUTPUT"
-              curl -fsSL --retry 5 --retry-delay 3 \
-                "https://github.com/${GITHUB_REPOSITORY}/releases/download/channel-v1-beta/latest-v1.json" \
-                -o current.beta.json
+              if jq -e 'any(.assets[]; .name == "latest-v1.json")' channel.release.json >/dev/null; then
+                curl -fsSL --retry 5 --retry-delay 3 \
+                  "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BETA_TAG}/latest-v1.json" \
+                  -o current.beta.json
+              fi
               ;;
             404)
               echo "channel_exists=false" >>"$GITHUB_OUTPUT"
@@ -1316,37 +1410,76 @@ jobs:
               fi
               ;;
             *)
-              echo "Could not inspect channel-v1-beta release (GitHub API returned ${channel_status})." >&2
+              echo "Could not inspect ${BETA_TAG} release (GitHub API returned ${channel_status})." >&2
               exit 1
               ;;
           esac
+          if [[ "${BETA_TAG}" == "channel-v2-beta" ]]; then
+            jq -e '.version | test("^2[.]0[.]0-beta[.][1-9][0-9]*$")' latest.published.json >/dev/null
+            if [[ -s current.beta.json ]]; then
+              jq -e '.version | test("^2[.]0[.]0-beta[.][1-9][0-9]*$")' current.beta.json >/dev/null
+            fi
+          fi
           args=(--candidate latest.published.json --github-output "$GITHUB_OUTPUT")
           if [[ -s current.beta.json ]]; then
             args+=(--current current.beta.json)
           fi
           node scripts/plan-channel-promotion.mjs "${args[@]}"
 
+      - name: Initialize the Preview feed for the Beta.6 bridge
+        if: steps.beta-channel.outputs.promote == 'true' && needs.prepare.outputs.beta_tag == 'channel-v2-beta' && needs.prepare.outputs.version == '2.0.0-beta.6'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=channel-v2-preview
+          jq -e '.version == "2.0.0-beta.6"' latest.published.json >/dev/null
+          mkdir -p preview-channel
+          cp latest.published.json preview-channel/latest-v1.json
+          # Never replace an existing pointer. A retry must not roll Preview back.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets >preview.release.json; then
+            jq -e '.isPrerelease and (.isDraft | not)' preview.release.json >/dev/null
+            if ! jq -e 'any(.assets[]; .name == "latest-v1.json")' preview.release.json >/dev/null; then
+              gh release upload "$tag" preview-channel/latest-v1.json --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$tag" preview-channel/latest-v1.json --repo "$GITHUB_REPOSITORY" \
+              --prerelease --latest=false --title "OpenBitFun Preview Update Channel" \
+              --notes "Updater manifest for Beta.6 and its Preview successor."
+          fi
+          for attempt in {1..60}; do
+            if curl -fsSL --max-time 30 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/latest-v1.json" \
+              -o preview.published.json && cmp -s latest.published.json preview.published.json; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Preview feed does not match the verified bridge manifest." >&2
+          exit 1
+
       - name: Publish beta channel manifest
         if: steps.beta-channel.outputs.promote == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECKOUT_REF: ${{ needs.prepare.outputs.checkout_ref }}
+          BETA_TAG: ${{ needs.prepare.outputs.beta_tag }}
           CHANNEL_EXISTS: ${{ steps.beta-channel.outputs.channel_exists }}
           CANDIDATE_VERSION: ${{ steps.beta-channel.outputs.candidate_version }}
         run: |
           set -euo pipefail
           if [[ "${CHANNEL_EXISTS}" != "true" ]]; then
-            gh release create channel-v1-beta \
+            # The pointer hosts assets. Let GitHub anchor a new pointer tag
+            # to the default branch so the token need not tag workflow edits.
+            gh release create "${BETA_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
-              --target "${CHECKOUT_REF}" \
-              --prerelease \
+              --prerelease --latest=false \
               --title "OpenBitFun Beta Update Channel" \
               --notes "Mutable updater pointer. Installable beta releases use immutable version tags."
           fi
           mkdir -p beta-channel
           cp latest.published.json beta-channel/latest-v1.json
-          gh release upload channel-v1-beta beta-channel/latest-v1.json \
+          gh release upload "${BETA_TAG}" beta-channel/latest-v1.json \
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
           # A successful HTTP response can still contain the previous CDN object.
@@ -1357,10 +1490,9 @@ jobs:
           max_readback_attempts=60
           for ((attempt = 1; attempt <= max_readback_attempts; attempt++)); do
             if curl -fsSL --max-time 30 \
-              "https://github.com/${GITHUB_REPOSITORY}/releases/download/channel-v1-beta/latest-v1.json" \
-              -o channel-v1-beta.published.json && \
-              jq -e --arg version "${CANDIDATE_VERSION}" \
-                '.version == $version' channel-v1-beta.published.json >/dev/null; then
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BETA_TAG}/latest-v1.json" \
+              -o "${BETA_TAG}.published.json" && \
+              cmp -s beta-channel/latest-v1.json "${BETA_TAG}.published.json"; then
               echo "Beta channel manifest verified: ${CANDIDATE_VERSION}"
               exit 0
             fi
@@ -1381,7 +1513,7 @@ jobs:
         env:
           SYNC_WEBHOOK_URL: ${{ secrets.OPENBITFUN_SYNC_WEBHOOK_URL }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+          RELEASE_CHANNEL: ${{ needs.prepare.outputs.beta_tag == 'channel-v2-beta' && 'v2-beta' || needs.prepare.outputs.release_channel }}
         run: |
           set -euo pipefail
           if [[ -z "${SYNC_WEBHOOK_URL:-}" ]]; then

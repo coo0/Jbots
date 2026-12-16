@@ -96,14 +96,7 @@ if [[ "${signing}" == "true" ]]; then
   work="$(mktemp -d)"
   trap 'rm -rf "${work}"' EXIT
   ditto -c -k --keepParent "${app}" "${work}/OpenBitFun.zip"
-  output="$(xcrun notarytool submit "${work}/OpenBitFun.zip" \
-    --issuer "${APPLE_API_ISSUER}" --key-id "${APPLE_API_KEY}" --key "${APPLE_API_KEY_PATH}" \
-    --wait --output-format json)"
-  printf '%s\n' "${output}"
-  printf '%s' "${output}" | node -e '
-    const result = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-    if (result.status !== "Accepted") throw new Error("Apple notarization was not accepted: " + result.status);
-  '
+  notarize_archive "${work}/OpenBitFun.zip"
   stapler_with_network_retry staple "${app}"
   stapler_with_network_retry validate "${app}"
 else

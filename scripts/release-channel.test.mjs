@@ -6,10 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   compareReleaseVersions,
+  desktopReleaseBranch,
   resolveReleaseChannel,
   validateReleaseVersion,
 } from './release-channel.mjs';
-import { setBuildVersion } from './set-build-version.mjs';
 import { decodeMinisignPublicKey } from './write-minisign-public-key.mjs';
 
 const RAW_PUBLIC_KEY = `untrusted comment: minisign public key E3E0874CEC1C22C3
@@ -22,10 +22,27 @@ test('stable and beta channels resolve to isolated updater feeds', () => {
   assert.match(beta.primaryUpdaterEndpoint, /releases\/download\/channel-v1-beta/);
   assert.equal(beta.fallbackUpdaterEndpoint, 'https://openbitfun.com/release/beta/latest-v1.json');
   assert.notEqual(beta.primaryUpdaterEndpoint, stable.primaryUpdaterEndpoint);
-  for (const config of [stable, beta]) {
+  const beta2 = resolveReleaseChannel('beta', '2.0.0-beta.1');
+  assert.equal(beta2.githubChannelTag, 'channel-v2-beta');
+  assert.match(beta2.primaryUpdaterEndpoint, /releases\/download\/channel-v2-beta/);
+  assert.equal(beta2.fallbackUpdaterEndpoint, 'https://openbitfun.com/release/v2/beta/latest-v1.json');
+  assert.equal(desktopReleaseBranch('v2.0.0-beta.1'), '2.0.0-beta-prerelease');
+  assert.equal(desktopReleaseBranch('v1.0.13'), 'main');
+  assert.equal(desktopReleaseBranch('v1.0.13-beta.1'), 'main');
+  for (const config of [stable, beta, beta2]) {
     assert.ok(config.primaryUpdaterEndpoint.endsWith('/latest-v1.json'));
     assert.ok(config.fallbackUpdaterEndpoint.endsWith('/latest-v1.json'));
   }
+});
+
+test('beta.6 publishes on the old feed but reads only the new feed', () => {
+  const old = resolveReleaseChannel('beta', '2.0.0-beta.5');
+  const bridge = resolveReleaseChannel('beta', '2.0.0-beta.6');
+  assert.equal(old.updaterTag, old.githubChannelTag);
+  assert.equal(bridge.githubChannelTag, old.updaterTag);
+  assert.equal(bridge.updaterTag, 'channel-v2-preview');
+  assert.ok(bridge.primaryUpdaterEndpoint.endsWith('/channel-v2-preview/latest-v1.json'));
+  assert.ok(bridge.fallbackUpdaterEndpoint.endsWith('/v2/preview/latest-v1.json'));
 });
 
 test('channel promotion follows SemVer including beta precedence', () => {
@@ -137,7 +154,12 @@ version = "1.0.0" # x-release-please-version
   });
   assert.equal(initialLock.status, 0, initialLock.stderr);
 
-  setBuildVersion(root, '1.1.0-beta.2');
+  const projector = '.workflow/tools/set-build-version.mjs';
+  writeFixture(root, projector, readFileSync(new URL('./set-build-version.mjs', import.meta.url), 'utf8'));
+  const projected = spawnSync(process.execPath, [
+    path.join(root, projector), '--root', root, '--version', '1.1.0-beta.2',
+  ], { cwd: root, encoding: 'utf8', windowsHide: true });
+  assert.equal(projected.status, 0, projected.stderr);
 
   for (const relative of jsonFiles) {
     const data = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));

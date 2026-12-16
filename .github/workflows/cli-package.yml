@@ -9,6 +9,9 @@ on:
       tag_name:
         required: true
         type: string
+      target_platform:
+        type: string
+        default: all
       prebuilt_web_ui_artifact:
         required: false
         type: string
@@ -41,7 +44,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cli-package-${{ inputs.tag_name || github.sha }}
+  group: cli-package-${{ inputs.tag_name || github.sha }}-${{ inputs.target_platform || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -54,8 +57,22 @@ jobs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       upload_to_release: ${{ steps.meta.outputs.upload_to_release }}
       checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Select CLI platforms
+        id: platforms
+        env:
+          TARGET_PLATFORM: ${{ inputs.target_platform || 'all' }}
+        run: |
+          set -euo pipefail
+          platforms="$(jq -ce --arg target "$TARGET_PLATFORM" '
+            [.[] | select(.name | startswith("linux-") | not)
+              | select($target == "all" or $target == ("cli-" + .name))
+              | {os, name, target}] | select(length > 0)
+          ' scripts/desktop-package-platforms.json)"
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
 
       - name: Resolve version metadata
         id: meta
@@ -210,16 +227,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - os: macos-15
-            name: macos-arm64
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            name: macos-x64
-            target: x86_64-apple-darwin
-          - os: windows-latest
-            name: windows-x64
-            target: x86_64-pc-windows-msvc
+        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
 
     steps:
       - name: Exclude build paths from Windows Defender
@@ -325,7 +333,11 @@ jobs:
         env:
           CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
           OPENBITFUN_CLI_SKIP_BUILD: "1"
-        run: bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
+        run: |
+          # Use the workflow's test harness against the tagged installer and binary.
+          git fetch --no-tags --depth=1 origin "${{ github.workflow_sha }}"
+          git restore --source="${{ github.workflow_sha }}" -- scripts/cli/test-install-unix.sh
+          bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
 
       - name: Test installer (Windows)
         if: runner.os == 'Windows'
