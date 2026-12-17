@@ -72,7 +72,7 @@ export type UiFontWeight = "400" | "500" | "600" | "700";
  * (`500` vs `400`, or `600` vs `700`). Snapping non-mono UI weights to Windows'
  * two optically matched weights (`500 -> 400`, `600 -> 700`) keeps mixed Latin
  * and CJK balanced while leaving macOS, Linux, mobile, web, and monospace
- * (`Fira Code`) weights unchanged.
+ * (`Fira Code`) unchanged.
  */
 export function uiFontWeight(
   weight: TextStyle["fontWeight"] | number | undefined,
@@ -140,7 +140,7 @@ export function TextLabel(props: {
         fontFamily: props.mono ? useAppearance().monospace : useAppearance().fontFamily,
         color: token(ink[props.tone ?? "default"]), fontSize: props.size ?? 14,
         fontWeight: props.mono ? (props.weight ?? "400") : uiFontWeight(props.weight ?? "400"),
-        lineHeight: props.lineHeight ?? (props.size ?? 14) * 1.5,
+        lineHeight: props.lineHeight ?? Math.round((props.size ?? 14) * 1.5),
         flexShrink: 0, userSelect: "text",
       }, props.style]}>
       {props.children}

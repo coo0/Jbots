@@ -52,6 +52,7 @@ import {
   readNshVersion,
   resolveNshEnvironment,
 } from "./build-desktop-web-ui.mjs";
+import { ensureNsh, findMatchingNsh, pruneStaleNshRustCaches } from "./ci/install-nsh.mjs";
 import { baseSource, platformSource } from "./nsh-motion-runtime.mjs";
 import { buildWithCargoInventory, isManagedBuildDirCargo } from "./cargo-build-inventory.mjs";
 import { runGcBestEffort } from "./cargo-target-gc.mjs";
@@ -72,8 +73,8 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DSH_PROFILE_DIR = join(root, "packages/dsh-acp/dist-profile");
 const DSH_PROFILE_STAMP = ".openbitfun-bridge.json";
 // Prebuilt UI skips source hashing. Invalidate bundles from before the font asset change.
-const NATIVE_UI_STAMP_SCHEMA = 4;
-const CODE_FONT_LICENSE = "fonts/fira-code/LICENSE.txt";
+const NATIVE_UI_STAMP_SCHEMA = 6;
+const BUNDLED_FONT_FAMILIES = ["fira-code"];
 const DESKTOP_NSH_SKIP_DIRS = new Set([".nsh", "native", "target", "node_modules", "test", "vendor"]);
 const PARALLEL_RELEASE_MIN_RAM_BYTES = 24 * 1024 * 1024 * 1024;
 
@@ -311,7 +312,8 @@ export function planNativeUiBuild({ nshOut, fingerprint, apple, force = false } 
   if (!existsSync(join(nshOut, "bundle.nshc")) || !existsSync(join(nshOut, "app.json"))) {
     return { shouldBuild: true, reason: "native UI bundle output incomplete" };
   }
-  if (!apple && !existsSync(join(nshOut, "third-party", CODE_FONT_LICENSE))) {
+  if (!apple && BUNDLED_FONT_FAMILIES.some(font =>
+    !existsSync(join(nshOut, `third-party/fonts/${font}/LICENSE.txt`)))) {
     return { shouldBuild: true, reason: "bundled font notices missing" };
   }
   return { shouldBuild: false, reason: "up to date" };
@@ -319,9 +321,11 @@ export function planNativeUiBuild({ nshOut, fingerprint, apple, force = false } 
 
 function finalizeNativeUiBuild({ nshOut, app, apple, fingerprint, nshVersion }) {
   if (!apple) {
-    const license = join(nshOut, "third-party", CODE_FONT_LICENSE);
-    mkdirSync(dirname(license), { recursive: true });
-    copyFileSync(join(root, app, "assets", CODE_FONT_LICENSE), license);
+    for (const font of BUNDLED_FONT_FAMILIES) {
+      const license = join(nshOut, `third-party/fonts/${font}/LICENSE.txt`);
+      mkdirSync(dirname(license), { recursive: true });
+      copyFileSync(join(root, app, `assets/fonts/${font}/LICENSE.txt`), license);
+    }
   }
   const stampPath = nativeUiStampPath(nshOut);
   mkdirSync(dirname(stampPath), { recursive: true });
@@ -370,6 +374,7 @@ export function stampDevAppIdentity(appDir, rootDir = root, platform = process.p
 export function buildNativeUi({ nshOut, target, release = false, force = false, env = process.env }) {
   const nshEnv = resolveNshEnvironment(env);
   const nshVersion = readNshVersion(nshEnv);
+  pruneStaleNshRustCaches({ repoRoot: root, nshVersion, apps: ["src/apps/desktop-nsh"], env: nshEnv });
   prepareWhiteboardRendererAsset();
   const { fingerprint, apple } = computeNativeUiFingerprint({ rootDir: root, target, release, nshVersion });
   const plan = planNativeUiBuild({ nshOut, fingerprint, apple, force });
@@ -403,7 +408,8 @@ function verifyPrebuiltNativeUi({ nshOut, target }) {
   if (!existsSync(join(nshOut, "bundle.nshc")) || !existsSync(join(nshOut, "app.json"))) {
     throw new Error(`Prebuilt native UI bundle at ${nshOut} is incomplete`);
   }
-  if (!apple && !existsSync(join(nshOut, "third-party", CODE_FONT_LICENSE))) {
+  if (!apple && BUNDLED_FONT_FAMILIES.some(font =>
+    !existsSync(join(nshOut, `third-party/fonts/${font}/LICENSE.txt`)))) {
     throw new Error(`Prebuilt non-Apple native UI bundle at ${nshOut} is missing bundled font notices`);
   }
   return { built: false, reason: "prebuilt (OPENBITFUN_PREBUILT_UI=1)" };
@@ -418,6 +424,7 @@ export async function buildNativeUiAsync({ nshOut, target, release = false, forc
   }
   const nshEnv = resolveNshEnvironment(env);
   const nshVersion = readNshVersion(nshEnv);
+  pruneStaleNshRustCaches({ repoRoot: root, nshVersion, apps: ["src/apps/desktop-nsh"], env: nshEnv });
   prepareWhiteboardRendererAsset();
   const { fingerprint, apple } = computeNativeUiFingerprint({ rootDir: root, target, release, nshVersion });
   const plan = planNativeUiBuild({ nshOut, fingerprint, apple, force });
@@ -482,6 +489,9 @@ export function buildDesktopCargo({ runner = false, profile, target, devServer =
  * `target/.cargo-lock`.
  */
 export async function buildAll({ profile, target, nshOut, webOut, productEnv = {}, identity = null }) {
+  if (process.env.OPENBITFUN_PREBUILT_UI !== "1" && !findMatchingNsh({ env: process.env })) {
+    await ensureNsh({ env: process.env });
+  }
   const profileDir = profile === "dev" ? "debug" : profile;
   const parallelCargo = shouldParallelizeCargo({ profile });
   const startedAt = performance.now();

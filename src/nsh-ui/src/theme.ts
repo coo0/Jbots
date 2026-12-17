@@ -26,7 +26,11 @@ import { workbenchLayout } from "../../../design-system/packages/nsh-ui/src/work
 import { designTokens } from "./generated/designTokens";
 import { currentLocale } from "./i18n";
 
-import { lineBoxHeight, selectedRowFontWeight, uiFontWeight } from "../../../design-system/packages/nsh-ui/src/appearance";
+import {
+  lineBoxHeight,
+  selectedRowFontWeight,
+  uiFontWeight,
+} from "../../../design-system/packages/nsh-ui/src/appearance";
 export { lineBoxHeight, selectedRowFontWeight, uiFontWeight };
 
 const typography = designTokens.typography;
@@ -891,8 +895,11 @@ export const APPEARANCE_ID_STORAGE_KEY = "openbitfun.nsh.appearance-id.v1";
 type UiLocale = ReturnType<typeof currentLocale>;
 
 /**
- * All surfaces use the host UI font at every scale. Prefer installed CJK
- * sans-serif families for the display language before generic fallback.
+ * Native-first sans-serif stacks covering macOS, iOS, Windows, Linux, Android,
+ * and browser hosts without bundling a heavy CJK font on web/Apple/mobile.
+ * Explicit CJK sans-serif families precede `sans-serif` so neither browsers on
+ * Linux/Windows nor native text engines ever fall back to serif faces (e.g.
+ * SimSun, PMingLiU, AR PL UMing).
  */
 const systemFontSansSC =
   'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", sans-serif';
@@ -904,8 +911,9 @@ const systemFontSansTC =
  * Windows native `<Input>` uses windowless RichEdit (`ITextServices2`), whose
  * hardware-accelerated DirectWrite mode (`TXTBIT_D2DDWRITE`) only sees system
  * fonts and whose single `CHARFORMAT2W.szFaceName` falls back to SimSun (serif)
- * for CJK when the face lacks CJK glyphs (such as Segoe UI). Name Windows'
- * CJK sans-serif UI face first, even in an English UI.
+ * for CJK when the face lacks CJK glyphs (such as Segoe UI). Naming Windows'
+ * built-in CJK sans-serif UI face first keeps RichEdit in DirectWrite mode and
+ * prevents SimSun fallback for both Latin and CJK input.
  */
 const windowsInputFontSansSC =
   '"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif';
@@ -914,6 +922,29 @@ const windowsInputFontSansTC =
 
 export function fontSans(locale: UiLocale = currentLocale()): string {
   return locale === "zh-TW" ? systemFontSansTC : systemFontSansSC;
+}
+
+/**
+ * Attenuates a theme ink color in sRGB without setting view `opacity < 1`.
+ * On Windows Direct2D, `<Text style={{ opacity: <1 }}>` pushes a translucent
+ * offscreen layer that disables opaque-ground DirectWrite gamma blending at
+ * 100%/125%/150% DPI; applying alpha on the text brush keeps native rendering.
+ */
+export function tintedInk(color: string, opacity: number): string {
+  const pct = Math.max(0, Math.min(100, Math.round(opacity * 100)));
+  if (pct >= 100) return color;
+  return `color-mix(in srgb, ${color} ${pct}%, transparent)`;
+}
+
+/**
+ * CSS font shorthand for 2D `<Canvas>` labels using the scaled UI size,
+ * normalized weight (`uiFontWeight`), and active UI font stack (`fontSans`).
+ */
+export function canvasFont(baseSize: number, weight: TextStyle["fontWeight"] = "400"): string {
+  const resolved = uiFontWeight(weight);
+  const size = textSize(baseSize);
+  const prefix = resolved && resolved !== "400" && resolved !== "normal" ? `${resolved} ` : "";
+  return `${prefix}${size}px ${fontSans()}`;
 }
 
 export function inputFontSans(
