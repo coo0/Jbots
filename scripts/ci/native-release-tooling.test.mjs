@@ -384,3 +384,37 @@ test('mobile NSH commands use the active Rust toolchain', async () => {
   );
   assert.equal(harmony.out, path.join(root, 'target', 'mobile-nsh', 'harmonyos'));
 });
+
+test('macOS signing retries only a missing timestamp and keeps signing requirements', {
+  skip: process.platform === 'win32',
+}, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'codesign-'));
+  try {
+    for (const [mode, attempts, status] of [['transient', 2, 0], ['persistent', 3, 1], ['identity', 1, 1]]) {
+      const result = spawnSync('bash', ['-c', `
+        set -eu
+        source scripts/ci/macos-ticket-network.sh
+        APPLE_SIGNING_IDENTITY="Developer ID"
+        sleep() { :; }
+        codesign() {
+          echo "$@" >> "$SIGN_LOG"
+          if [[ "$MODE" == identity ]]; then
+            echo "no identity found" >&2
+            return 1
+          fi
+          if [[ "$MODE" == transient && $(wc -l < "$SIGN_LOG") -eq 2 ]]; then
+            return 0
+          fi
+          echo "A timestamp was expected but was not found." >&2
+          return 1
+        }
+        codesign_with_timestamp --options runtime "OpenBitFun.app"
+      `], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, MODE: mode, SIGN_LOG: path.join(dir, mode) } });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(readFileSync(path.join(dir, mode), 'utf8'),
+        '--force --timestamp --sign Developer ID --options runtime OpenBitFun.app\n'.repeat(attempts));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

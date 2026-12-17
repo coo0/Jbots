@@ -76,7 +76,7 @@ if [[ "${signing}" == "true" ]]; then
   entitlements="${OPENBITFUN_MACOS_ENTITLEMENTS:-src/apps/desktop/Entitlements.plist}"
   test -f "${entitlements}" || { echo "Entitlements file not found: ${entitlements}" >&2; exit 1; }
   sign() {
-    codesign --force --timestamp --options runtime --sign "${APPLE_SIGNING_IDENTITY}" "$@"
+    codesign_with_timestamp --options runtime "$@"
   }
   # Inner code first (libraries, helper executables), then the bundle, whose
   # signature seals them and signs the main executable.
@@ -106,7 +106,7 @@ fi
 # Manual installer.
 bash "${script_dir}/../macos/create-dmg.sh" "${app}" "${dmg}" src/apps/desktop/dmg-extras
 if [[ "${signing}" == "true" ]]; then
-  codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${dmg}"
+  codesign_with_timestamp "${dmg}"
   codesign --verify --strict --verbose=2 "${dmg}"
 fi
 

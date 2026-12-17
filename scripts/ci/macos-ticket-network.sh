@@ -80,3 +80,23 @@ notarize_archive() {
     sleep "$((attempt * 10))"
   done
 }
+
+# Require Apple's time stamp on every attempt. A missing response can be
+# transient, but certificate, identity and entitlement failures are terminal.
+codesign_with_timestamp() {
+  local attempt output exit_code
+  for attempt in 1 2 3; do
+    if output="$(codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "$@" 2>&1)"; then
+      printf '%s\n' "$output"
+      return 0
+    else
+      exit_code=$?
+    fi
+    printf '%s\n' "$output" >&2
+    if [[ "$attempt" -eq 3 || "$output" != *"A timestamp was expected but was not found."* ]]; then
+      return "$exit_code"
+    fi
+    echo "Apple signing timestamp missing. Retrying ($attempt/3)." >&2
+    sleep "$((attempt * 10))"
+  done
+}
