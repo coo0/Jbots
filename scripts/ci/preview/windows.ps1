@@ -26,11 +26,12 @@ curl.exe -fsSL --retry 4 -o $old 'https://github.com/openBitFun/OpenBitFun/relea
 if ($LASTEXITCODE -or (Get-FileHash $old).Hash -ne '7182e9d40ad39bca7144a2374f2b59c437b844a6c47519ac003e69e272c65423') {
     throw 'Unexpected 1.0.13 installer'
 }
-$dir = Join-Path $env:RUNNER_TEMP 'OpenBitFun Preview Migration'
+# 1.0.13 appends OpenBitFun to new install targets unless it is already the leaf.
+$dir = Join-Path $env:RUNNER_TEMP 'OpenBitFun Preview Migration\OpenBitFun'
 function Install-MigrationPackage([string] $File, [string] $Parameters) {
     $process = Start-Process -FilePath $File -ArgumentList $Parameters -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Installer failed with exit code $($process.ExitCode)" }
-    if (!(Test-Path "$dir\openbitfun-desktop.exe")) { throw 'The restart path is missing' }
+    if (!(Test-Path "$dir\openbitfun-desktop.exe")) { throw "Missing restart path in $dir after installing $File" }
 }
 Install-MigrationPackage $old "/S /D=$dir"
 Install-MigrationPackage $bridge "/S /UPDATE /D=$dir"
