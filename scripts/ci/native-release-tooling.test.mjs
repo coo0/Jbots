@@ -97,7 +97,7 @@ test('every Desktop package platform builds through a native packaging script', 
 test('desktop:dev keeps the installed data by default and isolates it on request', async () => {
   const { ensureDesktopDevNsh, resolveDesktopDevDataMode, resolveDesktopDevStorageEnvironment, resolveDesktopDevWebMode } = await import('../desktop-nsh-dev.mjs');
   const { parseDesktopBuildArgs } = await import('../desktop-nsh-build.mjs');
-  assert.equal(resolveDesktopDevDataMode([]), 'shared');
+  assert.equal(resolveDesktopDevDataMode([]), 'isolated');
   assert.equal(resolveDesktopDevDataMode(['--isolated-data']), 'isolated');
   assert.throws(() => resolveDesktopDevDataMode(['--shared-data', '--isolated-data']), /only one/);
   assert.equal(resolveDesktopDevWebMode([], {}, false), 'sync');
@@ -113,12 +113,13 @@ test('desktop:dev keeps the installed data by default and isolates it on request
     skipWeb: true,
     force: false,
   });
-  assert.deepEqual(resolveDesktopDevStorageEnvironment({}, '/repo', 'shared'), {});
+  assert.throws(() => resolveDesktopDevDataMode(['--shared-data']), /isolated profile/);
+  assert.throws(() => resolveDesktopDevStorageEnvironment({}, '/repo', 'shared'), /isolated profile/);
   assert.deepEqual(resolveDesktopDevStorageEnvironment({}, '/repo', 'isolated'), {
-    OPENBITFUN_USER_ROOT: path.join('/repo', '.openbitfun', 'desktop-dev', 'user'),
-    OPENBITFUN_HOME: path.join('/repo', '.openbitfun', 'desktop-dev', 'home'),
+    OPENBITFUN_USER_ROOT: path.join('/repo', '.jbots', 'desktop-dev', 'user'),
+    OPENBITFUN_HOME: path.join('/repo', '.jbots', 'desktop-dev', 'home'),
   });
-  assert.equal(resolveDesktopDevStorageEnvironment({ OPENBITFUN_HOME: '/explicit' }, '/repo', 'isolated').OPENBITFUN_HOME, '/explicit');
+  assert.equal(resolveDesktopDevStorageEnvironment({ OPENBITFUN_HOME: '/explicit' }, '/repo', 'isolated').OPENBITFUN_HOME, path.join('/repo', '.jbots', 'desktop-dev', 'home'));
   const scripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts;
   assert.equal(scripts['desktop:dev'], 'node scripts/desktop-nsh-dev.mjs');
   assert.equal(scripts['desktop:preview:debug'], 'node scripts/desktop-nsh-dev.mjs --no-build');

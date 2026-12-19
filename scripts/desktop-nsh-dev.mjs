@@ -2,9 +2,9 @@
 // Development loop of the native desktop app: builds the UI bundle, the backend
 // library and the runner (`pnpm run desktop-nsh:build:dev`, the `desktop-dev` cargo
 // profile: debug assertions and line tables, optimized dependencies), then runs
-// `target/desktop-dev/openbitfun-nsh` connected to a local NSH dev server.
+// `target/desktop-dev/JBots` connected to a local NSH dev server.
 //
-// Usage: node scripts/desktop-nsh-dev.mjs [--no-build] [--no-hmr] [--no-web | --wait-web] [--force] [--isolated-data | --shared-data]
+// Usage: node scripts/desktop-nsh-dev.mjs [--no-build] [--no-hmr] [--no-web | --wait-web] [--force] [--isolated-data]
 //   --no-build       reuse the last build (`pnpm run desktop:preview:debug`)
 //   --no-hmr         load the built UI bundle instead of starting a dev server
 //   --no-web         skip building/refreshing the dev web UI bundle
@@ -12,19 +12,16 @@
 //                    refresh in the background when a web bundle already exists,
 //                    since `UiBundleSource::current` reloads atomic swaps live)
 //   --force          bypass native/web UI build fingerprint caches
-//   --isolated-data  keep settings, workspaces and sessions in this checkout's
-//                    `.openbitfun/desktop-dev/` instead of the installed app's data
-//   --shared-data    the default: the installed app's data
-// Explicit OPENBITFUN_USER_ROOT / OPENBITFUN_HOME values take precedence.
+//   --isolated-data  always use this checkout's .jbots/desktop-dev profile.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, copyFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { ensureNsh, findMatchingNsh, NSH_VERSION, parseNshVersion, pruneStaleNshRustCaches } from './ci/install-nsh.mjs';
-import { stampDevAppIdentity } from './desktop-nsh-package-common.mjs';
+import { resolvePackageProduct, stampDevAppIdentity } from './desktop-nsh-package-common.mjs';
 
 export { stampDevAppIdentity };
 
@@ -36,16 +33,16 @@ export function resolveDesktopDevDataMode(args = []) {
   if (args.includes('--shared-data') && args.includes('--isolated-data')) {
     throw new Error('Choose only one of --shared-data or --isolated-data');
   }
-  return args.includes('--isolated-data') ? 'isolated' : 'shared';
+  if (args.includes('--shared-data')) throw new Error('JBots development requires an isolated profile');
+  return 'isolated';
 }
 
-export function resolveDesktopDevStorageEnvironment(env = process.env, rootDir = ROOT, dataMode = 'shared') {
-  // Shared mode leaves path selection to the app, including caller overrides.
-  if (dataMode === 'shared') return {};
-  const storageDir = path.join(rootDir, '.openbitfun', 'desktop-dev');
+export function resolveDesktopDevStorageEnvironment(env = process.env, rootDir = ROOT, dataMode = 'isolated') {
+  if (dataMode !== 'isolated') throw new Error('JBots development requires an isolated profile');
+  const storageDir = path.join(rootDir, '.jbots', 'desktop-dev');
   return {
-    OPENBITFUN_USER_ROOT: env.OPENBITFUN_USER_ROOT || path.join(storageDir, 'user'),
-    OPENBITFUN_HOME: env.OPENBITFUN_HOME || path.join(storageDir, 'home'),
+    OPENBITFUN_USER_ROOT: path.join(storageDir, 'user'),
+    OPENBITFUN_HOME: path.join(storageDir, 'home'),
   };
 }
 
@@ -99,7 +96,30 @@ function waitForDevServerUrl(server) {
   });
 }
 
+// Keep the Cargo artifact name for tooling. Launch the branded executable
+// beside it so the native backend library is still resolved in the same folder.
+export function stageDevRunner(source) {
+  const dest = path.join(path.dirname(source), process.platform === 'win32' ? 'JBots.exe' : 'JBots');
+  const src = statSync(source);
+  if (existsSync(dest)) {
+    const previous = statSync(dest);
+    if (previous.size === src.size && previous.mtimeMs >= src.mtimeMs) return dest;
+  }
+  const tmp = `${dest}.stage-${process.pid}`;
+  try {
+    copyFileSync(source, tmp);
+    renameSync(tmp, dest);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return dest;
+}
+
 async function main(args) {
+  // Reuse the local build cache; Cargo tracks option_env! identity changes.
+  const { productEnv } = resolvePackageProduct({ productConfig: 'products/jbots/product.jsonc' });
+  const { CARGO_TARGET_DIR: _packageCache, ...identity } = productEnv;
+  Object.assign(process.env, identity);
   const appDir = path.join(ROOT, 'target', 'desktop-nsh', 'nsh');
   const force = args.includes('--force');
   if (args.includes('--bundle-only')) {
@@ -203,13 +223,14 @@ async function main(args) {
 
     const storage = resolveDesktopDevStorageEnvironment(process.env, ROOT, dataMode);
     console.log(`[desktop-dev] Data mode: ${dataMode}${storage.OPENBITFUN_USER_ROOT ? ` (${storage.OPENBITFUN_USER_ROOT})` : ''}`);
+    const brandedRunner = stageDevRunner(runner);
     const runnerOptions = {
       stdio: 'inherit',
       env: { ...process.env, ...storage, NSH_APP_DIR: appDir, OPENBITFUN_NSH_DEV_SERVER: devUrl },
     };
     let code;
     do {
-      const child = start(runner, [], runnerOptions);
+      const child = start(brandedRunner, [], runnerOptions);
       runnerStarted = true;
       const runnerExit = once(child, 'exit').then(([status, signal]) => status ?? (signal ? 1 : 0));
       code = await (devExit ? Promise.race([runnerExit, devExit]) : runnerExit);

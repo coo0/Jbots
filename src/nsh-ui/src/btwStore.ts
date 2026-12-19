@@ -1,3 +1,4 @@
+import { inlineEvent } from "./jbotsInline";
 // Side questions ("by the way", wave 22 P5). `btw_ask_stream` runs a question
 // as an ephemeral child of the open session on the device that runs it: the
 // child reuses the parent's context, streams through the normal agentic events
@@ -236,6 +237,10 @@ function newId(prefix: string): string {
     return `${prefix}_${cryptoObj.randomUUID()}`;
   }
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function newJbotsInlineRequestId(): string {
+  return `jbots-lite-${newId("inline")}`;
 }
 
 function oneLine(text: string): string {
@@ -560,6 +565,7 @@ export function subscribeSideQuestionEvents(): void {
   subscribed = true;
   for (const event of SIDE_QUESTION_EVENTS) {
     listenEvent<Record<string, unknown>>(event, (payload, meta) => {
+      inlineEvent(event, payload);
       const current = matches(payload, meta.origin);
       if (!current) return;
       if (current.state !== "running") {

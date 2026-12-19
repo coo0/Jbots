@@ -1,6 +1,6 @@
 {
-  "name": "OpenBitFun",
-  "id": "com.openbitfun.desktop",
+  "name": "JBots",
+  "id": "com.jbots.desktop",
   "version": "2.0.0",
   "build": 1,
   "rust": "./native",
@@ -44,7 +44,7 @@
     "windows": true
   },
   "window": {
-    "title": "OpenBitFun",
+    "title": "JBots",
     "titleBar": {
       "style": "hidden",
       "height": 44

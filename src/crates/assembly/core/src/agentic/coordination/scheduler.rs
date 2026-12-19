@@ -379,6 +379,23 @@ pub struct DialogScheduler {
     round_injection_source: Arc<SchedulerRoundInjectionSource>,
 }
 
+/// A Worker cancellation suppresses its reply only while the stop is pending.
+/// The outcome handler takes the marker on retirement; dropping the stop
+/// (including on timeout) clears any marker it did not consume.
+struct WorkerCancelReplyGuard<'a> {
+    scheduler: &'a DialogScheduler,
+    key: (String, String),
+}
+
+impl Drop for WorkerCancelReplyGuard<'_> {
+    fn drop(&mut self) {
+        self.scheduler
+            .execution
+            .suppressed_cancelled_replies
+            .clear(&self.key.0, &self.key.1);
+    }
+}
+
 /// Holds the scheduler's exclusive session-operation boundary while a caller
 /// performs maintenance that must not overlap turn dispatch.
 pub(crate) struct SessionMaintenancePermit {
@@ -1822,44 +1839,77 @@ impl DialogScheduler {
             .active_turns
             .suppression_key_for_requester(target_session_id, requester_session_id);
 
-        if let Some((session_id, turn_id)) = suppression_key.as_ref() {
-            debug!(
-                "Suppressing cancelled auto-reply for agent-session turn: target_session_id={}, turn_id={}, requester_session_id={}",
-                session_id, turn_id, requester_session_id
-            );
-            self.execution
-                .suppressed_cancelled_replies
-                .mark(session_id, turn_id);
-        }
-
         self.execution
             .goal_continuation_abort
             .mark(target_session_id);
 
-        match self
+        let cancelled_turn_id = self
             .coordinator
             .cancel_active_turn_for_session(target_session_id, wait_timeout)
-            .await
-        {
-            Ok(cancelled_turn_id) => {
-                if cancelled_turn_id.is_none() {
-                    if let Some((session_id, turn_id)) = suppression_key {
-                        self.execution
-                            .suppressed_cancelled_replies
-                            .clear(&session_id, &turn_id);
-                    }
-                }
-                Ok(cancelled_turn_id)
-            }
-            Err(error) => {
-                if let Some((session_id, turn_id)) = suppression_key {
-                    self.execution
-                        .suppressed_cancelled_replies
-                        .clear(&session_id, &turn_id);
-                }
-                Err(error)
+            .await?;
+        // The outcome handler takes suppression under the same operation lock.
+        // A failed or no-op stop need not (and must not) clear another stop's marker.
+        if let Some((session_id, turn_id)) = suppression_key {
+            if cancelled_turn_id.as_deref() == Some(turn_id.as_str()) {
+                self.execution
+                    .suppressed_cancelled_replies
+                    .mark(&session_id, &turn_id);
             }
         }
+        Ok(cancelled_turn_id)
+    }
+
+    /// Stop only the active turn recorded by JBotsTasks, without cascading to
+    /// descendants or sending its cancellation back to the owning assistant.
+    pub(crate) async fn stop_jbots_worker_turn(
+        &self,
+        owner_session_id: &str,
+        target_session_id: &str,
+        turn_id: &str,
+        wait_timeout: Duration,
+    ) -> Result<(), String> {
+        let _reply_guard = {
+            let _operation_guard = self.lock_session_operation(target_session_id).await;
+            if !self.session_matches_active_turn(target_session_id, turn_id) {
+                return if self.is_session_busy_or_queued(target_session_id) {
+                    Err("Worker 正在排队或已有其他活动轮次，未取消任何轮次".into())
+                } else {
+                    Ok(())
+                };
+            }
+            let key = self
+                .execution
+                .active_turns
+                .suppression_key_for_requester(target_session_id, owner_session_id)
+                .filter(|(_, active_turn_id)| active_turn_id == turn_id)
+                .ok_or("Worker 轮次或来源不匹配，未取消任何轮次")?;
+
+            self.coordinator
+                .cancel_dialog_turn_with_descendant_policy(
+                    target_session_id,
+                    turn_id,
+                    false,
+                    wait_timeout,
+                    DialogTurnStopDisposition::Cancelled,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            self.execution
+                .suppressed_cancelled_replies
+                .mark(&key.0, &key.1);
+            WorkerCancelReplyGuard {
+                scheduler: self,
+                key,
+            }
+        };
+
+        tokio::time::timeout(wait_timeout, async {
+            while self.is_session_busy_or_queued(target_session_id) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .map_err(|_| "无法确认 Worker 原轮次已停止".into())
     }
 
     /// Cancel the current active turn without allowing submit or outcome
@@ -2775,8 +2825,18 @@ impl DialogScheduler {
             let Some(scheduler) = owner.upgrade() else {
                 break;
             };
-            let (active_turn, is_internal_turn, lifecycle_plan, has_user_successor) = {
+            let (
+                active_turn,
+                is_internal_turn,
+                lifecycle_plan,
+                has_user_successor,
+                suppressed_cancelled_reply,
+            ) = {
                 let _operation_guard = scheduler.lock_session_operation(&session_id).await;
+                // Take suppression before retiring the active turn: a Worker
+                // stop can release its guard as soon as it observes the turn is idle.
+                let suppressed_cancelled_reply =
+                    scheduler.take_suppressed_cancelled_reply(&session_id, outcome.turn_id());
                 let Some(active_turn_result) = scheduler
                     .execution
                     .take_outcome(&session_id, outcome.turn_id())
@@ -2785,7 +2845,6 @@ impl DialogScheduler {
                         .execution
                         .round_injection_buffer
                         .drain_for_turn(&session_id, outcome.turn_id());
-                    scheduler.take_suppressed_cancelled_reply(&session_id, outcome.turn_id());
                     debug!(
                         "Ignoring outcome retired by session deletion: session_id={}, turn_id={}",
                         session_id,
@@ -2804,7 +2863,6 @@ impl DialogScheduler {
                             .execution
                             .round_injection_buffer
                             .drain_for_turn(&session_id, outcome.turn_id());
-                        scheduler.take_suppressed_cancelled_reply(&session_id, outcome.turn_id());
                         debug!(
                             "Ignoring stale turn outcome: session_id={}, turn_id={}",
                             session_id,
@@ -2876,9 +2934,15 @@ impl DialogScheduler {
                     is_internal_turn,
                     lifecycle_plan,
                     has_user_successor,
+                    suppressed_cancelled_reply,
                 )
             };
             let status = lifecycle_plan.status;
+            // Worker output belongs to the worker transcript. A task event, not
+            // another user turn, updates the owner and its notification surface.
+            let is_jbots_task = !is_internal_turn
+                && openbitfun_core_types::product_identity::product_id() == "jbots"
+                && crate::agentic::jbots_finish_task(&session_id, outcome.turn_id(), status.as_str()).is_some();
             let queue_action = lifecycle_plan.queue_action;
             // Only drop steering messages targeted at the *finished* turn. We
             // must NOT clear the entire session buffer here: a user might have
@@ -2897,9 +2961,7 @@ impl DialogScheduler {
                     .round_injection_buffer
                     .discard_current_running(&session_id);
             }
-            let suppressed_cancelled_reply =
-                scheduler.take_suppressed_cancelled_reply(&session_id, outcome.turn_id());
-            if !is_internal_turn {
+            if !is_internal_turn && !is_jbots_task {
                 if let Some(active_turn) = active_turn.as_ref() {
                     match resolve_agent_session_reply_action(
                         &session_id,
@@ -2910,10 +2972,10 @@ impl DialogScheduler {
                         AgentSessionReplyAction::NoReply => {}
                         AgentSessionReplyAction::SkipSuppressedCancelledReply => {
                             debug!(
-                            "Skipping cancelled auto-reply because the source session explicitly cancelled its own SessionMessage request: session_id={}, turn_id={}",
-                            session_id,
-                            outcome.turn_id()
-                        );
+                                "Skipping cancelled auto-reply for an explicit source-session stop: session_id={}, turn_id={}",
+                                session_id,
+                                outcome.turn_id()
+                            );
                         }
                         AgentSessionReplyAction::Forward(plan) => {
                             scheduler
@@ -6189,6 +6251,119 @@ mod tests {
         assert!(!active_turn.should_suppress_cancelled_reply_for_requester("session_c"));
     }
 
+    #[tokio::test]
+    async fn jbots_worker_stop_rejects_a_mismatched_owner_target_or_turn() {
+        let (scheduler, sessions, _, root) = test_scheduler();
+        let target = "worker-target";
+        let owner = "worker-owner";
+        let turn = "turn_1";
+        mark_session_processing(&sessions, &root, target, turn).await;
+        scheduler
+            .execution
+            .active_turns
+            .insert(target, agent_session_active_turn(owner));
+
+        for (requester, session_id, turn_id) in [
+            ("different-owner", target, turn),
+            (owner, target, "old-turn"),
+            (owner, "different-target", turn),
+        ] {
+            let result = scheduler
+                .stop_jbots_worker_turn(requester, session_id, turn_id, Duration::ZERO)
+                .await;
+            assert_eq!(result.is_err(), session_id == target);
+            assert!(scheduler.session_matches_active_turn(target, turn));
+            assert!(!scheduler.take_suppressed_cancelled_reply(target, turn));
+        }
+    }
+
+    #[tokio::test]
+    async fn jbots_worker_stop_does_not_forward_its_cancelled_outcome() {
+        let (scheduler, sessions, _, root) = test_scheduler();
+        let target = "worker-target";
+        let owner = "worker-owner";
+        let turn = "turn_1";
+        mark_session_processing(&sessions, &root, target, turn).await;
+        scheduler
+            .execution
+            .active_turns
+            .insert(target, agent_session_active_turn(owner));
+
+        // A forwarded reply would block the outcome loop on the owner's lock.
+        let _owner_guard = scheduler.lock_session_operation(owner).await;
+        let sentinel = "outcome-sentinel";
+        scheduler
+            .execution
+            .active_turns
+            .insert(sentinel, desktop_active_turn(turn));
+
+        // Stub the execution tail: once cancellation changes the session state,
+        // publish the terminal outcome while the stop still owns the lock.
+        let lease = scheduler.coordinator.register_session_execution(target);
+        let publish_outcome = async {
+            while scheduler.session_matches_active_turn(target, turn) {
+                tokio::task::yield_now().await;
+            }
+            scheduler
+                .outcome_tx
+                .send((
+                    target.into(),
+                    TurnOutcome::Cancelled { turn_id: turn.into() },
+                ))
+                .unwrap();
+            drop(lease);
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                scheduler.stop_jbots_worker_turn(owner, target, turn, Duration::from_secs(1)),
+                publish_outcome,
+            )
+        })
+        .await
+        .expect("stop and terminal outcome");
+        result.expect("stop only the recorded Worker turn");
+        assert!(!scheduler.is_session_busy_or_queued(target));
+        assert!(!scheduler.take_suppressed_cancelled_reply(target, turn));
+
+        scheduler
+            .outcome_tx
+            .send((
+                sentinel.into(),
+                TurnOutcome::Cancelled {
+                    turn_id: turn.into(),
+                },
+            ))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while scheduler.execution.active_turns.contains(sentinel) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("outcome loop must not forward a cancelled reply to the owner");
+    }
+
+    #[tokio::test]
+    async fn jbots_worker_stop_timeout_clears_its_marker() {
+        let (scheduler, sessions, _, root) = test_scheduler();
+        let target = "worker-target";
+        let owner = "worker-owner";
+        let turn = "turn_1";
+        mark_session_processing(&sessions, &root, target, turn).await;
+        scheduler
+            .execution
+            .active_turns
+            .insert(target, agent_session_active_turn(owner));
+        // Keep the scheduler's active entry around without delivering an outcome.
+        let error = scheduler
+            .stop_jbots_worker_turn(owner, target, turn, Duration::ZERO)
+            .await
+            .expect_err("retirement must time out");
+        assert_eq!(error, "无法确认 Worker 原轮次已停止");
+        assert!(scheduler.execution.active_turns.matches_turn(target, turn));
+        assert!(!scheduler.take_suppressed_cancelled_reply(target, turn));
+    }
+
     #[test]
     fn cancelled_reply_is_skipped_only_when_suppressed() {
         let active_turn = agent_session_active_turn("session_a");
@@ -6210,6 +6385,14 @@ mod tests {
         ));
         assert!(matches!(
             resolve_agent_session_reply_action("session_b", &active_turn, &completed, true),
+            AgentSessionReplyAction::Forward(_)
+        ));
+        let failed = TurnOutcome::Failed {
+            turn_id: "turn_1".to_string(),
+            error: "provider error".to_string(),
+        };
+        assert!(matches!(
+            resolve_agent_session_reply_action("session_b", &active_turn, &failed, true),
             AgentSessionReplyAction::Forward(_)
         ));
     }

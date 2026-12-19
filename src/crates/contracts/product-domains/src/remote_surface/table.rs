@@ -566,6 +566,7 @@ pub(super) const OPERATIONS: &[OperationDefinition] = &[
     op("install_acp_client_cli",                                     Unaudited,   Proxied,          HANDLED),
     op("install_pending_update",                                     Agnostic,    ControllerLocal,  REFUSED),
     op("interrupt_dialog_turn",                                      LocalOnly,   Proxied,          HANDLED),
+    op("jbots_list_tasks",                                          LocalOnly,   ControllerLocal,  REFUSED),
     op("launch_review",                                              Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
     op("launch_review_remediation",                                  Unsupported, Proxied,          CLI_NO_DESKTOP_IDE_SURFACE),
     op("list_agent_companion_pets",                                  Unaudited,   ControllerLocal,  REFUSED),

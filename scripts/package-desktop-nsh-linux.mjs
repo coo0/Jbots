@@ -43,7 +43,7 @@ import {
 } from "./desktop-nsh-package-common.mjs";
 
 const options = parseArgs();
-const { identity, productEnv } = resolvePackageProduct(options);
+const { identity, productEnv } = resolvePackageProduct({ ...options, productConfig: options.productConfig ?? "products/jbots/product.jsonc" });
 const crossTarget = options.target && options.target.includes("linux");
 if (process.platform !== "linux" && !crossTarget) {
   console.error("package-desktop-nsh-linux: run on Linux, or pass --target <triple>-unknown-linux-gnu");

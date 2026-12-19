@@ -150,3 +150,5 @@ src/nsh-ui/assets/vendor/pdf-reader.js
 src/nsh-ui/assets/vendor/figure-renderer.js
 src/nsh-ui/assets/vendor/session-whiteboard.js
 src/nsh-ui/assets/vendor/figure-atlas/
+
+/.jbots/

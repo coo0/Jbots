@@ -2529,6 +2529,9 @@ impl WorkspaceService {
     }
 
     async fn ensure_assistant_workspaces(&self) -> OpenBitFunResult<()> {
+        // Serialize discovery through persistence, even across service instances.
+        static INIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = INIT.lock().await;
         let descriptors = self.discover_assistant_workspaces().await?;
         let known_assistants = self.get_assistant_workspaces().await;
         let has_current_workspace = self.get_current_workspace().await.is_some();
@@ -2557,6 +2560,12 @@ impl WorkspaceService {
             .unwrap_or(0);
 
         for (index, descriptor) in descriptors.into_iter().enumerate() {
+            // Seed only SOUL; never restart onboarding for an existing assistant.
+            if product_id() == "jbots" {
+                if let Err(e) = crate::service::bootstrap::ensure_assistant_soul(&descriptor.path).await {
+                    warn!("Failed to initialize JBots assistant persona: {e}");
+                }
+            }
             // If a remote workspace tab exists but nothing is current yet (e.g. pending SSH
             // reconnect), do not auto-activate the default assistant workspace — that would look
             // like a spurious new local workspace.

@@ -655,6 +655,7 @@ backend_commands![
     api::review_launch_api::review_platform_list_pull_request_reviews,
     api::btw_api::btw_ask_stream,
     api::btw_api::btw_cancel,
+    api::jbots_api::jbots_list_tasks,
     api::editor_ai_api::editor_ai_stream,
     api::editor_ai_api::editor_ai_cancel,
     get_external_hook_catalog,
@@ -1996,6 +1997,7 @@ fn init_services(app_handle: HostHandle, default_log_level: log::LevelFilter) {
 
     spawn_runtime_log_level_listener(default_log_level);
     spawn_workspace_search_feature_listener(app_handle.clone());
+    api::jbots_api::start_task_events(&app_handle);
 
     tokio::spawn(async move {
         let transport = Arc::new(HostTransportAdapter::new(app_handle.clone()));

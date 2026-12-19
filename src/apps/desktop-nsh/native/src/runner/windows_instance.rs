@@ -50,7 +50,7 @@ fn pipe_name() -> io::Result<String> {
         .ok()
         .and_then(|file| serde_json::from_reader(file).ok())
         .unwrap_or_else(|| Product {
-            bundle_id: "com.openbitfun.desktop".into(),
+            bundle_id: "com.jbots.desktop".into(),
             data_namespace: None,
         });
     let root = ["OPENBITFUN_USER_ROOT", "OPENBITFUN_E2E_USER_ROOT"]
@@ -60,7 +60,7 @@ fn pipe_name() -> io::Result<String> {
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("APPDATA").map(|base| {
-                PathBuf::from(base).join(product.data_namespace.as_deref().unwrap_or("openbitfun"))
+                PathBuf::from(base).join(product.data_namespace.as_deref().unwrap_or("jbots"))
             })
         })
         .ok_or_else(|| io::Error::other("Cannot resolve the desktop profile"))?;

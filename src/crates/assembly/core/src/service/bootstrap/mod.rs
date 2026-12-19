@@ -1,7 +1,7 @@
 mod bootstrap_impl;
 mod project_gitignore;
 
-pub(crate) use bootstrap_impl::initialize_workspace_persona_files;
+pub(crate) use bootstrap_impl::{ensure_assistant_soul, initialize_workspace_persona_files};
 pub use bootstrap_impl::reset_workspace_persona_files_to_default;
 #[cfg(feature = "agent-runtime")]
 pub(crate) use bootstrap_impl::{

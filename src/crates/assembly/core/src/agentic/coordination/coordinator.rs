@@ -12561,7 +12561,40 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         parent_dialog_turn_id: Option<&str>,
         parent_turn_index: Option<usize>,
     ) -> OpenBitFunResult<Session> {
+        self.ensure_btw_session_with_lifetime(
+            parent_session_id,
+            child_session_id,
+            child_session_name,
+            request_id,
+            parent_dialog_turn_id,
+            parent_turn_index,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ensure_btw_session_with_lifetime(
+        &self,
+        parent_session_id: &str,
+        child_session_id: &str,
+        child_session_name: Option<&str>,
+        request_id: &str,
+        parent_dialog_turn_id: Option<&str>,
+        parent_turn_index: Option<usize>,
+        transient: bool,
+    ) -> OpenBitFunResult<Session> {
         if let Some(session) = self.session_manager.get_session(child_session_id) {
+            let is_transient = self.session_manager.is_transient_session(child_session_id);
+            if (transient || is_transient)
+                && (!is_transient
+                    || session.kind != SessionKind::EphemeralChild
+                    || !session_created_by_parent(&session, parent_session_id))
+            {
+                return Err(OpenBitFunError::validation(
+                    "Invalid inline BTW child session ownership",
+                ));
+            }
             self.session_manager
                 .merge_session_relationship(
                     child_session_id,
@@ -12586,17 +12619,31 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .filter(|name| !name.is_empty())
             .unwrap_or("Side thread")
             .to_string();
-        let mut child_session = self
-            .session_manager
-            .create_session_with_id_and_details(
-                Some(child_session_id.to_string()),
-                session_name,
-                snapshot.parent_agent_type.clone(),
-                snapshot.build_child_session_config(None),
-                Some(format!("session-{}", snapshot.parent_session_id)),
-                SessionKind::EphemeralChild,
-            )
-            .await?;
+        let child_config = snapshot.build_child_session_config(None);
+        let created_by = Some(format!("session-{}", snapshot.parent_session_id));
+        let mut child_session = if transient {
+            self.session_manager
+                .create_transient_session_with_id_and_details(
+                    Some(child_session_id.to_string()),
+                    session_name,
+                    snapshot.parent_agent_type.clone(),
+                    child_config,
+                    created_by,
+                    SessionKind::EphemeralChild,
+                )
+                .await?
+        } else {
+            self.session_manager
+                .create_session_with_id_and_details(
+                    Some(child_session_id.to_string()),
+                    session_name,
+                    snapshot.parent_agent_type.clone(),
+                    child_config,
+                    created_by,
+                    SessionKind::EphemeralChild,
+                )
+                .await?
+        };
         self.session_manager
             .merge_session_relationship(
                 child_session_id,
@@ -12690,6 +12737,132 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 reasoning_preset: None,
             },
         ))
+    }
+
+    async fn require_jbots_inline_parent(&self, session_id: &str) -> OpenBitFunResult<Session> {
+        let unsupported = || {
+            OpenBitFunError::validation("Inline BTW requires a local JBots Claw assistant session")
+        };
+        if openbitfun_core_types::product_identity::product_id() != "jbots" {
+            return Err(unsupported());
+        }
+        let session = self
+            .session_manager
+            .get_session(session_id)
+            .ok_or_else(unsupported)?;
+        if session.kind != SessionKind::Standard
+            || session.agent_type != "Claw"
+            || session.config.agent_route_owner != SessionAgentRouteOwner::Local
+            || session.config.is_remote_workspace()
+            || !self.session_manager.should_persist_session_id(session_id)
+        {
+            return Err(unsupported());
+        }
+        let binding = self
+            .session_manager
+            .build_workspace_binding(&session.config)
+            .await;
+        if !binding.is_some_and(|binding| {
+            binding.session_identity.workspace_kind == WorkspaceKind::Assistant
+                && matches!(
+                    binding.backend,
+                    crate::agentic::workspace::WorkspaceBackend::Local
+                )
+        }) {
+            return Err(unsupported());
+        }
+        self.ensure_session_runtime_ownership(session_id, None)?;
+        Ok(session)
+    }
+
+    /// Prepare a transient child for the desktop inline BTW request.
+    pub async fn prepare_jbots_inline_btw(
+        &self,
+        parent_session_id: &str,
+        child_session_id: &str,
+        request_id: &str,
+    ) -> OpenBitFunResult<()> {
+        self.require_jbots_inline_parent(parent_session_id).await?;
+        self.ensure_btw_session_with_lifetime(
+            parent_session_id,
+            child_session_id,
+            None,
+            request_id,
+            None,
+            None,
+            true,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Copy only a successfully settled inline answer into the ordinary parent queue.
+    pub async fn persist_jbots_inline_btw(
+        &self,
+        parent_session_id: &str,
+        child_session_id: &str,
+        child_turn_id: &str,
+        question: &str,
+    ) -> OpenBitFunResult<()> {
+        use crate::agentic::execution::execution_engine::{
+            discard_jbots_answer, register_jbots_answer,
+        };
+
+        self.wait_for_turn_settlement(child_session_id, child_turn_id, Duration::from_secs(900))
+            .await?;
+        let parent = self.require_jbots_inline_parent(parent_session_id).await?;
+        let owns_child = self
+            .session_manager
+            .get_session(child_session_id)
+            .is_some_and(|child| {
+                child.kind == SessionKind::EphemeralChild
+                    && child.config.workspace_id == parent.config.workspace_id
+                    && session_created_by_parent(&child, parent_session_id)
+            });
+        if !owns_child
+            || !self.session_manager.is_transient_session(child_session_id)
+            || !child_turn_id.starts_with("btw-turn-jbots-lite-")
+        {
+            return Err(OpenBitFunError::validation(
+                "Invalid inline BTW child session ownership",
+            ));
+        }
+        let Some(answer) = self
+            .session_manager
+            .turn_settlement_result(child_session_id, child_turn_id)
+            .filter(|result| result.status == AgentTurnSettlementStatus::Completed)
+            .and_then(|result| result.final_response)
+            .filter(|answer| !answer.trim().is_empty())
+        else {
+            return Ok(());
+        };
+
+        let scheduler = self.dialog_scheduler().ok_or_else(|| {
+            OpenBitFunError::service("Dialog scheduler is unavailable for inline BTW")
+        })?;
+        let turn_id = format!("jbots-inline-{}", child_turn_id.trim_start_matches("btw-turn-"));
+        register_jbots_answer(parent_session_id, &turn_id, question, &answer);
+        if let Err(error) = scheduler
+            .submit(
+                parent_session_id.to_string(),
+                question.to_string(),
+                Some(question.to_string()),
+                Some(turn_id.clone()),
+                parent.agent_type,
+                parent.config.workspace_path,
+                None,
+                None,
+                DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi),
+                None,
+                None,
+                None,
+            )
+            .await
+        {
+            discard_jbots_answer(parent_session_id, &turn_id);
+            return Err(OpenBitFunError::service(error));
+        }
+        Ok(())
     }
 
     pub async fn start_btw_turn(

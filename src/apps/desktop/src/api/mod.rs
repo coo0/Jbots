@@ -37,6 +37,7 @@ pub mod git_api;
 pub mod html_preview_api;
 pub mod i18n_api;
 pub mod insights_api;
+pub mod jbots_api;
 pub mod latex_api;
 pub mod mcp_api;
 pub mod miniapp_agent_api;

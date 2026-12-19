@@ -424,7 +424,7 @@ export function selectSecondarySession(
   sessionId: string,
   deviceId?: string,
   workspaceId?: string | null,
-  options?: { freshlyCreated?: boolean; autoSelected?: boolean },
+  options?: { freshlyCreated?: boolean; autoSelected?: boolean; onSelected?: () => void },
 ): void {
   const device = fleetActive() ? (deviceId ?? deviceOfSession(sessionId)) : "";
   const nextKey = `${device}/${sessionId}`;
@@ -468,6 +468,7 @@ export function selectSecondarySession(
     }
   });
 
+  options?.onSelected?.();
   const secondaryWs = secondaryWorkspaceRecord();
   if (secondaryWs) void ensureRemoteConnected(secondaryWs);
   if (freshlyCreated) return;

@@ -140,7 +140,7 @@ fn cache_dir(kind: &str) -> Result<PathBuf, String> {
             .join(cache_name));
     }
     dirs::cache_dir()
-        .map(|dir| dir.join("com.openbitfun.desktop").join(cache_name))
+        .map(|dir| dir.join("com.jbots.desktop").join(cache_name))
         .ok_or_else(|| "The cache directory of this user is unavailable".to_string())
 }
 

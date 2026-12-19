@@ -1,3 +1,5 @@
+import { taskTitle } from "./jbotsTaskPresentation";
+import { startTaskEvents, isTaskTurn } from "./jbotsTaskStore";
 // In-app notification history, the tray's unread count, and the OS
 // notifications the desktop sends while its window is in the background.
 //
@@ -115,6 +117,7 @@ function onTurnEnded(payload: TurnEndPayload | null | undefined, failed: boolean
     activeScene() === "sessions" &&
     (activeSessionId() === sessionId || (splitPaneOpen() && secondarySessionId() === sessionId));
   const turnId = payload?.turnId ?? payload?.turn_id ?? "";
+  if (isTaskTurn(turnId)) return;
   const receipt = `${turnId}:${failed ? "failed" : "completed"}`;
   if (deliveredTurns.get(sessionId) === receipt) return;
   deliveredTurns.set(sessionId, receipt);
@@ -156,6 +159,16 @@ async function recordPermissionRequests(sessionIds: string[]): Promise<void> {
 
 /** Follows notifications for the current shell mount. */
 export function startNotifications(): () => void {
+  const stopTasks = startTaskEvents(task => {
+    const failed = task.status !== "completed";
+    const title = failed ? "后台任务未完成" : "后台任务已完成";
+    const body = taskTitle(task);
+    addNotification({ kind: failed ? "turn-failed" : "turn-completed", title, body, sessionId: task.owner });
+    if (activeScene() === "sessions" && activeSessionId() === task.owner) {
+      void isWindowFocused().then(focused => { if (focused) markSessionNotificationsRead(task.owner); });
+    }
+    void sendSystemNotification("app.notifications.dialog_completion_notify", title, body);
+  });
   const stopCompleted = listenEvent<TurnEndPayload>("agentic://dialog-turn-completed", payload => onTurnEnded(payload, payload?.success === false));
   const stopFailed = listenEvent<TurnEndPayload>("agentic://dialog-turn-failed", payload => onTurnEnded(payload, true));
 
@@ -182,6 +195,7 @@ export function startNotifications(): () => void {
     });
   });
   return () => {
+    stopTasks();
     stopCompleted();
     stopFailed();
   };

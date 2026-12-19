@@ -9,7 +9,37 @@ const SOUL_FILE_NAME: &str = "SOUL.md";
 const USER_FILE_NAME: &str = "USER.md";
 const IDENTITY_FILE_NAME: &str = "IDENTITY.md";
 const BOOTSTRAP_TEMPLATE: &str = include_str!("templates/BOOTSTRAP.md");
-const SOUL_TEMPLATE: &str = include_str!("templates/SOUL.md");
+const LEGACY_JBOTS_SOUL: &str = concat!(
+    include_str!("templates/SOUL.md"),
+    "\n",
+    include_str!("templates/JBOTS.md")
+);
+// Exact shipped P1-05 text, not the current (evolving) task instructions.
+const FIRST_TASKS_SOUL: &str = concat!(
+    include_str!("templates/SOUL.md"),
+    "\n",
+    include_str!("templates/JBOTS.md"),
+    "\n本地项目若有 JBotsTasks，以它替代上述 SessionMessage，一次批量提交所有创建、修订、取消请求。沿用回执中的任务名和版本，保留原始约束；未变化的任务不提交。部分失败时只说明实际结果，禁止重复派发。\n"
+);
+fn soul_template() -> &'static str {
+    if openbitfun_core_types::product_identity::product_id() == "jbots" {
+        concat!(
+            include_str!("templates/SOUL.md"),
+            "\n",
+            include_str!("templates/JBOTS.md"),
+            "\n",
+            include_str!("templates/JBOTS_TASKS.md")
+        )
+    } else {
+        include_str!("templates/SOUL.md")
+    }
+}
+
+pub(crate) async fn ensure_assistant_soul(root: &Path) -> OpenBitFunResult<()> {
+    ensure_markdown_placeholder(&root.join(SOUL_FILE_NAME), soul_template()).await?;
+    Ok(())
+}
+
 const USER_TEMPLATE: &str = include_str!("templates/USER.md");
 const IDENTITY_TEMPLATE: &str = include_str!("templates/IDENTITY.md");
 #[cfg(feature = "agent-runtime")]
@@ -30,9 +60,25 @@ async fn ensure_markdown_placeholder(path: &Path, content: &str) -> OpenBitFunRe
     }
 
     let normalized_content = normalize_line_endings(content);
-    fs::write(path, normalized_content).await.map_err(|e| {
-        OpenBitFunError::service(format!("Failed to create {}: {}", path.display(), e))
-    })?;
+    // Never truncate a persona created after the existence check.
+    let target = path.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut file = std::fs::File::create_new(target)?;
+        file.write_all(normalized_content.as_bytes())
+    })
+    .await
+    .map_err(|e| OpenBitFunError::service(format!("Persona write failed: {e}")))?;
+    if let Err(e) = result {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Ok(false);
+        }
+        return Err(OpenBitFunError::service(format!(
+            "Failed to create {}: {}",
+            path.display(),
+            e
+        )));
+    }
 
     Ok(true)
 }
@@ -62,7 +108,7 @@ pub(crate) async fn initialize_workspace_persona_files(
 
     let created_bootstrap =
         ensure_markdown_placeholder(&bootstrap_path, BOOTSTRAP_TEMPLATE).await?;
-    let created_soul = ensure_markdown_placeholder(&soul_path, SOUL_TEMPLATE).await?;
+    let created_soul = ensure_markdown_placeholder(&soul_path, soul_template()).await?;
     let created_user = ensure_markdown_placeholder(&user_path, USER_TEMPLATE).await?;
     let created_identity = ensure_markdown_placeholder(&identity_path, IDENTITY_TEMPLATE).await?;
 
@@ -104,7 +150,7 @@ pub(crate) async fn ensure_workspace_persona_files_for_prompt(
         if user_exists && identity_exists {
             (
                 false,
-                ensure_markdown_placeholder(&soul_path, SOUL_TEMPLATE).await?,
+                ensure_markdown_placeholder(&soul_path, soul_template()).await?,
                 false,
                 false,
             )
@@ -112,7 +158,7 @@ pub(crate) async fn ensure_workspace_persona_files_for_prompt(
             // Rule 2: when USER or IDENTITY is missing, backfill all missing files.
             (
                 ensure_markdown_placeholder(&bootstrap_path, BOOTSTRAP_TEMPLATE).await?,
-                ensure_markdown_placeholder(&soul_path, SOUL_TEMPLATE).await?,
+                ensure_markdown_placeholder(&soul_path, soul_template()).await?,
                 ensure_markdown_placeholder(&user_path, USER_TEMPLATE).await?,
                 ensure_markdown_placeholder(&identity_path, IDENTITY_TEMPLATE).await?,
             )
@@ -121,7 +167,7 @@ pub(crate) async fn ensure_workspace_persona_files_for_prompt(
         // BOOTSTRAP already exists: keep persona set complete.
         (
             false,
-            ensure_markdown_placeholder(&soul_path, SOUL_TEMPLATE).await?,
+            ensure_markdown_placeholder(&soul_path, soul_template()).await?,
             ensure_markdown_placeholder(&user_path, USER_TEMPLATE).await?,
             ensure_markdown_placeholder(&identity_path, IDENTITY_TEMPLATE).await?,
         )
@@ -148,7 +194,7 @@ pub async fn reset_workspace_persona_files_to_default(
 ) -> OpenBitFunResult<()> {
     let persona_templates = [
         (BOOTSTRAP_FILE_NAME, BOOTSTRAP_TEMPLATE),
-        (SOUL_FILE_NAME, SOUL_TEMPLATE),
+        (SOUL_FILE_NAME, soul_template()),
         (USER_FILE_NAME, USER_TEMPLATE),
         (IDENTITY_FILE_NAME, IDENTITY_TEMPLATE),
     ];
@@ -189,7 +235,19 @@ pub(crate) async fn build_workspace_persona_prompt(
         }
 
         match fs::read_to_string(&file_path).await {
-            Ok(content) => documents.push((file_name, normalize_line_endings(&content))),
+            Ok(content) => {
+                // Upgrade only exact shipped defaults in memory; never rewrite user files.
+                let content = normalize_line_endings(&content);
+                if file_name == SOUL_FILE_NAME
+                    && openbitfun_core_types::product_identity::product_id() == "jbots"
+                    && (content == normalize_line_endings(LEGACY_JBOTS_SOUL)
+                        || content == normalize_line_endings(FIRST_TASKS_SOUL))
+                {
+                    documents.push((file_name, normalize_line_endings(soul_template())));
+                } else {
+                    documents.push((file_name, content));
+                }
+            }
             Err(e) => {
                 warn!(
                     "Failed to read persona file: path={} error={}",

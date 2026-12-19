@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:fb5affd7ba3d4221",
+  "digest": "fnv1a64:3298167b0eda3439",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -4707,6 +4707,18 @@
       },
       "cliPeer": {
         "kind": "handled"
+      }
+    },
+    {
+      "id": "jbots_list_tasks",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
       }
     },
     {
@@ -11631,6 +11643,12 @@
       }
     },
     {
+      "id": "jbots_list_tasks",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
       "id": "launch_review",
       "route": {
         "kind": "by_owner",
@@ -14268,6 +14286,7 @@
     "browser-webview-page-load",
     "desktop-card://",
     "host://",
+    "jbots://",
     "mesh://",
     "openbitfun-update-progress",
     "openbitfun://file-drop-preview",

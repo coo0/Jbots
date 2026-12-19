@@ -135,7 +135,9 @@ fn deferred_tool_listing_reminder(
 
 #[cfg(test)]
 use openbitfun_agent_runtime::turn_execution::reached_fixed_model_round_limit;
-use openbitfun_agent_runtime::turn_execution::{RoundOutput, ToolFailureRecovery, TurnExecution};
+use openbitfun_agent_runtime::turn_execution::{
+    RoundOutput, ToolFailureRecovery, TurnBoundary, TurnExecution,
+};
 
 fn runtime_context_needs_for_manifest(manifest: &ResolvedToolManifest) -> RuntimeContextNeeds {
     RuntimeContextNeeds::from_tool_names(manifest.all_visible_tool_names())
@@ -705,6 +707,42 @@ pub struct ExecutionEngine {
     generation_messages: DashMap<(String, String), Vec<Message>>,
     prompt_suggestions: PromptSuggestionRuntime,
     pub(crate) model_pools: Arc<super::model_pool::ModelPoolRuntime>,
+}
+
+// A display marker is never authorization. Only an in-process producer can
+// register an answer, and it can be consumed by its exact parent turn once.
+struct JBotsAnswer {
+    question: String,
+    text: String,
+    created: std::time::Instant,
+}
+static JBOTS_ANSWERS: std::sync::LazyLock<DashMap<(String, String), JBotsAnswer>> =
+    std::sync::LazyLock::new(DashMap::new);
+
+pub(crate) fn register_jbots_answer(session: &str, turn: &str, question: &str, answer: &str) {
+    JBOTS_ANSWERS.retain(|_, a| a.created.elapsed().as_secs() < 86400);
+    JBOTS_ANSWERS.insert((session.into(), turn.into()), JBotsAnswer {
+        question: question.trim().into(), text: answer.into(), created: std::time::Instant::now(),
+    });
+}
+
+pub(crate) fn discard_jbots_answer(session: &str, turn: &str) {
+    JBOTS_ANSWERS.remove(&(session.into(), turn.into()));
+}
+
+fn take_jbots_answer(session: &str, turn: &str, question: &str) -> Option<String> {
+    JBOTS_ANSWERS.remove_if(&(session.into(), turn.into()), |_, a| a.question == question.trim())
+        .map(|(_, a)| a.text)
+}
+
+#[test]
+fn jbots_answers_are_bound_to_parent_turn_and_question() {
+    register_jbots_answer("owner", "one", "q", "answer");
+    assert!(take_jbots_answer("other", "one", "q").is_none());
+    assert!(take_jbots_answer("owner", "two", "q").is_none());
+    assert!(take_jbots_answer("owner", "one", "changed").is_none());
+    assert_eq!(take_jbots_answer("owner", "one", "q").as_deref(), Some("answer"));
+    assert!(take_jbots_answer("owner", "one", "q").is_none());
 }
 
 impl ExecutionEngine {
@@ -2774,6 +2812,51 @@ impl ExecutionEngine {
         .filter(|text| !text.is_empty())
     }
 
+    /// Only the direct JBots tool's structured success result can finalize a turn.
+    fn jbots_tasks_receipt(
+        calls: &[crate::agentic::core::ToolCall],
+        results: &[Message],
+    ) -> Option<String> {
+        if calls.is_empty() || calls.len() != results.len() {
+            return None;
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut receipts = Vec::with_capacity(calls.len());
+        for call in calls {
+            if call.tool_name != "JBotsTasks" || !call.is_valid() || !seen.insert(&call.tool_id) {
+                return None;
+            }
+            let mut matches = results.iter().filter_map(|message| match &message.content {
+                MessageContent::ToolResult { tool_id, .. } if tool_id == &call.tool_id => {
+                    Some(&message.content)
+                }
+                _ => None,
+            });
+            let MessageContent::ToolResult {
+                tool_name,
+                effective_tool_name: None,
+                is_error: false,
+                result,
+                ..
+            } = matches.next()?
+            else {
+                return None;
+            };
+            if tool_name != "JBotsTasks" || matches.next().is_some() {
+                return None;
+            }
+            // The producer must report failed/unconfirmed admissions as tool errors.
+            // Never infer success or recover a receipt from the assistant-facing text.
+            let receipt = result.get("receipt")?.as_str()?;
+            if receipt.trim().is_empty() {
+                return None;
+            }
+            receipts.push(receipt);
+        }
+        Some(receipts.join("\n"))
+    }
+
     /// Native hook session facts for a compaction or turn-lifecycle dispatch.
     fn native_hook_facts<'a>(
         session_id: &'a str,
@@ -3209,6 +3292,41 @@ impl ExecutionEngine {
             dialog_turn_id
         );
 
+        let jbots_claw = agent_type == "Claw"
+            && openbitfun_core_types::product_identity::product_id() == "jbots";
+        let lite_question = jbots_claw && dialog_turn_id.starts_with("btw-turn-jbots-lite-")
+            && self.session_manager.is_transient_session(&context.session_id);
+        if jbots_claw && (dialog_turn_id.starts_with("jbots-report-") || dialog_turn_id.starts_with("jbots-inline-")) {
+            let question = context.context.get("original_user_input").map(String::as_str).unwrap_or_default();
+            let text = take_jbots_answer(&context.session_id, &dialog_turn_id, question)
+                .ok_or_else(|| OpenBitFunError::tool("本地回执已失效，未重新调用模型"))?;
+            if self.round_executor.is_dialog_turn_cancelled(&dialog_turn_id) {
+                return Err(OpenBitFunError::cancelled("Dialog cancelled"));
+            }
+            let round_id = format!("{dialog_turn_id}:local");
+            let message = Message::assistant(text.clone()).with_turn_id(dialog_turn_id.clone()).with_round_id(round_id.clone());
+            self.session_manager.add_message(&context.session_id, message.clone()).await?;
+            self.emit_event(AgenticEvent::TextChunk {
+                session_id: context.session_id.clone(), turn_id: dialog_turn_id.clone(), round_id,
+                attempt_id: None, attempt_index: None, text,
+            }, EventPriority::Normal).await;
+            let duration_ms = elapsed_ms_u64(start_time);
+            if context.emit_lifecycle_events {
+                let _ = self.event_queue.enqueue(AgenticEvent::DialogTurnCompleted {
+                    session_id: context.session_id.clone(), turn_id: dialog_turn_id.clone(),
+                    total_rounds: 0, total_tools: 0, duration_ms, partial_recovery_reason: None,
+                    success: Some(true), finish_reason: Some("complete".into()), has_final_response: Some(true),
+                    background_delivery: None,
+                }, None).await;
+            }
+            info!("JBots local reply completed: turn_id={dialog_turn_id}, model_calls=0");
+            return Ok(ExecutionResult {
+                final_message: message.clone(), new_messages: vec![message], total_rounds: 0,
+                success: true, finish_reason: FinishReason::Complete, total_tools: 0, duration_ms,
+                partial_recovery_reason: None, effective_finish_reason: "complete".into(), has_final_response: true,
+            });
+        }
+
         // Turn-stable state includes the agent, permissions, and tool policy. The
         // execution model and its request scaffold may vary at round boundaries.
         // 1. Get current agent
@@ -3372,7 +3490,7 @@ impl ExecutionEngine {
                 .get(INTERRUPTED_TURN_RESOLVED_MODEL_ID_METADATA_KEY)
                 .cloned();
         }
-        let enable_tools = context
+        let enable_tools = !lite_question && context
             .context
             .get("enable_tools")
             .and_then(|value| value.parse::<bool>().ok())
@@ -3716,6 +3834,9 @@ impl ExecutionEngine {
             })
             .await?;
 
+        if lite_question {
+            initial_messages = vec![Message::user(original_user_input.clone())];
+        }
         // Add System Prompt to the beginning of message list (only for this execution, not persisted)
         let mut messages = vec![turn_prompt_scaffold.system_prompt_message.clone()];
         messages.extend(initial_messages);
@@ -3862,6 +3983,7 @@ impl ExecutionEngine {
 
         // Save the last token usage statistics
         let mut last_usage: Option<crate::util::types::ai::GeminiUsage> = None;
+        let mut used_local_final_response_synthesis = false;
 
         // Add detailed logging showing the execution context messages.
         debug!(
@@ -4325,6 +4447,17 @@ impl ExecutionEngine {
                     None
                 };
 
+                // Apply after pool switches as well. No tools, previous transcript,
+                // workspace or task payload are needed for a standalone short question.
+                if lite_question {
+                    available_tools.clear();
+                    deferred_tools.clear();
+                    tool_definitions = None;
+                    turn_prompt_scaffold.system_prompt_message = Message::system(
+                        "你是 JBots 助理。仅直接简短回答这条独立问题。无工具和历史，不执行操作，信息不足时请说明。".to_string());
+                    turn_prompt_scaffold.prepended_prompt_reminders = Default::default();
+                    Self::apply_turn_prompt_scaffold_to_messages(&mut messages, &turn_prompt_scaffold);
+                }
                 let context_window = compression_trigger_budget.context_window;
                 // Check and compress before sending AI request
                 //
@@ -5314,11 +5447,23 @@ impl ExecutionEngine {
                 } else {
                     false
                 };
-                turn.after_round(
+                let task_receipt = if !injection_applied
+                    && round_result.has_more_rounds
+                    && round_result.partial_recovery_reason.is_none()
+                    && output_schema.is_none()
+                    && agent_type == "Claw"
+                    && openbitfun_core_types::product_identity::product_id() == "jbots"
+                    && !self.round_executor.is_dialog_turn_cancelled(&dialog_turn_id)
+                {
+                    Self::jbots_tasks_receipt(&observed_calls, &round_result.tool_result_messages)
+                } else {
+                    None
+                };
+                let boundary = turn.after_round(
                     RoundOutput {
                         injected: injection_applied,
-                        tool_results: round_result.has_more_rounds,
-                        assistant_text: round_result.had_assistant_text,
+                        tool_results: round_result.has_more_rounds && task_receipt.is_none(),
+                        assistant_text: round_result.had_assistant_text || task_receipt.is_some(),
                         quiet_end: quiet_model_end,
                         thinking: round_result.had_thinking_content,
                         partial_reason: round_result.partial_recovery_reason.as_deref(),
@@ -5334,11 +5479,46 @@ impl ExecutionEngine {
                                 &ai_client.config.model,
                             ),
                             already_active,
-                            Self::assistant_message_text(&round_result.assistant_message),
+                            task_receipt.as_deref().or_else(|| {
+                                Self::assistant_message_text(&round_result.assistant_message)
+                            }),
                         )
                     },
                 )
-                .await
+                .await;
+                if let (Some(text), TurnBoundary::Finish(None)) = (task_receipt, &boundary) {
+                    if self.round_executor.is_dialog_turn_cancelled(&dialog_turn_id) {
+                        return Err(OpenBitFunError::cancelled("Dialog cancelled"));
+                    }
+                    // Keep the local reply separate from the model's tool-call message.
+                    let round_id = format!("{}:jbots-tasks-receipt:{round_index}", context.dialog_turn_id);
+                    let message = Message::assistant(text.clone())
+                        .with_turn_id(context.dialog_turn_id.clone())
+                        .with_round_id(round_id.clone());
+                    self.session_manager
+                        .add_message(&context.session_id, message.clone())
+                        .await?;
+                    self.remember_generation_message(
+                        &context.session_id,
+                        &context.dialog_turn_id,
+                        &message,
+                    );
+                    messages.push(message);
+                    self.emit_event(
+                        AgenticEvent::TextChunk {
+                            session_id: context.session_id.clone(),
+                            turn_id: context.dialog_turn_id.clone(),
+                            round_id,
+                            attempt_id: None,
+                            attempt_index: None,
+                            text,
+                        },
+                        EventPriority::Normal,
+                    )
+                    .await;
+                    used_local_final_response_synthesis = true;
+                }
+                boundary
             },
             |kind, text| {
                 let message = Message::internal_reminder(kind, text)
@@ -5397,7 +5577,6 @@ impl ExecutionEngine {
             None => "complete",
         };
         let mut has_final_response = finalization_reason.is_none();
-        let mut used_local_final_response_synthesis = false;
 
         if output_schema.is_some() && finalization_reason.is_some() {
             return Err(OpenBitFunError::Validation(format!(
@@ -5673,7 +5852,7 @@ impl ExecutionEngine {
             .context
             .get(PROMPT_SUGGESTION_ELIGIBLE_CONTEXT_KEY)
             .is_some_and(|value| value == "true");
-        if prompt_suggestion_eligible
+        if prompt_suggestion_eligible && !lite_question
             && last_partial_recovery_reason.is_none()
             && turn_outcome_allows_prompt_suggestion(PromptSuggestionTurnOutcome {
                 finish_reason: effective_finish_reason,
@@ -5867,6 +6046,47 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn jbots_tasks_receipt_requires_all_direct_successful_calls() {
+        let call = |id: &str, name: &str| ToolCall {
+            tool_id: id.into(),
+            tool_name: name.into(),
+            ..Default::default()
+        };
+        let result = |id: &str, data, is_error, effective_tool_name| {
+            Message::tool_result(ToolResult {
+                tool_id: id.into(),
+                tool_name: "JBotsTasks".into(),
+                effective_tool_name,
+                result: data,
+                result_for_assistant: Some("not a trusted receipt source".into()),
+                is_error,
+                duration_ms: None,
+                image_attachments: None,
+            })
+        };
+        let calls = [call("a", "JBotsTasks"), call("b", "JBotsTasks")];
+        let a = result("a", json!({"receipt": "first"}), false, None);
+        let b = result("b", json!({"receipt": "second"}), false, None);
+        assert_eq!(
+            ExecutionEngine::jbots_tasks_receipt(&calls, &[b.clone(), a.clone()]).as_deref(),
+            Some("first\nsecond"),
+        );
+        assert!(ExecutionEngine::jbots_tasks_receipt(
+            &[call("a", "JBotsTasks"), call("b", "RunCode")],
+            &[a.clone(), b],
+        )
+        .is_none());
+        for invalid in [
+            result("b", json!({"receipt": "failed"}), true, None),
+            result("b", json!("not a structured receipt"), false, None),
+            result("b", json!({"receipt": "nested"}), false, Some("Other".into())),
+            result("a", json!({"receipt": "duplicate"}), false, None),
+        ] {
+            assert!(ExecutionEngine::jbots_tasks_receipt(&calls, &[a.clone(), invalid]).is_none());
+        }
+    }
 
     #[tokio::test]
     async fn smart_release_gate_rejects_injected_runtime_router() {

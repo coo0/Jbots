@@ -46,6 +46,7 @@ pub const OWNER_ONLY_EVENT_PREFIXES: &[(&str, &str)] = &[
         "host://",
         "requests from the backend to the native UI shell of the backend machine",
     ),
+    ("jbots://", "JBots task updates are local to the owning desktop"),
     (
         "mesh://",
         "the backend machine's own device-mesh node (addresses, peers)",
@@ -98,6 +99,7 @@ mod tests {
             "tray://mark-all-read",
             "updater://progress",
             "host://shell-request",
+            "jbots://task-changed",
             "openbitfun-update-progress",
         ] {
             assert_eq!(event_stance(event), EventStance::OwnerOnly, "{event}");

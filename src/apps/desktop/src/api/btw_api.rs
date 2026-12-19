@@ -46,6 +46,9 @@ pub struct BtwAskStreamRequest {
     #[serde(default)]
     pub remote_ssh_host: Option<String>,
     pub question: String,
+    #[serde(default)]
+    pub jbots_inline: bool,
+    #[serde(default)]
     pub child_session_id: String,
     pub child_session_name: Option<String>,
     pub parent_dialog_turn_id: Option<String>,
@@ -229,9 +232,16 @@ pub async fn btw_ask_stream(
     if request.question.trim().is_empty() {
         return Err("question is required".to_string());
     }
-    let child_session_id = request.child_session_id.trim();
-    if child_session_id.is_empty() {
-        return Err("childSessionId is required".to_string());
+    let child_session_id = match request.child_session_id.trim() {
+        "" if request.jbots_inline => uuid::Uuid::new_v4().to_string(),
+        "" => return Err("childSessionId is required".to_string()),
+        id => id.to_string(),
+    };
+    if request.jbots_inline
+        && (trimmed_opt(request.remote_connection_id.as_deref()).is_some()
+            || trimmed_opt(request.remote_ssh_host.as_deref()).is_some())
+    {
+        return Err("Inline BTW is unavailable for remote workspaces".to_string());
     }
 
     ensure_btw_parent_session_loaded(
@@ -242,14 +252,27 @@ pub async fn btw_ask_stream(
     )
     .await?;
 
-    let child_session_id = child_session_id.to_string();
+    let btw_request_id = if request.jbots_inline {
+        let id = request.request_id.clone();
+        if !id.starts_with("jbots-lite-") {
+            return Err("Invalid inline question ID".into());
+        }
+        coordinator
+            .prepare_jbots_inline_btw(&request.session_id, &child_session_id, &id)
+            .await
+            .map_err(|e| e.to_string())?;
+        id
+    } else {
+        request.request_id.clone()
+    };
+
     let child_session_name = request.child_session_name.clone();
     let model_id = request.model_id.clone();
     let image_contexts = request.image_contexts;
 
     let turn_id = coordinator
         .start_btw_turn(
-            &request.request_id,
+            &btw_request_id,
             &request.session_id,
             &child_session_id,
             child_session_name.as_deref(),
@@ -282,6 +305,22 @@ pub async fn btw_ask_stream(
     let request_id = request.request_id.clone();
     let coordinator = coordinator.inner().clone();
     tokio::spawn(async move {
+        if request.jbots_inline {
+            if let Err(error) = coordinator
+                .persist_jbots_inline_btw(
+                    &request.session_id,
+                    &child_session_id,
+                    &turn_id,
+                    &request.question,
+                )
+                .await
+            {
+                log::warn!("Failed to persist inline BTW: request_id={request_id}, error={error}");
+            }
+            runtime.remove(&request_id).await;
+            return;
+        }
+
         let mut watch = BtwTurnWatch::new();
         loop {
             let processing = matches!(
@@ -339,6 +378,7 @@ mod tests {
             "question": "A readable quote and question"
         });
         let request: BtwAskStreamRequest = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!request.jbots_inline);
         assert!(request.user_message_metadata.is_none());
         assert!(request.initial_model_selection.is_none());
         assert!(request.initial_model_target.is_none());
@@ -387,6 +427,17 @@ mod tests {
                 target
             );
         }
+    }
+
+    #[test]
+    fn jbots_inline_request_can_omit_child_session_id() {
+        let request: BtwAskStreamRequest = serde_json::from_value(serde_json::json!({
+            "requestId": "request-1", "sessionId": "parent", "question": "Why?",
+            "jbotsInline": true
+        }))
+        .unwrap();
+        assert!(request.jbots_inline);
+        assert!(request.child_session_id.is_empty());
     }
 
     #[test]

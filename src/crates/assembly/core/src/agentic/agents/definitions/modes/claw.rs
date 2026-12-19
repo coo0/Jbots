@@ -62,6 +62,7 @@ impl ClawMode {
                     .iter()
                     .copied(),
             )
+            .chain((openbitfun_core_types::product_identity::product_id() == "jbots").then_some("JBotsTasks"))
             .map(str::to_string)
             .collect(),
         }

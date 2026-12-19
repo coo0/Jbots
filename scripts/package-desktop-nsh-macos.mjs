@@ -56,7 +56,7 @@ const target = packageTargetTriple(options.target);
 if (!["aarch64-apple-darwin", "x86_64-apple-darwin"].includes(target)) {
   throw new Error(`Unsupported macOS target: ${target}`);
 }
-const { identity, productEnv } = resolvePackageProduct(options);
+const { identity, productEnv } = resolvePackageProduct({ ...options, productConfig: options.productConfig ?? "products/jbots/product.jsonc" });
 const outDir = join(root, "target/desktop-nsh");
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");

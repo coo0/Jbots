@@ -69,6 +69,10 @@ pub mod port_forward_tool;
 pub mod ptc_run_code_tool;
 #[cfg(feature = "tools-git")]
 pub mod review_platform_tool;
+pub(crate) mod jbots_registry;
+mod jbots_tasks;
+mod jbots_worker;
+pub(crate) use jbots_tasks::JBotsTasks;
 pub mod session_control_tool;
 pub mod session_history_tool;
 pub mod session_message_tool;

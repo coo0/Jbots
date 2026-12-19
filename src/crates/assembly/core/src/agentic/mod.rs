@@ -19,6 +19,9 @@ pub mod execution;
 // Tools module
 pub mod tools;
 
+mod jbots_events;
+pub use jbots_events::*;
+
 // Coordination module
 pub mod coordination;
 pub mod deep_review;
@@ -87,4 +90,5 @@ pub use system::{
     init_agentic_system_for_profile, init_agentic_system_for_profile_with_runtime_ownership,
     AgenticSystem,
 };
+pub use tools::implementations::jbots_registry::{jbots_finish_task, jbots_tasks_for_owner};
 pub use workspace::{WorkspaceBackend, WorkspaceBinding};

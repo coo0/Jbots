@@ -345,8 +345,16 @@ export function stampDevAppIdentity(appDir, rootDir = root, platform = process.p
   if (existsSync(appJsonPath)) {
     const manifest = JSON.parse(readFileSync(appJsonPath, "utf8"));
     let changed = false;
-    if (!manifest.name) {
-      manifest.name = "OpenBitFun";
+    const config = join(rootDir, 'src', 'apps', 'desktop-nsh', 'nsh.json');
+    const source = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')) : null;
+    if (source?.id === 'com.jbots.desktop') {
+      manifest.window ??= {};
+      changed = manifest.name !== source.name || manifest.id !== source.id || manifest.window.title !== source.window.title;
+      manifest.name = source.name;
+      manifest.id = source.id;
+      manifest.window.title = source.window.title;
+    } else if (!manifest.name) {
+      manifest.name = 'OpenBitFun';
       changed = true;
     }
     if (platform === "darwin") {

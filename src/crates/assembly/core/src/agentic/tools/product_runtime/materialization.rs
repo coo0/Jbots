@@ -138,6 +138,7 @@ impl StaticToolProviderFactory<dyn Tool> for ProductConcreteToolFactory {
             "GetFileDiff" => Some(Arc::new(GetFileDiffTool::new())),
             "ListWorkspaces" => Some(Arc::new(ListWorkspacesTool::new())),
             "SessionControl" => Some(Arc::new(SessionControlTool::new())),
+            "JBotsTasks" => Some(Arc::new(JBotsTasks)),
             "SessionMessage" => Some(Arc::new(SessionMessageTool::new())),
             "SessionHistory" => Some(Arc::new(SessionHistoryTool::new())),
             #[cfg(feature = "tools-agent-control")]
@@ -229,6 +230,13 @@ pub(in crate::agentic::tools) fn create_product_tool_registry_from_plan(
     }
 
     let mut entries = Vec::new();
+    if openbitfun_core_types::product_identity::product_id() == "jbots"
+        && selected_tools.contains_key("SessionControl")
+    {
+        if let Some(&provider) = selected_tools.get("SessionMessage") {
+            entries.push((provider, vec!["JBotsTasks"]));
+        }
+    }
     for tool_name in PRODUCT_TOOL_REGISTRATION_ORDER
         .iter()
         .chain(openbitfun_tool_packs::WHITEBOARD_SCENE_TOOLS)

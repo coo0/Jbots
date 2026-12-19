@@ -5,6 +5,9 @@
  * Navigation across workspaces and sessions is owned by `App.tsx`'s `NavPanel`.
  */
 
+import { JBotsTaskPanel } from "../ui/JBotsTaskPanel";
+import { independentQuestion } from "../jbotsQuestion";
+import { createJbotsInline, finishJbotsInline, jbotsInlineQuestions, reconcileJbotsInline } from "../jbotsInline";
 import { PopupOverlay, PopupPresence, usePopupOpen, usePopupProgress } from "../ui/popupPresence";
 import { Buffer } from "buffer";
 import { Animated, batch, Canvas, cleanup, Clipboard, computed, createAnimatedValue, effect, Image, Keyboard, keyboardFrame, keymap, List, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
@@ -641,6 +644,7 @@ import {
   sideQuestionStopping,
   sideQuestionTarget,
   sideQuestionUnsupported,
+  newJbotsInlineRequestId,
   type SideQuestion,
   type SideQuestionTarget,
 } from "../btwStore";
@@ -4512,7 +4516,7 @@ function DesktopWelcome() {
     style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center",
       paddingHorizontal: width() <= 560 ? space.lg : space.xxl,
       paddingTop: space.xxl, paddingBottom: Math.max(space.xxl, windowSize().height * 0.12) }}>
-    <WelcomeGreeting brand={`OpenBitFun${tr("welcome.desktop.separator")}`}
+    <WelcomeGreeting brand={`JBots${tr("welcome.desktop.separator")}`}
       density={width() <= 400 ? "tiny" : width() <= 560 ? "compact" : "regular"}
       phrases={phrases()} stillPhrase={stillPhrase()} />
   </View>;
@@ -4908,9 +4912,15 @@ function TranscriptBlockCell(props: {
   const activeLivePane: LivePane = props.livePane ?? (props.pane ?? 0);
   const hoveredSignal = isSecondary ? hoveredSecondaryTurnKey : hoveredPrimaryTurnKey;
   const turnKey = () => props.row().turnKey;
+  const reportTarget = () => {
+    const r = props.row();
+    if (r.kind !== "user" || !r.turnId?.startsWith("jbots-report-")) return null;
+    const match = /^\[JBotsReport:([0-9a-f-]{36}):([\w-]+)\]$/i.exec(r.text.trim());
+    return match ? { sessionId: match[1]!, workspaceId: match[2]! } : null;
+  };
   const userRow = () => {
     const r = props.row();
-    return r.kind === "user" ? r : null;
+    return r.kind === "user" && !reportTarget() ? r : null;
   };
   const textRow = () => {
     const r = props.row();
@@ -4971,6 +4981,18 @@ function TranscriptBlockCell(props: {
           paddingTop: props.row().topGap,
         }}
       >
+        <If when={reportTarget()}>
+          {link => (
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <Button size="sm" variant="ghost" leadingIcon="eye" label="查看完整报告"
+                onPress={() => {
+                  const { sessionId, workspaceId } = link();
+                  if (compactLayout()) return pushToast("请加宽窗口后查看右侧会话", "info");
+                  selectSecondarySession(sessionId, isSecondary ? secondarySessionDevice() : activeSessionDevice(), workspaceId);
+                }} />
+            </View>
+          )}
+        </If>
         <If when={userRow()}>
           {r => (
             <UserBubble
@@ -5676,6 +5698,24 @@ function createTranscriptFollowTracker(scrollController: TranscriptScrollControl
       }
     },
   };
+}
+
+function InlineQuestions() {
+  effect(() => {
+    const ids = new Set(visibleTurns().map(turnKeyOf));
+    const live = liveTurnId();
+    if (live) ids.add(live);
+    untracked(() => reconcileJbotsInline(ids));
+  });
+  return (
+    <Each of={jbotsInlineQuestions().filter(item => item.sessionId === activeSessionId())} key={item => item.requestId}>
+      {item => <View style={{ padding: space.sm, gap: space.xs }}>
+        <Text style={{ color: palette().textSecondary, fontSize: textSize(13) }}>{item().question}</Text>
+        <Text style={{ color: palette().text, fontSize: textSize(14) }}>{item().answer || "正在回答…"}</Text>
+        <Button variant="ghost" size="sm" label="收起" onPress={() => finishJbotsInline(item().requestId)} />
+      </View>}
+    </Each>
+  );
 }
 
 function Transcript() {
@@ -6782,6 +6822,37 @@ async function sendComposerTurn(
   sendDuringTurn?: "immediate" | "queue",
   externalCommand?: ExternalCommandSubmission,
 ): Promise<void> {
+  // A fresh native BTW thread can run beside a busy assistant. Never take
+  // over an existing question, move attachments, or reorder task commands.
+  const sessionId = activeSessionId();
+  const workspace = activeWorkspace();
+  if (sessionId && runningTurnId() && !sendDuringTurn && !externalCommand &&
+      (!fleetActive() || activeSessionDevice() === entryDeviceId()) &&
+      workspace?.workspaceKind === "assistant" && workspace.id === primarySlash.pane.workspaceId() &&
+      agentTypeOf(sessionId, activeSessionDevice()) === "Claw" &&
+      !splitPaneOpen() && !sideQuestionOpen() && !sideQuestionTarget() && !sideQuestion() &&
+      !sideQuestionClosing() && !sideQuestionCloseRequest() && !sideQuestionStopping() && !sideQuestionUnsupported() &&
+      !sideQuestionDraft() && !sideQuestionFileAttachments().length && !sideQuestionImageAttachments().length &&
+      !sideQuestionSessionReferences().length && !sideQuestionPermissionOverride() && !sideQuestionModelOverride() &&
+      !imageAttachments().length && !fileAttachments().length && !sessionReferenceAttachments().length &&
+      text === composerText() && independentQuestion(text)) {
+    const inline = createJbotsInline(sessionId, text, newJbotsInlineRequestId());
+    if (!inline) return;
+    void invokeCommand<unknown>("btw_ask_stream", {
+      requestId: inline.requestId,
+      sessionId,
+      workspaceId: workspace.id,
+      workspacePath: workspace.rootPath,
+      question: text,
+      jbotsInline: true,
+    }, fleetActive() ? { target: activeSessionDevice() } : undefined).then(() => {
+      if (activeSessionId() === sessionId && composerText() === text) composerText.set("");
+    }).catch(error => {
+      finishJbotsInline(inline.requestId);
+      pushToast(localizeHostError(errorMessageOf(error)), "error");
+    });
+    return;
+  }
   const hasPayload = Boolean(text.trim() || imageAttachments().length || fileAttachments().length || sessionReferenceAttachments().length);
   if (hasPayload && !runningTurnId()) jumpToTranscriptEnd();
   // The host decides whether a message written during a turn steers it or
@@ -9615,6 +9686,7 @@ function ComposerDock() {
       header={
         <>
           <GoalStrip embedded />
+          <JBotsTaskPanel />
           <QueuedPanel />
         </>
       }
@@ -15802,7 +15874,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
         })}
         header={<ConversationHeader paneToRight={showSplit} auxPaneHosted={props?.auxPaneHosted} />}
         banners={<RemoteWorkspaceStatusBanner />}
-        transcript={<Transcript />}
+        transcript={<View style={{ flex: 1, minHeight: 0 }}><Transcript /><InlineQuestions /></View>}
         preComposer={
           <>
             <SessionOfflineNotice />

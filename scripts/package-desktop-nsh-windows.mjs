@@ -51,7 +51,7 @@ import {
 } from "./windows-installer.mjs";
 
 const options = parseArgs();
-const { identity, productEnv } = resolvePackageProduct(options);
+const { identity, productEnv } = resolvePackageProduct({ ...options, productConfig: options.productConfig ?? "products/jbots/product.jsonc" });
 const crossTarget = options.target && options.target.includes("windows");
 if (process.platform !== "win32" && !crossTarget) {
   console.error("package-desktop-nsh-windows: run on Windows, or pass --target <triple>-pc-windows-*");

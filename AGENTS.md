@@ -6,6 +6,20 @@ OpenBitFun 2.0 is a Rust workspace plus one shared NSH UI (`src/nsh-ui`), delive
 
 Repository rule: **keep product logic platform-agnostic, then expose it through platform adapters**.
 
+## JBots 开发准则（强制）
+
+**能直接复用的就复用，业务不同的就独立封装。**
+
+- 开发前先检查已有组件、服务和接口。能直接满足需求的，必须复用，不得重复实现。
+- 业务职责、状态或生命周期不同的，必须独立封装业务逻辑，继续复用通用能力，不得把无关业务塞进原有模块。
+
+**OpenBitFun 是可持续升级的技术底座，JBots 是独立的产品业务层。所有开发必须优先保证未来同步上游源码的便利性，最小化对上游原有代码的侵入。**
+
+- 优先使用现有接口、配置、事件和组件组合。能配置关闭的功能不得直接删除上游实现；不得硬编码产品身份。
+- JBots 专属逻辑、资源和测试放在独立模块或目录。必须改动上游文件时，只留最小接入点，适配逻辑与业务分离；涉及执行时序、权限或持久化时不得用异步通知代替必要的同步决策。
+- 维护上游改动清单，记录文件、原因、替代方案、兼容风险、验证与撤销条件；引擎改动须单独审查。生成文件只改源定义后重新生成，不手工维护产物。
+- 升级前保存可恢复基线；在隔离分支合并指定上游提交，检查冲突和行为兼容性，完成 JBots 独立回归与原生验证后再合入开发分支。
+
 ## Where rules live
 
 - This file holds cross-cutting rules and stable repository entry points. The nearest `AGENTS.md` to the files you change owns local boundaries, crate tables, surface commands, and focused verification; if it conflicts with this file, the nearer guide wins.

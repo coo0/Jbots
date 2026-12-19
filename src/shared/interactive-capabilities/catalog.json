@@ -499,6 +499,7 @@
     }
   ],
   "implementationOnlyCommands": {
+    "jbotsTaskPanel": ["jbots_list_tasks"],
     "accountSettingsSync": [
       "account_settings_sync_set",
       "account_settings_sync_status"
@@ -14724,6 +14725,9 @@
     },
     "document_preview": {
       "capabilityId": "feature.files-editor"
+    },
+    "jbots": {
+      "capabilityId": "feature.ai-assistant"
     },
     "btw": {
       "capabilityId": "feature.ai-assistant"

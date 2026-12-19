@@ -393,6 +393,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("install_acp_client_cli", NativeCommandSupport::Native),
     ("install_pending_update", NativeCommandSupport::Adapter),
     ("interrupt_dialog_turn", NativeCommandSupport::Native),
+    ("jbots_list_tasks", NativeCommandSupport::Native),
     ("launch_review", NativeCommandSupport::Native),
     ("launch_review_remediation", NativeCommandSupport::Native),
     ("list_agent_companion_pets", NativeCommandSupport::Native),
@@ -1146,6 +1147,7 @@ pub(super) fn dispatch<'a>(
         "install_acp_client_cli" => command_install_acp_client_cli(host, args),
         "install_pending_update" => super::native_commands::install_pending_update(host, args),
         "interrupt_dialog_turn" => command_interrupt_dialog_turn(host, args),
+        "jbots_list_tasks" => command_jbots_list_tasks(host, args),
         "launch_review" => command_launch_review(host, args),
         "launch_review_remediation" => command_launch_review_remediation(host, args),
         "list_agent_companion_pets" => command_list_agent_companion_pets(host, args),
@@ -5260,6 +5262,17 @@ fn command_interrupt_dialog_turn(host: &Arc<NativeHost>, args: Value) -> Dispatc
         let result = crate::api::agentic_api::interrupt_dialog_turn(
             host.command_state("interrupt_dialog_turn")?,
             arg(&args, "request", "interrupt_dialog_turn")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_jbots_list_tasks(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::jbots_api::jbots_list_tasks(
+            host.command_state("jbots_list_tasks")?,
+            arg(&args, "request", "jbots_list_tasks")?,
         ).await;
         CommandResponse(result).finish()
     })

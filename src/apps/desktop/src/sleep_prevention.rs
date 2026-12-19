@@ -122,7 +122,7 @@ fn set_inhibitor_enabled(
                 .idle(true)
                 .reason("Prevent sleep is enabled in OpenBitFun")
                 .app_name("OpenBitFun")
-                .app_reverse_domain("com.openbitfun.desktop")
+                .app_reverse_domain("com.jbots.desktop")
                 .create()
                 .map_err(|error| {
                     let message = format!("Failed to prevent system sleep: {}", error);
