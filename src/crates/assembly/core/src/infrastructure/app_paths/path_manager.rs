@@ -5,6 +5,7 @@
 use crate::util::errors::*;
 use log::{debug, error, warn};
 use openbitfun_services_core::product_identity::{data_namespace, hidden_data_directory};
+use openbitfun_services_core::product_storage::{home_override, user_root_override};
 use openbitfun_services_core::workspace_identity::{
     local_workspace_runtime_key, remote_workspace_runtime_key, remote_workspace_runtime_root,
 };
@@ -56,19 +57,13 @@ impl PathManager {
     pub fn new() -> OpenBitFunResult<Self> {
         Self::validate_e2e_storage_guard()?;
         let user_root = Self::get_user_config_root()?;
-        let product_home_override = Self::get_product_home_override();
+        let product_home_override = home_override();
 
         Ok(Self {
             user_root,
             product_home_override,
             project_runtime_key_cache: Arc::new(Mutex::new(HashMap::new())),
         })
-    }
-
-    fn env_path(name: &str) -> Option<PathBuf> {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| !path.as_os_str().is_empty())
     }
 
     fn env_flag_enabled(name: &str) -> bool {
@@ -83,10 +78,8 @@ impl PathManager {
             return Ok(());
         }
 
-        let has_user_root = Self::env_path("OPENBITFUN_USER_ROOT").is_some()
-            || Self::env_path("OPENBITFUN_E2E_USER_ROOT").is_some();
-        let has_home_root = Self::env_path("OPENBITFUN_HOME").is_some()
-            || Self::env_path("OPENBITFUN_E2E_HOME").is_some();
+        let has_user_root = user_root_override().is_some();
+        let has_home_root = home_override().is_some();
 
         if has_user_root && has_home_root {
             return Ok(());
@@ -103,9 +96,7 @@ impl PathManager {
     /// - macOS: ~/Library/Application Support/openbitfun/
     /// - Linux: ~/.config/openbitfun/
     fn get_user_config_root() -> OpenBitFunResult<PathBuf> {
-        if let Some(path) = Self::env_path("OPENBITFUN_USER_ROOT")
-            .or_else(|| Self::env_path("OPENBITFUN_E2E_USER_ROOT"))
-        {
+        if let Some(path) = user_root_override() {
             return Ok(path);
         }
 
@@ -113,10 +104,6 @@ impl PathManager {
             .ok_or_else(|| OpenBitFunError::config("Failed to get config directory".to_string()))?;
 
         Ok(config_dir.join(data_namespace()))
-    }
-
-    fn get_product_home_override() -> Option<PathBuf> {
-        Self::env_path("OPENBITFUN_HOME").or_else(|| Self::env_path("OPENBITFUN_E2E_HOME"))
     }
 
     /// Get assistant home root directory: ~/.openbitfun/
@@ -705,7 +692,11 @@ impl PathManager {
             self.ensure_dir(&dir).await?;
         }
 
-        debug!("User-level directories initialized");
+        debug!(
+            "User-level directories initialized: user_root={}, product_home={}",
+            self.user_root.display(),
+            self.product_home_dir().display()
+        );
         Ok(())
     }
 }
@@ -720,8 +711,8 @@ impl Default for PathManager {
                     e
                 );
                 Self {
-                    user_root: std::env::temp_dir().join("openbitfun"),
-                    product_home_override: Self::get_product_home_override(),
+                    user_root: std::env::temp_dir().join(data_namespace()),
+                    product_home_override: home_override(),
                     project_runtime_key_cache: Arc::new(Mutex::new(HashMap::new())),
                 }
             }

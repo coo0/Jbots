@@ -56,8 +56,7 @@ const target = packageTargetTriple(options.target);
 if (!["aarch64-apple-darwin", "x86_64-apple-darwin"].includes(target)) {
   throw new Error(`Unsupported macOS target: ${target}`);
 }
-const { identity, productEnv } = resolvePackageProduct(options);
-const outDir = join(root, "target/desktop-nsh");
+const { identity, productEnv, outDir } = resolvePackageProduct(options);
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
@@ -75,7 +74,7 @@ for (const dir of ["MacOS", "Frameworks", "Resources/nsh"]) {
   mkdirSync(join(contents, dir), { recursive: true });
 }
 
-const runner = join(cargoOutDir(options), "openbitfun-nsh");
+const runner = join(cargoOutDir(options, { ...process.env, ...productEnv }), "openbitfun-nsh");
 const dylib = join(cargoOutDir(options, productEnv), "libopenbitfun_desktop_lib.dylib");
 requireFiles([runner, dylib, join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(contents, "MacOS", executable));

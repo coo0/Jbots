@@ -5,7 +5,7 @@
 // backend connection, so the same `src/nsh-ui` app runs here unchanged. This
 // module must be imported before the UI so nothing calls the page host first.
 
-import { Backend } from "openbitfun/native";
+import { Backend, DesktopChrome } from "openbitfun/native";
 import { installBackendConnection, installWindowShell, invokeCommand, listenEvent } from "../../../nsh-ui/src/bridge";
 import { createJsonWireConnection, type JsonWireConnection } from "../../../nsh-ui/src/jsonWireConnection";
 import { createNshDesktopShell } from "../../../nsh-ui/src/nshDesktopShell";
@@ -50,7 +50,8 @@ if (previous?.createConnection === createJsonWireConnection && previous.installC
 installBackendConnection(connection);
 
 const shell = createNshDesktopShell({
-  trayIcon: trayMark,
+  displayName: DesktopChrome.displayName(),
+  trayIcon: DesktopChrome.trayIcon() || trayMark,
   onReopen: optional.onReopen,
   saveTextFile: typeof optional.saveTextFile === "function"
     ? async options => await optional.saveTextFile!(JSON.stringify(options)) ? "saved" : "cancelled"

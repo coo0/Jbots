@@ -1,0 +1,23 @@
+{
+  "$schema": "../schemas/product-definition.schema.json",
+  "schemaVersion": 1,
+  "productId": "jbots",
+  "dataNamespace": "jbots",
+  "localeRoot": "./locales",
+  "members": {
+    "desktop": {
+      "displayNameKey": "product.desktop.name",
+      "binaryName": "jbots-desktop",
+      "bundleId": "com.jbots.desktop",
+      "icons": {
+        "macos": "./icons/app.icns",
+        "windows": "./icons/app.ico",
+        "linux": "./icons/app.png"
+      }
+    },
+    "cli": {
+      "displayNameKey": "product.cli.name",
+      "binaryName": "jbots"
+    }
+  }
+}

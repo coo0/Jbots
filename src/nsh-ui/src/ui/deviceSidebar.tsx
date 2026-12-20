@@ -680,14 +680,14 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
             <If when={open() && externalHistorySupported() && Boolean(sources()?.length || selectedSource())}>
               <RowMenuButton
-                label={selectedSource() === "openbitfun" ? "OpenBitFun" :
+                label={selectedSource() === "openbitfun" ? tr("product.name") :
                   EXTERNAL_SESSION_NAMES[selectedSource() ?? ""] ?? tr("sessions.externalSourceAll")}
                 accessibilityLabel={`sidebar-source-filter-${props.workspace.workspaceId}`}
                 tooltip={tr("sessions.externalSourceFilter")}
                 items={() => ["", "openbitfun", ...(sources() ?? [])].map(id => ({
                   id: id || "all",
                   accessibilityLabel: ["sidebar-source-option", props.workspace.workspaceId, id || "all"].join("-"),
-                  label: !id ? tr("sessions.externalSourceAll") : (EXTERNAL_SESSION_NAMES[id] ?? (id === "openbitfun" ? "OpenBitFun" : id)),
+                  label: !id ? tr("sessions.externalSourceAll") : (EXTERNAL_SESSION_NAMES[id] ?? (id === "openbitfun" ? tr("product.name") : id)),
                   active: (selectedSource() ?? "") === id,
                   onSelect: () => {
                     resetWorkspaceVisibleCount(key());

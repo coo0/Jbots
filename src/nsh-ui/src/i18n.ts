@@ -202,6 +202,13 @@ function interpolate(
   });
 }
 
+// Set by the native desktop before mount; other clients use the catalog default.
+let desktopProductName: string | undefined;
+
+export function setDesktopProductName(name: string | null | undefined): void {
+  desktopProductName = typeof name === "string" ? name.trim() || undefined : undefined;
+}
+
 /** Translates a catalog key for an explicit locale (non-reactive). */
 export function trForLocale(
   locale: AppLocale,
@@ -209,13 +216,19 @@ export function trForLocale(
   params?: Record<string, string | number>,
 ): string {
   const chain = CONTENT_FALLBACKS[locale] ?? CONTENT_FALLBACKS["en-US"];
+  const productName = desktopProductName ?? CATALOGS[locale]?.["product.name"] ?? enUSMessages["product.name"];
+  if (key === "product.name") return productName;
+
+  let template: string = enUSMessages[key] ?? key;
   for (const candidate of chain) {
     const value = CATALOGS[candidate][key];
     if (typeof value === "string") {
-      return interpolate(value, params);
+      template = value;
+      break;
     }
   }
-  return interpolate(enUSMessages[key] ?? key, params);
+  // Supply branding only for catalog templates, never by rewriting inserted content.
+  return interpolate(template, template.includes("{{productName}}") ? { ...params, productName } : params);
 }
 
 /**

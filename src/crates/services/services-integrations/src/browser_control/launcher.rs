@@ -856,7 +856,7 @@ impl BrowserLauncher {
         dirs::data_local_dir()
             .or_else(dirs::data_dir)
             .unwrap_or_else(std::env::temp_dir)
-            .join("OpenBitFun")
+            .join(openbitfun_services_core::product_storage::local_data_directory_name())
     }
 
     fn ensure_managed_user_data_dir(kind: &BrowserKind, root: &Path) -> Result<PathBuf> {

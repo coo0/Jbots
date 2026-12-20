@@ -298,10 +298,46 @@ impl Backend {
     }
 }
 
-/// The crate's UI set: the `Backend` module.
+/// Build-selected branding for the desktop shell, independent of backend readiness.
+#[module]
+pub struct DesktopChrome;
+
+#[module]
+impl DesktopChrome {
+    /// The compile-time display name, or empty for the shell's default.
+    pub fn display_name() -> String {
+        option_env!("OPENBITFUN_PRODUCT_DISPLAY_NAME")
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+
+    /// The native tray override, or an empty string to keep the shell's default.
+    pub fn tray_icon() -> String {
+        #[cfg(feature = "runner")]
+        {
+            use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+            let png = include_bytes!(concat!(env!("OUT_DIR"), "/product-tray.png"));
+            if !png.is_empty() {
+                let png = STANDARD.encode(png);
+                if cfg!(target_os = "macos") {
+                    // NSH treats SVG tray icons as AppKit templates, unlike raster icons.
+                    let svg = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><image width="24" height="24" xlink:href="data:image/png;base64,{png}"/></svg>"#
+                    );
+                    return format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
+                }
+                return format!("data:image/png;base64,{png}");
+            }
+        }
+        String::new()
+    }
+}
+
 #[native_module("openbitfun/native")]
 fn native(registry: &mut Registry) {
-    registry.module::<Backend>();
+    registry.module::<Backend>().module::<DesktopChrome>();
 }
 
 #[cfg(test)]

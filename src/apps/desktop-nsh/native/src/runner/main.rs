@@ -35,6 +35,12 @@ mod folder_picker;
 mod genui_card;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod miniapp_launch;
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    all(target_os = "linux", feature = "dev-server")
+))]
+mod product;
 #[cfg(all(test, any(target_os = "macos", windows, target_os = "linux")))]
 mod terminal_scaling_tests;
 #[cfg(windows)]
@@ -151,6 +157,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    #[cfg(windows)]
+    windows_instance::set_process_identity();
+    #[cfg(target_os = "macos")]
+    product::set_process_name();
     let backend = match backend_library::BackendLibrary::load() {
         Ok(backend) => Some(backend),
         Err(error) => {

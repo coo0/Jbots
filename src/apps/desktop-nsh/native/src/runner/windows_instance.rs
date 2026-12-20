@@ -43,16 +43,37 @@ struct Product {
     data_namespace: Option<String>,
 }
 
-fn pipe_name() -> io::Result<String> {
+fn product() -> io::Result<Product> {
     let receipt = std::env::current_exe()?.with_file_name("openbitfun-package.json");
     // Development builds and older packages may lack the optional receipt.
-    let product = File::open(receipt)
+    Ok(File::open(receipt)
         .ok()
         .and_then(|file| serde_json::from_reader(file).ok())
         .unwrap_or_else(|| Product {
-            bundle_id: "com.openbitfun.desktop".into(),
-            data_namespace: None,
-        });
+            bundle_id: super::product::bundle_id()
+                .unwrap_or("com.openbitfun.desktop")
+                .into(),
+            data_namespace: super::product::data_namespace().map(str::to_owned),
+        }))
+}
+
+pub(super) fn set_process_identity() {
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+
+    let Ok(product) = product() else { return };
+    // Preserve the upstream process identity when running the default product.
+    if product.bundle_id.is_empty() || product.bundle_id == "com.openbitfun.desktop" {
+        return;
+    }
+    let id = HSTRING::from(product.bundle_id);
+    // SAFETY: the string is live for the duration of this synchronous call.
+    if let Err(error) = unsafe { SetCurrentProcessExplicitAppUserModelID(&id) } {
+        eprintln!("openbitfun-nsh: could not set the product AppUserModelID: {error}");
+    }
+}
+
+fn pipe_name() -> io::Result<String> {
+    let product = product()?;
     let root = ["OPENBITFUN_USER_ROOT", "OPENBITFUN_E2E_USER_ROOT"]
         .into_iter()
         .filter_map(std::env::var_os)

@@ -43,14 +43,13 @@ import {
 } from "./desktop-nsh-package-common.mjs";
 
 const options = parseArgs();
-const { identity, productEnv } = resolvePackageProduct(options);
+const { identity, productEnv, outDir } = resolvePackageProduct(options);
 const crossTarget = options.target && options.target.includes("linux");
 if (process.platform !== "linux" && !crossTarget) {
   console.error("package-desktop-nsh-linux: run on Linux, or pass --target <triple>-unknown-linux-gnu");
   process.exit(1);
 }
 
-const outDir = join(root, "target/desktop-nsh");
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
@@ -61,7 +60,7 @@ const app = join(outDir, "linux", appName);
 rmSync(app, { recursive: true, force: true });
 mkdirSync(join(app, "nsh"), { recursive: true });
 
-const runner = join(cargoOutDir(options), "openbitfun-nsh");
+const runner = join(cargoOutDir(options, { ...process.env, ...productEnv }), "openbitfun-nsh");
 const so = join(cargoOutDir(options, productEnv), "libopenbitfun_desktop_lib.so");
 requireFiles([runner, so, join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(app, "openbitfun-nsh"));

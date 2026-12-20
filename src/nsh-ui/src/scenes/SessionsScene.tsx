@@ -4512,7 +4512,7 @@ function DesktopWelcome() {
     style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center",
       paddingHorizontal: width() <= 560 ? space.lg : space.xxl,
       paddingTop: space.xxl, paddingBottom: Math.max(space.xxl, windowSize().height * 0.12) }}>
-    <WelcomeGreeting brand={`OpenBitFun${tr("welcome.desktop.separator")}`}
+    <WelcomeGreeting brand={`${tr("product.name")}${tr("welcome.desktop.separator")}`}
       density={width() <= 400 ? "tiny" : width() <= 560 ? "compact" : "regular"}
       phrases={phrases()} stillPhrase={stillPhrase()} />
   </View>;

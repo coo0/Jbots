@@ -49,8 +49,14 @@ fn app_options() -> Result<host::AppOptions, String> {
     let manifest = dir.join("app.json");
     let contents =
         fs::read(&manifest).map_err(|error| format!("Reading {}: {error}", manifest.display()))?;
-    let identity: AppIdentity = serde_json::from_slice(&contents)
+    let mut identity: AppIdentity = serde_json::from_slice(&contents)
         .map_err(|error| format!("Parsing {}: {error}", manifest.display()))?;
+    if let Some(id) = super::product::bundle_id() {
+        identity.id = id.to_owned();
+    }
+    if let Some(name) = super::product::display_name() {
+        identity.name = name.to_owned();
+    }
     let data_dir = identity
         .data_dir
         .as_deref()
@@ -76,7 +82,7 @@ fn app_options() -> Result<host::AppOptions, String> {
         title: identity.name,
         data_dir,
         #[cfg(target_os = "macos")]
-        icon: identity.icon,
+        icon: super::product::icon_png().or(identity.icon),
         #[cfg(windows)]
         icon: icon.is_file().then_some(icon),
         limits: host::Limits::standalone(),

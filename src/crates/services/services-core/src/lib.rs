@@ -87,6 +87,12 @@ pub mod workspace_records;
     feature = "product-identity"
 ))]
 pub use openbitfun_core_types::product_identity;
+#[cfg(any(
+    feature = "filesystem",
+    feature = "local-storage",
+    feature = "product-identity"
+))]
+pub mod product_storage;
 #[cfg(feature = "runtime-ownership")]
 pub mod runtime_ownership;
 #[cfg(feature = "local-storage")]

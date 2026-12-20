@@ -116,7 +116,9 @@ pub(super) fn runtime_key(record: &Value) -> Result<String> {
 }
 pub(super) fn aliases(home: &Path, records: &Records) -> Result<Aliases> {
     let mut result = BTreeMap::new();
-    if home.file_name().and_then(|s| s.to_str()) != Some(".openbitfun") {
+    if !crate::product_storage::is_upstream_product()
+        || home.file_name().and_then(|s| s.to_str()) != Some(".openbitfun")
+    {
         return Ok(result);
     }
     for (id, record) in records {

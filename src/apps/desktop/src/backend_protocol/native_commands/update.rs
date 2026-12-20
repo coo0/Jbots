@@ -19,6 +19,9 @@ use std::sync::Arc;
 
 use openbitfun_core::service::fleet::FleetDigestProducer;
 use openbitfun_product_domains::fleet::{FleetPeerUpdateCheckResponse, FleetPeerUpdatePhase};
+use openbitfun_services_core::product_storage::{
+    home_override, is_upstream_product, user_root_override,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -46,7 +49,7 @@ fn package_kind() -> Result<&'static str, String> {
 }
 
 fn local_update_supported() -> bool {
-    cfg!(any(target_os = "macos", windows, target_os = "linux"))
+    is_upstream_product() && cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }
 
 pub(crate) fn start_automatic_updates(host: &Arc<NativeHost>) {
@@ -134,10 +137,17 @@ fn cache_dir(kind: &str) -> Result<PathBuf, String> {
     } else {
         "app-updates-nsh"
     };
-    if crate::e2e_storage_guard_enabled() {
-        return Ok(openbitfun_core::infrastructure::get_path_manager_arc()
-            .user_data_dir()
-            .join(cache_name));
+    let has_user_override = user_root_override().is_some();
+    let e2e = crate::e2e_storage_guard_enabled();
+    if e2e || has_user_override || home_override().is_some() || !is_upstream_product() {
+        let paths = openbitfun_core::infrastructure::try_get_path_manager_arc()
+            .map_err(|error| error.to_string())?;
+        let root = if !e2e && !has_user_override && home_override().is_some() {
+            paths.product_home_dir().join("cache")
+        } else {
+            paths.user_data_dir()
+        };
+        return Ok(root.join(cache_name));
     }
     dirs::cache_dir()
         .map(|dir| dir.join("com.openbitfun.desktop").join(cache_name))
@@ -337,6 +347,9 @@ pub(crate) async fn publish_peer_update(digest: &FleetDigestProducer) {
 }
 
 async fn discover_update() -> Result<CheckResponse, String> {
+    if !is_upstream_product() {
+        return Err("No in-app update channel is configured for this product".into());
+    }
     static CHECK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _check = CHECK.lock().await;
     let release = latest_release(&http_client()?, package_kind()?).await?;

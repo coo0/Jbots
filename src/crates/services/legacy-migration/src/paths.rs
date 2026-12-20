@@ -1,5 +1,8 @@
 use crate::{LegacyMigrationError, LegacyMigrationResult};
 use openbitfun_services_core::product_identity::{data_namespace, hidden_data_directory};
+use openbitfun_services_core::product_storage::{
+    home_override, is_upstream_product, user_root_override,
+};
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +31,7 @@ impl MigrationRoots {
 
     /// Resolve locations without rejecting editable user overrides at UI startup.
     pub fn current_user_locations() -> LegacyMigrationResult<Self> {
+        ensure_upstream_migration()?;
         let config_root = dirs::config_dir().ok_or_else(|| {
             LegacyMigrationError::PathUnavailable("platform config directory".to_string())
         })?;
@@ -47,12 +51,10 @@ impl MigrationRoots {
         let legacy_home_root = env_path("BITFUN_HOME")
             .or_else(|| env_path("BITFUN_E2E_HOME"))
             .unwrap_or_else(|| home.join(LEGACY_HIDDEN_DATA_DIRECTORY));
-        let target_user_root = env_path("OPENBITFUN_USER_ROOT")
-            .or_else(|| env_path("OPENBITFUN_E2E_USER_ROOT"))
-            .unwrap_or_else(|| config_root.join(data_namespace()));
-        let target_home_root = env_path("OPENBITFUN_HOME")
-            .or_else(|| env_path("OPENBITFUN_E2E_HOME"))
-            .unwrap_or_else(|| home.join(hidden_data_directory()));
+        let target_user_root =
+            user_root_override().unwrap_or_else(|| config_root.join(data_namespace()));
+        let target_home_root =
+            home_override().unwrap_or_else(|| home.join(hidden_data_directory()));
 
         let legacy_skills_root = platform_skills_root(&data_root, &local_data_root, "BitFun");
         let target_skills_root =
@@ -121,6 +123,7 @@ impl MigrationRoots {
     }
 
     pub fn validate_distinct(&self) -> LegacyMigrationResult<()> {
+        ensure_upstream_migration()?;
         for (source, target) in [
             (&self.legacy_user_root, &self.target_user_root),
             (&self.legacy_home_root, &self.target_home_root),
@@ -133,6 +136,15 @@ impl MigrationRoots {
         }
         Ok(())
     }
+}
+
+fn ensure_upstream_migration() -> LegacyMigrationResult<()> {
+    if !is_upstream_product() {
+        return Err(LegacyMigrationError::InvalidRequest(
+            "BitFun legacy migration is only available in the upstream OpenBitFun product".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {

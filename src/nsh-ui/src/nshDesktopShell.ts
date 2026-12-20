@@ -4,13 +4,13 @@
 // shell unchanged. The desktop presence windows (cards, the pet) are started
 // from here and talk to this device's backend themselves (`desktopPresence.tsx`).
 
-import { computed, effect, Notifications, platform, signal, type ImageAsset } from "nsh";
+import { appInfo, computed, effect, Notifications, platform, signal, type ImageAsset } from "nsh";
 import { Application, isAvailable, Menu, Tray, Window, windows, type MenuItem, type WindowAttributes, type WindowRef } from "nsh/desktop";
 import { CARD_WINDOW_PREFIX, PET_WINDOW_ID, startDesktopPresence } from "./desktopPresence";
 import { startMiniAppWindows } from "./miniAppWindows";
 import { COMPACT_CHAT_WINDOW_ID, startCompactChatWindow } from "./compactChatWindow";
 import { compactChatMode, compactChatOpen } from "./miniAppChatBridge";
-import { tr } from "./i18n";
+import { setDesktopProductName, tr } from "./i18n";
 import { effectiveKeystroke, isCaretShortcut, keystrokeReservedHere, SHORTCUT_DEFINITIONS } from "./shortcutsStore";
 import { layout, macWindowControlsInset, macWindowTitleBarHeight } from "./theme";
 import type { FileDialogOptions, ShellActions, WindowChromeSink, WindowShell } from "./windowShell";
@@ -35,6 +35,7 @@ export interface NshDesktopShellDeps {
    * host passes it in (an imported image is an `ImageAsset` since NSH 0.7.1,
    * a URL string before); without one no tray item is shown.
    */
+  displayName?: string;
   trayIcon?: ImageAsset | string;
 }
 
@@ -85,6 +86,14 @@ function isPresenceOverlayWindow(win: WindowRef): boolean {
 }
 
 export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShell {
+  if (isAvailable) {
+    try {
+      setDesktopProductName(deps.displayName || appInfo()?.name);
+    } catch {
+      // Older or headless hosts may not expose build metadata.
+      setDesktopProductName(undefined);
+    }
+  }
   const os = platform.os;
   const closeHandlers = new Set<() => void>();
   let notificationPermissionAsked = false;

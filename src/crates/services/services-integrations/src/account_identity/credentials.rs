@@ -1,4 +1,5 @@
 use openbitfun_services_core::credential_vault::CredentialVault;
+use openbitfun_services_core::product_storage::user_root_override;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 
@@ -41,14 +42,6 @@ enum LegacyKeyringRead {
     Unavailable(String),
 }
 
-fn custom_user_root() -> Option<std::path::PathBuf> {
-    ["OPENBITFUN_USER_ROOT", "OPENBITFUN_E2E_USER_ROOT"]
-        .iter()
-        .filter_map(|name| std::env::var_os(name))
-        .find(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-}
-
 #[cfg(any(
     target_os = "windows",
     all(
@@ -57,7 +50,9 @@ fn custom_user_root() -> Option<std::path::PathBuf> {
     )
 ))]
 fn legacy_keyring_allowed() -> bool {
-    custom_user_root().is_none()
+    use openbitfun_services_core::product_storage::{home_override, is_upstream_product};
+
+    is_upstream_product() && user_root_override().is_none() && home_override().is_none()
 }
 
 #[cfg(not(any(
@@ -269,7 +264,7 @@ pub(crate) fn profile_credential_vault() -> Result<CredentialVault, String> {
     // A profile with its own user root (`OPENBITFUN_USER_ROOT`, as the path
     // manager resolves it) keeps its account sign-in there, so a scratch or
     // test profile never reads, replaces or deletes the default profile's.
-    let base = match custom_user_root() {
+    let base = match user_root_override() {
         Some(root) => root,
         None => dirs::config_dir()
             .ok_or_else(|| "system config directory unavailable".to_string())?

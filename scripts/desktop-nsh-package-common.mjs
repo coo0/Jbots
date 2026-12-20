@@ -60,6 +60,7 @@ import { prepareWhiteboardRendererAsset, syncVendorAssets } from "./sync-nsh-ven
 import { extractProductConfigArg } from "./product-customization/cli.mjs";
 import {
   desktopPackageIdentity,
+  ensureProductOutputDirectory,
   productBuildEnvironment,
   projectNshAppJson,
 } from "./product-customization/projections.mjs";
@@ -108,11 +109,24 @@ export function resolvePackageProduct({ productConfig } = {}) {
   const resolution = resolveProductDefinition({ rootDir: root, productConfig, member: "desktop" });
   const identity = desktopPackageIdentity(resolution);
   const productEnv = resolution.isDefaultProduct ? {} : productBuildEnvironment(resolution);
+  if (!identity.isDefaultProduct) {
+    productEnv.OPENBITFUN_PRODUCT_BUNDLE_ID = identity.bundleId;
+    if (identity.icons) {
+      productEnv.OPENBITFUN_PRODUCT_ICON_PNG = identity.icons.linux;
+      productEnv.OPENBITFUN_PRODUCT_ICON_ICO = identity.icons.windows;
+      const tray = join(dirname(identity.icons.linux), "tray.png");
+      if (existsSync(tray)) productEnv.OPENBITFUN_PRODUCT_TRAY_PNG = tray;
+    }
+  }
   console.log(`[product] ${identity.productId} ${identity.bundleId} "${identity.displayName}" ${identity.assemblyDigest}`);
   if (!identity.icons && !identity.isDefaultProduct) {
     console.warn(`[product] ${identity.productId} declares no members.desktop.icons; the package uses the OpenBitFun icons`);
   }
-  return { resolution, identity, productEnv };
+  // Keep the upstream path for default packages; never share staged UI across products.
+  const outDir = resolution.isDefaultProduct
+    ? join(root, "target/desktop-nsh")
+    : join(ensureProductOutputDirectory(resolution), "desktop-nsh");
+  return { resolution, identity, productEnv, outDir };
 }
 
 /** The product's icon for `platform`, or the OpenBitFun one. */
@@ -249,7 +263,7 @@ export function runDesktopTargetGc({ profile, target = null, env = process.env, 
   if (!enabled) return;
   const baseTargetDir = resolve(root, productEnv.CARGO_TARGET_DIR ?? env.CARGO_TARGET_DIR ?? "target");
   runGcBestEffort({ rootDir: root, targetDir: baseTargetDir, profile, triple: target });
-  runGcBestEffort({ rootDir: root, targetDir: runnerTargetDir(env), profile, triple: target });
+  runGcBestEffort({ rootDir: root, targetDir: runnerTargetDir({ ...env, ...productEnv }), profile, triple: target });
 }
 
 /**
@@ -497,8 +511,9 @@ export async function buildAll({ profile, target, nshOut, webOut, productEnv = {
   const startedAt = performance.now();
 
   const buildRunner = async () => {
-    const result = await buildDesktopCargo({ profile, target, runner: true });
-    stageRunnerBinary({ profileDir, target, src: result?.executables?.get("openbitfun-nsh") });
+    const env = { ...process.env, ...productEnv };
+    const result = await buildDesktopCargo({ profile, target, runner: true, env });
+    stageRunnerBinary({ profileDir, target, env, src: result?.executables?.get("openbitfun-nsh") });
   };
 
   const nonCargoTasks = [

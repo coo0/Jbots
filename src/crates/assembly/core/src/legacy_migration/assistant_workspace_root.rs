@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 /// is why the resolution is repeated here. Returns `None` when no user home
 /// directory is available.
 pub(crate) fn legacy_assistant_workspace_root() -> Option<PathBuf> {
+    if !openbitfun_services_core::product_storage::is_upstream_product() {
+        return None;
+    }
     resolve_root(
         std::env::var_os("BITFUN_HOME"),
         std::env::var_os("BITFUN_E2E_HOME"),

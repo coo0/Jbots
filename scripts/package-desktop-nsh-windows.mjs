@@ -51,7 +51,7 @@ import {
 } from "./windows-installer.mjs";
 
 const options = parseArgs();
-const { identity, productEnv } = resolvePackageProduct(options);
+const { identity, productEnv, outDir } = resolvePackageProduct(options);
 const crossTarget = options.target && options.target.includes("windows");
 if (process.platform !== "win32" && !crossTarget) {
   console.error("package-desktop-nsh-windows: run on Windows, or pass --target <triple>-pc-windows-*");
@@ -64,7 +64,6 @@ if (buildInstaller && !isccPath) {
   throw new Error("Inno Setup 6 (ISCC.exe) is required. Install it or set ISCC_PATH.");
 }
 
-const outDir = join(root, "target/desktop-nsh");
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
@@ -76,7 +75,7 @@ const app = join(outDir, "windows", appName);
 rmSync(app, { recursive: true, force: true });
 mkdirSync(join(app, "nsh"), { recursive: true });
 
-const runner = join(cargoOutDir(options), "openbitfun-nsh.exe");
+const runner = join(cargoOutDir(options, { ...process.env, ...productEnv }), "openbitfun-nsh.exe");
 const dll = join(cargoOutDir(options, productEnv), "openbitfun_desktop_lib.dll");
 requireFiles([runner, dll, join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(app, executable));
