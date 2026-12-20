@@ -58,7 +58,28 @@ pub const RENEW_AFTER: Duration = Duration::from_secs(15 * 86400);
 /// The directory base URL: [`DIRECTORY_URL_ENV`] when it is a valid relay
 /// base URL, else [`openbitfun_product_domains::account::DEFAULT_ACCOUNT_DIRECTORY_URL`].
 pub fn account_directory_url() -> String {
+    if crate::account_identity::independent_services() {
+        let value = option_env!("JBOTS_DIRECTORY_URL")
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/');
+        if crate::account_identity::account_api().is_empty()
+            || validate_relay_base_url(value).is_err()
+        {
+            return String::new();
+        }
+        return value.to_owned();
+    }
     directory_url_from(std::env::var(DIRECTORY_URL_ENV).ok().as_deref())
+}
+
+/// Legacy account login must share the configured directory, not the Link issuer.
+pub fn account_relay_url() -> String {
+    if crate::account_identity::independent_services() {
+        account_directory_url()
+    } else {
+        openbitfun_product_domains::account::DEFAULT_RELAY_URL.to_owned()
+    }
 }
 
 fn directory_url_from(value: Option<&str>) -> String {
@@ -330,6 +351,9 @@ impl DirectorySessions {
     /// The session for `device` and the directory URL, signing in when there
     /// is none, it belongs to another device, or it aged out.
     pub async fn context(&self, device: &DeviceIdentity) -> Result<(AccountSession, String)> {
+        if self.url.is_empty() {
+            return Err(anyhow!("Account directory is disabled."));
+        }
         let mut entry = self.entry.lock().await;
         if let Some(current) = entry.as_mut() {
             if current.device_id == device.device_id && current.at.elapsed() < MAX_SESSION_AGE {
@@ -907,5 +931,34 @@ mod tests {
         assert_ne!(first.token, second.token);
         settle().await;
         assert_eq!(*fake.revoked.lock().unwrap(), vec![first.token]);
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn independent_product_services_directory() {
+    if !crate::account_identity::independent_services() {
+        return;
+    }
+    let directory = account_directory_url();
+    assert_eq!(directory, account_relay_url());
+    if crate::account_identity::account_api().is_empty()
+        || option_env!("JBOTS_DIRECTORY_URL")
+            .unwrap_or_default()
+            .is_empty()
+    {
+        assert!(directory.is_empty());
+        assert!(ensure_url(&directory).is_none());
+        assert!(super::session_store::renew_session_if_due(false)
+            .await
+            .unwrap()
+            .is_none());
+    } else {
+        assert_eq!(
+            directory,
+            option_env!("JBOTS_DIRECTORY_URL")
+                .unwrap()
+                .trim_end_matches('/')
+        );
     }
 }

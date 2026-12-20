@@ -1,0 +1,13 @@
+// 仅填写公开配置，空值关闭。禁止填入私钥或访问令牌。
+{
+  "desktop": {
+    "url": "",
+    "fallback": "",
+    "pubkey": ""
+  },
+  "cli": {
+    "url": "",
+    "fallback": "",
+    "pubkey": ""
+  }
+}

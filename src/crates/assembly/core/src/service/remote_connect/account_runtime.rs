@@ -16,7 +16,9 @@ use tokio::sync::{Mutex, MutexGuard, RwLock};
 use openbitfun_services_integrations::remote_connect::account::{
     error_indicates_expired_token, AccountClient, AccountSession, RoutingIntent,
 };
-use openbitfun_services_integrations::remote_connect::directory_session::DirectorySessions;
+use openbitfun_services_integrations::remote_connect::directory_session::{
+    account_relay_url, DirectorySessions,
+};
 use openbitfun_services_integrations::remote_connect::{session_store, DeviceIdentity};
 
 use super::validate_relay_base_url;
@@ -471,7 +473,10 @@ impl AccountRuntime {
     /// nor starts routing; the caller restores routing as after any restore.
     async fn restore_from_identity(self: &Arc<Self>) -> Result<String> {
         let _login_guard = self.account_login_lock.lock().await;
-        let relay_url = openbitfun_product_domains::account::DEFAULT_RELAY_URL.to_string();
+        let relay_url = account_relay_url();
+        if relay_url.is_empty() {
+            return Err(anyhow!("Account directory is disabled."));
+        }
         let device = current_device_identity()?;
         let client = AccountClient::new();
         let device_kind = client
@@ -618,7 +623,10 @@ impl AccountRuntime {
 
     pub async fn login_with_identity(self: &Arc<Self>) -> Result<AccountLoginResult> {
         let _login_guard = self.account_login_lock.lock().await;
-        let relay_url = openbitfun_product_domains::account::DEFAULT_RELAY_URL.to_string();
+        let relay_url = account_relay_url();
+        if relay_url.is_empty() {
+            return Err(anyhow!("Account directory is disabled."));
+        }
         let expected_generation = self.account_context_generation();
         if !self.account_context_is_current(expected_generation) {
             return Err(anyhow!("account context changed"));

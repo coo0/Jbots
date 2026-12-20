@@ -3276,6 +3276,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "shell.session.openStorage": "打开存储目录",
   "shell.session.openStorageFailed": "打开存储目录失败：{{error}}",
   "shell.fullscreen": "切换全屏",
+  "about.help": "帮助",
   "shell.feedback": "用户反馈",
   "shell.feedbackUnavailable": "用户反馈尚未配置。",
   "shell.updates.check": "检查更新",

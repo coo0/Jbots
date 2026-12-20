@@ -60,23 +60,35 @@ struct ErrorBody {
 pub struct MarketClient {
     base_url: String,
     client: reqwest::Client,
-    identity: AccountIdentityClient,
+    identity: Option<AccountIdentityClient>,
 }
 
 impl MarketClient {
     pub fn configured_base_url() -> String {
+        if crate::account_identity::independent_services() {
+            return option_env!("JBOTS_MARKET_URL")
+                .unwrap_or_default()
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
+        }
         std::env::var("OPENBITFUN_MINIAPP_MARKET_API_URL")
             .unwrap_or_else(|_| DEFAULT_MARKET_API_URL.to_string())
     }
 
     pub async fn from_environment() -> Result<Self, MarketClientError> {
         let mut client = Self::new(Self::configured_base_url()).await?;
-        client.identity = AccountIdentityClient::from_environment().await?;
+        if !crate::account_identity::independent_services() {
+            client.identity = Some(AccountIdentityClient::from_environment().await?);
+        }
         Ok(client)
     }
 
     pub async fn new(base_url: impl Into<String>) -> Result<Self, MarketClientError> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
+        if base_url.is_empty() {
+            return Err(local_error("unavailable", "MiniApp market is disabled."));
+        }
         let parsed = reqwest::Url::parse(&base_url)
             .map_err(|error| local_error("invalid_market_url", error.to_string()))?;
         let local_http = parsed.scheme() == "http"
@@ -95,12 +107,25 @@ impl MarketClient {
                 .redirect(reqwest::redirect::Policy::none())
         })
         .map_err(|error| local_error("market_client_init_failed", error.to_string()))?;
-        let identity = AccountIdentityClient::new(base_url.clone()).await?;
+        let identity = if !crate::account_identity::independent_services() {
+            Some(AccountIdentityClient::new(base_url.clone()).await?)
+        } else if crate::account_identity::account_api().is_empty() {
+            None
+        } else {
+            Some(AccountIdentityClient::from_environment().await?)
+        };
         Ok(Self {
             base_url,
             client,
             identity,
         })
+    }
+
+    async fn optional_token(&mut self) -> Result<Option<String>, MarketClientError> {
+        match &mut self.identity {
+            Some(identity) => identity.access_token().await,
+            None => Ok(None),
+        }
     }
 
     pub async fn browse(
@@ -144,7 +169,7 @@ impl MarketClient {
                 "Provide up to 50 non-empty marketplace listing IDs.",
             ));
         }
-        let token = self.identity.access_token().await?;
+        let token = self.optional_token().await?;
         let request = self
             .client
             .post(self.url("/listings/lookup/summaries"))
@@ -168,7 +193,7 @@ impl MarketClient {
     }
 
     async fn listing_at(&mut self, path: &str) -> Result<MarketListingDetail, MarketClientError> {
-        let token = self.identity.access_token().await?;
+        let token = self.optional_token().await?;
         let request = self.client.get(self.url(path));
         self.json(match token {
             Some(token) => request.bearer_auth(token),
@@ -197,18 +222,29 @@ impl MarketClient {
     }
 
     pub async fn start_desktop_auth(&self) -> Result<DesktopAuthStart, MarketClientError> {
-        self.identity.start_desktop_auth().await
+        self.identity
+            .as_ref()
+            .ok_or_else(disabled_account)?
+            .start_desktop_auth()
+            .await
     }
 
     pub async fn poll_desktop_auth(
         &mut self,
         request: &DesktopAuthPollRequest,
     ) -> Result<DesktopAuthPollResponse, MarketClientError> {
-        self.identity.poll_desktop_auth(request).await
+        self.identity
+            .as_mut()
+            .ok_or_else(disabled_account)?
+            .poll_desktop_auth(request)
+            .await
     }
 
     pub async fn me(&mut self) -> Result<Option<MarketMe>, MarketClientError> {
-        self.identity.me().await
+        match &mut self.identity {
+            Some(identity) => identity.me().await,
+            None => Ok(None),
+        }
     }
 
     pub async fn set_rating(
@@ -346,14 +382,18 @@ impl MarketClient {
     }
 
     pub async fn logout(&mut self) -> Result<(), MarketClientError> {
-        self.identity.logout().await
+        self.identity
+            .as_mut()
+            .ok_or_else(disabled_account)?
+            .logout()
+            .await
     }
 
     async fn authorized(
         &mut self,
         request: RequestBuilder,
     ) -> Result<RequestBuilder, MarketClientError> {
-        let token = self.identity.access_token().await?.ok_or_else(|| {
+        let token = self.optional_token().await?.ok_or_else(|| {
             local_error(
                 "authentication_required",
                 "Sign in with GitHub to continue.",
@@ -417,10 +457,48 @@ fn transport_error(error: reqwest::Error) -> MarketClientError {
     local_error("market_unavailable", error.to_string())
 }
 
+fn disabled_account() -> MarketClientError {
+    local_error("unavailable", "Account service is disabled.")
+}
+
 fn local_error(code: impl Into<String>, message: impl Into<String>) -> MarketClientError {
     MarketClientError {
         code: code.into(),
         message: message.into(),
         request_id: None,
+    }
+}
+
+#[cfg(test)]
+mod product_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn independent_product_services() {
+        if !crate::account_identity::independent_services() {
+            return;
+        }
+        if crate::account_identity::account_api().is_empty() {
+            assert!(crate::account_identity::current_identity()
+                .await
+                .unwrap()
+                .is_none());
+            assert!(AccountIdentityClient::from_environment().await.is_err());
+            assert!(AccountIdentityClient::verify_access_token("test-only")
+                .await
+                .is_err());
+            if !MarketClient::configured_base_url().is_empty() {
+                let mut market = MarketClient::from_environment().await.unwrap();
+                assert!(market.optional_token().await.unwrap().is_none());
+                assert!(market.start_desktop_auth().await.is_err());
+            }
+        }
+        if option_env!("JBOTS_MARKET_URL")
+            .unwrap_or_default()
+            .is_empty()
+        {
+            assert!(MarketClient::configured_base_url().is_empty());
+            assert!(MarketClient::from_environment().await.is_err());
+        }
     }
 }

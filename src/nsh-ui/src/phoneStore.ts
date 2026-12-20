@@ -8,14 +8,16 @@
 // EasyTier-app route (`mesh_phone_join_info`) and the mesh pairing QR are
 // retired.
 
+import { productLink } from "./productLinks";
 import { signal } from "nsh";
 import { invokeCommand } from "./bridge";
 
-/** The web controller's address on the OpenBitFun domain. */
-export const WEB_CONTROLLER_URL = "https://super.openbitfun.com/";
+export function webControllerUrl(): string {
+  return productLink("phone", "https://super.openbitfun.com/");
+}
 
 /** The address as the panel prints it (no scheme, no trailing slash). */
-export function webControllerLabel(url: string = WEB_CONTROLLER_URL): string {
+export function webControllerLabel(url: string = webControllerUrl()): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 

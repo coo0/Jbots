@@ -732,7 +732,7 @@ pub fn init_on_startup() {
                         log::warn!("Remote connect startup init failed: {error}");
                         return;
                     }
-                    match login_account_on_relay_for_generation(openbitfun_product_domains::account::DEFAULT_RELAY_URL.to_string(), Some(startup_generation)).await {
+                    match login_account_on_relay_for_generation(openbitfun_services_integrations::remote_connect::directory_session::account_relay_url(), Some(startup_generation)).await {
                         Ok(_) => {
                             restore_saved_bots().await;
                         }
@@ -1395,7 +1395,10 @@ async fn persist_account_session(
 
 // @backend-command
 pub async fn account_login(_request: AccountAuthRequest) -> Result<AccountLoginResult, String> {
-    login_account_on_relay(openbitfun_product_domains::account::DEFAULT_RELAY_URL.to_string()).await
+    login_account_on_relay(
+        openbitfun_services_integrations::remote_connect::directory_session::account_relay_url(),
+    )
+    .await
 }
 
 async fn login_account_on_relay(relay_url: String) -> Result<AccountLoginResult, String> {
@@ -1406,6 +1409,9 @@ async fn login_account_on_relay_for_generation(
     relay_url: String,
     required_generation: Option<u64>,
 ) -> Result<AccountLoginResult, String> {
+    if relay_url.is_empty() {
+        return Err("Account directory is disabled.".to_string());
+    }
     // Keep the old account fully usable while credentials are verified. Only a
     // successful candidate is allowed to begin the protected replacement
     // transition and retire the old account's runtime state.

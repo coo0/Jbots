@@ -346,13 +346,18 @@ pub fn generate_html(report: &InsightsReport, locale: LocaleId) -> String {
         .replace("__COPIED__", l.copied)
         .replace("__COPY_ALL_CHECKED__", l.copy_all_checked);
 
+    let font_link = if option_env!("JBOTS_SERVICES") == Some("1") {
+        ""
+    } else {
+        r#"<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">"#
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="{lang}">
 <head>
   <meta charset="utf-8">
   <title>{page_title}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  {font_link}
   <style>
 {CSS}
   </style>

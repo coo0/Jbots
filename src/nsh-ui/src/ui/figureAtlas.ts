@@ -1,3 +1,4 @@
+import { productLink } from "../productLinks";
 import { Buffer } from "buffer";
 import { platform, Storage } from "nsh";
 import { parseFragment } from "parse5";
@@ -73,7 +74,9 @@ function requestStreetData(cancel: AbortSignal): typeof fetch {
 }
 
 async function fetchAtlasLayer(layer: RegionalAtlasLayer, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(ATLAS_LAYERS_URL + layer + ".json", {
+  const base = productLink("atlas", ATLAS_LAYERS_URL);
+  if (!base) throw new Error(tr("common.notConfigured"));
+  const response = await fetch(base.replace(/\/+$/, "") + "/" + layer + ".json", {
     signal,
     credentials: "omit",
     redirect: "error",

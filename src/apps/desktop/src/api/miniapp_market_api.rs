@@ -180,6 +180,9 @@ pub async fn miniapp_market_read_screenshot(
         return Err("Invalid marketplace screenshot digest.".to_owned());
     }
     let base_url = MarketClient::configured_base_url();
+    if base_url.is_empty() {
+        return Err("MiniApp market is disabled.".to_string());
+    }
     let cache = CACHE
         .get_or_try_init(|| async {
             let root = try_get_path_manager_arc()

@@ -355,7 +355,11 @@ impl CloudStreamOpener for CliCloudStream {
                 .ok_or_else(|| "the CLI runtime is shutting down".to_string())?;
             // The cloud node lives with the new-version account directory.
             let url = cloud::cloud_node_url(runtime.account_runtime().directory_url())
-                .unwrap_or_else(|| cloud::DEFAULT_CLOUD_NODE_URL.to_string());
+                .or_else(|| {
+                    (option_env!("JBOTS_SERVICES") != Some("1"))
+                        .then(|| cloud::DEFAULT_CLOUD_NODE_URL.to_string())
+                })
+                .ok_or_else(|| "Cloud directory is disabled.".to_string())?;
             cloud::open_websocket(url).await
         })
     }

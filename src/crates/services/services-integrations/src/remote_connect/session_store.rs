@@ -345,10 +345,21 @@ pub fn load_session() -> Result<Option<(String, String, [u8; 32], String)>> {
 
 /// Load and decrypt the session, including optional account-bound `device_id`.
 pub fn load_session_detailed() -> Result<Option<LoadedSession>> {
-    crate::remote_persistence::read_current_account_session(
+    let directory = crate::account_identity::independent_services()
+        .then(super::directory_session::account_directory_url);
+    if directory.as_deref() == Some("") {
+        return Ok(None);
+    }
+    let saved = crate::remote_persistence::read_current_account_session(
         &session_store_directory()?,
         &crate::remote_persistence::MachineBinding::current(),
-    )
+    )?;
+    // Never renew a credential from a previous deployment or delete it on startup.
+    Ok(saved.filter(|record| {
+        directory
+            .as_deref()
+            .is_none_or(|url| record.relay_url.trim_end_matches('/') == url)
+    }))
 }
 
 /// Atomically retire the saved credential before network revocation. A racing

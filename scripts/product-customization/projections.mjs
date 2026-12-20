@@ -1,3 +1,4 @@
+import { readServiceEnvironment } from '../jbots/services.mjs';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -57,6 +58,9 @@ export function productBuildEnvironment(resolution) {
       resolution.assembly.assemblyDigest.slice(0, 24),
       resolution.assembly.member,
     );
+  }
+  if (resolution.assembly.productId === 'jbots') {
+    Object.assign(environment, readServiceEnvironment(resolution.rootDir));
   }
   return environment;
 }

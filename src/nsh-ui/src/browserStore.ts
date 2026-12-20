@@ -30,6 +30,7 @@ import { computed, lifecycle, openUrl, signal, WebView } from "nsh";
 import { invokeCommand, listenEvent, windowShellId } from "./bridge";
 import { isCommandUnavailable } from "./hostCommands";
 import { localizeHostError, tr } from "./i18n";
+import { productLink } from "./productLinks";
 import { palette } from "./theme";
 
 /**
@@ -53,7 +54,9 @@ export function installBrowserSessionHooks(hooks: BrowserSessionHooks): void {
   sessionHooks = hooks;
 }
 
-export const BROWSER_DEFAULT_URL = "https://openbitfun.com/";
+export function browserDefaultUrl(): string {
+  return productLink("home", "https://openbitfun.com/") || "about:blank";
+}
 export const MAX_LIVE_BROWSER_PAGES = 6;
 const IDLE_PAGE_EVICT_MS = 10 * 60_000;
 const IDLE_EVICT_CHECK_INTERVAL_MS = 60_000;
@@ -499,7 +502,7 @@ function errorMessage(error: unknown): string {
 export const BROWSER_SHELL_OPERATIONS: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
   "browser.create": async args => {
     const label = requireLabel(args);
-    const url = typeof args.url === "string" ? args.url : BROWSER_DEFAULT_URL;
+    const url = typeof args.url === "string" ? args.url : browserDefaultUrl();
     const conversationId = typeof args.conversationId === "string" && args.conversationId ? args.conversationId : null;
     touchBrowserPage(label);
     if (!pageOf(label)) {
@@ -617,7 +620,7 @@ function closeBrowserPageLocally(label: string): void {
 
 function normalizeUrl(raw: string): string {
   const value = raw.trim();
-  if (!value) return BROWSER_DEFAULT_URL;
+  if (!value) return browserDefaultUrl();
   if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(value)) return value;
   return `https://${value}`;
 }
@@ -644,7 +647,7 @@ export function ensureUserPage(): Promise<void> {
   }
   if (creatingUserPage) return creatingUserPage;
   // An agent's page already on show stays on show; the user's page waits in the menu.
-  creatingUserPage = openUserPage(BROWSER_DEFAULT_URL, !presentedPage()).finally(() => {
+  creatingUserPage = openUserPage(browserDefaultUrl(), !presentedPage()).finally(() => {
     creatingUserPage = null;
   });
   return creatingUserPage;

@@ -149,14 +149,58 @@ pub async fn resolve_skill_workspace(
         .ok_or_else(|| "Legacy Skill workspace cannot be resolved".into())
 }
 
+async fn configured_market(config: &ConfigService) -> Result<SkillMarketConfig, String> {
+    let mut market: SkillMarketConfig = config
+        .get_config(Some("app.skill_market"))
+        .await
+        .map_err(|e| e.to_string())?;
+    if option_env!("JBOTS_SERVICES") == Some("1") {
+        apply_builtin_source(
+            &mut market,
+            option_env!("JBOTS_SKILLS_URL").unwrap_or_default(),
+        );
+    }
+    Ok(market)
+}
+
+fn apply_builtin_source(market: &mut SkillMarketConfig, endpoint: &str) {
+    for source in &mut market.sources {
+        if source.id == "skills-sh"
+            && source.provider == "skills-sh"
+            && source.url.trim().trim_end_matches('/') == SKILLS_SEARCH_API_BASE
+        {
+            if endpoint.is_empty() {
+                source.enabled = false;
+            } else if endpoint.trim_end_matches('/') != SKILLS_SEARCH_API_BASE {
+                source.api_token.clear();
+                source.url = endpoint.into();
+            }
+        }
+    }
+}
+
+#[test]
+fn builtin_market_policy_preserves_custom_sources() {
+    let mut market = SkillMarketConfig::default();
+    market.sources.push(SkillMarketSource {
+        url: "https://custom.example".into(),
+        ..Default::default()
+    });
+    apply_builtin_source(&mut market, "");
+    assert!(!market.sources[0].enabled);
+    assert!(market.sources[1].enabled);
+    let mut market = SkillMarketConfig::default();
+    market.sources[0].api_token = "fixture".into();
+    apply_builtin_source(&mut market, "https://skills.example");
+    assert_eq!(market.sources[0].url, "https://skills.example");
+    assert!(market.sources[0].api_token.is_empty());
+}
+
 pub async fn list_skill_market(
     config: &ConfigService,
     request: SkillMarketListRequest,
 ) -> Result<SkillMarketResponse, String> {
-    let market: SkillMarketConfig = config
-        .get_config(Some("app.skill_market"))
-        .await
-        .map_err(|e| e.to_string())?;
+    let market = configured_market(config).await?;
     let query = request
         .query
         .as_deref()
@@ -178,10 +222,7 @@ pub async fn search_skill_market(
         }
         .response(request.include_diagnostics);
     }
-    let market: SkillMarketConfig = config
-        .get_config(Some("app.skill_market"))
-        .await
-        .map_err(|e| e.to_string())?;
+    let market = configured_market(config).await?;
     fetch_configured_skill_markets(
         &market,
         Some(request.query.trim()),
@@ -220,10 +261,7 @@ pub async fn download_skill_market(
         None
     };
 
-    let market: SkillMarketConfig = config
-        .get_config(Some("app.skill_market"))
-        .await
-        .map_err(|e| e.to_string())?;
+    let market = configured_market(config).await?;
     let selected = resolve_market_installation(&market, &package)?;
     if selected.provider == "skillhub" {
         let client = SkillHubClient::new(&selected.url, &selected.api_token)?;
@@ -367,7 +405,8 @@ fn normalize_market_limit(value: Option<u32>) -> u32 {
 }
 
 fn source_base_url(source: &SkillMarketSource) -> Result<String, String> {
-    let configured = if source.id == "skills-sh"
+    let configured = if option_env!("JBOTS_SERVICES") != Some("1")
+        && source.id == "skills-sh"
         && source.provider == "skills-sh"
         && source.url.trim().trim_end_matches('/') == SKILLS_SEARCH_API_BASE
     {

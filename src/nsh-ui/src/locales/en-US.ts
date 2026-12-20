@@ -3277,6 +3277,7 @@ export const enUSMessages = {
   "shell.session.openStorage": "Open storage folder",
   "shell.session.openStorageFailed": "Failed to open the storage folder: {{error}}",
   "shell.fullscreen": "Toggle full screen",
+  "about.help": "Help",
   "shell.feedback": "Feedback",
   "shell.feedbackUnavailable": "User feedback is not configured.",
   "shell.updates.check": "Check for updates",

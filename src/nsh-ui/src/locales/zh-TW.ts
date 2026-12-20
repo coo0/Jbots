@@ -3276,6 +3276,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "shell.session.openStorage": "開啟儲存目錄",
   "shell.session.openStorageFailed": "開啟儲存目錄失敗：{{error}}",
   "shell.fullscreen": "切換全螢幕",
+  "about.help": "說明",
   "shell.feedback": "使用者回饋",
   "shell.feedbackUnavailable": "使用者回饋尚未設定。",
   "shell.updates.check": "檢查更新",

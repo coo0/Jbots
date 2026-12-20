@@ -89,11 +89,19 @@ impl LinkOptions {
     pub fn from_environment(data_dir: PathBuf, client_version: &str) -> Self {
         Self {
             data_dir,
-            issuer_url: std::env::var("OPENBITFUN_MESH_API_URL")
-                .ok()
-                .map(|value| value.trim().trim_end_matches('/').to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| DEFAULT_MESH_API_URL.to_string()),
+            issuer_url: if option_env!("JBOTS_SERVICES") == Some("1") {
+                option_env!("JBOTS_RELAY_URL")
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
+            } else {
+                std::env::var("OPENBITFUN_MESH_API_URL")
+                    .ok()
+                    .map(|value| value.trim().trim_end_matches('/').to_string())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| DEFAULT_MESH_API_URL.to_string())
+            },
             client_version: client_version.to_string(),
             preferred_listener_port: Some(11010),
             disable_p2p: std::env::var("OPENBITFUN_MESH_DISABLE_P2P")
@@ -107,8 +115,19 @@ impl LinkOptions {
     }
 }
 
-/// Whether `OPENBITFUN_MESH=off|0` turned Link off for this process.
+/// Independent hosts require all three services; the runtime opt-out always wins.
 pub fn disabled_by_environment() -> bool {
+    if option_env!("JBOTS_SERVICES") == Some("1")
+        && [
+            option_env!("JBOTS_RELAY_URL"),
+            option_env!("JBOTS_DIRECTORY_URL"),
+            option_env!("JBOTS_ACCOUNT_URL"),
+        ]
+        .iter()
+        .any(|value| value.unwrap_or_default().trim().is_empty())
+    {
+        return true;
+    }
     std::env::var("OPENBITFUN_MESH")
         .map(|value| value.eq_ignore_ascii_case("off") || value == "0")
         .unwrap_or(false)
@@ -558,6 +577,10 @@ impl Link {
             .and_then(|bytes| serde_json::from_slice::<CachedCredentials>(&bytes).ok())
             .filter(|cached| cached.user_id == account.user_id)
             .filter(|cached| {
+                option_env!("JBOTS_SERVICES") != Some("1")
+                    || cached.issuer_url.as_deref() == Some(self.normalized_issuer_url())
+            })
+            .filter(|cached| {
                 cached
                     .device_id
                     .as_deref()
@@ -856,6 +879,24 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn independent_product_services_link() {
+        if option_env!("JBOTS_SERVICES") != Some("1") {
+            return;
+        }
+        let options = LinkOptions::from_environment(PathBuf::new(), "test");
+        assert_eq!(
+            options.issuer_url,
+            option_env!("JBOTS_RELAY_URL")
+                .unwrap_or_default()
+                .trim()
+                .trim_end_matches('/')
+        );
+        if options.issuer_url.is_empty() {
+            assert!(disabled_by_environment());
+        }
+    }
 
     struct StaticSession {
         identity: AccountIdentity,

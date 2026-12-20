@@ -10,12 +10,14 @@ import { CARD_WINDOW_PREFIX, PET_WINDOW_ID, startDesktopPresence } from "./deskt
 import { startMiniAppWindows } from "./miniAppWindows";
 import { COMPACT_CHAT_WINDOW_ID, startCompactChatWindow } from "./compactChatWindow";
 import { compactChatMode, compactChatOpen } from "./miniAppChatBridge";
+import { installProductLinks } from "./productLinks";
 import { setDesktopProductName, tr } from "./i18n";
 import { effectiveKeystroke, isCaretShortcut, keystrokeReservedHere, SHORTCUT_DEFINITIONS } from "./shortcutsStore";
 import { layout, macWindowControlsInset, macWindowTitleBarHeight } from "./theme";
 import type { FileDialogOptions, ShellActions, WindowChromeSink, WindowShell } from "./windowShell";
 
 export interface NshDesktopShellDeps {
+  productLinks?: string;
   onReopen?: (listener: () => void) => () => void;
   /**
    * The folder picker. NSH has a file picker but no folder picker, so the
@@ -86,6 +88,7 @@ function isPresenceOverlayWindow(win: WindowRef): boolean {
 }
 
 export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShell {
+  const inAppUpdates = installProductLinks(deps.productLinks);
   if (isAvailable) {
     try {
       setDesktopProductName(deps.displayName || appInfo()?.name);
@@ -298,7 +301,7 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
     nativeDragRegions: true,
     // The native backend runs the app's own update channel for this bundle
     // (`backend_protocol/native_commands/update.rs`).
-    inAppUpdates: true,
+    inAppUpdates,
     menuShortcutIds: MENU_SHORTCUT_IDS,
     async probe(sink: WindowChromeSink) {
       // macOS traffic lights and the Windows hidden title bar's native caption

@@ -7,7 +7,7 @@
 
 import { Clipboard, openUrl, Text, View } from "nsh";
 import { tr } from "../i18n";
-import { WEB_CONTROLLER_URL, webControllerLabel } from "../phoneStore";
+import { webControllerUrl, webControllerLabel } from "../phoneStore";
 import { compactLayout, layout, palette, radii, space, textStyle } from "../theme";
 import { Icon } from "../ui/icons";
 import { pushToast } from "../ui/overlays";
@@ -57,7 +57,7 @@ function AddressRow() {
           userSelect: "text",
         }}
       >
-        {WEB_CONTROLLER_URL}
+        {webControllerUrl()}
       </Text>
       <View style={{ width: "100%", flexDirection: "row", gap: space.xs }}>
         <Button
@@ -67,7 +67,7 @@ function AddressRow() {
           style={{ flex: 1, minHeight: compactLayout() ? layout.touchTarget : undefined }}
           leadingIcon="copy"
           accessibilityLabel="phone-copy-url"
-          onPress={() => void copy(WEB_CONTROLLER_URL)}
+          onPress={() => void copy(webControllerUrl())}
         />
         <Button
           label={tr("phone.open")}
@@ -76,7 +76,7 @@ function AddressRow() {
           style={{ flex: 1, minHeight: compactLayout() ? layout.touchTarget : undefined }}
           leadingIcon="external-link"
           accessibilityLabel="phone-open-url"
-          onPress={() => open(WEB_CONTROLLER_URL)}
+          onPress={() => open(webControllerUrl())}
         />
       </View>
     </View>
@@ -85,6 +85,7 @@ function AddressRow() {
 
 /** The body of the "Open on your phone" sheet. */
 export function UseOnPhonePanel() {
+  if (!webControllerUrl()) return <Text style={textStyle("label", { color: palette().textSecondary })}>{tr("common.notConfigured")}</Text>;
   return (
     <View
       accessibilityLabel="use-on-phone"
@@ -100,7 +101,7 @@ export function UseOnPhonePanel() {
       >
         {tr("phone.intro", { url: webControllerLabel() })}
       </Text>
-      <QrCodeView value={WEB_CONTROLLER_URL} size={compactLayout() ? 176 : 192} accessibilityLabel="phone-qr" />
+      <QrCodeView value={webControllerUrl()} size={compactLayout() ? 176 : 192} accessibilityLabel="phone-qr" />
       <AddressRow />
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs, maxWidth: 360 }}>
         <Icon name="shield" size={12} color={palette().textMuted} />

@@ -1,5 +1,6 @@
 import { openUrl, signal, Text, View } from "nsh";
 import { controllerAppVersion, invokeCommand } from "../bridge";
+import { productLink } from "../productLinks";
 import { formatPercent } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { compactLayout, controlHeight, palette, radii, space, textStyle, uiFontWeight } from "../theme";
@@ -333,6 +334,13 @@ function AboutFactsPanel(props: AboutDialogProps) {
 }
 
 export function AboutDialog(props: AboutDialogProps) {
+  const links = {
+    releases: productLink("releases", RELEASE_NOTES_URL),
+    license: productLink("license", LICENSES_URL),
+    repo: productLink("repo", GITHUB_REPOSITORY_URL),
+    help: productLink("help"),
+    feedback: productLink("feedback"),
+  };
   const closeDialog = () => aboutOpen.set(false);
 
   return (
@@ -379,7 +387,7 @@ export function AboutDialog(props: AboutDialogProps) {
             <AboutFactsPanel update={props.update} />
           </View>
         </View>
-        <View style={{
+        {Object.values(links).some(Boolean) && <View style={{
           borderTopWidth: 1,
           borderColor: palette().borderSubtle,
           paddingTop: space.lg,
@@ -390,36 +398,20 @@ export function AboutDialog(props: AboutDialogProps) {
           gap: space.sm,
         }}>
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
-            <Button
-              label={tr("about.releaseNotes")}
-              variant="ghost"
-              size="sm"
-              trailingIcon="external-link"
-              style={{ paddingHorizontal: space.xs }}
-              testID="about-release-notes"
-              accessibilityLabel={tr("about.releaseNotes")}
-              onPress={() => openLink(RELEASE_NOTES_URL)}
-            />
-            <Button
-              label={tr("about.licenses")}
-              variant="ghost"
-              size="sm"
-              trailingIcon="external-link"
-              style={{ paddingHorizontal: space.xs }}
-              testID="about-licenses"
-              accessibilityLabel={tr("about.licenses")}
-              onPress={() => openLink(LICENSES_URL)}
-            />
+            {links.releases && <Button label={tr("about.releaseNotes")} variant="ghost" size="sm" trailingIcon="external-link"
+              style={{ paddingHorizontal: space.xs }} testID="about-release-notes" accessibilityLabel={tr("about.releaseNotes")}
+              onPress={() => openLink(links.releases)} />}
+            {links.license && <Button label={tr("about.licenses")} variant="ghost" size="sm" trailingIcon="external-link"
+              style={{ paddingHorizontal: space.xs }} testID="about-licenses" accessibilityLabel={tr("about.licenses")}
+              onPress={() => openLink(links.license)} />}
+            {links.help && <Button label={tr("about.help")} variant="ghost" size="sm" trailingIcon="external-link"
+              onPress={() => openLink(links.help)} />}
+            {links.feedback && <Button label={tr("shell.feedback")} variant="ghost" size="sm" trailingIcon="external-link"
+              onPress={() => openLink(links.feedback)} />}
           </View>
-          <Button
-            label={tr("about.github")}
-            variant="outline"
-            size="sm"
-            leadingIcon="star"
-            accessibilityLabel={tr("about.github")}
-            onPress={() => openLink(GITHUB_REPOSITORY_URL)}
-          />
-        </View>
+          {links.repo && <Button label={tr("about.github")} variant="outline" size="sm" leadingIcon="star"
+            accessibilityLabel={tr("about.github")} onPress={() => openLink(links.repo)} />}
+        </View>}
       </View>
     </ModalDialog>
   );

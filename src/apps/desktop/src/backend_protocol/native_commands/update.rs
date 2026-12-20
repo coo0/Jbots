@@ -48,8 +48,26 @@ fn package_kind() -> Result<&'static str, String> {
     })
 }
 
+fn independent_updates() -> bool {
+    option_env!("JBOTS_SERVICES") == Some("1")
+}
+
+fn configured_feed() -> Option<(&'static str, Option<&'static str>, &'static str)> {
+    let primary = option_env!("JBOTS_UPDATE_URL")?.trim();
+    let key = option_env!("JBOTS_UPDATE_PUBKEY")?.trim();
+    let fallback = option_env!("JBOTS_UPDATE_FALLBACK")
+        .map(str::trim)
+        .filter(|url| !url.is_empty() && *url != primary);
+    (!primary.is_empty() && !key.is_empty()).then_some((primary, fallback, key))
+}
+
 fn local_update_supported() -> bool {
-    is_upstream_product() && cfg!(any(target_os = "macos", windows, target_os = "linux"))
+    let enabled = if independent_updates() {
+        configured_feed().is_some()
+    } else {
+        is_upstream_product()
+    };
+    enabled && cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }
 
 pub(crate) fn start_automatic_updates(host: &Arc<NativeHost>) {
@@ -94,10 +112,20 @@ async fn check_automatic_update(host: &NativeHost) -> Result<bool, String> {
 /// The release key the build was signed for. Packaging passes the public key
 /// the Tauri build injects into its updater config (`TAURI_UPDATER_PUBKEY`).
 fn release_pubkey() -> Option<&'static str> {
+    if independent_updates() {
+        return configured_feed().map(|(_, _, key)| key);
+    }
     option_env!("OPENBITFUN_NATIVE_UPDATER_PUBKEY")
         .or(option_env!("TAURI_UPDATER_PUBKEY"))
         .map(str::trim)
         .filter(|key| !key.is_empty())
+}
+
+fn unavailable_message() -> String {
+    if independent_updates() {
+        return "In-app updates are not configured for this build".to_string();
+    }
+    NO_RELEASE_KEY.into()
 }
 
 const NO_RELEASE_KEY: &str = "In-app updates are not available in this build: it was not packaged with the release signing key. Download the latest version from openbitfun.com";
@@ -114,6 +142,15 @@ fn platform_key() -> String {
 /// Manifest URLs in the order they are tried. Development builds may point at
 /// a local manifest with `OPENBITFUN_NATIVE_UPDATER_ENDPOINT`.
 fn endpoints() -> Vec<String> {
+    if independent_updates() {
+        let Some((primary, fallback, _)) = configured_feed() else {
+            return Vec::new();
+        };
+        return std::iter::once(primary)
+            .chain(fallback)
+            .map(str::to_owned)
+            .collect();
+    }
     if cfg!(any(debug_assertions, feature = "devtools")) {
         if let Ok(endpoint) = std::env::var("OPENBITFUN_NATIVE_UPDATER_ENDPOINT") {
             if !endpoint.trim().is_empty() {
@@ -324,7 +361,7 @@ pub(crate) async fn check_peer_update(
         return Err(UNSUPPORTED_IN_PLACE_UPDATE.to_string());
     }
     if release_pubkey().is_none() {
-        return Err(NO_RELEASE_KEY.to_string());
+        return Err(unavailable_message());
     }
     let response = discover_update().await?;
     let _ = host.emit("update://availability", Value::Null);
@@ -462,7 +499,7 @@ pub(in crate::backend_protocol) fn check_for_updates(
     let _ = (host, args);
     Box::pin(async move {
         if release_pubkey().is_none() {
-            return Err(NO_RELEASE_KEY.to_string());
+            return Err(unavailable_message());
         }
         serde_json::to_value(discover_controller_update().await?).map_err(|error| error.to_string())
     })
@@ -481,6 +518,13 @@ pub(in crate::backend_protocol) fn get_pending_update(
             include_download: bool,
         }
         let request: StatusRequest = arg_or_default(&args, "request", "get_pending_update")?;
+        if independent_updates() && configured_feed().is_none() {
+            return Ok(if request.include_download {
+                json!({ "pending": null, "download": null, "available": null })
+            } else {
+                Value::Null
+            });
+        }
         if request.include_download {
             let active = download_progress().clone();
             if active.is_some() {
@@ -574,7 +618,7 @@ async fn download(
     if !local_update_supported() {
         return Err(UNSUPPORTED_IN_PLACE_UPDATE.to_string());
     }
-    let pubkey = release_pubkey().ok_or_else(|| NO_RELEASE_KEY.to_string())?;
+    let pubkey = release_pubkey().ok_or_else(unavailable_message)?;
     let _operation = UPDATE.get_or_init(Default::default).lock().await;
     let kind = package_kind()?;
     let dir = cache_dir(kind)?;
@@ -857,7 +901,7 @@ async fn install(host: &NativeHost, version: String) -> Result<(), String> {
     if !host.shell().offers(operation) {
         return Err("The attached desktop shell cannot restart for an update".into());
     }
-    let pubkey = release_pubkey().ok_or_else(|| NO_RELEASE_KEY.to_string())?;
+    let pubkey = release_pubkey().ok_or_else(unavailable_message)?;
     let _operation = UPDATE
         .get_or_init(Default::default)
         .try_lock()
@@ -930,6 +974,31 @@ pub(in crate::backend_protocol) fn install_pending_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_update_sources_require_a_complete_feed() {
+        if !independent_updates() {
+            return;
+        }
+        let primary = option_env!("JBOTS_UPDATE_URL").unwrap_or_default().trim();
+        let key = option_env!("JBOTS_UPDATE_PUBKEY")
+            .unwrap_or_default()
+            .trim();
+        let fallback = option_env!("JBOTS_UPDATE_FALLBACK")
+            .unwrap_or_default()
+            .trim();
+        if primary.is_empty() || key.is_empty() {
+            assert_eq!(release_pubkey(), None);
+            assert!(endpoints().is_empty());
+        } else {
+            assert_eq!(release_pubkey(), Some(key));
+            let mut expected = vec![primary];
+            if !fallback.is_empty() && fallback != primary {
+                expected.push(fallback);
+            }
+            assert_eq!(endpoints(), expected);
+        }
+    }
 
     fn manifest(version: &str, platforms: Value) -> Manifest {
         serde_json::from_value(json!({

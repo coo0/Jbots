@@ -51,6 +51,7 @@ installBackendConnection(connection);
 
 const shell = createNshDesktopShell({
   displayName: DesktopChrome.displayName(),
+  productLinks: DesktopChrome.productLinks(),
   trayIcon: DesktopChrome.trayIcon() || trayMark,
   onReopen: optional.onReopen,
   saveTextFile: typeof optional.saveTextFile === "function"

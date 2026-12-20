@@ -47,3 +47,42 @@ test('原生启动器和后端使用同一份品牌，默认构建不注入覆�
   assert.equal(productEnv.OPENBITFUN_PRODUCT_TRAY_PNG, join(root, 'products/jbots/icons/tray.png'));
   assert.deepEqual(resolvePackageProduct().productEnv, {});
 });
+
+import { serviceEnvironment } from './services.mjs';
+
+const empty = { services: {}, links: {}, updates: {} };
+test('桌面与 CLI 共用独立策略，缺省不注入任何外部地址或上游公钥', () => {
+  const desktop = resolvePackageProduct(parseArgs(plan(['desktop']).steps[0].slice(1))).productEnv;
+  const cli = selectedCliPlan(plan(['cli']).steps[1].slice(2), 'build').environment;
+  for (const [key, value] of Object.entries(serviceEnvironment(empty))) {
+    assert.equal(value, key === 'JBOTS_SERVICES' ? '1' : '');
+    assert.equal(desktop[key], cli[key]);
+    assert.equal(resolvePackageProduct().productEnv[key], undefined);
+  }
+});
+
+test('服务、链接和更新源独立且不覆盖模型环境', () => {
+  const env = serviceEnvironment({
+    services: { account: 'https://account.example/api', relay: 'https://relay.example/directory' },
+    links: { home: 'https://home.example' },
+    updates: { desktop: { url: 'https://updates.example/latest.json', pubkey: 'fixture' } },
+  });
+  assert.equal(env.JBOTS_ACCOUNT_URL, 'https://account.example/api');
+  assert.equal(env.JBOTS_RELAY_URL, 'https://relay.example/directory');
+  assert.equal(env.JBOTS_HOME_URL, 'https://home.example/');
+  assert.equal(env.JBOTS_UPDATE_URL, 'https://updates.example/latest.json');
+  assert.equal(env.JBOTS_CLI_UPDATE_URL, '');
+  assert.equal(env.JBOTS_UPDATE_FALLBACK, '');
+  assert.equal(env.JBOTS_MARKET_URL, '');
+  assert.ok(Object.keys(env).every(k => /^JBOTS_/.test(k)));
+});
+
+test('拒绝误填字段、带凭据地址和不完整的更新配置', () => {
+  for (const account of ['http://example.org', 'https://user@example.org', 'https://example.org/?q=test', null]) {
+    assert.throws(() => serviceEnvironment({ ...empty, services: { account } }));
+  }
+  assert.throws(() => serviceEnvironment({ ...empty, services: { model: '' } }));
+  for (const cli of [{ pubkey: 'fixture' }, { url: 'https://example.org' }, { fallback: 'https://example.org' }]) {
+    assert.throws(() => serviceEnvironment({ ...empty, updates: { cli } }));
+  }
+});

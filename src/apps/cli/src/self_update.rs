@@ -462,6 +462,9 @@ fn peer_platform() -> Option<PlatformSpec> {
     {
         return None;
     }
+    if independent_updates() {
+        return Some(platform);
+    }
     let endpoint = if cfg!(target_os = "linux") {
         option_env!("OPENBITFUN_CLI_LINUX_UPDATER_ENDPOINT")
     } else {
@@ -511,6 +514,9 @@ async fn update_from_configured_sources(
     check_only: bool,
     peer: Option<PeerUpdate<'_>>,
 ) -> Result<UpdateOutcome> {
+    if independent_updates() && configured_feed().is_none() {
+        return Err(anyhow!("CLI updates are not configured for this build"));
+    }
     let Some(platform) = (if peer.is_some() {
         peer_platform()
     } else {
@@ -684,7 +690,8 @@ async fn update_from_configured_sources(
         }
         // Checksum passed, so the bytes are intact. Signature proves who made
         // them — the part a mirror or proxy cannot forge.
-        if let Some(pubkey) = release_pubkey() {
+        {
+            let pubkey = release_pubkey().context("CLI updates are not configured")?;
             let sig_url = canonical_sig_url
                 .as_deref()
                 .or(candidate.sig_url.as_deref());
@@ -819,6 +826,22 @@ async fn fetch_manifests(
     client: &Client,
     platform: PlatformSpec,
 ) -> (Vec<(&'static str, CliBinariesManifest)>, Vec<String>) {
+    if independent_updates() {
+        let mut errors = Vec::new();
+        for (name, url) in [
+            ("primary", platform.github_manifest),
+            ("fallback", platform.mirror_manifest),
+        ] {
+            match fetch_manifest(client, url).await {
+                Ok(manifest) => return (vec![(name, manifest)], errors),
+                Err(error) => errors.push(format!("{name}: {error:#}")),
+            }
+            if platform.github_manifest == platform.mirror_manifest {
+                break;
+            }
+        }
+        return (Vec::new(), errors);
+    }
     // Concurrently: one unreachable source must not add its whole ceiling to
     // the other's, which matters most on the startup path.
     if platform.github_manifest == platform.mirror_manifest {
@@ -1166,9 +1189,24 @@ const RELEASE_PUBKEY: Option<&str> = option_env!("OPENBITFUN_RELEASE_PUBKEY");
 /// against it is strictly stronger than their old checksum-only fallback.
 const OFFICIAL_RELEASE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUwRjQ3Q0JFNkNDMEEzNzYKUldSMm84QnN2bnowVU9CYzNOb1RWVzA2d2RpR003cExQM0xwaUw0QTNTcDRueGtCc1dsSlJUeG4K";
 
-/// The trust root for release archives. Always present, so signature
-/// verification is mandatory on every update path.
+fn independent_updates() -> bool {
+    option_env!("JBOTS_SERVICES") == Some("1")
+}
+
+fn configured_feed() -> Option<(&'static str, Option<&'static str>, &'static str)> {
+    let primary = option_env!("JBOTS_CLI_UPDATE_URL")?.trim();
+    let key = option_env!("JBOTS_CLI_UPDATE_PUBKEY")?.trim();
+    let fallback = option_env!("JBOTS_CLI_UPDATE_FALLBACK")
+        .map(str::trim)
+        .filter(|url| !url.is_empty() && *url != primary);
+    (!primary.is_empty() && !key.is_empty()).then_some((primary, fallback, key))
+}
+
+/// Missing product trust disables updates, never signature verification.
 fn release_pubkey() -> Option<&'static str> {
+    if independent_updates() {
+        return configured_feed().map(|(_, _, key)| key);
+    }
     RELEASE_PUBKEY
         .filter(|key| !key.trim().is_empty())
         .or(Some(OFFICIAL_RELEASE_PUBKEY))
@@ -1678,7 +1716,16 @@ fn copy_plugin_host_resources(source: &Path, destination: &Path) -> Result<()> {
 }
 
 fn current_platform() -> Option<PlatformSpec> {
-    platform_for(std::env::consts::OS, std::env::consts::ARCH)
+    let platform = platform_for(std::env::consts::OS, std::env::consts::ARCH)?;
+    if !independent_updates() {
+        return Some(platform);
+    }
+    let (primary, fallback, _) = configured_feed()?;
+    Some(PlatformSpec {
+        github_manifest: primary,
+        mirror_manifest: fallback.unwrap_or(primary),
+        ..platform
+    })
 }
 
 fn platform_for(os: &str, arch: &str) -> Option<PlatformSpec> {
@@ -1820,6 +1867,41 @@ mod tests {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn independent_update_sources_require_a_complete_feed() {
+        if !independent_updates() {
+            return;
+        }
+        let primary = option_env!("JBOTS_CLI_UPDATE_URL")
+            .unwrap_or_default()
+            .trim();
+        let key = option_env!("JBOTS_CLI_UPDATE_PUBKEY")
+            .unwrap_or_default()
+            .trim();
+        let fallback = option_env!("JBOTS_CLI_UPDATE_FALLBACK")
+            .unwrap_or_default()
+            .trim();
+        if primary.is_empty() || key.is_empty() {
+            assert_eq!(release_pubkey(), None);
+            assert!(current_platform().is_none());
+        } else {
+            assert_eq!(release_pubkey(), Some(key));
+            if let Some(spec) = current_platform() {
+                assert_eq!(spec.github_manifest, primary);
+                assert_eq!(
+                    spec.mirror_manifest,
+                    if fallback.is_empty() {
+                        primary
+                    } else {
+                        fallback
+                    }
+                );
+            } else {
+                assert!(platform_for(std::env::consts::OS, std::env::consts::ARCH).is_none());
+            }
+        }
+    }
 
     #[test]
     fn installer_helper_fixture() {

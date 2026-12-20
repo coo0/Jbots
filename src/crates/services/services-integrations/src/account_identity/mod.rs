@@ -20,6 +20,30 @@ use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 pub const DEFAULT_ACCOUNT_API_URL: &str = "https://auth.openbitfun.com/api/v1";
+
+pub(crate) fn independent_services() -> bool {
+    option_env!("JBOTS_SERVICES") == Some("1")
+}
+
+pub(crate) fn account_api() -> &'static str {
+    if independent_services() {
+        option_env!("JBOTS_ACCOUNT_URL")
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/')
+    } else {
+        DEFAULT_ACCOUNT_API_URL
+    }
+}
+
+fn enabled_account_api() -> Result<&'static str, MarketClientError> {
+    let url = account_api();
+    if url.is_empty() {
+        return Err(local_error("unavailable", "Account service is disabled."));
+    }
+    Ok(url)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAuthStart {
@@ -84,6 +108,9 @@ impl MarketMe {
 
 /// The signed-in account of this profile as surfaces show it, or `None`.
 pub async fn current_identity() -> Result<Option<AccountIdentityView>, MarketClientError> {
+    if account_api().is_empty() {
+        return Ok(None);
+    }
     let mut client = AccountIdentityClient::from_environment().await?;
     Ok(client.me().await?.and_then(|me| me.identity()))
 }
@@ -190,9 +217,10 @@ impl AccountIdentityClient {
                 "Invalid GitHub account credential.",
             ));
         }
+        let api = enabled_account_api()?;
         let client = shared_verify_client()?;
         let response = client
-            .get(format!("{DEFAULT_ACCOUNT_API_URL}/me"))
+            .get(format!("{api}/me"))
             .bearer_auth(access_token)
             .send()
             .await
@@ -220,6 +248,9 @@ impl AccountIdentityClient {
     }
 
     pub async fn from_environment() -> Result<Self, MarketClientError> {
+        if independent_services() {
+            return Self::new(enabled_account_api()?).await;
+        }
         let base_url = std::env::var("OPENBITFUN_ACCOUNT_API_URL")
             .or_else(|_| std::env::var("OPENBITFUN_MINIAPP_MARKET_API_URL"))
             .unwrap_or_else(|_| DEFAULT_ACCOUNT_API_URL.to_string());
