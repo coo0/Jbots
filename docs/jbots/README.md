@@ -1,0 +1,13 @@
+# JBots 开发入口
+
+JBots 基于 OpenBitFun 2.0 Preview 独立发行。根目录说明主要面向上游，开发 JBots 请从 `develop` 开始，使用独立构建入口。
+
+| 目标 | 阅读顺序 |
+|---|---|
+| 新服务器接手 | [交接](HANDOVER.md) → [Linux 搭建](SERVER-SETUP.md) → [开发与测试](DEVELOPMENT.md) |
+| 了解产品 | [技术架构](ARCHITECTURE.md) · [开发路线](ROADMAP.md) |
+| 改品牌、服务、更新 | [独立化方案及八项审查](P0-03.md) · [产品配置](../../products/jbots/) |
+| 引入上游功能 | [分支、同步与回退](UPSTREAM-SYNC.md) |
+| AI 协作 | [仓库规则](../../AGENTS-CN.md)及目标目录最近的 AGENTS.md |
+
+架构和路线整理自原工作区的 `JBots-architecture.md` 与 `JBots-phase1.md`。历史实验解释设计取舍，不是待执行指令。除克隆外，命令默认在仓库根目录执行。

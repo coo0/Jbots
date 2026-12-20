@@ -6,6 +6,13 @@ OpenBitFun 2.0 is a Rust workspace plus one shared NSH UI (`src/nsh-ui`), delive
 
 Repository rule: **keep product logic platform-agnostic, then expose it through platform adapters**.
 
+## JBots distribution rules
+
+- Read [handover](docs/jbots/HANDOVER.md) and [guides](docs/jbots/README.md) first. Check branch and nearest guide. Use `develop`; keep `feature/bot` separate until explicitly resumed.
+- Reuse upstream code; isolate different business behavior behind narrow interfaces. Preserve default behavior, compatibility identifiers and licenses. No global renaming.
+- Keep public settings in `products/jbots/`. Run `node scripts/jbots/build.mjs check` before product builds. Unconfigured services and updates stay off without upstream fallback. Preserve user model endpoints and permissions. Never commit secrets or personal data.
+- Keep upstream fetch-only. Review syncs in isolation; no publication or push without approval. Update handover and roadmap with evidence, distinguishing builds from device tests. Keep both root guides aligned.
+
 ## Where rules live
 
 - This file holds cross-cutting rules and stable repository entry points. The nearest `AGENTS.md` to the files you change owns local boundaries, crate tables, surface commands, and focused verification; if it conflicts with this file, the nearer guide wins.
