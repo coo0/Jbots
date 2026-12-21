@@ -23,6 +23,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyWebBrand, createWebEntry } from './jbots/web.mjs';
 import { webRuntimeEnv, webRuntimeEnvAsync } from './nsh-motion-runtime.mjs';
 import { findMatchingNsh, NSH_VERSION, parseNshVersion } from './ci/install-nsh.mjs';
 import { MANIFEST_FILE, readUiBundleManifest, writeUiBundleManifest } from './write-ui-bundle-manifest.mjs';
@@ -131,6 +132,18 @@ export function computeDesktopWebSourceFingerprint({
     hash.update('\0');
   }
 
+  if (product === 'jbots') {
+    const inputs = [
+      'scripts/build-desktop-web-ui.mjs', 'scripts/jbots/web.mjs', 'scripts/jbots/services.mjs',
+      'scripts/product-customization/resolver.mjs', 'scripts/product-customization/projections.mjs',
+      ...collectSourceFiles(path.join(rootDir, 'products/jbots')).map(file => `products/jbots/${file.relative}`),
+    ];
+    for (const file of inputs) {
+      if (existsSync(path.join(rootDir, file))) {
+        hash.update(`file:${file}\0`).update(readFileSync(path.join(rootDir, file))).update('\0');
+      }
+    }
+  }
   const runtimePatches = ['web.patch'];
   for (const file of ['scripts/nsh-motion-runtime.mjs', ...runtimePatches.map(name => `patches/nsh-${NSH_VERSION.slice(1)}/${name}`)]) {
     if (existsSync(path.join(rootDir, file))) hash.update(readFileSync(path.join(rootDir, file)));
@@ -244,7 +257,8 @@ function prepareDesktopRendererAssets(rootDir) {
   }
 }
 
-function finalizeStagedWebBundle({ rootDir, outDir, stagingDir, fingerprint, nsh, product }) {
+function finalizeStagedWebBundle({ rootDir, outDir, stagingDir, fingerprint, nsh, product, web }) {
+  if (web) applyWebBrand(stagingDir, web);
   const { bundleDir: stagedBundleDir, bundleId, manifest } = writeUiBundleManifest(stagingDir, {
     nsh,
     ...(product ? { product } : {}),
@@ -287,8 +301,9 @@ export function buildDesktopWebUi({
   console.log(`[desktop-web] Building web UI bundle (${plan.reason})...`);
   const stagingDir = `${outDir}.staging-${process.pid}-${Date.now()}`;
   rmSync(stagingDir, { recursive: true, force: true });
+  const web = product === 'jbots' ? createWebEntry(rootDir) : undefined;
   try {
-    const built = spawnSync('nsh', ['package', 'src/nsh-ui/WebApp.tsx', '--target', 'web', '-o', stagingDir], {
+    const built = spawnSync('nsh', ['package', web?.entry ?? 'src/nsh-ui/WebApp.tsx', '--target', 'web', '-o', stagingDir], {
       cwd: rootDir,
       stdio: 'inherit',
       env: webRuntimeEnv(nshEnv),
@@ -300,13 +315,21 @@ export function buildDesktopWebUi({
         `nsh package src/nsh-ui/WebApp.tsx --target web failed (${built.error?.message ?? `status ${built.status ?? 'unknown'}`})`,
       );
     }
-    return finalizeStagedWebBundle({ rootDir, outDir, stagingDir, fingerprint, nsh, product });
+    return finalizeStagedWebBundle({ rootDir, outDir, stagingDir, fingerprint, nsh, product, web });
   } finally {
+    web?.cleanup();
     rmSync(stagingDir, { recursive: true, force: true });
   }
 }
 
-function verifyPrebuiltWebBundle(outDir) {
+export function desktopWebSite(outDir, identity) {
+  if (identity?.productId !== 'jbots') return path.join(outDir, 'OpenBitFun');
+  const { bundleDir } = verifyPrebuiltWebBundle(outDir, identity.productId);
+  if (bundleDir !== path.join(outDir, identity.displayName)) throw new Error('Unexpected JBots Web directory');
+  return bundleDir;
+}
+
+function verifyPrebuiltWebBundle(outDir, product = 'openbitfun') {
   const stampPath = path.join(outDir, STAMP_FILE);
   if (!existsSync(stampPath)) {
     throw new Error(`OPENBITFUN_PREBUILT_UI=1 requires a prebuilt web UI stamp at ${stampPath}`);
@@ -319,7 +342,10 @@ function verifyPrebuiltWebBundle(outDir) {
   if (!existsSync(path.join(bundleDir, 'index.html')) || !existsSync(path.join(bundleDir, MANIFEST_FILE))) {
     throw new Error(`Prebuilt web UI bundle at ${bundleDir} is incomplete`);
   }
-  const { bundleId } = readUiBundleManifest(bundleDir);
+  const { bundleId, manifest } = readUiBundleManifest(bundleDir);
+  if ((stamp.product ?? 'openbitfun') !== product || manifest.product !== product) {
+    throw new Error(`Prebuilt web UI product mismatch: expected ${product}, got ${manifest.product}`);
+  }
   if (bundleId !== stamp.bundleId) {
     throw new Error(`Prebuilt web UI manifest bundleId (${bundleId}) does not match stamp (${stamp.bundleId})`);
   }
@@ -335,7 +361,7 @@ export async function buildDesktopWebUiAsync({
   signal = undefined,
 } = {}) {
   if (!force && env.OPENBITFUN_PREBUILT_UI === '1') {
-    const verified = verifyPrebuiltWebBundle(outDir);
+    const verified = verifyPrebuiltWebBundle(outDir, product);
     console.log(`[desktop-web] Web UI bundle ${verified.reason} (bundleId ${verified.bundleId})`);
     return verified;
   }
@@ -359,11 +385,12 @@ export async function buildDesktopWebUiAsync({
   console.log(`[desktop-web] Building web UI bundle (${plan.reason})...`);
   const stagingDir = `${outDir}.staging-${process.pid}-${Date.now()}`;
   rmSync(stagingDir, { recursive: true, force: true });
+  const web = product === 'jbots' ? createWebEntry(rootDir) : undefined;
   try {
     const runtimeEnv = await webRuntimeEnvAsync(nshEnv, false, { signal });
     if (signal?.aborted) throw new Error('Aborted');
     await new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn('nsh', ['package', 'src/nsh-ui/WebApp.tsx', '--target', 'web', '-o', stagingDir], {
+      const child = spawn('nsh', ['package', web?.entry ?? 'src/nsh-ui/WebApp.tsx', '--target', 'web', '-o', stagingDir], {
         cwd: rootDir,
         stdio: 'inherit',
         env: runtimeEnv,
@@ -390,8 +417,9 @@ export async function buildDesktopWebUiAsync({
         }
       });
     });
-    return finalizeStagedWebBundle({ rootDir, outDir, stagingDir, fingerprint, nsh, product });
+    return finalizeStagedWebBundle({ rootDir, outDir, stagingDir, fingerprint, nsh, product, web });
   } finally {
+    web?.cleanup();
     rmSync(stagingDir, { recursive: true, force: true });
   }
 }

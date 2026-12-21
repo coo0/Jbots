@@ -72,6 +72,30 @@ pub fn get_embedded_prompt(prompt_name: &str) -> Option<&'static str> {
     openbitfun_agent_content::agent_prompt(prompt_name)
 }
 
+// Project only built-in role declarations before inserting user context.
+fn builtin_role<'a>(template: &'a str, product: &str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    if product != "jbots" {
+        return Cow::Borrowed(template);
+    }
+    let Some(start) = template.find("You are ") else {
+        return Cow::Borrowed(template);
+    };
+    if !matches!(template[..start].trim(), "" | "# Role") {
+        return Cow::Borrowed(template);
+    }
+    let role = template[start..].lines().next().unwrap_or_default();
+    if !role.contains("OpenBitFun") {
+        return Cow::Borrowed(template);
+    }
+    static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\bOpenBitFun\b").expect("valid product name pattern")
+    });
+    let mut result = template.to_owned();
+    result.replace_range(start..start + role.len(), &NAME.replace_all(role, "JBots"));
+    Cow::Owned(result)
+}
+
 /// Returns all built-in Agent prompt keys.
 #[allow(dead_code)]
 pub fn get_all_embedded_prompt_names() -> Vec<&'static str> {
@@ -191,8 +215,12 @@ pub trait Agent: Send + Sync + 'static {
             OpenBitFunError::Agent(format!("{} not found in embedded files", template_name))
         })?;
 
+        let template = builtin_role(
+            system_prompt_template,
+            openbitfun_core_types::product_identity::product_id(),
+        );
         let prompt = prompt_components
-            .build_prompt_from_template(system_prompt_template)
+            .build_prompt_from_template(template.as_ref())
             .await?;
 
         Ok(prompt)
@@ -283,6 +311,29 @@ mod tests {
             EMBEDDED_PROMPTS.get("standard_mode").copied(),
             get_embedded_prompt("standard_mode")
         );
+    }
+
+    #[test]
+    fn jbots_builtin_role_preserves_catalog_and_control_tool() {
+        let template = "You are OpenBitFun using OpenBitFunControl.
+OpenBitFun";
+        assert_eq!(
+            super::builtin_role(template, "jbots"),
+            "You are JBots using OpenBitFunControl.
+OpenBitFun"
+        );
+        for key in [
+            "standard_mode",
+            "ultimate_mode",
+            "claw_mode",
+            "openbitfun_agent",
+        ] {
+            let raw = get_embedded_prompt(key).unwrap();
+            let branded = super::builtin_role(raw, "jbots");
+            assert!(branded.contains("JBots"), "{key}");
+            assert!(branded.contains("OpenBitFunControl"), "{key}");
+            assert_eq!(super::builtin_role(raw, "openbitfun"), raw);
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { productService } from "../productLinks";
 import { TabGroup } from "../ui/TabGroup";
 import { cleanup, computed, effect, Image, Scroll, signal, Text, untracked, View, type ScrollRef, type ViewRef } from "nsh";
 import { backendConnection } from "../bridge";
@@ -214,12 +215,18 @@ function QuietList(props: { label: string; items: ReadonlyArray<string>; overflo
 }
 
 function viewTabs(): ReadonlyArray<SegmentedTabOption<SpacesView>> {
-  return [
+  const tabs: SegmentedTabOption<SpacesView>[] = [
     { value: "library", label: tr("spaces.p4.apps"), accessibilityLabel: "spaces-view-library" },
     { value: "cards", label: tr("spaces.p4.cards"), accessibilityLabel: "spaces-view-cards" },
     { value: "market", label: tr("market.viewMarket"), accessibilityLabel: "spaces-view-market" },
     { value: "submissions", label: tr(compactLayout() ? "market.mySubmissionsShort" : "market.viewSubmissions"), accessibilityLabel: "spaces-view-submissions" },
   ];
+  return tabs.filter(tab => viewEnabled(tab.value));
+}
+
+function viewEnabled(view: SpacesView): boolean {
+  if (view === "submissions") return productService("market") && productService("account");
+  return view !== "market" || productService("market");
 }
 
 function refreshCurrentView(): void {
@@ -467,7 +474,7 @@ function InstalledSpaceDetails(props: {
             />
             <SpacePinButton appId={app().id} accessibilityLabel="space-detail-pin" />
             <SpaceWindowButton appId={app().id} accessibilityLabel="space-detail-window" />
-            <If when={props.onViewListing && origin()?.listingId}>
+            <If when={productService("market") && props.onViewListing ? origin()?.listingId : undefined}>
               {listingId => (
                 <Button
                   label={tr("market.viewListing")}
@@ -1014,6 +1021,7 @@ export function SpacesScene(props: { embedded?: boolean }) {
     void deviceContext();
     void backendConnection();
     const view = spacesView();
+    if (!viewEnabled(view)) { spacesView.set("library"); return; }
     untracked(() => {
       if (installedDetail()?.from !== view) installedDetail.set(null);
       if (view === "market") enterMarket();

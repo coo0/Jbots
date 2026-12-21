@@ -48,10 +48,21 @@ fn build_embedded_builtin_skills_metadata() -> Result<(), Box<dyn std::error::Er
     if embed_root.exists() {
         fs::remove_dir_all(&embed_root)?;
     }
+    println!("cargo:rerun-if-env-changed=OPENBITFUN_PRODUCT_ID");
+    let jbots = std::env::var("OPENBITFUN_PRODUCT_ID").as_deref() == Ok("jbots");
     for relative in &files {
         let dest = embed_root.join(relative);
         fs::create_dir_all(dest.parent().expect("skill file has a parent"))?;
-        fs::copy(builtin_root.join(relative), dest)?;
+        let source = if jbots && relative.as_path() == Path::new("commit-push-pr/SKILL.md") {
+            let path = Path::new(&manifest_dir)
+                .join("product_skills/jbots")
+                .join(relative);
+            println!("cargo:rerun-if-changed={}", path.display());
+            path
+        } else {
+            builtin_root.join(relative)
+        };
+        fs::copy(source, dest)?;
     }
     println!(
         "cargo:rustc-env=OPENBITFUN_EMBEDDED_SKILLS_DIR={}",
@@ -62,7 +73,7 @@ fn build_embedded_builtin_skills_metadata() -> Result<(), Box<dyn std::error::Er
         let normalized = relative_path.to_string_lossy().replace('\\', "/");
         hasher.update(normalized.as_bytes());
         hasher.update([0]);
-        hasher.update(fs::read(builtin_root.join(&relative_path))?);
+        hasher.update(fs::read(embed_root.join(&relative_path))?);
         hasher.update([0xff]);
     }
     let bundle_hash = format!("{:x}", hasher.finalize());

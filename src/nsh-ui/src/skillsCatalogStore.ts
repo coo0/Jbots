@@ -5,6 +5,7 @@
 // - `invokeCommand`: `get_global_skill_settings`, `set_global_skill_disabled`,
 //   `list_skill_market`, `search_skill_market`, `download_skill_market`, `read_file_content`
 
+import { productService } from "./productLinks";
 import { computed, signal } from "nsh";
 import { invokeCommand, invokeRawCommand } from "./bridge";
 import { tr } from "./i18n";
@@ -665,6 +666,7 @@ function normalizeMarketResponse(raw: unknown): { skills: SkillMarketRecord[]; s
 }
 
 export async function loadSkillMarketCatalog(query?: string): Promise<void> {
+  if (!productService("skills")) return;
   const ticket = ++marketLoadTicket;
   const trimmed = (query ?? marketSearchQuery()).trim();
   marketLoading.set(true);

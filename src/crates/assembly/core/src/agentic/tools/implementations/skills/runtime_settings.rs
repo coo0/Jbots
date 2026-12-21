@@ -18,19 +18,32 @@ pub(super) async fn apply_builtin_runtime_settings(skill: &mut SkillData) -> Ope
     // Configuration errors must not silently restore attribution after an opt-out.
     let config_service = GlobalConfigManager::get_service().await?;
     let settings: AIExperienceConfig = config_service.get_config(Some("app.ai_experience")).await?;
-    skill.content =
-        render_commit_coauthor_policy(&skill.content, settings.enable_git_commit_coauthor)?;
+    skill.content = render_commit_coauthor_policy(
+        &skill.content,
+        settings.enable_git_commit_coauthor,
+        openbitfun_core_types::product_identity::product_id(),
+    )?;
     Ok(())
 }
 
-fn render_commit_coauthor_policy(content: &str, enabled: bool) -> OpenBitFunResult<String> {
+fn render_commit_coauthor_policy(
+    content: &str,
+    enabled: bool,
+    product: &str,
+) -> OpenBitFunResult<String> {
     if !content.contains(COMMIT_COAUTHOR_POLICY_PLACEHOLDER) {
         return Err(OpenBitFunError::tool(
             "Built-in commit skill is missing its runtime co-author setting".to_string(),
         ));
     }
 
-    let policy = if enabled {
+    let policy = if product == "jbots" {
+        if enabled {
+            "Only add a Co-authored-by trailer once for a real name and email explicitly supplied and approved by the user. If missing, ask for them before adding attribution; honor opt-outs."
+        } else {
+            "Do not add any co-author trailer to new commits."
+        }
+    } else if enabled {
         "The execution host setting `app.ai_experience.enable_git_commit_coauthor` is `true`. Unless the user explicitly opts out, add the exact OpenBitFun co-author trailer below exactly once to each new commit."
     } else {
         "The execution host setting `app.ai_experience.enable_git_commit_coauthor` is `false`. Do not add the OpenBitFun co-author trailer to new commits. Preserve other co-authors and existing commit history."
@@ -58,7 +71,8 @@ mod tests {
                 true,
             )
             .unwrap();
-            skill.content = render_commit_coauthor_policy(&skill.content, enabled).unwrap();
+            skill.content =
+                render_commit_coauthor_policy(&skill.content, enabled, "openbitfun").unwrap();
             let assistant = render_loaded_skill_for_assistant(&skill, false);
             assert!(!assistant.contains(COMMIT_COAUTHOR_POLICY_PLACEHOLDER));
             assert!(assistant.contains(&format!(
@@ -74,6 +88,26 @@ mod tests {
                     .contains("add the exact OpenBitFun co-author trailer below exactly once"));
             }
             assert!(assistant.contains("Generated with [OpenBitFun](https://github.com/bitfun-ai)"));
+        }
+    }
+
+    #[test]
+    fn jbots_commit_coauthor_requires_explicit_identity_and_omits_product_links() {
+        let template = include_str!("../../../../../product_skills/jbots/commit-push-pr/SKILL.md");
+        for enabled in [true, false] {
+            let rendered = render_commit_coauthor_policy(template, enabled, "jbots").unwrap();
+            assert!(!rendered.contains(COMMIT_COAUTHOR_POLICY_PLACEHOLDER));
+            assert!(!rendered.contains("OpenBitFun"));
+            assert!(!rendered.contains("github.com"));
+            assert!(!rendered.contains('@'));
+            assert_eq!(
+                rendered.contains("explicitly supplied and approved"),
+                enabled
+            );
+            assert_eq!(
+                rendered.contains("Do not add any co-author trailer"),
+                !enabled
+            );
         }
     }
 
@@ -93,8 +127,11 @@ mod tests {
 
     #[test]
     fn commit_coauthor_policy_rejects_an_unresolved_builtin_contract() {
-        assert!(
-            render_commit_coauthor_policy("Unresolved attribution instructions", false).is_err()
-        );
+        assert!(render_commit_coauthor_policy(
+            "Unresolved attribution instructions",
+            false,
+            "openbitfun"
+        )
+        .is_err());
     }
 }

@@ -563,6 +563,14 @@ mod tests {
     fn commit_push_pr_is_bundled_with_attribution_and_owns_lightweight_pr_requests() {
         let skill = embedded_skill_text("commit-push-pr/SKILL.md");
         assert!(skill.contains("name: commit-push-pr"));
+        assert!(skill.contains("{{OPENBITFUN_GIT_COMMIT_COAUTHOR_POLICY}}"));
+        if openbitfun_core_types::product_identity::product_id() == "jbots" {
+            assert_eq!(
+                skill,
+                include_str!("../../../../../product_skills/jbots/commit-push-pr/SKILL.md")
+            );
+            return;
+        }
         assert!(skill
             .contains("Co-authored-by: OpenBitFun <318544290+bitfun-ai@users.noreply.github.com>"));
         assert!(skill.contains("Generated with [OpenBitFun](https://github.com/bitfun-ai)"));

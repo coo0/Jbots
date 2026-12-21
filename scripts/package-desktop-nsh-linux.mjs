@@ -19,6 +19,7 @@
 // (see the `desktop-nsh-linux` CI job). The native updater replaces this
 // portable package in a writable installation directory.
 
+import { desktopWebSite } from "./build-desktop-web-ui.mjs";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { desktopPackageFiles } from "./release-assets.mjs";
@@ -53,6 +54,7 @@ if (process.platform !== "linux" && !crossTarget) {
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
+const webSite = desktopWebSite(webOut, identity);
 
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const appName = identity.fileStem;
@@ -68,10 +70,10 @@ chmodSync(join(app, "openbitfun-nsh"), 0o755);
 cpSync(so, join(app, "libopenbitfun_desktop_lib.so"));
 copyUiBundle(nshOut, join(app, "nsh"), identity, "linux");
 
-writeWebBundleManifest(join(webOut, "OpenBitFun"), identity);
+writeWebBundleManifest(webSite, identity);
 copyResources(
   backendResources({
-    webSite: join(webOut, "OpenBitFun"),
+    webSite,
     dshProfile: dshProfileResource(),
   }),
   app,

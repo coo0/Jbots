@@ -1,3 +1,4 @@
+import { productService } from "./src/productLinks";
 import {
   batch,
   cleanup,
@@ -930,7 +931,7 @@ function NavBar(props: { windowInset?: number } = {}) {
 /** The name the account row shows: the backend's identity projection (`accountDisplay`), else "Sign in". */
 function accountLabel(): string {
   const display = accountDisplay();
-  if (!display.signedIn) return tr("nav.signIn");
+  if (!display.signedIn) return tr(productService("account") ? "nav.signIn" : "product.name");
   return display.identity?.displayName || tr("signin.signedIn");
 }
 
@@ -1017,6 +1018,7 @@ function accountMenuItems(): DropdownMenuItem[] {
     accessibilityLabel: "footer-about",
     onSelect: () => openAboutDialog(),
   });
+  if (!controllerPort() && !isAccountSignedIn() && !productService("account")) return items;
   items.push(
     controllerPort()
       ? {
@@ -2567,7 +2569,7 @@ function ErrorBanner() {
           tone="danger"
           message={localizeHostError(message())}
           action={
-            isAuthRequiredError(message()) ? (
+            productService("account") && isAuthRequiredError(message()) ? (
               <Button
                 label={tr("devices.signInCta")}
                 variant="secondary"
@@ -3755,9 +3757,9 @@ function StudioApp() {
     void loadFontPreference();
     void localContentWidthReady.then(() => syncContentWidthFromHost());
     void localSidebarPinsReady.then(() => syncSidebarPinsFromHost());
-    initAccountSync();
+    if (productService("account")) initAccountSync();
     ensureQuickActions();
-    void loadAccountState();
+    if (productService("account")) void loadAccountState();
     void loadSavedConnections({ probeConnectivity: false });
   }));
   const stopSpaceAgentSurface = installSpaceAgentSurface(); // wave22-p4: the agent opens Spaces inside the app
@@ -4191,7 +4193,7 @@ function StudioApp() {
       </If>
       <GlobalSearchPanel open={searchOpen} commands={localizedCommandItems} settings={settingsSearchItems} capabilities={searchCapabilities}
         activate={runShellSearchItem} icon={searchItemIcon} shortcut={shortcutLabelFor("search.global")} />
-      <AccountAuthModal />
+      {productService("account") ? <AccountAuthModal /> : null}
       <RemoteDisclaimerModal />
       <SessionActionDialogs />
       <SideQuestionCloseDialog />

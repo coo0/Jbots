@@ -8,6 +8,15 @@ output=$2
 digest=$3
 profile=$4
 case "$format" in linux|deb|appimage) ;; *) exit 2 ;; esac
+if [[ $format != appimage ]]; then
+  maintainer=$(jq -er '.maintainerEmail | strings | select(test("^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$") and (contains("\n") | not))' products/jbots/linux.json) || {
+    echo 'Invalid JBots DEB maintainer email' >&2; exit 1
+  }
+  if [[ ${maintainer,,} == *.invalid ]]; then
+    echo 'Development-only DEB maintainer; configure products/jbots/linux.json before release' >&2
+    if [[ $profile == release ]]; then exit 1; fi
+  fi
+fi
 machine=$(uname -m)
 # Same Type 2 runtime pins as scripts/ci/preview/linux.sh.
 case "$machine" in
@@ -103,7 +112,7 @@ Version: ${version/-/\~}
 Architecture: $debarch
 Section: devel
 Priority: optional
-Maintainer: JBots <packages@jbots.invalid>
+Maintainer: JBots <$maintainer>
 Installed-Size: $(du -sk "$dest" "$share" | awk '{n+=$1} END{print n}')
 Depends: ${deps#shlibs:Depends=}, libwebkitgtk-6.0-4, libadwaita-1-0, libxdo3, libtesseract5, libasound2t64, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0
 Description: JBots desktop application

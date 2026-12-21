@@ -1,3 +1,4 @@
+import { productService } from "../productLinks";
 import { WorkspaceIndexStatus } from "../ui/WorkspaceIndexStatus";
 import {
   batch,
@@ -1022,6 +1023,7 @@ const SETTINGS_PAGE_ALIASES: Partial<Record<SettingsPageId, { pageId: SettingsPa
 
 /** The page an id draws on (an alias resolves to the page that hosts it). */
 export function resolveSettingsPage(id: SettingsPageId, anchor?: string): SettingsPageId {
+  if ((id === "profile" || id === "openbitfun") && !productService("account")) return "general";
   // Preserve deep links from builds that embedded ACP in the MCP page.
   if (id === "mcp" && anchor === "acp") return "external-agents";
   // wave23-E: Account › Super Agent is gated off (`productGates.ts`); a request for it opens Profile.
@@ -1038,6 +1040,7 @@ export function settingsScopeOf(id: SettingsPageId): SettingsScope {
 }
 
 function settingsPageVisible(page: SettingsPageEntry): boolean {
+  if ((page.id === "profile" || page.id === "openbitfun") && !productService("account")) return false;
   if (page.id === "openbitfun" && !superAgentUi()) return false; // wave23-E: Super Agent gated off
   if (page.nativeOnly && windowShellId() !== "nsh-desktop") return false;
   if (page.id === "pet" && compactLayout() && !companionAvailableHere()) return false;
@@ -9754,7 +9757,7 @@ function SettingsNavigationPanel(props: { compact?: boolean; docked?: boolean })
         contentStyle={{ paddingHorizontal: inset(), paddingBottom: space.xl + (props.docked ? 0 : settingsScrollBottomInset()) }}>
         <If when={searchMode()} else={
           <View style={{ gap: props.compact ? space.lg : space.md }}>
-            <Each of={SETTINGS_PAGE_GROUPS} key={group => group.id}>
+            <Each of={SETTINGS_PAGE_GROUPS.filter(group => visibleSettingsPages(group).length > 0)} key={group => group.id}>
               {group => {
                 const heading = () => tr(group().labelKey);
                 const extra = () => group().id === "device" ? <DeviceScopeChip /> : undefined;

@@ -1,5 +1,9 @@
 # JBots 开发交接 · 2026-12-21
 
+P0-05C2～C5：Ubuntu AppImage 已通过用户实机验收。未配置的账号、远程设备、市场和外链按产品策略关闭，保留本地渠道、配对和导入。内置角色使用 JBots，联合署名和桌宠默认关闭，保留显式设置。修复 Web 临时入口缺少 NSH 清单及平台打包器误取旧 OpenBitFun 目录的问题，按产品和构建清单校验。DEB 开发包仍用占位邮箱，正式打包前须在 `products/jbots/linux.json` 配置维护者邮箱。
+
+Ubuntu x86_64：32 项构建测试、67 项 NSH 聚焦测试、JBots 和默认产品各 8 项 Rust 聚焦测试通过，类型、国际化、主题检查通过。使用单 Cargo 任务、关闭并行 Cargo、双核、8 GiB 硬限额、禁用任务交换空间，构建峰值约 7 GiB。不要运行全量 NSH 测试。`dist/jbots/` 的 release-fast 三个包均通过 SHA256；核验最终 Web 标题、ID、压缩副本和图标。隔离 HOME/XDG、Xvfb、D-Bus 下 AppImage 与 DEB 解包程序分别作为主实例交替启动通过，设备标识保持一致，上游样本未变化。测试脚本改为同时等待配置和设备文件。整个脚本插桩失败，另行观察解包程序启动：存在公网 HTTPS 连接尝试，单独复测解析到第三方模型目录 `models.dev`，不代表离线或所有操作均无上游请求。已备份旧版并校验替换用户目录中的 AppImage，通过 Ubuntu 菜单文件启动，确认 `com.jbots.desktop` 和 `backend ready`，OpenBitFun 保持运行，用户确认验收正常。未实装 DEB、验证真实浏览器、远程场景或其他平台。
+
 P0-05：Ubuntu x86_64 的 `release-fast` 桌面包和本地试制 AppImage 已启动。用户确认程序坞图标与悬停名称正常；Linux 托盘改用 `tray-linux.png` 后，正常用户实例的 StatusNotifierItem 在 16、24、32 像素均返回透明底、放大的薄荷绿 J，用户已目视确认新版顶栏。
 
 P0-05A：`node scripts/jbots/build.mjs linux --profile release-fast` 已在 Ubuntu 24.04 x86_64 生成 `dist/jbots/` 下的 2.0.0 AppImage、DEB、tar.gz 和 SHA256SUMS。产品与打包聚焦回归 58 项通过；使用本地已校验 runtime。两包解包比对通过，独立 HOME/XDG、Xvfb 和 D-Bus 下分别启动 AppImage 与 DEB 解包程序，日志均出现 `backend ready`，后端路径均属于各自包。APT 模拟只新增 jbots-desktop。未实际安装到宿主、未验证升级卸载、缺依赖环境、ARM64 或远程场景。后续按[开发指南](DEVELOPMENT.md)在干净系统做安装验收；注意此前用户桌面入口指向 `target/` 下的试制包，并非新 `dist/` 产物。

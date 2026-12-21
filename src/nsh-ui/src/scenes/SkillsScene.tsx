@@ -1,3 +1,4 @@
+import { productService } from "../productLinks";
 import { ResourceList, ResourceRow, ResourceSkeleton } from "../ui/ResourceList";
 import { TabGroup } from "../ui/TabGroup";
 import { cleanup, computed, effect, lifecycle, List, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
@@ -817,6 +818,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
     const tab = skillsTab();
     const dev = deviceContext() || "local";
     if (tab !== "marketplace") return;
+    if (!productService("skills")) { skillsTab.set("installed"); return; }
     const query = untracked(() => marketSearchQuery()).trim();
     const loaded = untracked(() => marketLoadedKey());
     if (loaded === null || (!untracked(() => marketLoading()) && lastMarketDevice !== dev)) {
@@ -857,7 +859,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
         { value: "installed" as SkillTab, label: tr("skills.installed"), accessibilityLabel: "skills-tab-installed" },
         { value: "groups" as SkillTab, label: tr("skills.groups.titleShort"), accessibilityLabel: "skills-tab-groups" },
         { value: "marketplace" as SkillTab, label: tr("market.viewMarket"), accessibilityLabel: "skills-tab-marketplace" },
-      ]}
+      ].filter(item => item.value !== "marketplace" || productService("skills"))}
       value={skillsTab()}
       onChange={chooseTab}
     />
@@ -1058,8 +1060,8 @@ export function SkillsScene(props: { embedded?: boolean }) {
                 <StudioEmpty
                   icon="bulb"
                   message={hasActiveInstalledFilter() ? tr("skills.emptyFilteredTitle") : tr("skills.emptyTitle")}
-                  detail={hasActiveInstalledFilter() ? tr("skills.emptyFilteredSubtitle") : tr("skills.emptySubtitle")}
-                  action={
+                  detail={hasActiveInstalledFilter() ? tr("skills.emptyFilteredSubtitle") : productService("skills") ? tr("skills.emptySubtitle") : undefined}
+                  action={hasActiveInstalledFilter() || productService("skills") ? (
                     <Button
                       label={hasActiveInstalledFilter() ? tr("common.resetFilter") : tr("skills.emptyAction")}
                       variant="secondary"
@@ -1071,7 +1073,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
                         else chooseTab("marketplace");
                       }}
                     />
-                  }
+                  ) : undefined}
                 />
               </If>
 

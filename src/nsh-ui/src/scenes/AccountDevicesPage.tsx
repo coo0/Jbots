@@ -64,6 +64,8 @@ import {
 import { Badge, Button, ConfigRow, ConfigSection, IconButton, InlineBanner, InputBox, ToggleSwitch } from "../ui/primitives";
 import { MoreMenu, QrCodeView } from "../ui/studio";
 import { ObpPairingCard } from "./ObpPairingCard";
+import { productService } from "../productLinks";
+import { webControllerUrl } from "../phoneStore";
 import { UseOnPhonePanel } from "./UseOnPhonePanel";
 
 type ChannelId = "telegram" | "feishu" | "weixin";
@@ -1165,15 +1167,17 @@ function AccountDevicesSection() {
       </ConfigSection>
       <ConfigSection title={tr("settings.devicesPage.access")} accessibilityLabel="account-this-device-group" flush notice={<PageError owner="device" />}>
         <AllowControlRow />
-        <ConfigRow
-          label={tr("settings.devicesPage.phone")}
-          accessibilityLabel="account-open-on-phone"
-          divider={false}
-          topDivider
-          onPress={() => phoneSheetOpen.set(true)}
-        >
-          <Icon name="chevron-right" size={12} color={palette().textMuted} />
-        </ConfigRow>
+        <If when={webControllerUrl()}>
+          <ConfigRow
+            label={tr("settings.devicesPage.phone")}
+            accessibilityLabel="account-open-on-phone"
+            divider={false}
+            topDivider
+            onPress={() => phoneSheetOpen.set(true)}
+          >
+            <Icon name="chevron-right" size={12} color={palette().textMuted} />
+          </ConfigRow>
+        </If>
       </ConfigSection>
       <ModalDialog
         open={phoneSheetOpen()}
@@ -1193,7 +1197,7 @@ export function AccountDevicesPage() {
   void loadObpStatus();
   return (
     <View style={{ gap: layout.sectionGap }}>
-      <AccountDevicesSection />
+      {productService("remote") ? <AccountDevicesSection /> : null}
       <If when={obpStatus()?.available === true && (obpStatus()?.pairedClients?.length ?? 0) > 0}>
         <ObpPairingCard autoload={false} />
       </If>

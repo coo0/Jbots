@@ -1649,6 +1649,8 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "index.rebuild": "重建索引",
   "index.clear": "清除索引",
   "index.confirmClear": "清除「{{name}}」的索引？工作區檔案會保留，重新開啟工作區時可能自動建立索引。",
+  "settings.field.commitCoauthorIndependent": "Git 提交共同署名",
+  "settings.field.commitCoauthorHintIndependent": "僅使用你明確提供並確認的協作者姓名和電子郵件地址。",
   "settings.field.commitCoauthor": "提交訊息附帶 OpenBitFun 署名",
   "settings.field.commitCoauthorHint": "於產生的 Git 提交訊息末尾附加共同作者標記",
   "settings.field.editorFontSize": "字級",

@@ -29,7 +29,8 @@ for first in "$1" "$2"; do
   trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do
     kill -0 "$pid" || { tail primary.log; exit 1; }
-    if [[ $(owner 2>/dev/null) == "(uint32 $pid,)" ]] && grep -rqi 'backend ready' config/jbots/logs 2>/dev/null; then break; fi
+    if [[ $(owner 2>/dev/null) == "(uint32 $pid,)" && -s config/jbots/config/app.json && -s home/.jbots/device_identity.json ]] &&
+      grep -rqi 'backend ready' config/jbots/logs 2>/dev/null; then break; fi
     sleep .2
   done
   test "$(owner)" = "(uint32 $pid,)"

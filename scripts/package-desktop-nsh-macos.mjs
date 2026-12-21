@@ -22,6 +22,7 @@
 // TAURI_UPDATER_PUBKEY so the backend verifies packages with the release key.
 // Requires Rust 1.97 or newer for the NSH crates.
 
+import { desktopWebSite } from "./build-desktop-web-ui.mjs";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -60,6 +61,7 @@ const { identity, productEnv, outDir } = resolvePackageProduct(options);
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
+const webSite = desktopWebSite(webOut, identity);
 
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const artifact = { appName: identity.fileStem, version: pkg.version, os: "macos", arch: target };
@@ -91,7 +93,6 @@ if (identity.binaryName.toLowerCase() !== executable.toLowerCase()) {
 cpSync(dylib, join(contents, "Frameworks/libopenbitfun_desktop_lib.dylib"));
 copyUiBundle(nshOut, join(contents, "Resources/nsh"), identity);
 
-const webSite = join(webOut, "OpenBitFun");
 if (!existsSync(webSite)) console.warn("no web bundle; browsers and phones will get the build hint page");
 writeWebBundleManifest(webSite, identity);
 copyResources(

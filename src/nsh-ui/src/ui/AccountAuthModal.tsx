@@ -10,6 +10,7 @@
 // `openAccountAuthModal(...)` opens the dialog from any surface;
 // `onAccountAuthChanged` listeners refresh device lists on sign-in or sign-out.
 
+import { productService } from "../productLinks";
 import { Scroll, cleanup, effect, signal, Text, untracked, View, type Signal } from "nsh";
 import { accountDisplay } from "../accountDisplay";
 import { entryDeviceId } from "../bridge";
@@ -198,6 +199,7 @@ function showAccountAuthModal(options?: OpenAccountAuthModalOptions): void {
  * shows the disclaimer first and opens the sign-in dialog only after agreement.
  */
 export function openAccountAuthModal(options?: OpenAccountAuthModalOptions): void {
+  if (!productService("account")) return;
   if (accountDisplay().signedIn || emailChallenge() || githubAuthFlow() || remoteDisclaimerAgreed()) {
     showAccountAuthModal(options);
     return;

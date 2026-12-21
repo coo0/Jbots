@@ -1650,6 +1650,8 @@ export const enUSMessages = {
   "index.rebuild": "Rebuild index",
   "index.clear": "Clear index",
   "index.confirmClear": "Clear the index for “{{name}}”? Your files will be kept. Automatic indexing may run again when you reopen the workspace.",
+  "settings.field.commitCoauthorIndependent": "Git commit co-authorship",
+  "settings.field.commitCoauthorHintIndependent": "Use only co-author names and email addresses you explicitly provide and confirm.",
   "settings.field.commitCoauthor": "Attribute commits to OpenBitFun",
   "settings.field.commitCoauthorHint": "Adds the co-author trailer the desktop uses to generated commit messages",
   "settings.field.editorFontSize": "Font size",

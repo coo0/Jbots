@@ -786,8 +786,7 @@ pub struct AIExperienceConfig {
     /// User-defined quick actions (post-coding menu); persisted for the web UI.
     #[serde(default = "default_quick_actions")]
     pub quick_actions: Vec<AiExperienceQuickAction>,
-    /// Whether built-in commit workflows add OpenBitFun as a Git co-author.
-    #[serde(default = "default_true")]
+    /// Whether built-in commit workflows may add a Git co-author.
     pub enable_git_commit_coauthor: bool,
     /// Whether a completed interactive turn offers a one-sentence next-input suggestion.
     #[serde(default = "default_true")]
@@ -2703,13 +2702,13 @@ impl Default for AIExperienceConfig {
         Self {
             enable_session_title_generation: true,
             enable_welcome_panel_ai_analysis: false,
-            enable_agent_companion: true,
+            enable_agent_companion: product_identity::product_id() != "jbots",
             agent_companion_pet: default_agent_companion_pet(),
             enable_workspace_search: false,
             workspace_search_budget_gib: std::num::NonZeroU32::new(2).unwrap(),
             voice_input: VoiceInputConfig::default(),
             quick_actions: default_quick_actions(),
-            enable_git_commit_coauthor: true,
+            enable_git_commit_coauthor: product_identity::product_id() != "jbots",
             enable_prompt_suggestion: true,
             enable_desktop_cards: true,
         }
@@ -3311,7 +3310,12 @@ mod tests {
             }]
         });
         let settings: super::AIExperienceConfig = serde_json::from_value(legacy.clone()).unwrap();
-        assert!(settings.enable_git_commit_coauthor);
+        let expected = super::product_identity::product_id() != "jbots";
+        assert_eq!(settings.enable_git_commit_coauthor, expected);
+        assert_eq!(
+            super::AIExperienceConfig::default().enable_git_commit_coauthor,
+            expected
+        );
 
         let mut persisted = serde_json::to_value(settings).unwrap();
         assert!(
@@ -3319,11 +3323,13 @@ mod tests {
             "retired visual mode setting should not be serialized"
         );
         assert_eq!(persisted["quick_actions"], legacy["quick_actions"]);
-        persisted["enable_git_commit_coauthor"] = serde_json::json!(false);
-        let opted_out: super::AIExperienceConfig =
-            serde_json::from_value(persisted.clone()).unwrap();
-        assert!(!opted_out.enable_git_commit_coauthor);
-        assert_eq!(serde_json::to_value(opted_out).unwrap(), persisted);
+        for enabled in [true, false] {
+            persisted["enable_git_commit_coauthor"] = serde_json::json!(enabled);
+            let restored: super::AIExperienceConfig =
+                serde_json::from_value(persisted.clone()).unwrap();
+            assert_eq!(restored.enable_git_commit_coauthor, enabled);
+            assert_eq!(serde_json::to_value(restored).unwrap(), persisted);
+        }
     }
 
     #[test]
@@ -4070,6 +4076,26 @@ mod tests {
         assert_eq!(pet.package_path, "builtin:boxcat");
 
         let serialized = serde_json::to_value(&config).expect("config should serialize");
+        let expected = super::product_identity::product_id() != "jbots";
+        assert_eq!(
+            AIExperienceConfig::default().enable_agent_companion,
+            expected
+        );
+        let mut legacy = serialized.clone();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("enable_agent_companion");
+        let restored: AIExperienceConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.enable_agent_companion, expected);
+        assert_eq!(restored.agent_companion_pet, config.agent_companion_pet);
+        for enabled in [true, false] {
+            let mut saved = serialized.clone();
+            saved["enable_agent_companion"] = serde_json::json!(enabled);
+            let restored: AIExperienceConfig = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.enable_agent_companion, enabled);
+            assert_eq!(restored.agent_companion_pet, config.agent_companion_pet);
+        }
         assert_eq!(serialized["agent_companion_pet"]["displayName"], "Boxcat");
         assert_eq!(
             serialized["agent_companion_pet"]["spritesheetPath"],

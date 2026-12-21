@@ -11,6 +11,7 @@
 // the backend this surface drives (a peer, when one is selected): a Space installs
 // on that machine.
 
+import { productService } from "./productLinks";
 import { computed, signal } from "nsh";
 import { backendConnection, entryDeviceId, fleetActive, invokeCommand, invokeRawCommand, transportKind } from "./bridge";
 import { fleetDeviceById } from "./fleetStore";
@@ -201,6 +202,7 @@ let installedSummaryTicket = 0;
 
 /** Reads only installed listing IDs, independently of Market's search and pagination. */
 export async function loadInstalledMarketSummaries(listingIds: readonly string[]): Promise<void> {
+  if (!productService("market")) return;
   const scope = captureMarketScope();
   const key = JSON.stringify(listingIds);
   const snapshot = installedSummariesSnapshot();
@@ -425,6 +427,7 @@ let browseScope: MarketScope | null = null;
 
 /** Reads the first catalogue page for the current query, category and sort. */
 export async function loadMarket(): Promise<void> {
+  if (!productService("market")) return;
   const ticket = ++browseTicket;
   const scope = captureMarketScope();
   const isCurrent = () => ticket === browseTicket && marketScopeIsCurrent(scope);
@@ -468,6 +471,7 @@ export async function loadMarket(): Promise<void> {
 
 /** Appends the next page the host offered (`nextCursor`). */
 export async function loadMoreMarket(): Promise<void> {
+  if (!productService("market")) return;
   const cursor = marketNextCursor();
   if (!browseScope || !marketScopeIsCurrent(browseScope) || !cursor || marketLoadingMore() || marketLoading()) return;
   const ticket = browseTicket;
@@ -547,6 +551,7 @@ export async function loadMarketOrigins(): Promise<void> {
 
 /** Entering the Market view: the catalogue, the installed origins, the account. */
 export function enterMarket(): void {
+  if (!productService("market")) return;
   void loadMarket();
   void loadMarketOrigins();
   void loadAccountState().catch(() => undefined);
@@ -587,6 +592,7 @@ async function readListing(target: MarketListingTarget, isCurrent: () => boolean
 }
 
 export async function openMarketListing(target: MarketListingTarget): Promise<void> {
+  if (!productService("market")) return;
   const scope = captureMarketScope();
   const ticket = ++detailTicket;
   const isCurrent = () => ticket === detailTicket && marketScopeIsCurrent(scope);
@@ -868,6 +874,7 @@ export function cancelMarketInstallPrompt(): void {
 // ── Submissions ───────────────────────────────────────────────────────────────
 
 export async function loadSubmissions(): Promise<void> {
+  if (!productService("market") || !productService("account")) return;
   submissionsLoading.set(true);
   submissionsError.set("");
   submissionsSignInRequired.set(false);

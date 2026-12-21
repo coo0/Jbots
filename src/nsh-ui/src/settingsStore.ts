@@ -1,3 +1,4 @@
+import { hasProductPolicy } from "./productLinks";
 // Settings values and writes.
 //
 // Reads are per config path, because `get_configs` fails the whole batch when a
@@ -687,12 +688,12 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       {
         id: "commit-coauthor",
         label: "Attribute commits to OpenBitFun",
-        labelKey: "settings.field.commitCoauthor",
+        get labelKey() { return hasProductPolicy() ? "settings.field.commitCoauthorIndependent" as const : "settings.field.commitCoauthor" as const; },
         path: "app.ai_experience.enable_git_commit_coauthor",
         kind: "boolean",
         optional: true,
         hint: "Adds the co-author trailer the desktop uses to generated commit messages",
-        hintKey: "settings.field.commitCoauthorHint",
+        get hintKey() { return hasProductPolicy() ? "settings.field.commitCoauthorHintIndependent" as const : "settings.field.commitCoauthorHint" as const; },
         keywords: ["git", "commit", "co-author"],
       },
     ],

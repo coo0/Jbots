@@ -1,3 +1,4 @@
+import { productService } from "./productLinks";
 // Spaces everywhere (wave 22, P4; tauri-gap §1.4, §4.3): the account's
 // MiniApp list, the Space page that opens an app inside the app on every
 // client, and its versions, customization drafts, grants and the agent's
@@ -85,6 +86,7 @@ function unknownCommand(error: unknown): boolean {
 let accountCatalogTicket = 0;
 
 export async function loadAccountCatalog(): Promise<void> {
+  if (!productService("account")) return;
   const ticket = ++accountCatalogTicket;
   const device = deviceContext();
   const connection = backendConnection();

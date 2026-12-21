@@ -1,3 +1,4 @@
+import { productService } from "../productLinks";
 import { context, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button as NativeButton } from "nsh/base";
 import { token, UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
@@ -158,8 +159,8 @@ export function OverviewScene() {
             <OverviewResources>
               <OverviewResource testID="overview-installed-skills" label={tr("overview.installedSkills")} description={tr("overview.manageSkills")}
                 count={overviewResourceCounts()?.skills} onPress={() => openSkills("installed")} />
-              <OverviewResource divider testID="overview-discover-skills" label={tr("overview.discoverSkills")} description={tr("overview.browseSkills")}
-                onPress={() => openSkills("marketplace")} />
+              {productService("skills") ? <OverviewResource divider testID="overview-discover-skills" label={tr("overview.discoverSkills")} description={tr("overview.browseSkills")}
+                onPress={() => openSkills("marketplace")} /> : null}
             </OverviewResources>
           </OverviewSection>
           <OverviewSection title={tr("overview.activity")} actions={

@@ -2,6 +2,7 @@
 // language. Display only — every number, permission and decision is the host's
 // (`src/miniAppMarketStore.ts`); this file draws it.
 
+import { productService } from "../productLinks";
 import { openUrl, Scroll, Text, View, type ViewRef } from "nsh";
 import { Icon as LibraryIcon } from "../../../../design-system/packages/nsh-ui/src/icon";
 import { formatCount, formatDate } from "../format";
@@ -779,7 +780,7 @@ export function MarketListingDetails(props: MarketManageActions) {
               />
             )}
           </If>
-          <If when={marketSignInRequired()}>
+          <If when={productService("account") && marketSignInRequired()}>
             <InlineBanner
               tone="info"
               accessibilityLabel="market-sign-in"
@@ -964,7 +965,7 @@ export function MiniAppSubmissionsView() {
           <Spinner size={18} />
         </View>
       </If>
-      <If when={submissionsLoaded() && submissionsSignInRequired()}>
+      <If when={productService("account") && submissionsLoaded() && submissionsSignInRequired()}>
         <StudioEmpty
           accessibilityLabel="submissions-sign-in"
           icon="user"
