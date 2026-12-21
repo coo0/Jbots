@@ -44,7 +44,8 @@ import { compactLayout, layout, palette, space, textStyle } from "../theme";
 import { deviceException } from "./fleet";
 import { FloatingNotice, ModalDialog, pushToast } from "./overlays";
 import { Button } from "./primitives";
-import { SignInView, signInStepBody, signInStepTitle, type SignInDevice, type SignInStep } from "./SignInView";
+import { desktopArtwork } from "../productArtwork";
+import { BitMatrixMark, SignInView, signInStepBody, signInStepTitle, type SignInDevice, type SignInStep } from "./SignInView";
 import { desktopWheelLineHeight } from "./motion";
 
 export { onAccountAuthChanged, type AccountAuthChangeListener };
@@ -334,6 +335,7 @@ export function AccountAuthModal() {
     <ModalDialog
       open={modalVisible()}
       size="sm"
+      leading={desktopArtwork() && !signedInView() ? <BitMatrixMark size={32} /> : undefined}
       title={signedInView() ? tr("signin.accountTitle") : signInStepTitle({ step: hostStep() })}
       subtitle={signedInView() ? undefined : signInStepBody({ step: hostStep(), codeEmail: emailChallenge()?.email, browserExpired: githubAuthFlow()?.status === "expired" })}
       accessibilityLabel="account-auth-modal"

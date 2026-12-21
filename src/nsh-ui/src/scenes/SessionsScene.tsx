@@ -548,6 +548,7 @@ import { composerReferenceDisplayText, mergeSessionReferences, sessionReferenceK
   type SessionReferenceDraft } from "../sessionReferences";
 import { openImageLightboxFromRef } from "../ui/ImageLightbox";
 import { SubagentCardGrid } from "../ui/SubagentCard";
+import { desktopArtwork } from "../productArtwork";
 import { AssistantAvatar } from "../ui/studio";
 import { boardOwnerForPane, requestedBoardReview, openSessionDiagram, openSessionReview, openSessionWhiteboard, chatBoardReview } from "../sessionWhiteboard";
 import { MERMAID_MARKDOWN_EXTENSIONS, renderMarkdownDiagram } from "../ui/markdownEditor";
@@ -4461,6 +4462,7 @@ function WelcomeStudio(props: {
         loading={props.loading}
         narrow={narrow()}
         avatar={showAssistant() ? <AssistantAvatar size={narrow() ? 40 : 56} /> : undefined}
+        mark={desktopArtwork()?.mark}
         markColor={palette().text}
         titleTestID={props.greetingTestID ?? "assistant-welcome-greeting"}
         titleStyle={showAssistant() ? textStyle("welcome") : {
@@ -4512,7 +4514,7 @@ function DesktopWelcome() {
     style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center",
       paddingHorizontal: width() <= 560 ? space.lg : space.xxl,
       paddingTop: space.xxl, paddingBottom: Math.max(space.xxl, windowSize().height * 0.12) }}>
-    <WelcomeGreeting brand={`${tr("product.name")}${tr("welcome.desktop.separator")}`}
+    <WelcomeGreeting mark={desktopArtwork()?.mark} brand={`${tr("product.name")}${tr("welcome.desktop.separator")}`}
       density={width() <= 400 ? "tiny" : width() <= 560 ? "compact" : "regular"}
       phrases={phrases()} stillPhrase={stillPhrase()} />
   </View>;

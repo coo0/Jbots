@@ -117,6 +117,7 @@ export function resolvePackageProduct({ productConfig, target } = {}) {
       const iconDir = dirname(identity.icons.linux);
       const linux = target ? target.includes("-linux-") : process.platform === "linux";
       const linuxTray = join(iconDir, "tray-linux.png");
+      if (identity.productId === "jbots") productEnv.OPENBITFUN_PRODUCT_MARK_PNG = linuxTray;
       const tray = linux && existsSync(linuxTray) ? linuxTray : join(iconDir, "tray.png");
       if (existsSync(tray)) productEnv.OPENBITFUN_PRODUCT_TRAY_PNG = tray;
     }

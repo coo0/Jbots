@@ -7,6 +7,7 @@ import { compactLayout, controlHeight, palette, radii, space, textStyle, uiFontW
 import { Spinner } from "./motion";
 import { ModalDialog, pushToast } from "./overlays";
 import { Button, IconButton, SkeletonBlock, StatusDot } from "./primitives";
+import { desktopArtwork } from "../productArtwork";
 import { OpenBitFunLogoMark } from "./studio";
 
 export const GITHUB_REPOSITORY_URL = "https://github.com/GCWing/OpenBitFun";
@@ -369,12 +370,12 @@ export function AboutDialog(props: AboutDialogProps) {
             alignItems: "center",
             gap: compactLayout() ? space.lg : space.xl,
           }}>
-            <OpenBitFunLogoMark size={compactLayout() ? space.x6l : MARK_SIZE} color={palette().text} />
+            <OpenBitFunLogoMark tile accessibilityLabel={tr("product.name")} size={compactLayout() ? space.x6l : MARK_SIZE} color={palette().text} />
             <Text style={{
               ...textStyle("micro", { color: palette().textSecondary, uppercase: true }),
               textAlign: compactLayout() ? "left" : "center",
             }}>
-              {tr("about.brandStatement")}
+              {tr(desktopArtwork() ? "about.desktopEdition" : "about.brandStatement")}
             </Text>
           </View>
           <View style={{ flex: compactLayout() ? undefined : 1, minWidth: 0 }}>
@@ -382,7 +383,7 @@ export function AboutDialog(props: AboutDialogProps) {
               {tr("product.name")}
             </Text>
             <Text style={{ ...textStyle("smallBody", { color: palette().textSecondary }), marginTop: space.xs }}>
-              {tr("about.tagline")}
+              {tr(desktopArtwork() ? "about.desktopTagline" : "about.tagline")}
             </Text>
             <AboutFactsPanel update={props.update} />
           </View>

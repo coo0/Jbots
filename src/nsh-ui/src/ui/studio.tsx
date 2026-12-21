@@ -8,6 +8,7 @@
 
 import {
   Canvas,
+  Image,
   horizontalSizeClass,
   Path2D,
   signal,
@@ -20,6 +21,7 @@ import {
   type ViewRef,
   type ViewStyle,
 } from "nsh";
+import { desktopArtwork } from "../productArtwork";
 import { CharacterArt } from "../../../../design-system/packages/nsh-ui/src/brandArtwork";
 import { characterIds, type CharacterId } from "../../../../design-system/packages/nsh-ui/src/vectorArtwork";
 import {
@@ -808,10 +810,12 @@ export function AssistantAvatar(props: AssistantAvatarProps) {
   );
 }
 
-/**
- * OpenBitFun's canonical 15-contour fine-line hexagonal brand mark
- * (`assets/brand/source/openbitfun-mark.svg`, 120 × 120 viewBox).
- */
-export function OpenBitFunLogoMark(props: { size?: number; color?: string; accessibilityLabel?: string }) {
+/** The host may supply independent artwork; keep the original vector otherwise. */
+export function OpenBitFunLogoMark(props: { size?: number; color?: string; accessibilityLabel?: string; tile?: boolean }) {
+  const artwork = desktopArtwork();
+  if (artwork) {
+    return <Image src={props.tile ? artwork.icon : artwork.mark} accessibilityLabel={props.accessibilityLabel}
+      style={{ width: props.size ?? 64, height: props.size ?? 64, objectFit: "contain" }} />;
+  }
   return <SharedLogoMark size={props.size} color={props.color ?? palette().text} accessibilityLabel={props.accessibilityLabel} />;
 }

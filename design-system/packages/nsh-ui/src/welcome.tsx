@@ -1,4 +1,4 @@
-import { effect, lifecycle, reduceMotion, signal, Text, View, type JSX, type TextStyle } from "nsh";
+import { Image, effect, lifecycle, reduceMotion, signal, Text, View, type JSX, type TextStyle } from "nsh";
 import { OpenBitFunMark } from "./brand";
 import { OpenBitFunLogoMark } from "./brandArtwork";
 import { sizeToken, space, TextLabel, textRecipe, token, useAppearance, uiFontWeight } from "./appearance";
@@ -11,6 +11,7 @@ const densityStyles = {
 
 /** The wordmark stays put while the adjacent phrase is typed and erased. */
 export function WelcomeGreeting(props: {
+  mark?: string;
   brand: string;
   phrases: readonly string[];
   stillPhrase: string;
@@ -58,7 +59,9 @@ export function WelcomeGreeting(props: {
   const cell = { gridColumnStart: 1, gridRowStart: 1 } as const;
   return <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center",
     maxWidth: "100%", minWidth: 0, overflow: "hidden" }}>
-    <OpenBitFunMark size={metric().mark} />
+    {props.mark
+      ? <Image src={props.mark} style={{ width: metric().mark, height: metric().mark, objectFit: "contain" }} />
+      : <OpenBitFunMark size={metric().mark} />}
     <TextLabel heading={1} size={fontSize()} lineHeight={leading()} weight="600"
       style={{ marginLeft: space(2), numberOfLines: 1 }}>{props.brand}</TextLabel>
     <View accessibilityLabel={props.stillPhrase}
@@ -88,6 +91,7 @@ export function ConversationGreeting(props: {
   loading?: boolean;
   narrow?: boolean;
   avatar?: JSX.Element;
+  mark?: string;
   markColor?: string;
   titleStyle?: TextStyle;
   titleTestID?: string;
@@ -101,7 +105,9 @@ export function ConversationGreeting(props: {
 
   return <If when={props.avatar} else={
     <View style={{ alignItems: "center", gap: space(4) }}>
-      <OpenBitFunLogoMark size={props.narrow ? 48 : 64} color={props.markColor ?? token("color.content.primary")} />
+      {props.mark
+        ? <Image src={props.mark} style={{ width: props.narrow ? 48 : 64, height: props.narrow ? 48 : 64, objectFit: "contain" }} />
+        : <OpenBitFunLogoMark size={props.narrow ? 48 : 64} color={props.markColor ?? token("color.content.primary")} />}
       <Text style={{ color: color(), fontSize: fontSize(), lineHeight: Math.round(fontSize() * 1.28),
         fontWeight: uiFontWeight("600"), textAlign: "center", ...props.titleStyle }}>{props.title}</Text>
     </View>

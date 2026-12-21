@@ -52,6 +52,8 @@ test('原生启动器和后端使用同一份品牌，默认构建不注入覆�
   const trayFor = target => resolvePackageProduct({ ...options, target }).productEnv.OPENBITFUN_PRODUCT_TRAY_PNG;
   const color = join(root, 'products/jbots/icons/tray-linux.png');
   const template = join(root, 'products/jbots/icons/tray.png');
+  assert.equal(productEnv.OPENBITFUN_PRODUCT_MARK_PNG, color);
+  assert.equal(resolvePackageProduct({ ...options, target: 'aarch64-apple-darwin' }).productEnv.OPENBITFUN_PRODUCT_MARK_PNG, color);
   assert.equal(productEnv.OPENBITFUN_PRODUCT_TRAY_PNG, process.platform === 'linux' ? color : template);
   assert.equal(trayFor('x86_64-unknown-linux-gnu'), color);
   assert.equal(trayFor('aarch64-apple-darwin'), template);

@@ -29,6 +29,7 @@ import {
 import { DeviceBadge, type DeviceException } from "./fleet";
 import { enterMotion, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
 import { FieldInput, Button, TextField, focusRingStyle } from "./primitives";
+import { desktopArtwork } from "../productArtwork";
 import { OpenBitFunLogoMark } from "./studio";
 import { superAgentUi } from "../productGates"; // wave23-E
 
@@ -118,7 +119,7 @@ export function signInStepTitle(props: Pick<SignInViewProps, "step" | "deviceNam
     case "model":
       return tr("signin.modelTitle");
     default:
-      return tr("signin.title");
+      return tr(desktopArtwork() ? "signin.productTitle" : "signin.title");
   }
 }
 
@@ -139,7 +140,7 @@ export function signInStepBody(props: Pick<SignInViewProps, "step" | "codeEmail"
   }
 }
 
-/** OpenBitFun's canonical fine-line hexagonal brand mark (`assets/brand/source/openbitfun-mark.svg`). */
+/** The local product mark, also used while signing in. */
 export function BitMatrixMark(props: { size: number; color?: string }) {
   return (
     <OpenBitFunLogoMark

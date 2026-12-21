@@ -10,6 +10,7 @@ import { CARD_WINDOW_PREFIX, PET_WINDOW_ID, startDesktopPresence } from "./deskt
 import { startMiniAppWindows } from "./miniAppWindows";
 import { COMPACT_CHAT_WINDOW_ID, startCompactChatWindow } from "./compactChatWindow";
 import { compactChatMode, compactChatOpen } from "./miniAppChatBridge";
+import { setDesktopArtwork, type DesktopArtwork } from "./productArtwork";
 import { installProductLinks } from "./productLinks";
 import { setDesktopProductName, tr } from "./i18n";
 import { effectiveKeystroke, isCaretShortcut, keystrokeReservedHere, SHORTCUT_DEFINITIONS } from "./shortcutsStore";
@@ -18,6 +19,7 @@ import type { FileDialogOptions, ShellActions, WindowChromeSink, WindowShell } f
 
 export interface NshDesktopShellDeps {
   productLinks?: string;
+  artwork?: DesktopArtwork;
   onReopen?: (listener: () => void) => () => void;
   /**
    * The folder picker. NSH has a file picker but no folder picker, so the
@@ -88,6 +90,7 @@ function isPresenceOverlayWindow(win: WindowRef): boolean {
 }
 
 export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShell {
+  setDesktopArtwork(deps.artwork);
   const inAppUpdates = installProductLinks(deps.productLinks);
   if (isAvailable) {
     try {

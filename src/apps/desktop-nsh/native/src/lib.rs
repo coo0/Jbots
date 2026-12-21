@@ -333,6 +333,25 @@ impl DesktopChrome {
         .to_string()
     }
 
+    /// Untinted local artwork. The macOS tray template is not a UI logo.
+    pub fn product_artwork(tile: bool) -> String {
+        #[cfg(feature = "runner")]
+        {
+            use base64::{engine::general_purpose::STANDARD, Engine as _};
+            let png: &[u8] = if tile {
+                include_bytes!(concat!(env!("OUT_DIR"), "/product-icon.png"))
+            } else {
+                include_bytes!(concat!(env!("OUT_DIR"), "/product-mark.png"))
+            };
+            if !png.is_empty() {
+                return format!("data:image/png;base64,{}", STANDARD.encode(png));
+            }
+        }
+        #[cfg(not(feature = "runner"))]
+        let _ = tile;
+        String::new()
+    }
+
     /// The native tray override, or an empty string to keep the shell's default.
     pub fn tray_icon() -> String {
         #[cfg(feature = "runner")]

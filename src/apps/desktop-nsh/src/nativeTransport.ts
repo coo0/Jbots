@@ -49,8 +49,10 @@ if (previous?.createConnection === createJsonWireConnection && previous.installC
 }
 installBackendConnection(connection);
 
+const mark = typeof DesktopChrome.productArtwork === "function" ? DesktopChrome.productArtwork(false) : "";
 const shell = createNshDesktopShell({
   displayName: DesktopChrome.displayName(),
+  artwork: mark ? { mark, icon: DesktopChrome.productArtwork(true) || mark } : undefined,
   productLinks: DesktopChrome.productLinks(),
   trayIcon: DesktopChrome.trayIcon() || trayMark,
   onReopen: optional.onReopen,
