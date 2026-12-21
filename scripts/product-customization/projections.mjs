@@ -110,9 +110,10 @@ export function desktopPackageIdentity(resolution) {
  * three platforms read the app id (their storage, logs and window state live
  * under it), the app name and the window title from it.
  */
-export function projectNshAppJson(appJson, identity) {
+export function projectNshAppJson(appJson, identity, platform) {
   return {
     ...appJson,
+    ...(platform === 'linux' && identity.productId === 'jbots' ? { singleInstance: true } : {}),
     id: identity.bundleId,
     name: identity.displayName,
     window: { ...(appJson.window ?? {}), title: identity.displayName },

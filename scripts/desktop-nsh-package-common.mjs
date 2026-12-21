@@ -686,7 +686,7 @@ export function copyResources(pairs, destRoot) {
  * Copies the UI bundle without its source map and plain-JS copy, and writes
  * the product's identity into its `app.json` (see `projectNshAppJson`).
  */
-export function copyUiBundle(nshOut, dest, identity) {
+export function copyUiBundle(nshOut, dest, identity, platform) {
   cpSync(nshOut, dest, {
     recursive: true,
     filter: src => !src.endsWith(".map") && !src.endsWith("bundle.js"),
@@ -694,7 +694,7 @@ export function copyUiBundle(nshOut, dest, identity) {
   if (identity) {
     const appJson = join(dest, "app.json");
     const current = existsSync(appJson) ? JSON.parse(readFileSync(appJson, "utf8")) : {};
-    writeFileSync(appJson, `${JSON.stringify(projectNshAppJson(current, identity))}\n`);
+    writeFileSync(appJson, `${JSON.stringify(projectNshAppJson(current, identity, platform))}\n`);
   }
 }
 

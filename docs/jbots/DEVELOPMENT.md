@@ -31,6 +31,14 @@ node scripts/jbots/build.mjs deb --profile release-fast
 
 AppImage 直接启动挂载目录中的 JBots，内含桌面条目但不自动注册到宿主。DEB 的 `jbots-desktop` 安装到 `/opt/jbots`，命令为 `/usr/bin/jbots-desktop`，包含系统桌面入口及图标。用户级同名 `.desktop` 优先于系统入口，安装验收前应核实实际启动路径。可先用 `apt-get -s install ./dist/jbots/JBots-2.0.0-amd64.deb` 模拟依赖解析，替换为实际文件名。正式发布前需确认维护者联系方式，当前包使用 `.invalid` 占位地址。
 
+### Linux 单实例回归
+
+在联合打包完成后，用同一批次的两个包运行以下命令（按版本调整文件名），需 `xvfb-run`、`xauth`、`dbus-run-session`、`gdbus` 和可用的 FUSE。测试在独立用户目录和桌面总线下执行，不安装 DEB；验证双向重复启动、进程归属及上游目录哨兵文件，不等同于窗口恢复或真实账号验收。
+
+```bash
+bash scripts/jbots/test-linux-instance.sh dist/jbots/JBots-2.0.0-x86_64.AppImage dist/jbots/JBots-2.0.0-amd64.deb
+```
+
 ## 回归检查
 
 ```bash

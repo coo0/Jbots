@@ -172,7 +172,14 @@ fn main() -> ExitCode {
     };
     let mut native_registry = openbitfun_nsh_native::registry();
     if let Some(backend) = backend {
-        bridge::start(backend);
+        // GTK forwards secondary launches before creating an NSH engine. Only
+        // the primary engine may open the profile, even during concurrent starts.
+        if cfg!(target_os = "linux") && option_env!("OPENBITFUN_PRODUCT_ID") == Some("jbots") {
+            let start = std::sync::Once::new();
+            native_registry.setup(move || start.call_once(|| bridge::start(backend)));
+        } else {
+            bridge::start(backend);
+        }
         register_lifecycle_shutdown(&mut native_registry, backend);
         #[cfg(not(windows))]
         register_exit_shutdown(backend);

@@ -66,7 +66,7 @@ requireFiles([runner, so, join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(app, "openbitfun-nsh"));
 chmodSync(join(app, "openbitfun-nsh"), 0o755);
 cpSync(so, join(app, "libopenbitfun_desktop_lib.so"));
-copyUiBundle(nshOut, join(app, "nsh"), identity);
+copyUiBundle(nshOut, join(app, "nsh"), identity, "linux");
 
 writeWebBundleManifest(join(webOut, "OpenBitFun"), identity);
 copyResources(

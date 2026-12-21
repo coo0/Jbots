@@ -21,6 +21,10 @@ test('默认产品与 JBots 交替解析时桌面身份和产物隔离', () => {
   assert.equal(selected.productEnv.OPENBITFUN_HIDDEN_DATA_DIRECTORY, '.jbots');
   assert.equal(selected.productEnv.CARGO_TARGET_DIR, build.desktop.cargo);
   assert.deepEqual(projectNshAppJson({}, selected.identity), { id: 'com.jbots.desktop', name: 'JBots', window: { title: 'JBots' } });
+  assert.equal(projectNshAppJson({}, selected.identity, 'linux').singleInstance, true);
+  assert.equal(projectNshAppJson({}, original.identity, 'linux').singleInstance, undefined);
+  assert.equal(projectNshAppJson({}, selected.identity, 'darwin').singleInstance, undefined);
+  assert.equal(projectNshAppJson({}, selected.identity, 'win32').singleInstance, undefined);
   assert.deepEqual(resolvePackageProduct().identity, original.identity);
 });
 test('命令行先准备插件再使用同一份产品定义', () => {

@@ -246,7 +246,7 @@ impl AppState {
         } else {
             dirs::data_local_dir()
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .join("OpenBitFun")
+                .join(openbitfun_services_core::product_storage::local_data_directory_name())
                 .join("ssh")
         };
         let ssh_manager = Arc::new(RwLock::new(None));
