@@ -44,7 +44,14 @@ test('原生启动器和后端使用同一份品牌，默认构建不注入覆�
   assert.equal(productEnv.OPENBITFUN_PRODUCT_DISPLAY_NAME, identity.displayName);
   assert.equal(productEnv.OPENBITFUN_PRODUCT_BUNDLE_ID, identity.bundleId);
   assert.equal(productEnv.OPENBITFUN_PRODUCT_ICON_PNG, identity.icons.linux);
-  assert.equal(productEnv.OPENBITFUN_PRODUCT_TRAY_PNG, join(root, 'products/jbots/icons/tray.png'));
+  const options = parseArgs(plan(['desktop']).steps[0].slice(1));
+  const trayFor = target => resolvePackageProduct({ ...options, target }).productEnv.OPENBITFUN_PRODUCT_TRAY_PNG;
+  const color = join(root, 'products/jbots/icons/tray-linux.png');
+  const template = join(root, 'products/jbots/icons/tray.png');
+  assert.equal(productEnv.OPENBITFUN_PRODUCT_TRAY_PNG, process.platform === 'linux' ? color : template);
+  assert.equal(trayFor('x86_64-unknown-linux-gnu'), color);
+  assert.equal(trayFor('aarch64-apple-darwin'), template);
+  assert.equal(trayFor('x86_64-pc-windows-msvc'), template);
   assert.deepEqual(resolvePackageProduct().productEnv, {});
 });
 
@@ -84,5 +91,23 @@ test('拒绝误填字段、带凭据地址和不完整的更新配置', () => {
   assert.throws(() => serviceEnvironment({ ...empty, services: { model: '' } }));
   for (const cli of [{ pubkey: 'fixture' }, { url: 'https://example.org' }, { fallback: 'https://example.org' }]) {
     assert.throws(() => serviceEnvironment({ ...empty, updates: { cli } }));
+  }
+});
+
+test('Linux 发行只消费本次 JBots 桌面构建，不接受外部产物或产品覆盖', () => {
+  for (const command of ['appimage', 'deb', 'linux']) {
+    for (const arg of ['--skip-build', '--profile=dev', '--product-config=other']) {
+      assert.throws(() => plan([command, arg]), /用法/);
+    }
+    if (process.platform !== 'linux') {
+      assert.throws(() => plan([command]), /Linux/);
+      continue;
+    }
+    for (const args of [[], ['--profile', 'release-fast']]) {
+      const { desktop, steps } = plan([command, ...args]);
+      assert.deepEqual(steps, [plan(['desktop', ...args]).steps[0],
+        ['scripts/jbots/package-linux.sh', command, desktop.output, desktop.assemblyDigest, args[1] ?? 'release']]);
+      assert.match(desktop.assemblyDigest, /^[a-f0-9]{64}$/);
+    }
   }
 });

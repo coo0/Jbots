@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+base=$(dirname "$(readlink -f "$0")")
+app="$base/JBots"
+# Prefer host libraries; never extract to an upstream installation directory.
+if ldd "$app/openbitfun-nsh" "$app/libopenbitfun_desktop_lib.so" | grep -q 'not found'; then
+  export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export WEBKIT_EXEC_PATH="$base/webkit"
+fi
+exec "$app/openbitfun-nsh" "$@"

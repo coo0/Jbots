@@ -1,4 +1,8 @@
-# JBots 开发交接 · 2026-12-20
+# JBots 开发交接 · 2026-12-21
+
+P0-05：Ubuntu x86_64 的 `release-fast` 桌面包和本地试制 AppImage 已启动。用户确认程序坞图标与悬停名称正常；Linux 托盘改用 `tray-linux.png` 后，正常用户实例的 StatusNotifierItem 在 16、24、32 像素均返回透明底、放大的薄荷绿 J，用户已目视确认新版顶栏。
+
+P0-05A：`node scripts/jbots/build.mjs linux --profile release-fast` 已在 Ubuntu 24.04 x86_64 生成 `dist/jbots/` 下的 2.0.0 AppImage、DEB、tar.gz 和 SHA256SUMS。产品与打包聚焦回归 58 项通过；使用本地已校验 runtime。两包解包比对通过，独立 HOME/XDG、Xvfb 和 D-Bus 下分别启动 AppImage 与 DEB 解包程序，日志均出现 `backend ready`，后端路径均属于各自包。APT 模拟只新增 jbots-desktop。未实际安装到宿主、未验证升级卸载、缺依赖环境、ARM64 或远程场景。后续按[开发指南](DEVELOPMENT.md)在干净系统做安装验收；注意此前用户桌面入口指向 `target/` 下的试制包，并非新 `dist/` 产物。
 
 先看[开发入口](README.md)，执行 `git --no-pager status -sb` 和 `git --no-pager log -3 --oneline`。以下为本次交接时的代码版本，不要求将新分支回退到旧提交。
 

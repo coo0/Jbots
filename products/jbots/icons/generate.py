@@ -32,7 +32,7 @@ def chunk(kind, data):
 
 
 @lru_cache(maxsize=None)
-def png(size, tray=False, inset=0):
+def png(size, tray=False, inset=0, tray_color=BLACK, tray_scale=1.5):
     # Supersample coverage in straight-alpha RGBA, without matte colors.
     samples = 4
     count = samples ** 2
@@ -47,13 +47,13 @@ def png(size, tray=False, inset=0):
                 for x in coordinates[col:col + samples]:
                     if tray:
                         # Enlarge the same glyph and center its bounds.
-                        ink += glyph((x - 8) / 1.5 + 7.5, (y - 8) / 1.5 + 8.25)
+                        ink += glyph((x - 8) / tray_scale + 7.5, (y - 8) / tray_scale + 8.25)
                     elif glyph(x, y):
                         ink += 1
                     else:
                         base += tile(x, y)
             total = ink + base
-            rgb = BLACK
+            rgb = tray_color if tray else BLACK
             if total and not tray:
                 rgb = tuple((a * ink + b * base + total // 2) // total
                             for a, b in zip(MINT, INDIGO))
@@ -113,5 +113,8 @@ def ico():
 if __name__ == "__main__":
     (ROOT / "app.png").write_bytes(png(1024))
     (ROOT / "tray.png").write_bytes(png(64, tray=True))
+    (ROOT / "tray-linux.png").write_bytes(
+        png(64, tray=True, tray_color=MINT, tray_scale=1.75)
+    )
     (ROOT / "app.icns").write_bytes(icns())
     (ROOT / "app.ico").write_bytes(ico())

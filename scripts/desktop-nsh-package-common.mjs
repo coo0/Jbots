@@ -105,7 +105,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
  * and a product-scoped target directory); the default product builds exactly
  * like `cargo build`, so packaging reuses the regular build cache.
  */
-export function resolvePackageProduct({ productConfig } = {}) {
+export function resolvePackageProduct({ productConfig, target } = {}) {
   const resolution = resolveProductDefinition({ rootDir: root, productConfig, member: "desktop" });
   const identity = desktopPackageIdentity(resolution);
   const productEnv = resolution.isDefaultProduct ? {} : productBuildEnvironment(resolution);
@@ -114,7 +114,10 @@ export function resolvePackageProduct({ productConfig } = {}) {
     if (identity.icons) {
       productEnv.OPENBITFUN_PRODUCT_ICON_PNG = identity.icons.linux;
       productEnv.OPENBITFUN_PRODUCT_ICON_ICO = identity.icons.windows;
-      const tray = join(dirname(identity.icons.linux), "tray.png");
+      const iconDir = dirname(identity.icons.linux);
+      const linux = target ? target.includes("-linux-") : process.platform === "linux";
+      const linuxTray = join(iconDir, "tray-linux.png");
+      const tray = linux && existsSync(linuxTray) ? linuxTray : join(iconDir, "tray.png");
       if (existsSync(tray)) productEnv.OPENBITFUN_PRODUCT_TRAY_PNG = tray;
     }
   }

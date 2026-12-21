@@ -16,6 +16,21 @@ node scripts/jbots/build.mjs cli
 
 release-fast 用于本机验收；默认桌面构建不等于已公证或发布。macOS 需核实最终包，不能仅凭 Cargo 的 Finished 判断成功。启动前退出旧 JBots，使用本次输出中的 JBots.app，避免启动台打开旧版。不要覆盖旧包或清除用户数据。
 
+## Linux 发行包（P0-05A）
+
+在 Ubuntu 24.04 本机构建，除桌面开发环境外需 `jq`、`desktop-file-utils`、`dpkg-dev`、`squashfs-tools`、`curl` 与 WebKitGTK 6 运行库，确保 `nsh` 在 PATH。先执行上面的 `check`，然后按需选择：
+
+```bash
+node scripts/jbots/build.mjs linux --profile release-fast  # 一次桌面构建生成两种格式
+node scripts/jbots/build.mjs appimage --profile release-fast
+node scripts/jbots/build.mjs deb --profile release-fast
+(cd dist/jbots && sha256sum -c SHA256SUMS)
+```
+
+默认配置为 `release`。每次均从产品入口构建，`dist/jbots/SHA256SUMS` 只列本次选中的格式及 tar.gz；同名文件被替换，其他历史文件不属于本次交付。AppImage 默认下载并验证对应架构的 Type 2 runtime；离线时可设置 `JBOTS_APPIMAGE_RUNTIME` 为本地 runtime 路径，仍强制校验。哈希变化时停止并审查来源，不跳过校验。
+
+AppImage 直接启动挂载目录中的 JBots，内含桌面条目但不自动注册到宿主。DEB 的 `jbots-desktop` 安装到 `/opt/jbots`，命令为 `/usr/bin/jbots-desktop`，包含系统桌面入口及图标。用户级同名 `.desktop` 优先于系统入口，安装验收前应核实实际启动路径。可先用 `apt-get -s install ./dist/jbots/JBots-2.0.0-amd64.deb` 模拟依赖解析，替换为实际文件名。正式发布前需确认维护者联系方式，当前包使用 `.invalid` 占位地址。
+
 ## 回归检查
 
 ```bash
