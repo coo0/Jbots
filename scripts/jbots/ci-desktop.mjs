@@ -180,15 +180,19 @@ requireThat(typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9
   'Desktop CI requires a MAJOR.MINOR.PATCH package.json version');
 switch (process.argv[2]) {
   case 'prepare': {
+    const windowsOnly = env.GITHUB_EVENT_NAME === 'push' && /^([0-9a-f]{40})$/.test(env.GITHUB_SHA ?? '')
+      && env.GITHUB_REF === `refs/tags/jbots-build-windows-${env.GITHUB_SHA.slice(0, 12)}`;
     if (env.GITHUB_EVENT_NAME === 'push') {
-      requireThat(env.GITHUB_REF === `refs/tags/jbots-v${version}` || env.GITHUB_REF === `refs/tags/jbots-build-${env.GITHUB_SHA.slice(0, 12)}`, `Expected version tag jbots-v${version}`);
+      requireThat(env.GITHUB_REF === `refs/tags/jbots-v${version}` || windowsOnly || env.GITHUB_REF === `refs/tags/jbots-build-${env.GITHUB_SHA?.slice(0, 12)}`, `Expected version tag jbots-v${version}`);
     } else {
       requireThat(env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'Unexpected desktop CI event');
     }
     const matrix = platforms.filter(({ name }) => Object.hasOwn(hosts, name)).map(({ name, os, target }) => ({ name, os, target }));
     requireThat(matrix.length === Object.keys(hosts).length && new Set(matrix.map(row => row.name)).size === matrix.length,
       'Incomplete desktop runner matrix');
-    appendFileSync(env.GITHUB_OUTPUT, `version=${version}\ncommit=${capture('git', 'rev-parse', 'HEAD')}\nmatrix=${JSON.stringify(matrix)}\n`);
+    const selected = windowsOnly ? matrix.filter(row => row.name === 'windows-x64') : matrix;
+    requireThat(!windowsOnly || selected.length === 1, 'Expected exactly one Windows runner');
+    appendFileSync(env.GITHUB_OUTPUT, `version=${version}\ncommit=${capture('git', 'rev-parse', 'HEAD')}\nmatrix=${JSON.stringify(selected)}\n`);
     break;
   }
   case 'package':

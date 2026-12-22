@@ -102,7 +102,15 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 6 could not be installed.' }
           }
+      # Git Bash's GNU tar interprets drive letters as remote hosts and cannot read ZIP.
+      - name: Install NSH CLI on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:PATH"
+          node scripts/ci/install-nsh.mjs
       - name: Install NSH CLI
+        if: runner.os != 'Windows'
         run: node scripts/ci/install-nsh.mjs
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
