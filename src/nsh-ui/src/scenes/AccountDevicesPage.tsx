@@ -30,6 +30,7 @@ import {
   openRemoteDisclaimer,
   pauseBotChannel,
   pollWeixinQr,
+  refreshConnectorStatus,
   remoteControlSaving,
   resumeBotChannel,
   saveAndConnectFeishu,
@@ -1059,17 +1060,19 @@ function DeviceStateText(props: { device: FleetDevice }) {
  * may reach this device (`remote_connect_set_allowed`). A host that does not
  * report it says so instead of drawing a switch that would do nothing.
  */
-function AllowControlRow() {
-  ensureConnectors();
+function AllowControlRow(props: { showChatApps: boolean }) {
+  if (props.showChatApps) ensureConnectors();
+  else void refreshConnectorStatus(false);
   return (
-    <ConfigRow label={tr("devices.remoteControlAllowed")} description={tr("devices.remoteControlAllowedHint")} divider={false}>
+    <ConfigRow label={tr("devices.remoteControlAllowed")} divider={false}
+      description={tr(props.showChatApps ? "devices.remoteControlAllowedHint" : "settings.connections.remoteControlAllowedHint")}>
       <If when={connectorStatus()?.remoteControlAllowed !== undefined}
         else={<Text style={textStyle("label", { color: palette().textSecondary })}>{tr("devices.remoteControlUnreported")}</Text>}>
         <ToggleSwitch
           value={connectorStatus()?.remoteControlAllowed === true}
           disabled={remoteControlSaving()}
           accessibilityLabel="remote-control-allowed"
-          onChange={next => void runPageAction("device", () => setRemoteControlAllowed(next))}
+          onChange={next => void runPageAction("device", () => setRemoteControlAllowed(next, props.showChatApps))}
         />
       </If>
     </ConfigRow>
@@ -1142,7 +1145,7 @@ function DeviceRows(props: { rows: FleetDevice[]; offline: boolean }) {
   );
 }
 
-function AccountDevicesSection() {
+function AccountDevicesSection(props: { showChatApps: boolean }) {
   const showOffline = signal(false);
   const visibleDevices = computed(() => superAgentUi()
     ? fleetDevices() : fleetDevices().filter(device => device.hostKind.toLowerCase() !== "cloud"));
@@ -1166,7 +1169,7 @@ function AccountDevicesSection() {
         </If>
       </ConfigSection>
       <ConfigSection title={tr("settings.devicesPage.access")} accessibilityLabel="account-this-device-group" flush notice={<PageError owner="device" />}>
-        <AllowControlRow />
+        <AllowControlRow showChatApps={props.showChatApps} />
         <If when={webControllerUrl()}>
           <ConfigRow
             label={tr("settings.devicesPage.phone")}
@@ -1193,15 +1196,16 @@ function AccountDevicesSection() {
 }
 
 /** The page body Settings draws for Account › Devices and chat apps. */
-export function AccountDevicesPage() {
+export function AccountDevicesPage(props: { showChatApps?: boolean }) {
+  const showChatApps = props.showChatApps !== false;
   void loadObpStatus();
   return (
     <View style={{ gap: layout.sectionGap }}>
-      {productService("remote") ? <AccountDevicesSection /> : null}
+      {productService("remote") ? <AccountDevicesSection showChatApps={showChatApps} /> : null}
       <If when={obpStatus()?.available === true && (obpStatus()?.pairedClients?.length ?? 0) > 0}>
         <ObpPairingCard autoload={false} />
       </If>
-      <ChannelsSection />
+      {showChatApps ? <ChannelsSection /> : null}
     </View>
   );
 }

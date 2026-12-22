@@ -1,13 +1,12 @@
 // The signed-in account as every surface shows it: the backend's identity
 // projection (`AccountIdentityView` in `product-domains`). The desktop and CLI
 // hosts answer it from `account_identity`, the phone's native module and the
-// browser gateway from their sign-in. The name is ready to show (the email for
-// email accounts, the GitHub login for GitHub accounts); no surface looks at
-// the provider's handles or the account id.
+// browser gateway from their sign-in. The display name is ready to show; no
+// surface looks at the provider's handles or the account id.
 //
 // No imports: the controller port and both stores read this shape.
 
-export type AccountProvider = "email" | "github";
+export type AccountProvider = "email" | "github" | "device_group";
 
 export interface AccountIdentity {
   provider: AccountProvider;
@@ -27,8 +26,9 @@ export function readAccountIdentity(value: unknown): AccountIdentity | null {
   const text = (key: string): string => (typeof record[key] === "string" ? (record[key] as string).trim() : "");
   const displayName = text("displayName");
   if (!displayName) return null;
+  const provider = text("provider");
   return {
-    provider: text("provider") === "github" ? "github" : "email",
+    provider: provider === "github" || provider === "device_group" ? provider : "email",
     accountId: text("accountId"),
     displayName,
     initial: text("initial"),

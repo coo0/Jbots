@@ -18,13 +18,23 @@ use tokio::sync::{mpsc, watch, Notify};
 
 use crate::config::DeviceNodeConfig;
 use crate::credentials::{MeshCredentials, DEFAULT_MESH_API_URL};
-use crate::issuer::{fetch_credentials_with, FetchError};
+use crate::issuer::{fetch_with_issuer, FetchError, Issuer};
 use crate::node::{LinkNode, NodeOptions};
 use crate::status::{MeshState, MeshStatus, NodeRole};
 use crate::stream::LinkStream;
 use crate::{MESH_OBP_PORT_FIRST, MESH_OBP_PORT_LAST};
 
 const CREDENTIALS_FILE: &str = "credentials.json";
+// Older builds do not understand fixed certificates; never give them NAS tickets.
+const NAS_CREDENTIALS_FILE: &str = "nas-credentials.json";
+
+fn credentials_file(issuer: &Issuer) -> &'static str {
+    match issuer {
+        Issuer::Nas(_) => NAS_CREDENTIALS_FILE,
+        Issuer::Configured(_) => CREDENTIALS_FILE,
+    }
+}
+
 /// Refresh the join token when less than this much validity remains.
 const TOKEN_REFRESH_MARGIN_SECS: i64 = 10 * 60;
 /// Inbound OBP streams waiting for the host.
@@ -57,7 +67,7 @@ pub trait AccountSession: Send + Sync + 'static {
 pub struct LinkOptions {
     /// Private directory for the credential cache (`<data>/mesh`).
     pub data_dir: PathBuf,
-    /// The issuer base URL (`OPENBITFUN_MESH_API_URL`, default production).
+    /// Configured issuer base URL. A bound JBots NAS overrides it at runtime.
     pub issuer_url: String,
     pub client_version: String,
     /// Preferred direct-connection port (TCP+UDP, IPv4 and IPv6); `None`
@@ -90,11 +100,7 @@ impl LinkOptions {
         Self {
             data_dir,
             issuer_url: if option_env!("JBOTS_SERVICES") == Some("1") {
-                option_env!("JBOTS_RELAY_URL")
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_end_matches('/')
-                    .to_string()
+                configured_jbots_issuer().to_owned()
             } else {
                 std::env::var("OPENBITFUN_MESH_API_URL")
                     .ok()
@@ -115,19 +121,23 @@ impl LinkOptions {
     }
 }
 
-/// Independent hosts require all three services; the runtime opt-out always wins.
-pub fn disabled_by_environment() -> bool {
-    if option_env!("JBOTS_SERVICES") == Some("1")
-        && [
-            option_env!("JBOTS_RELAY_URL"),
-            option_env!("JBOTS_DIRECTORY_URL"),
-            option_env!("JBOTS_ACCOUNT_URL"),
-        ]
-        .iter()
-        .any(|value| value.unwrap_or_default().trim().is_empty())
+fn configured_jbots_issuer() -> &'static str {
+    let relay = option_env!("JBOTS_RELAY_URL").unwrap_or_default().trim();
+    if [
+        option_env!("JBOTS_DIRECTORY_URL"),
+        option_env!("JBOTS_ACCOUNT_URL"),
+    ]
+    .iter()
+    .any(|value| value.unwrap_or_default().trim().is_empty())
     {
-        return true;
+        return "";
     }
+    relay.trim_end_matches('/')
+}
+
+/// The runtime opt-out wins. A JBots supervisor may start without an issuer
+/// so a NAS configured after startup can enable Link without a host restart.
+pub fn disabled_by_environment() -> bool {
     std::env::var("OPENBITFUN_MESH")
         .map(|value| value.eq_ignore_ascii_case("off") || value == "0")
         .unwrap_or(false)
@@ -141,6 +151,8 @@ struct CachedCredentials {
     device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issuer_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer_pin: Option<String>,
     credentials: MeshCredentials,
 }
 
@@ -166,6 +178,8 @@ fn classify_session_token_error(error: String) -> FetchError {
 
 struct Running {
     account: AccountIdentity,
+    issuer: Issuer,
+    pinned_tls: Option<Arc<rustls::ClientConfig>>,
     node: Arc<LinkNode>,
     credentials: MeshCredentials,
     needs_rejoin: bool,
@@ -441,17 +455,32 @@ impl Link {
     }
 
     async fn reconcile(self: &Arc<Self>) {
+        let issuer = Issuer::current(&self.options.issuer_url);
+        if option_env!("JBOTS_SERVICES") == Some("1") && issuer.base().is_empty() {
+            let reason = Some("No Link issuer is configured".into());
+            if self.node().is_some() {
+                self.stop_running_with_reason(MeshState::Unsupported, reason)
+                    .await;
+            } else {
+                self.set_state(MeshState::Unsupported, reason);
+            }
+            return;
+        }
         let account = self.session.identity().await;
+        if Issuer::current(&self.options.issuer_url) != issuer {
+            self.wake();
+            return;
+        }
         let current = self
             .running
             .lock()
             .await
             .as_ref()
-            .map(|running| running.account.clone());
+            .map(|running| (running.account.clone(), running.issuer == issuer));
         match (account, current) {
             (None, None) => self.set_state(MeshState::SignedOut, None),
             (None, Some(_)) => self.stop_running(MeshState::SignedOut).await,
-            (Some(account), Some(current)) if account == current => {
+            (Some(account), Some((current, true))) if account == current => {
                 self.maintain().await;
             }
             (Some(account), current) => {
@@ -459,7 +488,7 @@ impl Link {
                     self.stop_running(MeshState::Starting).await;
                 }
                 self.set_state(MeshState::Starting, None);
-                match self.start_account(account).await {
+                match self.start_account(account, issuer).await {
                     Ok((mut running, verify_in_background)) => {
                         log::info!("Link started for the signed-in account");
                         let verify_args = verify_in_background.then(|| {
@@ -467,11 +496,19 @@ impl Link {
                                 running.account.clone(),
                                 Arc::clone(&running.node),
                                 running.credentials.clone(),
+                                running.issuer.clone(),
+                                running.pinned_tls.clone(),
                             )
                         });
                         *lock(&self.node) = Some(Arc::clone(&running.node));
                         let mut guard = self.running.lock().await;
-                        if let Some((verify_account, verify_node, verify_credentials)) = verify_args
+                        if let Some((
+                            verify_account,
+                            verify_node,
+                            verify_credentials,
+                            verify_issuer,
+                            verify_tls,
+                        )) = verify_args
                         {
                             let link = Arc::clone(self);
                             running.tasks.push(tokio::spawn(async move {
@@ -479,6 +516,8 @@ impl Link {
                                     verify_account,
                                     verify_node,
                                     verify_credentials,
+                                    verify_issuer,
+                                    verify_tls,
                                 )
                                 .await;
                             }));
@@ -498,7 +537,7 @@ impl Link {
 
     /// Keeps a running node's token fresh and replaces a node that stopped.
     async fn maintain(self: &Arc<Self>) {
-        let (account, node, credentials, needs_rejoin, auth_refused, relay_only) = {
+        let (account, node, credentials, issuer, tls, needs_rejoin, auth_refused, relay_only) = {
             let running = self.running.lock().await;
             let Some(running) = running.as_ref() else {
                 return;
@@ -507,6 +546,8 @@ impl Link {
                 running.account.clone(),
                 Arc::clone(&running.node),
                 running.credentials.clone(),
+                running.issuer.clone(),
+                running.pinned_tls.clone(),
                 running.needs_rejoin,
                 running.auth_refused.clone(),
                 running.relay_only,
@@ -545,7 +586,7 @@ impl Link {
         if !needs_token {
             return;
         }
-        match self.fetch(&account).await {
+        match self.fetch(&account, &issuer, tls.as_deref()).await {
             Ok(fresh) if same_network(&fresh, &credentials) => {
                 node.set_join_token(fresh.join_token.as_deref());
                 if let Some(running) = self.running.lock().await.as_mut() {
@@ -567,19 +608,24 @@ impl Link {
         }
     }
 
-    fn normalized_issuer_url(&self) -> &str {
-        self.options.issuer_url.trim().trim_end_matches('/')
-    }
-
-    fn load_cached(&self, account: &AccountIdentity) -> Option<CachedCredentials> {
-        std::fs::read(self.options.data_dir.join(CREDENTIALS_FILE))
+    fn load_cached(&self, account: &AccountIdentity, issuer: &Issuer) -> Option<CachedCredentials> {
+        std::fs::read(self.options.data_dir.join(credentials_file(issuer)))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CachedCredentials>(&bytes).ok())
             .filter(|cached| cached.user_id == account.user_id)
+            .filter(|cached| cached.issuer_pin == issuer.cache_pin())
             .filter(|cached| {
                 option_env!("JBOTS_SERVICES") != Some("1")
-                    || cached.issuer_url.as_deref() == Some(self.normalized_issuer_url())
+                    || cached.issuer_url.as_deref() == Some(issuer.base())
             })
+            .filter(|cached| match issuer {
+                Issuer::Nas(_) => {
+                    cached.issuer_url.as_deref() == Some(issuer.base())
+                        && cached.device_id.as_deref() == Some(account.device_id.as_str())
+                }
+                Issuer::Configured(_) => true,
+            })
+            .filter(|cached| issuer.check_peers(&cached.credentials.peers).is_ok())
             .filter(|cached| {
                 cached
                     .device_id
@@ -589,12 +635,16 @@ impl Link {
             .filter(|cached| cached.credentials.validate().is_ok())
     }
 
-    fn fresh_cached_credentials(&self, account: &AccountIdentity) -> Option<MeshCredentials> {
-        let cached = self.load_cached(account)?;
+    fn fresh_cached_credentials(
+        &self,
+        account: &AccountIdentity,
+        issuer: &Issuer,
+    ) -> Option<MeshCredentials> {
+        let cached = self.load_cached(account, issuer)?;
         if cached.device_id.as_deref() != Some(account.device_id.as_str()) {
             return None;
         }
-        if cached.issuer_url.as_deref() != Some(self.normalized_issuer_url()) {
+        if cached.issuer_url.as_deref() != Some(issuer.base()) {
             return None;
         }
         cached
@@ -608,8 +658,10 @@ impl Link {
         account: AccountIdentity,
         node: Arc<LinkNode>,
         cached: MeshCredentials,
+        issuer: Issuer,
+        tls: Option<Arc<rustls::ClientConfig>>,
     ) {
-        match self.fetch(&account).await {
+        match self.fetch(&account, &issuer, tls.as_deref()).await {
             Ok(fresh) if same_network(&fresh, &cached) => {
                 node.set_join_token(fresh.join_token.as_deref());
                 let mut running = self.running.lock().await;
@@ -667,7 +719,12 @@ impl Link {
         }
     }
 
-    async fn fetch(&self, account: &AccountIdentity) -> Result<MeshCredentials, FetchError> {
+    async fn fetch(
+        &self,
+        account: &AccountIdentity,
+        issuer: &Issuer,
+        tls: Option<&rustls::ClientConfig>,
+    ) -> Result<MeshCredentials, FetchError> {
         let token = self
             .session
             .access_token()
@@ -676,22 +733,37 @@ impl Link {
             .ok_or_else(|| {
                 FetchError::Refused("sign in to OpenBitFun to join your devices".into())
             })?;
-        let credentials = fetch_credentials_with(
-            &self.options.issuer_url,
+        // Account token resolution may have crossed a NAS rebind. Do not
+        // forward the new endpoint's token to the previous one.
+        if *issuer != Issuer::current(&self.options.issuer_url) {
+            return Err(FetchError::Refused(
+                "The Link issuer changed; retrying".into(),
+            ));
+        }
+        let credentials = fetch_with_issuer(
+            issuer,
+            tls,
             &token,
             &account.device_id,
             &self.options.client_version,
             self.options.tls_roots,
         )
         .await?;
+        if *issuer != Issuer::current(&self.options.issuer_url) {
+            return Err(FetchError::Refused(
+                "The Link issuer changed; retrying".into(),
+            ));
+        }
         let cached = CachedCredentials {
             user_id: account.user_id.clone(),
             device_id: Some(account.device_id.clone()),
-            issuer_url: Some(self.normalized_issuer_url().to_string()),
+            issuer_url: Some(issuer.base().to_owned()),
+            issuer_pin: issuer.cache_pin(),
             credentials: credentials.clone(),
         };
         if let Ok(json) = serde_json::to_vec(&cached) {
-            if let Err(error) = write_private(&self.options.data_dir.join(CREDENTIALS_FILE), &json)
+            if let Err(error) =
+                write_private(&self.options.data_dir.join(credentials_file(issuer)), &json)
             {
                 log::warn!("Failed to cache Link credentials: {}", error);
             }
@@ -702,14 +774,22 @@ impl Link {
     async fn credentials(
         &self,
         account: &AccountIdentity,
+        issuer: &Issuer,
+        tls: Option<&rustls::ClientConfig>,
     ) -> Result<(MeshCredentials, bool), (MeshState, String)> {
-        if let Some(cached) = self.fresh_cached_credentials(account) {
+        if issuer.base().is_empty() {
+            return Err((
+                MeshState::Unsupported,
+                "No Link issuer is configured".into(),
+            ));
+        }
+        if let Some(cached) = self.fresh_cached_credentials(account, issuer) {
             log::debug!("Starting Link with fresh cached credentials");
             return Ok((cached, true));
         }
-        match self.fetch(account).await {
+        match self.fetch(account, issuer, tls).await {
             Ok(credentials) => Ok((credentials, false)),
-            Err(FetchError::Transient(error)) => match self.load_cached(account) {
+            Err(FetchError::Transient(error)) => match self.load_cached(account, issuer) {
                 Some(cached) => {
                     log::warn!(
                         "Link issuer unavailable; using cached credentials: {}",
@@ -727,8 +807,21 @@ impl Link {
     async fn start_account(
         self: &Arc<Self>,
         account: AccountIdentity,
+        issuer: Issuer,
     ) -> Result<(Running, bool), (MeshState, String)> {
-        let (credentials, from_cache) = self.credentials(&account).await?;
+        let failed = |error: FetchError| (MeshState::Failed, error.to_string());
+        let tls = issuer.pinned_tls().map_err(failed)?;
+        let pinned_wss = match &tls {
+            Some(tls) => Some((issuer.relay_url().map_err(failed)?, Arc::clone(tls))),
+            None => None,
+        };
+        let (credentials, from_cache) = self.credentials(&account, &issuer, tls.as_deref()).await?;
+        if issuer != Issuer::current(&self.options.issuer_url) {
+            return Err((
+                MeshState::Starting,
+                "The Link issuer changed; retrying".into(),
+            ));
+        }
         let listener_port = match self.options.preferred_listener_port {
             Some(port) => Some(free_listener_port(port).map_err(|error| {
                 (
@@ -751,7 +844,7 @@ impl Link {
             disable_p2p: relay_only,
         };
         let role = self.options.role;
-        let node = LinkNode::start_with(
+        let node = LinkNode::start_with_pinned_wss(
             NodeOptions {
                 config_toml: config
                     .render_as(role)
@@ -767,6 +860,7 @@ impl Link {
                 role,
                 display_name: self.options.display_name.clone(),
             },
+            pinned_wss,
         )
         .await
         .map_err(|error| (MeshState::Failed, error))?;
@@ -798,6 +892,8 @@ impl Link {
         Ok((
             Running {
                 account,
+                issuer,
+                pinned_tls: tls,
                 node,
                 credentials,
                 needs_rejoin: false,
@@ -886,16 +982,7 @@ mod tests {
             return;
         }
         let options = LinkOptions::from_environment(PathBuf::new(), "test");
-        assert_eq!(
-            options.issuer_url,
-            option_env!("JBOTS_RELAY_URL")
-                .unwrap_or_default()
-                .trim()
-                .trim_end_matches('/')
-        );
-        if options.issuer_url.is_empty() {
-            assert!(disabled_by_environment());
-        }
+        assert_eq!(options.issuer_url, configured_jbots_issuer());
     }
 
     struct StaticSession {
@@ -1001,6 +1088,7 @@ mod tests {
             user_id: account.user_id,
             device_id: Some(account.device_id),
             issuer_url: Some(link.options.issuer_url.clone()),
+            issuer_pin: None,
             credentials: sample_credentials(Some(now_secs() + TOKEN_REFRESH_MARGIN_SECS + 600)),
         };
         write_private(
@@ -1038,6 +1126,7 @@ mod tests {
             user_id: account.user_id.clone(),
             device_id: Some(account.device_id.clone()),
             issuer_url: Some("https://issuer.example".into()),
+            issuer_pin: None,
             credentials: creds.clone(),
         };
         write_private(
@@ -1052,7 +1141,8 @@ mod tests {
             Duration::from_secs(15),
             Some("tok".into()),
         );
-        let (resolved, from_cache) = link.credentials(&account).await.unwrap();
+        let issuer = Issuer::Configured(link.options.issuer_url.clone());
+        let (resolved, from_cache) = link.credentials(&account, &issuer, None).await.unwrap();
         assert!(from_cache);
         assert_eq!(resolved, creds);
         assert_eq!(
@@ -1062,13 +1152,10 @@ mod tests {
         );
 
         // Changing issuer URL bypasses fast-start cache.
-        let (other_issuer, _) = test_link(
-            dir.path().to_path_buf(),
-            "https://other.example",
-            Duration::from_secs(15),
-            Some("tok".into()),
-        );
-        assert!(other_issuer.fresh_cached_credentials(&account).is_none());
+        let other_issuer = Issuer::Configured("https://other.example".into());
+        assert!(link
+            .fresh_cached_credentials(&account, &other_issuer)
+            .is_none());
 
         // Expiring token bypasses fast-start cache.
         let expiring = CachedCredentials {
@@ -1080,7 +1167,71 @@ mod tests {
             &serde_json::to_vec(&expiring).unwrap(),
         )
         .unwrap();
-        assert!(link.fresh_cached_credentials(&account).is_none());
+        assert!(link.fresh_cached_credentials(&account, &issuer).is_none());
+    }
+
+    #[test]
+    fn nas_cache_requires_matching_account_device_origin_pin_and_peer() {
+        use openbitfun_services_core::tls_provider::NasEndpoint;
+
+        let dir = tempfile::tempdir().unwrap();
+        let origin = "https://nas.example:8443";
+        let (link, _) = test_link(dir.path().to_path_buf(), "", Duration::from_secs(15), None);
+        let account = AccountIdentity {
+            user_id: "user-1".into(),
+            device_id: "dev-a".into(),
+        };
+        let nas = |origin: &str, cert: u8| {
+            Issuer::Nas(NasEndpoint {
+                origin: origin.into(),
+                cert: vec![cert],
+            })
+        };
+        let issuer = nas(origin, 1);
+        let mut credentials = sample_credentials(Some(now_secs() + 3600));
+        credentials.peers = vec![issuer.relay_url().unwrap()];
+        let mut cached = CachedCredentials {
+            user_id: account.user_id.clone(),
+            device_id: Some(account.device_id.clone()),
+            issuer_url: Some(origin.into()),
+            issuer_pin: issuer.cache_pin(),
+            credentials,
+        };
+        let save = |cached| {
+            write_private(
+                &dir.path().join(NAS_CREDENTIALS_FILE),
+                &serde_json::to_vec(cached).unwrap(),
+            )
+            .unwrap();
+        };
+        save(&cached);
+        assert!(link.fresh_cached_credentials(&account, &issuer).is_some());
+        for other_issuer in [
+            nas("https://other.example:8443", 1),
+            nas(origin, 2),
+            Issuer::Configured(origin.into()),
+        ] {
+            assert!(link.load_cached(&account, &other_issuer).is_none());
+        }
+        for other_account in [
+            AccountIdentity {
+                user_id: "other".into(),
+                ..account.clone()
+            },
+            AccountIdentity {
+                device_id: "other".into(),
+                ..account.clone()
+            },
+        ] {
+            assert!(link.load_cached(&other_account, &issuer).is_none());
+        }
+        cached.credentials.peers = vec!["wss://other.example:8443/mesh/et/".into()];
+        save(&cached);
+        assert!(link.load_cached(&account, &issuer).is_none());
+        cached.credentials.peers = vec![issuer.relay_url().unwrap()];
+        cached.issuer_pin = None;
+        save(&cached);
+        assert!(link.load_cached(&account, &issuer).is_none());
     }
 
     #[test]
@@ -1108,10 +1259,16 @@ mod tests {
             Duration::from_secs(15),
             Some("tok".into()),
         );
-        // Legacy files don't fast-start (device binding unknown), but still load
-        // on transient issuer failures.
-        assert!(link.fresh_cached_credentials(&account).is_none());
-        let loaded = link.load_cached(&account).expect("legacy cache loads");
+        // Legacy files don't fast-start (device binding unknown). The upstream
+        // offline fallback still supports them; JBots requires an issuer binding.
+        let issuer = Issuer::Configured(link.options.issuer_url.clone());
+        assert!(link.fresh_cached_credentials(&account, &issuer).is_none());
+        let loaded = link.load_cached(&account, &issuer);
+        if option_env!("JBOTS_SERVICES") == Some("1") {
+            assert!(loaded.is_none());
+            return;
+        }
+        let loaded = loaded.expect("legacy cache loads");
         assert_eq!(loaded.credentials, creds);
         assert_eq!(loaded.device_id, None);
     }
@@ -1139,6 +1296,7 @@ mod tests {
             }
         }
         let mut options = LinkOptions::from_environment(dir.path().to_path_buf(), "2.0.0-test");
+        options.issuer_url = "https://issuer.example".into();
         options.account_poll = Duration::from_secs(30);
         options.preferred_listener_port = None;
         let link = Link::start(options, Arc::new(FailingTokenSession(Arc::clone(&calls))));
@@ -1166,6 +1324,7 @@ mod tests {
             user_id: account.user_id.clone(),
             device_id: Some(account.device_id.clone()),
             issuer_url: Some("https://issuer.example".into()),
+            issuer_pin: None,
             credentials: sample_credentials(Some(now_secs() - 60)),
         };
         write_private(
@@ -1222,8 +1381,9 @@ mod tests {
         // Explicit signed_out error must fail with Refused and never fall back to stale cache.
         let signed_out_link =
             make_link("signed_out: The refresh token is invalid or expired. (HTTP 401)");
+        let issuer = Issuer::Configured(signed_out_link.options.issuer_url.clone());
         let err = signed_out_link
-            .credentials(&account)
+            .credentials(&account, &issuer, None)
             .await
             .expect_err("signed_out must not fall back to cached credentials");
         assert_eq!(err.0, MeshState::Failed);
@@ -1236,7 +1396,7 @@ mod tests {
         // Transient transport errors must keep offline cached-credentials fallback working.
         let transient_link = make_link("network: temporary DNS failure");
         let (cached_creds, from_cache) = transient_link
-            .credentials(&account)
+            .credentials(&account, &issuer, None)
             .await
             .expect("transient error should still use cached credentials");
         assert!(from_cache);

@@ -10,7 +10,6 @@
 // `openAccountAuthModal(...)` opens the dialog from any surface;
 // `onAccountAuthChanged` listeners refresh device lists on sign-in or sign-out.
 
-import { productService } from "../productLinks";
 import { Scroll, cleanup, effect, signal, Text, untracked, View, type Signal } from "nsh";
 import { accountDisplay } from "../accountDisplay";
 import { entryDeviceId } from "../bridge";
@@ -18,10 +17,16 @@ import { controllerPort } from "../controller/controllerPort";
 import { signOutController } from "../controller/controllerStore";
 import { fleetDeviceById, fleetDevices } from "../fleetStore";
 import {
+  accountEntryAvailable,
+  accountJoinBusy,
+  accountJoinError,
+  accountJoinFlow,
   accountStatus,
   authError,
   authLoading,
   authNotice,
+  canJoinAccount,
+  cancelAccountJoin,
   cancelEmailSignIn,
   cancelGitHubSignIn,
   copyGitHubUserCode,
@@ -34,7 +39,10 @@ import {
   pollGitHubSignIn,
   requestEmailCode,
   signOutAccount,
+  startAccountJoin,
   startGitHubSignIn,
+  usesAccountJoin,
+  validBindingPassword,
   verifyEmailCode,
   type AccountAuthChangeListener,
 } from "../homeStore";
@@ -44,7 +52,7 @@ import { ensureRemoteDisclaimer, remoteDisclaimerAgreed } from "../remoteDisclai
 import { compactLayout, layout, palette, space, textStyle } from "../theme";
 import { deviceException } from "./fleet";
 import { FloatingNotice, ModalDialog, pushToast } from "./overlays";
-import { Button } from "./primitives";
+import { Button, TextField } from "./primitives";
 import { desktopArtwork } from "../productArtwork";
 import { BitMatrixMark, SignInView, signInStepBody, signInStepTitle, type SignInDevice, type SignInStep } from "./SignInView";
 import { desktopWheelLineHeight } from "./motion";
@@ -105,6 +113,7 @@ function handleAuthSuccess(): void {
   const callback = pendingOnSuccess;
   pendingOnSuccess = null;
   stopAutoPoll();
+  if (usesAccountJoin()) cancelAccountJoin();
   clearCopiedTimer();
   codeCopied.set(false);
   linkCopied.set(false);
@@ -195,12 +204,11 @@ function showAccountAuthModal(options?: OpenAccountAuthModalOptions): void {
 
 /**
  * Opens the account dialog from any scene or control; safe signed in or out.
- * When signed out and the Remote Connect disclaimer has not been accepted yet,
- * shows the disclaimer first and opens the sign-in dialog only after agreement.
+ * Original sign-in requires the Remote Connect disclaimer; device-group join does not.
  */
 export function openAccountAuthModal(options?: OpenAccountAuthModalOptions): void {
-  if (!productService("account")) return;
-  if (accountDisplay().signedIn || emailChallenge() || githubAuthFlow() || remoteDisclaimerAgreed()) {
+  if (!accountEntryAvailable()) return;
+  if (usesAccountJoin() || accountDisplay().signedIn || emailChallenge() || githubAuthFlow() || remoteDisclaimerAgreed()) {
     showAccountAuthModal(options);
     return;
   }
@@ -211,15 +219,11 @@ export function openAccountAuthModal(options?: OpenAccountAuthModalOptions): voi
   });
 }
 
-/**
- * Closes the account dialog. A sign-in in progress is kept, not cancelled: the
- * code may still be on its way, or the browser sign-in still open, and opening
- * the dialog again goes back to that step. "Use another email" and Cancel end
- * a sign-in on purpose.
- */
+/** Closes the dialog. Original sign-in can resume; device-group join stops locally. */
 export function closeAccountAuthModal(): void {
   pendingOnSuccess = null;
-  resumedSignInPending = Boolean(emailChallenge()) || Boolean(githubAuthFlow());
+  resumedSignInPending = !usesAccountJoin() && (Boolean(emailChallenge()) || Boolean(githubAuthFlow()));
+  if (usesAccountJoin()) cancelAccountJoin();
   clearCopiedTimer();
   codeCopied.set(false);
   linkCopied.set(false);
@@ -301,6 +305,89 @@ function HostSignIn(props: { header: boolean; step: () => SignInStep; extra?: Pa
   );
 }
 
+function AccountJoin() {
+  const serverAddress = signal("");
+  const accessKey = signal("");
+  const pending = () => accountJoinFlow()?.status === "pending";
+  const retry = () => Boolean(accountJoinError()) || accountJoinFlow()?.status === "expired";
+  const canSubmit = () => !accountJoinBusy() && !pending() && Boolean(serverAddress().trim())
+    && validBindingPassword(accessKey());
+  const submit = () => {
+    if (!canJoinAccount() || !canSubmit()) return;
+    const key = accessKey();
+    accessKey.set("");
+    void startAccountJoin(serverAddress(), key);
+  };
+
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (timer !== undefined) clearInterval(timer);
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+  };
+  effect(() => {
+    const flow = accountJoinFlow();
+    stop();
+    if (flow?.status !== "pending") return;
+    const check = () => void pollGitHubSignIn({ silent: true });
+    const maxDelay = 2_147_483_647;
+    timer = setInterval(check, Math.min(flow.pollIntervalSeconds * 1000, maxDelay));
+    const untilExpiry = flow.expiresAt * 1000 - Date.now();
+    if (untilExpiry <= maxDelay) expiryTimer = setTimeout(check, Math.max(0, untilExpiry));
+  });
+  cleanup(() => {
+    stop();
+    accessKey.set("");
+    cancelAccountJoin();
+  });
+
+  return (
+    <View style={{ gap: space.md }}>
+      <FloatingNotice tone="danger" accessibilityLabel="account-join-error" message={accountJoinError()} />
+      <If when={!pending()}>
+        <TextField
+          label={tr("signin.joinServerAddress")}
+          accessibilityLabel="account-join-server-address"
+          placeholder="192.168.1.10:19730"
+          value={serverAddress()}
+          disabled={accountJoinBusy()}
+          onChange={value => serverAddress.set(value)}
+          onSubmit={submit}
+        />
+        <TextField
+          label={tr("signin.joinBindingPassword")}
+          accessibilityLabel="account-join-access-key"
+          hint={tr("signin.joinPasswordLength")}
+          masked
+          value={accessKey()}
+          disabled={accountJoinBusy()}
+          onChange={value => accessKey.set(value)}
+          onSubmit={submit}
+        />
+        <Button
+          label={tr(retry() ? "common.retry" : "signin.joinConnect")}
+          variant="primary"
+          size="sm"
+          fullWidth
+          loading={accountJoinBusy()}
+          disabled={!canSubmit()}
+          accessibilityLabel="account-join-connect"
+          onPress={submit}
+        />
+      </If>
+      <View style={{ flexDirection: "row", justifyContent: "center" }}>
+        <Button
+          label={tr("common.cancel")}
+          variant="ghost"
+          size="sm"
+          accessibilityLabel="account-join-cancel"
+          onPress={closeAccountAuthModal}
+        />
+      </View>
+    </View>
+  );
+}
+
 /** The signed-in account in the dialog: who, and nothing else. */
 function SignedInAccount() {
   return (
@@ -313,6 +400,12 @@ function SignedInAccount() {
   );
 }
 
+export async function signOutWithNotice() {
+  const result = await signOutAccount();
+  if (result === "local_only") pushToast(tr("auth.localSignOut"), "warning");
+  else if (authError() && !accountAuthModalOpen()) pushToast(authError(), "error");
+}
+
 export function AccountAuthModal() {
   const unsubAuth = onAccountAuthChanged(signedIn => {
     if (signedIn && (accountAuthModalOpen() || pendingOnSuccess !== null || resumedSignInPending)) {
@@ -322,27 +415,33 @@ export function AccountAuthModal() {
   });
   // The first-run screen runs the same sign-in without the dialog, so only an explicit open shows it.
   const modalVisible = (): boolean => accountAuthModalOpen();
-  // A browser sign-in keeps being checked after the dialog is closed: it can finish there meanwhile.
-  startAutoPoll(() => true);
+  // Original sign-in can finish in the background; device-group join is scoped to its form.
+  startAutoPoll(() => !usesAccountJoin());
 
   cleanup(() => {
     stopAutoPoll();
+    if (usesAccountJoin()) cancelAccountJoin();
     clearCopiedTimer();
     unsubAuth();
   });
 
-  const signedInView = () => !githubAuthFlow() && !emailChallenge() && accountDisplay().signedIn;
+  const signedInView = () => !accountJoinFlow() && !githubAuthFlow() && !emailChallenge() && accountDisplay().signedIn;
+  const joinSubtitle = () => tr(
+    !canJoinAccount() ? "signin.joinDesktopOnly" :
+      accountJoinFlow()?.status === "expired" ? "signin.joinExpired" :
+        accountJoinBusy() || accountJoinFlow()?.status === "pending" ? "common.connecting" : "signin.joinBody",
+  );
 
   return (
     <ModalDialog
       open={modalVisible()}
       size="sm"
       leading={desktopArtwork() && !signedInView() ? <BitMatrixMark size={32} /> : undefined}
-      title={signedInView() ? tr("signin.accountTitle") : signInStepTitle({ step: hostStep() })}
-      subtitle={signedInView() ? undefined : signInStepBody({ step: hostStep(), codeEmail: emailChallenge()?.email, browserExpired: githubAuthFlow()?.status === "expired" })}
+      title={signedInView() ? tr("signin.accountTitle") : usesAccountJoin() ? tr("signin.joinTitle") : signInStepTitle({ step: hostStep() })}
+      subtitle={signedInView() ? undefined : usesAccountJoin() ? joinSubtitle() : signInStepBody({ step: hostStep(), codeEmail: emailChallenge()?.email, browserExpired: githubAuthFlow()?.status === "expired" })}
       accessibilityLabel="account-auth-modal"
-      keepOpenOnBackdrop={!signedInView() && signInInProgress()}
-      keepsInputOnClose={true}
+      keepOpenOnBackdrop={!signedInView() && (signInInProgress() || (usesAccountJoin() && (accountJoinBusy() || Boolean(accountJoinFlow()))))}
+      keepsInputOnClose={!usesAccountJoin()}
       onClose={closeAccountAuthModal}
       footer={
         <If when={signedInView()}>
@@ -353,7 +452,7 @@ export function AccountAuthModal() {
             loading={authLoading()}
             disabled={authLoading()}
             accessibilityLabel="account-auth-sign-out"
-            onPress={() => void (controllerPort() ? signOutController() : signOutAccount())}
+            onPress={() => void (controllerPort() ? signOutController() : signOutWithNotice())}
           />
           <Button
             label={tr("common.done")}
@@ -365,7 +464,11 @@ export function AccountAuthModal() {
         </If>
       }
     >
-      <If when={signedInView()} else={<HostSignIn header={false} step={hostStep} />}>
+      <If when={signedInView()} else={
+        <If when={usesAccountJoin()} else={<HostSignIn header={false} step={hostStep} />}>
+          <If when={modalVisible() && canJoinAccount()}><AccountJoin /></If>
+        </If>
+      }>
         <SignedInAccount />
       </If>
     </ModalDialog>

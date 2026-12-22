@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::remote_connect::device::DeviceIdentity;
 use crate::remote_connect::relay_http::{
-    relay_http_client, send_with_retry, BufferedRelayResponse, RelayHttpRetry,
+    directory_http_client, send_with_retry, BufferedRelayResponse, RelayHttpRetry,
 };
 
 /// An explicit routing request follows credential rotation for this account.
@@ -115,8 +115,9 @@ pub struct AccountSession {
     pub token: String,
     pub user_id: String,
     pub master_key: [u8; MASTER_KEY_LEN],
-    peer_keys: Arc<Mutex<HashMap<String, Arc<OnceCell<Arc<PeerCipher>>>>>>,
+    peer_keys: Arc<Mutex<HashMap<(bool, String), Arc<OnceCell<Arc<PeerCipher>>>>>>,
     peer_generation: Arc<AtomicU64>,
+    nas_scope: Option<reqwest::Url>,
 }
 
 impl std::fmt::Debug for AccountSession {
@@ -135,7 +136,13 @@ impl AccountSession {
             master_key: device_secret,
             peer_keys: Arc::new(Mutex::new(HashMap::new())),
             peer_generation: Arc::new(AtomicU64::new(0)),
+            nas_scope: None,
         }
+    }
+
+    pub(super) fn with_nas_scope(mut self, scope: Option<reqwest::Url>) -> Self {
+        self.nas_scope = scope;
+        self
     }
 
     pub async fn clear_peer_keys(&self) {
@@ -154,7 +161,9 @@ impl AccountSession {
         let cache_id = endpoint.to_string();
         let mut keys = self.peer_keys.lock().await;
         self.peer_generation.fetch_add(1, Ordering::SeqCst);
-        Ok(keys.remove(&cache_id).is_some())
+        let plain = keys.remove(&(false, cache_id.clone())).is_some();
+        let pinned = keys.remove(&(true, cache_id)).is_some();
+        Ok(plain || pinned)
     }
 
     pub async fn peer_message_key(&self, relay_url: &str, device_id: &str) -> Result<[u8; 32]> {
@@ -188,7 +197,8 @@ impl AccountSession {
             relay_url,
             &format!("/api/devices/{}/key", urlencoding::encode(device_id)),
         )?;
-        let cache_id = endpoint.to_string();
+        let (http, nas_scope) = directory_http_client(relay_url, self.nas_scope.as_ref())?;
+        let cache_id = (nas_scope.is_some(), endpoint.to_string());
         let cell = {
             let mut keys = self.peer_keys.lock().await;
             keys.entry(cache_id).or_default().clone()
@@ -197,11 +207,7 @@ impl AccountSession {
         // lock survives network IO. Failed/cancelled lookups can be retried;
         // invalidation removes the cell so an older lookup cannot refill it.
         cell.get_or_try_init(|| async {
-            let response = relay_http_client()
-                .get(endpoint)
-                .bearer_auth(&self.token)
-                .send()
-                .await?;
+            let response = http.get(endpoint).bearer_auth(&self.token).send().await?;
             if !response.status().is_success() {
                 return Err(AccountClient::into_error(response).await);
             }
@@ -238,6 +244,58 @@ pub struct DelegateToken {
     pub device_secret: [u8; 32],
 }
 
+/// A bound directory may consume identity tokens only from the same origin.
+pub(super) async fn directory_identity_client(
+    nas_scope: Option<&reqwest::Url>,
+) -> Result<crate::account_identity::AccountIdentityClient> {
+    use crate::account_identity::AccountIdentityClient;
+    let Some(directory) = nas_scope else {
+        return Ok(AccountIdentityClient::from_environment().await?);
+    };
+    let api = crate::account_identity::account_api();
+    let url = reqwest::Url::parse(api.as_ref())
+        .map_err(|_| anyhow!("Identity service for the bound NAS is unavailable"))?;
+    if url.origin() != directory.origin()
+        || url.path() != "/account"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(anyhow!("Identity service does not match the bound NAS"));
+    }
+    Ok(AccountIdentityClient::new(api).await?)
+}
+
+pub(super) async fn directory_identity_account(
+    nas_scope: Option<&reqwest::Url>,
+) -> Result<Option<String>> {
+    let mut identity = directory_identity_client(nas_scope).await?;
+    // A same-origin sign-in can replace the local credentials while /me is
+    // in flight. Do not accept an answer for the previous credential.
+    let token = if nas_scope.is_some() {
+        identity.access_token().await?
+    } else {
+        None
+    };
+    let account = identity.me().await?.and_then(|me| me.user.identity_id());
+    if nas_scope.is_some() {
+        let latest = directory_identity_client(nas_scope)
+            .await?
+            .access_token()
+            .await?;
+        // A rejected refresh cleared the identity. Retire its cached directory
+        // session immediately, but never accept a reply for a replacement.
+        if account.is_none() && latest.is_none() {
+            return Ok(None);
+        }
+        if latest != token || account.is_none() {
+            return Err(anyhow!("Account directory identity changed; try again"));
+        }
+    }
+    Ok(account)
+}
+
 // ── Relay HTTP client ───────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -255,7 +313,7 @@ struct ErrorBody {
 
 /// HTTP client for the relay's account endpoints.
 pub struct AccountClient {
-    http: reqwest::Client,
+    _private: (),
 }
 
 /// Older Desktop builds persisted the temporary embedded LAN credential into
@@ -448,8 +506,24 @@ impl AccountClient {
         AccountSession,
         openbitfun_product_domains::account::GitHubUser,
     )> {
-        let mut identity =
-            crate::account_identity::AccountIdentityClient::from_environment().await?;
+        self.exchange_identity_scoped(relay_url, device, device_kind, previous, None)
+            .await
+    }
+
+    pub(super) async fn exchange_identity_scoped(
+        &self,
+        relay_url: &str,
+        device: &DeviceIdentity,
+        device_kind: &str,
+        previous: Option<&super::session_store::LoadedSession>,
+        expected_nas: Option<&reqwest::Url>,
+    ) -> Result<(
+        AccountSession,
+        openbitfun_product_domains::account::GitHubUser,
+    )> {
+        let nas_scope =
+            super::relay_http::directory_nas(relay_url, expected_nas)?.map(|(_, scope)| scope);
+        let mut identity = directory_identity_client(nas_scope.as_ref()).await?;
         let profile = identity
             .me()
             .await?
@@ -474,10 +548,13 @@ impl AccountClient {
             device_crypto::public_key_base64(&device_secret),
             uuid::Uuid::new_v4().to_string(),
         );
+        let (http, current_scope) = directory_http_client(relay_url, nas_scope.as_ref())?;
+        if current_scope != nas_scope {
+            return Err(anyhow!("Account directory changed; try again"));
+        }
         let response = send_with_retry(
             "GitHub relay login",
-            self.http
-                .post(Self::endpoint(relay_url, "/api/auth/login")?)
+            http.post(Self::endpoint(relay_url, "/api/auth/login")?)
                 .json(&body),
             RelayHttpRetry::IdempotentWrite,
         )
@@ -489,7 +566,8 @@ impl AccountClient {
         if auth.user_id != account_id {
             return Err(anyhow!("relay returned a different account identity"));
         }
-        let session = AccountSession::new(auth.token, auth.user_id, device_secret);
+        let session =
+            AccountSession::new(auth.token, auth.user_id, device_secret).with_nas_scope(nas_scope);
         if let Err(error) = self
             .report_local_metadata(relay_url, &session, &device.device_id)
             .await
@@ -500,9 +578,7 @@ impl AccountClient {
     }
 
     pub fn new() -> Self {
-        Self {
-            http: relay_http_client(),
-        }
+        Self { _private: () }
     }
 
     fn endpoint(relay_url: &str, path: &str) -> Result<reqwest::Url> {
@@ -571,7 +647,7 @@ impl AccountClient {
         let device_secret = super::device_crypto::generate_secret();
         let resp = send_with_retry(
             "delegate account token",
-            self.http
+            directory_http_client(relay_url, session.nas_scope.as_ref())?.0
                 .post(Self::endpoint(relay_url, "/api/auth/delegate")?)
                 .header("Authorization", Self::auth_header(session))
                 .json(&serde_json::json!({ "public_key": super::device_crypto::public_key_base64(&device_secret) })),
@@ -593,7 +669,8 @@ impl AccountClient {
     pub async fn revoke_token(&self, relay_url: &str, session: &AccountSession) -> Result<()> {
         let resp = send_with_retry(
             "revoke account token",
-            self.http
+            directory_http_client(relay_url, session.nas_scope.as_ref())?
+                .0
                 .post(Self::endpoint(relay_url, "/api/auth/logout")?)
                 .header("Authorization", Self::auth_header(session)),
             RelayHttpRetry::IdempotentWrite,
@@ -613,19 +690,7 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        let resp = send_with_retry(
-            "list devices",
-            self.http
-                .get(Self::endpoint(relay_url, "/api/devices")?)
-                .header("Authorization", Self::auth_header(session)),
-            RelayHttpRetry::SafeRead,
-        )
-        .await?;
-        if !resp.status().is_success() {
-            return Err(Self::into_buffered_error(resp));
-        }
-        let entries: Vec<DeviceListEntry> = resp.json().await?;
-        Ok(entries.into_iter().map(project_device_list_entry).collect())
+        self.list_directory_devices(relay_url, session, false).await
     }
 
     /// [`Self::list_devices`] plus the account's cloud node row (kind
@@ -637,12 +702,36 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
+        self.list_directory_devices(relay_url, session, true).await
+    }
+
+    async fn list_directory_devices(
+        &self,
+        relay_url: &str,
+        session: &AccountSession,
+        include_cloud_agent: bool,
+    ) -> Result<Vec<DeviceInfo>> {
         let mut url = Self::endpoint(relay_url, "/api/devices")?;
-        url.set_query(Some("include=cloud_agent"));
+        if include_cloud_agent {
+            url.set_query(Some("include=cloud_agent"));
+        }
+        let (http, nas_scope) = directory_http_client(relay_url, session.nas_scope.as_ref())?;
+        let check_account = || async {
+            if let Some(scope) = nas_scope.as_ref() {
+                super::relay_http::directory_nas(relay_url, Some(scope))?;
+                if directory_identity_account(Some(scope)).await?.as_deref()
+                    != Some(session.user_id.as_str())
+                {
+                    return Err(anyhow!("Account directory account changed; try again"));
+                }
+                super::relay_http::directory_nas(relay_url, Some(scope))?;
+            }
+            Ok(())
+        };
+        check_account().await?;
         let resp = send_with_retry(
             "list devices",
-            self.http
-                .get(url)
+            http.get(url)
                 .header("Authorization", Self::auth_header(session)),
             RelayHttpRetry::SafeRead,
         )
@@ -651,13 +740,14 @@ impl AccountClient {
             return Err(Self::into_buffered_error(resp));
         }
         let entries: Vec<DeviceListEntry> = resp.json().await?;
+        check_account().await?;
         Ok(entries.into_iter().map(project_device_list_entry).collect())
     }
 
     /// Missing capabilities (including an old info endpoint) mean unsupported.
     pub async fn relay_capabilities(&self, relay_url: &str) -> Result<Vec<String>> {
-        let response = self
-            .http
+        let response = directory_http_client(relay_url, None)?
+            .0
             .get(Self::endpoint(relay_url, "/api/info")?)
             .send()
             .await?;
@@ -706,8 +796,8 @@ impl AccountClient {
         device_id: &str,
         body: &serde_json::Value,
     ) -> Result<()> {
-        let response = self
-            .http
+        let response = directory_http_client(relay_url, session.nas_scope.as_ref())?
+            .0
             .patch(Self::endpoint(
                 relay_url,
                 &format!("/api/devices/{}", urlencoding::encode(device_id)),
@@ -753,8 +843,8 @@ impl AccountClient {
         session: &AccountSession,
         target_device_id: &str,
     ) -> Result<()> {
-        let resp = self
-            .http
+        let resp = directory_http_client(relay_url, session.nas_scope.as_ref())?
+            .0
             .delete(Self::endpoint(
                 relay_url,
                 &format!("/api/devices/{}", urlencoding::encode(target_device_id)),

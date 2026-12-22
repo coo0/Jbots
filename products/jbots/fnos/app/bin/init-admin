@@ -1,0 +1,44 @@
+#!/bin/bash
+# Never trace the terminal input or pass the password as an argument or environment variable.
+set +x +a
+set -u
+umask 077
+export LC_ALL=C.UTF-8
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+[[ $EUID != 0 && $(id -un) == jbots_relay ]] || fail '请以 jbots_relay 包用户运行此命令。'
+[[ -n ${TRIM_PKGVAR:-} ]] || fail '请将 TRIM_PKGVAR 指向 /var/apps/jbots-relay/var。'
+state=$TRIM_PKGVAR/state
+binary=${0%/*}/jbots-relay
+[[ -d $state && -O $state && ! -L $state && -x $binary ]] || fail '请先通过应用中心安装 JBots。'
+# Lock the state directory inode, as cmd/main does.
+exec 9< "$state" || fail '无法打开 JBots 生命周期锁。'
+flock -w 45 9 || fail 'JBots 正在执行另一个操作，请稍后重试。'
+[[ -d $state && ! -L $state && -O $state && $state -ef /proc/$$/fd/9 ]] ||
+    fail 'JBots 私有状态目录已变更，请从应用中心重试。'
+
+if [[ -e $state/admin.json || -L $state/admin.json ]]; then
+    [[ -s $state/admin.json && -s $state/issuer.key ]] || fail '已有管理员状态但文件不完整，请从备份恢复；未覆盖任何文件。'
+    printf '%s\n' '管理员已初始化，未修改原有状态。'
+    exit 0
+fi
+
+[[ -t 0 ]] || fail '请在交互式 NAS 终端中运行此命令。'
+trap 'unset password confirmation' EXIT
+unset password confirmation
+IFS= read -r -p '管理员用户名: ' username || fail '未读取到用户名。'
+[[ $username =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$ ]] || fail '用户名须以字母、数字或下划线开头，最多 64 个字符。'
+IFS= read -rs -p '管理员密码（6–256 个字符）: ' password || fail '未读取到密码。'
+printf '\n' >&2
+IFS= read -rs -p '再次输入密码: ' confirmation || fail '未读取到确认密码。'
+printf '\n' >&2
+[[ $password == "$confirmation" && $password != *$'\r'* && ${#password} -ge 6 && ${#password} -le 256 ]] || fail '密码须一致、不含回车，且长度在 6–256 个字符之间。'
+unset confirmation
+
+if ! printf '%s\n' "$password" | JBOTS_STATE_DIR="$state" "$binary" init-admin "$username" --password-stdin 9>&- >/dev/null 2>&1; then
+    fail '管理员初始化失败，请检查状态目录权限及中继程序是否支持标准输入初始化。'
+fi
+unset password
+[[ -s $state/admin.json && -s $state/issuer.key ]] || fail '未生成完整的管理员状态；请核对中继程序版本。'
+printf '%s\n' '管理员已初始化，可以从应用中心启动 JBots。'

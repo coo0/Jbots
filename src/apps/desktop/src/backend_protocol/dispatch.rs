@@ -14,10 +14,26 @@ pub(super) fn arg<T: DeserializeOwned>(
     key: &str,
     command: &str,
 ) -> Result<T, String> {
+    const ACCESS_KEY_ARGS_ERROR: &str =
+        "invalid args for command `account_github_start`: expected { request: { accessKey, deviceName } } or {}";
+    let access_key_command = command == "account_github_start";
+    // Reject a flat credential payload rather than treating it as a legacy
+    // no-argument GitHub start. Never echo a malformed credential payload.
+    if access_key_command && !args.is_null() {
+        let valid = args.as_object().is_some_and(|args| {
+            args.iter()
+                .all(|(name, value)| name == key && (value.is_object() || value.is_null()))
+        });
+        if !valid {
+            return Err(ACCESS_KEY_ARGS_ERROR.to_string());
+        }
+    }
     let value = args.get(key).cloned().unwrap_or(Value::Null);
     let missing = value.is_null() && args.get(key).is_none();
     serde_json::from_value(value).map_err(|error| {
-        if missing {
+        if access_key_command {
+            ACCESS_KEY_ARGS_ERROR.to_string()
+        } else if missing {
             format!("invalid args `{key}` for command `{command}`: command {command} missing required key {key}")
         } else {
             format!("invalid args `{key}` for command `{command}`: {error}")
@@ -85,6 +101,30 @@ mod tests {
         assert_eq!(CommandResponse(plain).finish(), Ok(Value::Bool(true)));
         let unit = ();
         assert_eq!(CommandResponse(unit).finish(), Ok(Value::Null));
+    }
+
+    #[test]
+    fn account_github_start_reads_wrapped_keys_and_keeps_legacy_empty_args() {
+        use openbitfun_services_integrations::account_identity::AccessKeySignInRequest;
+        use serde_json::json;
+
+        let parse = |args: &Value| {
+            arg::<Option<AccessKeySignInRequest>>(args, "request", "account_github_start")
+        };
+        assert!(matches!(parse(&json!({})), Ok(None)));
+        assert!(matches!(
+            parse(&json!({"request": {"accessKey": "test-key", "deviceName": "desk"}})),
+            Ok(Some(_))
+        ));
+
+        for malformed in [
+            json!({"accessKey": "test-key", "deviceName": "desk"}),
+            json!({"request": "test-key"}),
+            json!({"request": ["test-key", "desk"]}),
+            json!({"request": {"accessKey": "test-key"}}),
+        ] {
+            assert!(matches!(parse(&malformed), Err(error) if !error.contains("test-key")));
+        }
     }
 
     #[test]

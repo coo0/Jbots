@@ -1,0 +1,601 @@
+use super::{admin_routes, nas_router, router, Admin, Service, COOKIE};
+use crate::{build_jbots_router, db, jbots, mesh_issuer::MeshIssuerConfig};
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, request::Builder, HeaderValue, Request, StatusCode},
+    response::Response,
+    Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use rand::{rngs::OsRng, RngCore};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://jbots.example.test";
+const GROUPS: &str = "/admin/api/groups";
+const POLL: &str = "/account/auth/desktop/poll";
+const OK: StatusCode = StatusCode::OK;
+const DENIED: StatusCode = StatusCode::UNAUTHORIZED;
+
+async fn send(app: &Router, request: Builder, body: Body, expected: StatusCode) -> Response {
+    let request = request.body(body).expect("valid test request");
+    let path = request.uri().path().to_owned();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected, "{path}");
+    response
+}
+
+async fn post(app: &Router, request: Builder, data: &Value, expected: StatusCode) -> Response {
+    send(
+        app,
+        request.header(header::CONTENT_TYPE, "application/json"),
+        Body::from(data.to_string()),
+        expected,
+    )
+    .await
+}
+
+async fn read_json(response: Response) -> Value {
+    let bytes = to_bytes(response.into_body(), 8192)
+        .await
+        .ok()
+        .expect("read response body");
+    serde_json::from_slice(&bytes)
+        .ok()
+        .expect("expected JSON response")
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value[field]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| panic!("missing or empty {field}"))
+}
+
+fn admin_post(path: &str) -> Builder {
+    Request::post(path)
+        .header(header::ORIGIN, ORIGIN)
+        .header("x-jbots-admin", "1")
+}
+
+fn set_cookie(response: &Response) -> &str {
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .expect("expected Set-Cookie header")
+}
+
+fn sensitive_header(text: &str) -> HeaderValue {
+    let mut value = HeaderValue::from_str(text)
+        .ok()
+        .expect("valid header value");
+    value.set_sensitive(true);
+    value
+}
+
+#[tokio::test]
+async fn admin_session_controls_device_enrollment_and_revocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let identity = temp.path().join("identity.sqlite");
+    let directory = temp.path().join("directory.sqlite");
+    let mut random = [0; 32];
+    OsRng.fill_bytes(&mut random);
+    let password = URL_SAFE_NO_PAD.encode(random);
+    let username = "test-operator";
+    let admin = Admin::new(username.to_owned(), &password).expect("create test admin");
+    let app = build_jbots_router(
+        ORIGIN,
+        &identity,
+        Arc::new(db::connect(directory.to_str().unwrap()).await.unwrap()),
+        MeshIssuerConfig {
+            key: [42; 32],
+            peers: vec!["tcp://127.0.0.1:11010".into()],
+            easytier_version: "2.7.1".into(),
+        },
+        "test",
+    )
+    .await
+    .unwrap()
+    .nest(
+        "/admin",
+        Router::new().nest("/api", router(admin, identity, ORIGIN.to_owned())),
+    );
+
+    send(&app, Request::get(GROUPS), Body::empty(), DENIED).await;
+    let create = json!({"name": "Test account", "approvalRequired": true});
+    post(&app, admin_post("/admin/api/create"), &create, DENIED).await;
+
+    let login = post(
+        &app,
+        admin_post("/admin/api/login"),
+        &json!({"username": username, "password": password}),
+        OK,
+    )
+    .await;
+    let mut parts = set_cookie(&login).split("; ");
+    let pair = parts.next().expect("expected login cookie");
+    let session = pair.strip_prefix(COOKIE).expect("expected admin cookie");
+    assert!(
+        session.len() == 64 && session.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid admin cookie token"
+    );
+    let attributes: Vec<_> = parts.collect();
+    for attr in ["Path=/", "Secure", "HttpOnly", "SameSite=Strict"] {
+        assert!(
+            attributes.contains(&attr),
+            "missing cookie attribute {attr}"
+        );
+    }
+    let cookie = sensitive_header(pair);
+    let authenticated = |request: Builder| request.header(header::COOKIE, cookie.clone());
+    post(
+        &app,
+        authenticated(admin_post("/admin/api/binding")),
+        &json!({"password": "test binding"}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let created = read_json(
+        post(
+            &app,
+            authenticated(admin_post("/admin/api/create")),
+            &create,
+            OK,
+        )
+        .await,
+    )
+    .await;
+    let group = text(&created, "id");
+    let key = text(&created, "key");
+    let enrollment = read_json(
+        post(
+            &app,
+            Request::post("/account/auth/access-key"),
+            &json!({"accessKey": key, "deviceName": "Test device"}),
+            OK,
+        )
+        .await,
+    )
+    .await;
+    let id = text(&enrollment, "transactionId");
+    let ticket = json!({
+        "transactionId": id,
+        "transactionSecret": text(&enrollment, "transactionSecret"),
+    });
+    let pending = read_json(post(&app, Request::post(POLL), &ticket, OK).await).await;
+    assert!(
+        pending == json!({"status": "pending", "tokens": null}),
+        "device must not receive tokens before approval"
+    );
+    let groups =
+        read_json(send(&app, authenticated(Request::get(GROUPS)), Body::empty(), OK).await).await;
+    assert!(
+        groups
+            == json!({"groups": [{
+                "id": group, "name": "Test account", "enabled": true, "approvalRequired": true, "hasBinding": false,
+                "devices": [], "pending": [{"id": id, "name": "Test device"}]
+            }]}),
+        "admin list must show the pending request without credentials"
+    );
+
+    let change = json!({"group": group, "request": id});
+    post(
+        &app,
+        authenticated(admin_post("/admin/api/approve")),
+        &change,
+        OK,
+    )
+    .await;
+    let approved = read_json(post(&app, Request::post(POLL), &ticket, OK).await).await;
+    assert!(
+        approved["status"] == "authorized",
+        "approval did not authorize device"
+    );
+    let access = text(&approved["tokens"], "accessToken");
+    let refresh = text(&approved["tokens"], "refreshToken");
+    let bearer = sensitive_header(&format!("Bearer {access}"));
+    let me = || Request::get("/account/me").header(header::AUTHORIZATION, bearer.clone());
+    let account = read_json(send(&app, me(), Body::empty(), OK).await).await;
+    assert!(
+        account["user"]["accountId"].as_str() == Some(group),
+        "device was authorized for the wrong account"
+    );
+
+    post(
+        &app,
+        authenticated(admin_post("/admin/api/revoke")),
+        &change,
+        OK,
+    )
+    .await;
+    send(&app, me(), Body::empty(), DENIED).await;
+    post(
+        &app,
+        Request::post("/account/auth/refresh"),
+        &json!({"refreshToken": refresh}),
+        DENIED,
+    )
+    .await;
+
+    let logout = send(
+        &app,
+        authenticated(admin_post("/admin/api/logout")),
+        Body::empty(),
+        OK,
+    )
+    .await;
+    let mut cleared = set_cookie(&logout).split("; ");
+    assert!(
+        cleared.next() == Some(COOKIE) && cleared.any(|attr| attr == "Max-Age=0"),
+        "logout must clear the admin cookie"
+    );
+    send(
+        &app,
+        authenticated(Request::get(GROUPS)),
+        Body::empty(),
+        DENIED,
+    )
+    .await;
+}
+
+const NAS_HOST: &str = "nas.example.test:19731";
+const NAS_ORIGIN: &str = "http://nas.example.test:19731";
+const BINDING: &str = "/admin/api/binding";
+const NAS_ADMIN_PASSWORD: &str = "test operator password";
+
+fn nas_post(path: &str) -> Builder {
+    Request::post(path)
+        .header(header::HOST, NAS_HOST)
+        .header(header::ORIGIN, NAS_ORIGIN)
+        .header("x-jbots-admin", "1")
+}
+
+fn nas_admin() -> Admin {
+    Admin::new("test-operator".into(), NAS_ADMIN_PASSWORD).unwrap()
+}
+
+async fn nas_session(app: &Router) -> HeaderValue {
+    let login = post(
+        app,
+        nas_post("/admin/api/login"),
+        &json!({"username": "test-operator", "password": NAS_ADMIN_PASSWORD}),
+        OK,
+    )
+    .await;
+    let cookie = set_cookie(&login);
+    assert!(
+        cookie.starts_with(super::NAS_COOKIE)
+            && cookie.contains("Path=/admin/api/")
+            && !cookie.contains("Secure")
+    );
+    sensitive_header(set_cookie(&login).split(';').next().unwrap())
+}
+
+#[tokio::test]
+async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("identity.sqlite");
+    let (group, _) = jbots::admin_create(&path, "Home", false).await.unwrap();
+    let identity = jbots::open_pool(&path).await.unwrap();
+    let dir = temp.path().join("directory.sqlite");
+    let directory = db::connect(dir.to_str().unwrap()).await.unwrap();
+    jbots::enrollment::initialize(&directory).await.unwrap();
+    db::UserRow::upsert_verified(&directory, &group, "Home")
+        .await
+        .unwrap();
+    let first = "1".repeat(64);
+    let second = "2".repeat(64);
+    for (id, machine) in [(&first, "desk"), (&second, "laptop")] {
+        sqlx::query(
+            "INSERT INTO devices(id,group_id,name,access_hash,refresh_hash,access_expires_at,refresh_expires_at)
+             VALUES(?,?,'Computer',randomblob(32),randomblob(32),unixepoch()+900,unixepoch()+3600)",
+        )
+        .bind(id)
+        .bind(&group)
+        .execute(&identity)
+        .await
+        .unwrap();
+        db::DeviceRow::upsert(&directory, machine, &group, "Computer", Some("desktop"), None)
+            .await
+            .unwrap();
+        jbots::enrollment::associate(&directory, &group, machine, id)
+            .await
+            .unwrap();
+    }
+    let app = Router::new().nest("/admin/api", nas_router(nas_admin(), path));
+    let cookie = nas_session(&app).await;
+    let groups = || Request::get(GROUPS).header(header::COOKIE, cookie.clone());
+    let before = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    let devices = &before["groups"][0]["devices"];
+    assert_eq!(devices[0]["id"], first);
+    assert_eq!(devices[1]["id"], second);
+    sqlx::query("UPDATE devices SET device_alias='Study' WHERE user_id=? AND device_id='laptop'")
+        .bind(&group)
+        .execute(&directory)
+        .await
+        .unwrap();
+    let after = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    let renamed = &after["groups"][0]["devices"];
+    assert_eq!(renamed[0], devices[0]);
+    assert_eq!(renamed[1]["name"], "Study");
+    post(
+        &app,
+        nas_post("/admin/api/revoke").header(header::COOKIE, cookie.clone()),
+        &json!({"group":group, "request":second}),
+        OK,
+    )
+    .await;
+    let final_list = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    assert_eq!(final_list["groups"][0]["devices"], json!([devices[0]]));
+    let rows = db::DeviceRow::list_by_user(&directory, &group).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].device_id, "desk");
+}
+
+#[tokio::test]
+async fn nas_binding_is_guarded_and_only_nas_operations_are_exposed() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = Router::new().nest(
+        "/admin/api",
+        nas_router(nas_admin(), temp.path().join("identity.sqlite")),
+    );
+    let input = json!({"password": "测试绑定密码"});
+    post(&app, nas_post(BINDING), &input, DENIED).await;
+    let cookie = nas_session(&app).await;
+    let authenticated = |request: Builder| request.header(header::COOKIE, cookie.clone());
+    let change_binding = || authenticated(nas_post(BINDING));
+    let groups = || authenticated(Request::get(GROUPS));
+
+    for path in ["create", "update", "rotate", "approve"] {
+        post(
+            &app,
+            authenticated(nas_post(&format!("/admin/api/{path}"))),
+            &json!({}),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+    let revoke = "/admin/api/revoke";
+    post(&app, nas_post(revoke), &json!({}), DENIED).await;
+    post(
+        &app,
+        authenticated(nas_post(revoke)),
+        &json!({}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    let mutation = || authenticated(Request::post(BINDING).header(header::HOST, NAS_HOST));
+    for request in [
+        mutation()
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-jbots-admin", "1"),
+        mutation().header(header::ORIGIN, NAS_ORIGIN),
+    ] {
+        post(&app, request, &input, StatusCode::FORBIDDEN).await;
+    }
+    for password in [
+        "密".repeat(5),
+        "密".repeat(257),
+        "valid\ntext".into(),
+        "valid\rtext".into(),
+    ] {
+        post(
+            &app,
+            change_binding(),
+            &json!({"password": password}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let password = "test password";
+    let group = "jbots-00000000000000000000000000000000";
+    for payload in [
+        json!({"create": true, "group": group, "password": password}),
+        json!({"create": false, "password": password}),
+        json!({"create": false, "group": group, "password": password}),
+        json!({"create": null, "password": password}),
+        json!({"create": "true", "password": password}),
+        json!({"create": true, "name": null, "password": password}),
+        json!({"group": group, "name": "Unexpected name", "password": password}),
+        json!({"group": null, "password": password}),
+        json!({"name": "Missing create", "password": password}),
+        json!({"password": password, "extra": true}),
+        json!({"create": true}),
+        json!([password]),
+    ] {
+        post(&app, change_binding(), &payload, StatusCode::BAD_REQUEST).await;
+    }
+    post(
+        &app,
+        change_binding(),
+        &json!({"password": "x".repeat(2048)}),
+        StatusCode::PAYLOAD_TOO_LARGE,
+    )
+    .await;
+    let before = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    assert_eq!(before, json!({"groups": []}));
+
+    let mut group_id = None;
+    for payload in [input, json!({"password": "密".repeat(256)})] {
+        let response = post(&app, change_binding(), &payload, OK).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(read_json(response).await, json!({}));
+        let result = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+        assert_eq!(result["groups"].as_array().unwrap().len(), 1);
+        let id = text(&result["groups"][0], "id");
+        assert_eq!(group_id.get_or_insert_with(|| id.to_owned()).as_str(), id);
+    }
+
+    send(
+        &app,
+        authenticated(nas_post("/admin/api/logout")),
+        Body::empty(),
+        OK,
+    )
+    .await;
+    post(
+        &app,
+        change_binding(),
+        &json!({"password": "next password"}),
+        DENIED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn nas_binding_creates_and_updates_specific_groups() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = Router::new().nest(
+        "/admin/api",
+        nas_router(nas_admin(), temp.path().join("identity.sqlite")),
+    );
+    let cookie = nas_session(&app).await;
+    let binding = || nas_post(BINDING).header(header::COOKIE, cookie.clone());
+    let groups = || Request::get(GROUPS).header(header::COOKIE, cookie.clone());
+    let first = "a1234567";
+    let second = "87654321";
+    let replacement = "replacement binding password";
+    let invalid = StatusCode::BAD_REQUEST;
+
+    let result = post(
+        &app,
+        binding(),
+        &json!({"create": true, "name": "Named group", "password": first}),
+        OK,
+    )
+    .await;
+    assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(read_json(result).await, json!({}));
+    post(
+        &app,
+        binding(),
+        &json!({"create": true, "password": second}),
+        OK,
+    )
+    .await;
+    let before = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    let rows = before["groups"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let named = rows
+        .iter()
+        .find(|row| row["name"] == "Named group")
+        .unwrap();
+    let group = text(named, "id");
+    assert_eq!(named["canReveal"], true);
+    assert!(named.get("password").is_none());
+    let reveal = || nas_post("/admin/api/reveal").header(header::COOKIE, cookie.clone());
+    let credentials = json!({"group":group});
+    post(&app, nas_post("/admin/api/reveal"), &credentials, DENIED).await;
+    post(
+        &app,
+        Request::post("/admin/api/reveal")
+            .header(header::HOST, NAS_HOST)
+            .header(header::COOKIE, cookie.clone())
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-jbots-admin", "1"),
+        &credentials,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let reply = post(&app, reveal(), &credentials, OK).await;
+    assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(read_json(reply).await["password"] == first);
+    assert_eq!(named["number"], 1);
+    assert!(named["createdAt"].as_i64().is_some());
+    let remark = || nas_post("/admin/api/remark").header(header::COOKIE, cookie.clone());
+    for name in [" 家庭 ", "", "Named group"] {
+        post(&app, remark(), &json!({"group":group,"name":name}), OK).await;
+        let updated = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+        assert_eq!(updated["groups"][0]["name"], name.trim());
+        assert_eq!(updated["groups"][1], rows[1]);
+    }
+
+    post(
+        &app,
+        binding(),
+        &json!({"create": true, "name": "长".repeat(81), "password": replacement}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    for duplicate in [
+        json!({"create": true, "password": first}),
+        json!({"group": group, "password": first}),
+        json!({"group": group, "password": second}),
+    ] {
+        post(&app, binding(), &duplicate, StatusCode::CONFLICT).await;
+    }
+    for rejected in [
+        json!({"create": true, "group": group, "password": replacement}),
+        json!({"group": "jbots-00000000000000000000000000000000", "password": replacement}),
+    ] {
+        post(&app, binding(), &rejected, invalid).await;
+    }
+    assert_eq!(
+        read_json(send(&app, groups(), Body::empty(), OK).await).await,
+        before
+    );
+
+    let result = post(
+        &app,
+        binding(),
+        &json!({"group": group, "password": replacement}),
+        OK,
+    )
+    .await;
+    assert_eq!(read_json(result).await, json!({}));
+    post(
+        &app,
+        binding(),
+        &json!({"create": true, "password": replacement}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        read_json(send(&app, groups(), Body::empty(), OK).await).await,
+        before
+    );
+    assert!(
+        read_json(post(&app, reveal(), &credentials, OK).await).await["password"] == replacement
+    );
+    let remove = || nas_post("/admin/api/delete").header(header::COOKIE, cookie.clone());
+    post(&app, remove(), &json!({"group":group}), OK).await;
+    let after = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    assert_eq!(after["groups"], json!([rows[1]]));
+    post(&app, reveal(), &credentials, StatusCode::CONFLICT).await;
+}
+
+#[tokio::test]
+async fn nas_binding_rejects_a_busy_writer_and_existing_multiple_groups() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("identity.sqlite");
+    let (group, _) = jbots::admin_create(&path, "First account", false)
+        .await
+        .unwrap();
+    jbots::admin_create(&path, "Second account", true)
+        .await
+        .unwrap();
+    let before = jbots::admin_list(&path).await.unwrap();
+    let state = Arc::new(Service::new(nas_admin(), path.clone(), None));
+    let app = Router::new().nest("/admin/api", admin_routes(state.clone()));
+    let cookie = nas_session(&app).await;
+    let request = || nas_post(BINDING).header(header::COOKIE, cookie.clone());
+    let password = "test binding password";
+    let legacy = json!({"password": password});
+
+    let slot = state.binding_update.try_acquire().unwrap();
+    for payload in [
+        &legacy,
+        &json!({"create": true, "password": password}),
+        &json!({"group": group, "password": password}),
+    ] {
+        let response = post(&app, request(), payload, StatusCode::TOO_MANY_REQUESTS).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    drop(slot);
+    post(&app, request(), &legacy, StatusCode::BAD_REQUEST).await;
+    assert_eq!(jbots::admin_list(&path).await.unwrap(), before);
+}

@@ -11,6 +11,8 @@ name = "openbitfun_services_integrations"
 crate-type = ["rlib"]
 
 [dependencies]
+spake2 = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 xz2 = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
@@ -203,6 +205,8 @@ miniapp-runtime = [
     "which",
 ]
 account-identity = [
+    "openbitfun-services-core/nas-profile",
+    "dep:spake2", "dep:ring", "tokio/net", "tokio/io-util", "tokio/time",
     "dep:openbitfun-product-domains",
     "openbitfun-services-core/tls-provider",
     "openbitfun-services-core/tls-webpki-roots",

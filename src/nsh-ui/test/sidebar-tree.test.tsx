@@ -703,6 +703,71 @@ test("sidebar account avatar centers on the workspace icon slot and username lef
   expect(accountLabel!.x).toBe(sessionLabel!.x);
 });
 
+async function openAccountSidebar(nav: ReturnType<typeof navigator>, { jbots = true, signedIn = true } = {}) {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = data => {
+    switch ((data as { action?: string }).action) {
+      case "account_status":
+        return { ok: true, value: { logged_in: signedIn } };
+      case "account_identity":
+        return { ok: true, value: signedIn ? { displayName: "Example Account", initial: "E" } : null };
+      default:
+        return invoke(data);
+    }
+  };
+  const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
+  const app = await open(jbots ? "./fixtures/jbotsSidebarApp.tsx" : "./fixtures/obpApp.tsx", {
+    ...DESKTOP, host: { handlers: host.handlers },
+  });
+  await showDevices(app);
+  return { app, host };
+}
+
+const sidebarAccountText = (text: string) => `label:account-row >> text:${text}`;
+
+test("the signed-in JBots desktop sidebar follows the local name, not the remote workspace", async () => {
+  const nav = navigator();
+  nav.devices[0].name = "  ";
+  const { app, host } = await openAccountSidebar(nav);
+  await app.waitFor(sidebarAccountText("Local"));
+
+  nav.devices[0].name = "  Local Workstation  ";
+  const revision = ++nav.revision;
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0",
+    method: "event",
+    params: { seq: revision, event: "fleet://index-changed", payload: { revision, deviceIds: ["dev-a"] } },
+  })]);
+  await app.waitFor(sidebarAccountText("Local Workstation"));
+
+  await app.press("id:sidebar-session-session-5");
+  await app.waitUntil(() =>
+    host.fleetCalls.some(call => call.target === "dev-b" && call.command === "get_session_transcript_view"),
+  );
+  expect(app.shows(sidebarAccountText("Local Workstation"))).toBe(true);
+  expect(app.shows(sidebarAccountText("linux-box"))).toBe(false);
+  expect(app.shows(sidebarAccountText("Example Account"))).toBe(false);
+
+  await app.press("label:account-row");
+  await app.waitFor("label:account-menu-sign-out");
+});
+
+test("the signed-out JBots desktop sidebar opens sign-in without a preconfigured server", async () => {
+  const { app } = await openAccountSidebar(navigator(), { signedIn: false });
+  await app.waitFor(sidebarAccountText("Sign in"));
+  await app.press("label:account-row");
+  await app.press("label:sidebar-account-sign-in");
+  await app.waitFor("label:account-join-server-address");
+  await app.waitFor("label:account-join-access-key");
+  expect(app.shows("remote-disclaimer-modal")).toBe(false);
+});
+
+test("the original product sidebar still shows the signed-in account name", async () => {
+  const { app } = await openAccountSidebar(navigator(), { jbots: false });
+  await app.waitFor(sidebarAccountText("Example Account"));
+});
+
 test("this-device marker renders as an inverted pill capsule on the chrome surface", async () => {
   const { app } = await openFleet();
   await app.waitFor("id:sidebar-device-this-device-dev-a");

@@ -1,0 +1,20 @@
+[
+  {
+    "stepTitle": "卸载 JBots Server",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "默认保留数据，重装后请使用原管理员账号登录。勾选后将永久删除管理员、绑定账号、设备记录、配置、证书和密钥，无法恢复。"
+      },
+      {
+        "type": "checkbox",
+        "field": "wizard_jbots_purge",
+        "label": "应用数据",
+        "initValue": "",
+        "options": [
+          { "label": "同时删除所有 JBots Server 数据", "value": "purge" }
+        ]
+      }
+    ]
+  }
+]

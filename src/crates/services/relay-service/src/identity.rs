@@ -12,9 +12,12 @@ use std::{
 pub(crate) const IDENTITY_ME_URL: &str = "https://auth.openbitfun.com/api/v1/me";
 
 #[derive(Clone)]
-pub(crate) struct IdentityVerifier {
-    client: reqwest::Client,
-    me_url: reqwest::Url,
+pub(crate) enum IdentityVerifier {
+    Remote {
+        client: reqwest::Client,
+        me_url: reqwest::Url,
+    },
+    Groups(sqlx::SqlitePool),
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +112,9 @@ impl IdentityVerifier {
         transaction_id: &str,
         transaction_secret: &str,
     ) -> Result<serde_json::Value, StatusCode> {
+        if matches!(self, Self::Groups(_)) {
+            return Err(StatusCode::NOT_FOUND);
+        }
         if transaction_id.is_empty()
             || transaction_id.len() > 256
             || transaction_secret.is_empty()
@@ -137,13 +143,14 @@ impl IdentityVerifier {
         path: &str,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, StatusCode> {
-        let url = self
-            .me_url
+        let Self::Remote { client, me_url } = self else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let url = me_url
             .join(path)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let _permit = identity_request_permit()?;
-        let mut response = self
-            .client
+        let mut response = client
             .post(url)
             .json(&body)
             .send()
@@ -195,7 +202,7 @@ impl IdentityVerifier {
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
-        Ok(Self {
+        Ok(Self::Remote {
             client: reqwest::Client::builder()
                 .tls_backend_preconfigured(tls)
                 .connect_timeout(Duration::from_secs(3))
@@ -216,9 +223,22 @@ impl IdentityVerifier {
             return Err(StatusCode::UNAUTHORIZED);
         }
         let _permit = identity_request_permit()?;
-        let mut response = self
-            .client
-            .get(self.me_url.clone())
+        let (client, me_url) = match self {
+            Self::Groups(pool) => {
+                let id = crate::jbots::verified_group(pool, token).await?;
+                if !is_group(&id) {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                return Ok(VerifiedIdentity {
+                    github_id: 0,
+                    login: format!("JBots-{}", &id[6..14]),
+                    account_id: Some(id),
+                });
+            }
+            Self::Remote { client, me_url } => (client, me_url),
+        };
+        let mut response = client
+            .get(me_url.clone())
             .bearer_auth(token)
             .send()
             .await
@@ -247,6 +267,7 @@ impl IdentityVerifier {
             serde_json::from_slice(&bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let user = identity.user;
         if user.identity_id().is_none()
+            || user.account_id.as_deref().is_some_and(is_group)
             || user.login.is_empty()
             || user.login.len() > 100
             || !user
@@ -399,6 +420,11 @@ fn identity_request_permit() -> Result<tokio::sync::OwnedSemaphorePermit, Status
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
+fn is_group(id: &str) -> bool {
+    id.strip_prefix("jbots-")
+        .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')))
+}
+
 impl VerifiedIdentity {
     pub(crate) fn identity_id(&self) -> Option<String> {
         if self.github_id > 0 {
@@ -407,9 +433,10 @@ impl VerifiedIdentity {
         self.account_id
             .as_ref()
             .filter(|id| {
-                id.starts_with("email-")
-                    && id.len() <= 64
-                    && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                (self.github_id == 0 && is_group(id))
+                    || id.starts_with("email-")
+                        && id.len() <= 64
+                        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
             })
             .cloned()
     }

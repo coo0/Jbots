@@ -8,11 +8,13 @@
 
 import { Clipboard, computed, openUrl, signal } from "nsh";
 import { readAccountIdentity, type AccountIdentity } from "./accountIdentity";
-import { entryDeviceId, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
-import { isValidGitHubAuthUrl } from "./controller/controllerPort";
+import { entryDeviceId, hasLocalDesktopConnection, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
+import { hasProductPolicy, productService } from "./productLinks";
+import { controllerPort, isValidGitHubAuthUrl } from "./controller/controllerPort";
 import { formatCount, formatTimestamp, formatTokens } from "./format";
 import { currentLocale, localizeHostError, tr } from "./i18n";
 import { isCommandUnavailable } from "./hostCommands";
+import { jbotsLocalName } from "./jbotsLocalName";
 import { ensureRemoteDisclaimer } from "./remoteDisclaimerStore";
 import {
   readUsageActivity,
@@ -126,6 +128,14 @@ export const accountStatus = signal<{ loggedIn: boolean; userId: string | null }
 /** Who is signed in on this host, as the backend projects it (`account_identity`). */
 export const accountIdentity = signal<AccountIdentity | null>(null);
 export const githubAuthFlow = signal<GitHubDeviceFlowState | null>(null);
+export const accountJoinFlow = signal<{
+  transactionId: string;
+  expiresAt: number;
+  pollIntervalSeconds: number;
+  status: "pending" | "expired" | "failed";
+} | null>(null);
+export const accountJoinBusy = signal(false);
+export const accountJoinError = signal("");
 /** The host's email sign-in waiting for its code; `null` on the email step. */
 export const emailChallenge = signal<EmailSignInChallenge | null>(null);
 export const authLoading = signal(false);
@@ -418,8 +428,66 @@ export function cancelEmailSignIn(): void {
   authNotice.set("");
 }
 
+export function usesAccountJoin(): boolean {
+  return hasProductPolicy();
+}
+
+export function canJoinAccount(): boolean {
+  return usesAccountJoin() && hasLocalDesktopConnection() && !controllerPort();
+}
+
+/** A local JBots desktop supplies the server at sign-in instead of requiring a build-time URL. */
+export function accountEntryAvailable(): boolean {
+  return canJoinAccount() || productService("account");
+}
+
+export function validBindingPassword(password: string): boolean {
+  const length = [...password].length;
+  return length >= 6 && length <= 256;
+}
+
+let joinAttempt = 0;
+const localJoin = { localDesktopOnly: true };
+
+export async function startAccountJoin(serverAddress: string, accessKey: string): Promise<void> {
+  serverAddress = serverAddress.trim();
+  if (!canJoinAccount() || accountJoinBusy() || !serverAddress || !validBindingPassword(accessKey)) return;
+  const deviceName = jbotsLocalName();
+  const attempt = ++joinAttempt;
+  accountJoinBusy.set(true);
+  accountJoinFlow.set(null);
+  accountJoinError.set("");
+  try {
+    const response = invokeRawCommand<unknown>("account_github_start", { request: { serverAddress, accessKey, deviceName } }, localJoin);
+    accessKey = "";
+    const { transactionId, expiresAt, pollIntervalSeconds } = asRecord(await response);
+    if (attempt !== joinAttempt || !canJoinAccount()) return;
+    if (typeof transactionId !== "string" || !transactionId.trim() ||
+        typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= 0 ||
+        typeof pollIntervalSeconds !== "number" || !Number.isSafeInteger(pollIntervalSeconds) || pollIntervalSeconds <= 0) {
+      accountJoinError.set(tr("signin.joinFailed"));
+      return;
+    }
+    accountJoinFlow.set({ transactionId, expiresAt, pollIntervalSeconds, status: "pending" });
+  } catch {
+    // Host diagnostics may contain submitted values; never display them here.
+    if (attempt === joinAttempt) accountJoinError.set(tr("signin.joinFailed"));
+  } finally {
+    if (attempt === joinAttempt) accountJoinBusy.set(false);
+  }
+  if (attempt === joinAttempt) await pollGitHubSignIn();
+}
+
+/** Stops local polling and ignores late replies; it does not revoke a server request. */
+export function cancelAccountJoin(): void {
+  joinAttempt += 1;
+  accountJoinFlow.set(null);
+  accountJoinError.set("");
+  accountJoinBusy.set(false);
+}
+
 export async function startGitHubSignIn(): Promise<void> {
-  if (authLoading()) return;
+  if (authLoading() || hasProductPolicy()) return;
   if (!(await ensureRemoteDisclaimer(startGitHubSignIn))) return;
   emailChallenge.set(null);
   authLoading.set(true);
@@ -493,7 +561,7 @@ export async function openGitHubVerificationUrl(): Promise<void> {
 
 export async function copyGitHubVerificationUrl(): Promise<boolean> {
   const uri = githubAuthFlow()?.verificationUri;
-  if (!uri) return false;
+  if (!uri || hasProductPolicy()) return false;
   try {
     await Clipboard.writeText(uri);
     authNotice.set(tr("signin.linkCopied"));
@@ -506,7 +574,7 @@ export async function copyGitHubVerificationUrl(): Promise<boolean> {
 
 export function copyGitHubUserCode(): void {
   const code = githubAuthFlow()?.userCode;
-  if (!code) return;
+  if (!code || hasProductPolicy()) return;
   void Clipboard.writeText(code).then(
     () => authNotice.set(tr("auth.codeCopied", { code })),
     () => authNotice.set(tr("auth.codeCopyFailed")),
@@ -518,53 +586,88 @@ export type GitHubPollOutcome = "authorized" | "pending" | "expired" | "error" |
 export async function pollGitHubSignIn(opts?: {
   silent?: boolean;
 }): Promise<GitHubPollOutcome> {
-  const flow = githubAuthFlow();
+  const join = usesAccountJoin();
+  const joinFlow = join ? accountJoinFlow() : null;
+  const flow = join ? null : githubAuthFlow();
   const silent = Boolean(opts?.silent);
-  if (!flow || authLoading() || (silent && silentPollInFlight)) return "idle";
-  if (silent) {
-    silentPollInFlight = true;
-  } else {
-    authLoading.set(true);
-    authError.set("");
-    authNotice.set("");
-  }
-  try {
-    const requestPayload: Record<string, unknown> =
-      flow.transactionId && !flow.deviceCode
-        ? { transactionId: flow.transactionId }
-        : flow.deviceCode && !flow.transactionId
-          ? { deviceCode: flow.deviceCode }
-          : { deviceCode: flow.deviceCode, transactionId: flow.transactionId };
+  const attempt = joinAttempt;
+  const currentJoin = () => attempt === joinAttempt && canJoinAccount();
+  if (!accountEntryAvailable()) return "idle";
 
-    const res = await invokeCommand<{ status: string }>("account_github_poll", requestPayload);
-    // Guard against cancellation while the poll request was in flight.
-    if (!githubAuthFlow()) return "idle";
-    const status = String(res?.status ?? "pending").toLowerCase();
-    if (status === "authorized") {
-      githubAuthFlow.set(null);
+  let request: Record<string, unknown>;
+  if (joinFlow) {
+    if (!canJoinAccount() || joinFlow.status !== "pending" || accountJoinBusy()) return "idle";
+    if (Date.now() >= joinFlow.expiresAt * 1000) {
+      accountJoinFlow.set({ ...joinFlow, status: "expired" });
+      return "expired";
+    }
+    request = { transactionId: joinFlow.transactionId };
+    accountJoinBusy.set(true);
+  } else if (flow) {
+    if (authLoading() || (silent && silentPollInFlight)) return "idle";
+    request = flow.transactionId && !flow.deviceCode
+      ? { transactionId: flow.transactionId }
+      : flow.deviceCode && !flow.transactionId
+        ? { deviceCode: flow.deviceCode }
+        : { deviceCode: flow.deviceCode, transactionId: flow.transactionId };
+    if (silent) {
+      silentPollInFlight = true;
+    } else {
+      authLoading.set(true);
       authError.set("");
-      authNotice.set(tr("auth.signedInNotice"));
+      authNotice.set("");
+    }
+  } else {
+    return "idle";
+  }
+
+  try {
+    const res = await invokeCommand<{ status: string }>("account_github_poll", request, joinFlow ? localJoin : undefined);
+    if (joinFlow ? !currentJoin() : !githubAuthFlow()) return "idle";
+    const status = String(res?.status ?? (joinFlow ? "" : "pending")).toLowerCase();
+    if (status === "authorized") {
+      if (!joinFlow) {
+        githubAuthFlow.set(null);
+        authError.set("");
+        authNotice.set(tr("auth.signedInNotice"));
+      }
       await loadAccountState();
+      if (joinFlow) {
+        if (!currentJoin()) return "idle";
+        accountJoinFlow.set(null);
+      }
       notifyAccountAuthChanged(true);
       return "authorized";
     }
     if (status === "expired") {
-      githubAuthFlow.set({ ...flow, status: "expired" });
-      authError.set(tr("auth.codeExpired"));
+      if (joinFlow) {
+        accountJoinFlow.set({ ...joinFlow, status: "expired" });
+      } else if (flow) {
+        githubAuthFlow.set({ ...flow, status: "expired" });
+        authError.set(tr("auth.codeExpired"));
+      }
       return "expired";
     }
-    githubAuthFlow.set({ ...flow, status: "pending" });
-    if (!silent) {
-      authNotice.set(tr("auth.pollPending"));
+    if (joinFlow) {
+      if (status !== "pending") throw new Error("Unexpected account join status");
+    } else if (flow) {
+      githubAuthFlow.set({ ...flow, status: "pending" });
+      if (!silent) authNotice.set(tr("auth.pollPending"));
     }
     return "pending";
   } catch (error) {
-    if (!silent) {
+    if (joinFlow) {
+      if (!currentJoin()) return "idle";
+      accountJoinFlow.set({ ...joinFlow, status: "failed" });
+      accountJoinError.set(tr("signin.joinFailed"));
+    } else if (!silent) {
       authError.set(localizeHostError(error));
     }
     return "error";
   } finally {
-    if (silent) {
+    if (joinFlow) {
+      if (attempt === joinAttempt) accountJoinBusy.set(false);
+    } else if (silent) {
       silentPollInFlight = false;
     } else {
       authLoading.set(false);
@@ -578,19 +681,20 @@ export function cancelGitHubSignIn(): void {
   authNotice.set("");
 }
 
-export async function signOutAccount(): Promise<void> {
+export async function signOutAccount(): Promise<"local_only" | void> {
   if (authLoading()) return;
   authLoading.set(true);
   authError.set("");
   authNotice.set("");
   try {
-    await invokeRawCommand<unknown>("account_logout", {});
+    const result = await invokeRawCommand<unknown>("account_logout", {});
     accountIdentity.set(null);
     emailChallenge.set(null);
     accountStatus.set({ loggedIn: false, userId: null });
     githubAuthFlow.set(null);
-    authNotice.set(tr("auth.signedOutNotice"));
+    authNotice.set(tr(result === "local_only" ? "auth.localSignOut" : "auth.signedOutNotice"));
     notifyAccountAuthChanged(false);
+    if (result === "local_only") return result;
   } catch (error) {
     authError.set(localizeHostError(error));
   } finally {

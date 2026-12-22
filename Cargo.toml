@@ -162,6 +162,8 @@ dashmap = "6"
 indexmap = "2"
 include_dir = "0.7"
 aes = "0.8"
+spake2 = "0.4"
+ring = "0.17"
 hmac = "0.12"
 lettre = { version = "0.11.23", default-features = false }
 hex = "0.4"

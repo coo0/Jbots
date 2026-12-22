@@ -1,0 +1,172 @@
+name: JBots Desktop Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'jbots-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jbots-desktop-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Resolve version and native runner matrix
+        id: plan
+        run: node scripts/jbots/ci-desktop.mjs prepare
+
+  package:
+    name: Package (${{ matrix.platform.name }})
+    needs: prepare
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Preserve source bytes on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+          no-cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform.target }}
+
+      - name: Check JBots product configuration
+        run: node scripts/jbots/build.mjs check
+      - name: Install Linux system and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm lld pkg-config binutils dpkg-dev squashfs-tools desktop-file-utils \
+            libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libsoup-3.0-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libasound2-dev libxdo-dev libleptonica-dev libtesseract-dev tesseract-ocr tesseract-ocr-eng
+      - name: Install LLVM tools for the NSH browser runtime on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          llvm_bin="$(brew --prefix llvm@18)/bin"
+          if [[ ! -x "$llvm_bin/clang" ]]; then
+            llvm_bin="$(brew --prefix llvm)/bin"
+          fi
+          if [[ ! -x "$llvm_bin/clang" ]]; then
+            brew install llvm
+          fi
+          printf 'CC_wasm32_unknown_unknown=%s/clang\nAR_wasm32_unknown_unknown=%s/llvm-ar\n' \
+            "$llvm_bin" "$llvm_bin" >> "$GITHUB_ENV"
+      - name: Ensure Inno Setup 6 is installed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node --input-type=module -e "import { findIscc } from './scripts/windows-installer.mjs'; process.exit(findIscc() ? 0 : 1)"
+          if ($LASTEXITCODE -ne 0) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 6 could not be installed.' }
+          }
+      - name: Install NSH CLI
+        run: node scripts/ci/install-nsh.mjs
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, verify and stage JBots packages
+        env:
+          JBOTS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
+          JBOTS_PLATFORM: ${{ matrix.platform.name }}
+        run: node scripts/jbots/ci-desktop.mjs package
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jbots-desktop-${{ needs.prepare.outputs.version }}-${{ matrix.platform.name }}
+          path: dist/jbots-ci/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  draft:
+    name: Assemble JBots draft release
+    needs: [prepare, package]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/jbots-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: jbots-desktop-${{ needs.prepare.outputs.version }}-*
+          path: jbots-artifacts
+      - name: Verify all six packages and combine checksums
+        env:
+          JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/jbots/ci-desktop.mjs collect
+      - name: Create draft only (never update an existing release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          [[ "$TAG" == "jbots-v$VERSION" ]]
+          ref="refs/tags/$TAG"
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}")
+          tag_commit=$(awk -v ref="$ref" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 }
+            END { print peeled ? peeled : direct }' <<< "$refs")
+          if [[ "$tag_commit" != "$BUILD_COMMIT" ]]; then
+            echo 'The version tag no longer points to the packaged commit.' >&2
+            exit 1
+          fi
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<< "$existing"; then
+            echo 'A release or draft already exists for this tag; refusing to modify it.' >&2
+            exit 1
+          fi
+          gh release create "$TAG" jbots-release/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "JBots Desktop $VERSION" \
+            --notes 'Review-only build: Windows is unsigned, macOS is ad hoc signed and not notarized, and the Linux DEB uses the release-fast profile. Verify the packages before publishing.'

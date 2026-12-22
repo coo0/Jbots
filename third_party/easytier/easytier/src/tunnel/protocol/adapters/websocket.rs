@@ -17,25 +17,30 @@ use crate::{
     common::global_ctx::ArcGlobalCtx,
     socket::tcp::RuntimeTcpSocket,
     tunnel::websocket::{
-        CONNECT_TIMEOUT, SERVER_HANDSHAKE_TIMEOUT, upgrade_accepted, upgrade_connected,
+        CONNECT_TIMEOUT, PinnedWss, SERVER_HANDSHAKE_TIMEOUT, take_pinned_wss, upgrade_accepted,
+        upgrade_connected,
     },
 };
 
 use super::{ClientAdapter, ServerAdapter};
 
 #[derive(Default)]
-struct WebSocketAdapter;
+struct WebSocketAdapter {
+    pinned_wss: Option<PinnedWss>,
+}
 
 fn supports_scheme(scheme: &str) -> bool {
     matches!(scheme, "ws" | "wss")
 }
 
-pub(super) fn client_adapter(_global_ctx: &ArcGlobalCtx) -> ClientAdapter {
-    Arc::new(WebSocketAdapter)
+pub(super) fn client_adapter(global_ctx: &ArcGlobalCtx) -> ClientAdapter {
+    Arc::new(WebSocketAdapter {
+        pinned_wss: take_pinned_wss(global_ctx.get_id()),
+    })
 }
 
 pub(super) fn server_adapter(_global_ctx: &ArcGlobalCtx) -> ServerAdapter {
-    Arc::new(WebSocketAdapter)
+    Arc::new(WebSocketAdapter::default())
 }
 
 #[async_trait]
@@ -56,7 +61,7 @@ impl ClientProtocolUpgrader<RuntimeTcpSocket> for WebSocketAdapter {
         let ConnectedTransport::Tcp(socket) = connected else {
             anyhow::bail!("WebSocket protocol requires a TCP transport");
         };
-        Ok(upgrade_connected(socket, requested_url).await?)
+        Ok(upgrade_connected(socket, requested_url, self.pinned_wss.as_ref()).await?)
     }
 }
 

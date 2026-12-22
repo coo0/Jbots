@@ -2,6 +2,20 @@
 
 先完成[服务器初始化](SERVER-SETUP.md)或参考[上游贡献说明](../../CONTRIBUTING_CN.md)。多机只用 Git 传递源码。检查 `git --no-pager status -sb`，仅在干净的 develop 上用 `git --no-pager pull --ff-only origin develop` 快进。
 
+## 桌面界面
+
+OpenBitFun 已有的功能优先复用原有组件、交互和实现，不为 JBots 另做一套。仅在产品行为确有差异时定制，沿用上游布局、图标、间距、主题令牌和紧凑布局规则；例如设备改名使用名称旁的铅笔按钮及原有弹窗。
+
+## 飞牛管理台界面
+
+账号操作统一复用 `src/apps/relay-server/jbots-admin/src/AdminDialog.vue`。表单、查看和危险确认使用相同宽度、圆角、间距及按钮排列，内容高度自适应。删除、移除使用明确的危险按钮和后果说明，不混用独立消息框。图标按钮应带可访问名称；旧账号不支持的操作要明确说明原因及下一步。
+
+## GitHub 桌面打包
+
+`.github/workflows/jbots-desktop.yml` 使用 GitHub 托管的四种原生环境。工作流进入默认分支后，手动运行 `JBots Desktop Package` 只生成 Actions 附件；经批准推送与 `package.json` 版本匹配的 `jbots-vX.Y.Z` 标签才建立草稿，不会自动公开。Windows x64 提供安装包和免安装 ZIP（仍使用用户配置目录），Linux x64 提供 AppImage 和 DEB，macOS 分 Apple Silicon 和 Intel 两份 DMG。检查 SHA256SUMS 和真机安装升级结果后再考虑发布；Windows 未签名、macOS 仅临时签名，DEB 维护者邮箱仍是占位值。
+
+飞牛调试包通过 `bash scripts/jbots/test-fnos-lifecycle.sh <FPK路径>` 回归升级、默认保留和非法删除路径；该测试不操作真实 NAS。
+
 ## 配置与构建
 
 [构建入口](../../scripts/jbots/build.mjs)复用上游产品投影。修改[产品身份](../../products/jbots/product.jsonc)、[服务](../../products/jbots/services.jsonc)、[外链](../../products/jbots/links.jsonc)或[更新](../../products/jbots/updates.jsonc)后重新构建。字段见 [P0-04C 实施记录](P0-03.md)。服务空值关闭，文件缺失或更新主源、公钥不成对会报错。用户模型 API 不是设备 Link 的 relay，不写入产品文件。

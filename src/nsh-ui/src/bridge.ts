@@ -70,6 +70,8 @@ export interface InvokeCommandOptions {
   target?: string | null;
   /** A captured fleet route must never become a plain call after reconnect. */
   requireFleet?: boolean;
+  /** Sensitive desktop calls must never use a remote wire or fleet routing. */
+  localDesktopOnly?: boolean;
 }
 
 type EventListener = (payload: unknown, meta: EventMeta) => void;
@@ -319,12 +321,22 @@ export async function invokeLocalOwnerCommand<T>(
   return runCommand<T>(action, args, false, options);
 }
 
+export function hasLocalDesktopConnection(): boolean {
+  return windowShellId() === "nsh-desktop" && activeConnection().kind === "native";
+}
+
 async function runCommand<T>(
   action: string,
   args: Record<string, unknown> | undefined,
   positional: boolean,
   options: InvokeCommandOptions | undefined,
 ): Promise<T> {
+  if (options?.localDesktopOnly) {
+    if (!hasLocalDesktopConnection() || options.target || options.requireFleet) {
+      throw new Error("This command requires a local desktop connection");
+    }
+    return await invokeOn(activeConnection(), action, args, positional, action) as T;
+  }
   if (fleetHandshakePending()) await settleFleetHandshake();
   const connection = activeConnection();
   if (fleetActive()) {

@@ -166,6 +166,13 @@ struct IssuerState {
 
 /// The issuer router (`/mesh/v1/info`, `/mesh/v1/credentials`).
 pub fn mesh_issuer_router(config: MeshIssuerConfig) -> anyhow::Result<Router> {
+    validated_router(config, IdentityVerifier::new()?)
+}
+
+pub(crate) fn validated_router(
+    config: MeshIssuerConfig,
+    verifier: IdentityVerifier,
+) -> anyhow::Result<Router> {
     anyhow::ensure!(
         !config.peers.is_empty(),
         "the mesh issuer needs at least one peer URL"
@@ -173,10 +180,10 @@ pub fn mesh_issuer_router(config: MeshIssuerConfig) -> anyhow::Result<Router> {
     for peer in &config.peers {
         anyhow::ensure!(valid_peer_url(peer), "invalid mesh peer URL: {peer}");
     }
-    Ok(router_with_verifier(config, IdentityVerifier::new()?))
+    Ok(router_with_verifier(config, verifier))
 }
 
-fn router_with_verifier(config: MeshIssuerConfig, verifier: IdentityVerifier) -> Router {
+pub(crate) fn router_with_verifier(config: MeshIssuerConfig, verifier: IdentityVerifier) -> Router {
     Router::new()
         .route(MESH_INFO_PATH, get(info))
         .route(MESH_CREDENTIALS_PATH, post(credentials))

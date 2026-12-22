@@ -12,6 +12,7 @@ use easytier_core::{
 use forwarded_header_value::ForwardedHeaderValue;
 use futures::{Sink, StreamExt};
 use std::{
+    cell::RefCell,
     net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, LazyLock},
@@ -364,9 +365,100 @@ impl easytier_core::socket::SocketListener for WsTunnelListener {
     }
 }
 
+// OpenBitFun: the native client adapter takes this policy synchronously while
+// the instance is composed, before it can start dialing.
+pub(crate) struct PinnedWss {
+    url: url::Url,
+    config: Arc<rustls::ClientConfig>,
+}
+
+thread_local! {
+    static PENDING_WSS: RefCell<Option<(uuid::Uuid, PinnedWss)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn take_pinned_wss(id: uuid::Uuid) -> Option<PinnedWss> {
+    PENDING_WSS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|(registered, _)| *registered == id)
+        {
+            slot.take().map(|(_, policy)| policy)
+        } else {
+            None
+        }
+    })
+}
+
+/// Creates an instance whose WebSocket client only accepts the designated WSS
+/// URL and uses the caller's TLS configuration. There is no upstream TLS fallback.
+pub fn create_instance_with_pinned_wss(
+    config: easytier_core::config::toml::TomlConfig,
+    url: url::Url,
+    tls: Arc<rustls::ClientConfig>,
+) -> anyhow::Result<Arc<crate::openbitfun::NativeCoreInstance>> {
+    use easytier_core::config::toml::ConfigLoader as _;
+
+    anyhow::ensure!(
+        url.scheme() == "wss" && url.has_host(),
+        "Expected a WSS URL"
+    );
+    let id = config.get_id();
+    PENDING_WSS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        anyhow::ensure!(slot.is_none(), "Another WSS TLS policy is pending");
+        *slot = Some((id, PinnedWss { url, config: tls }));
+        Ok::<_, anyhow::Error>(())
+    })?;
+    struct Registration;
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            PENDING_WSS.with(|slot| {
+                slot.take();
+            });
+        }
+    }
+    let _registration = Registration;
+    let instance = crate::openbitfun::create_instance_on_current_runtime(config)?;
+    anyhow::ensure!(
+        PENDING_WSS.with(|slot| slot.borrow().is_none()),
+        "The instance did not install its WSS TLS policy"
+    );
+    Ok(instance)
+}
+
+impl PinnedWss {
+    fn tls_for(
+        &self,
+        url: &url::Url,
+    ) -> Result<
+        (
+            Arc<rustls::ClientConfig>,
+            rustls::pki_types::ServerName<'static>,
+        ),
+        TunnelError,
+    > {
+        use rustls::pki_types::ServerName;
+        if url != &self.url {
+            return Err(TunnelError::InvalidProtocol(
+                "WebSocket URL does not match the pinned WSS endpoint".to_owned(),
+            ));
+        }
+        let name = match url.host() {
+            Some(url::Host::Domain(host)) => ServerName::try_from(host.to_owned()).ok(),
+            Some(url::Host::Ipv4(ip)) => Some(ServerName::from(IpAddr::V4(ip))),
+            Some(url::Host::Ipv6(ip)) => Some(ServerName::from(IpAddr::V6(ip))),
+            None => None,
+        }
+        .ok_or_else(|| TunnelError::InvalidProtocol("Invalid WSS TLS server name".to_owned()))?;
+        Ok((Arc::clone(&self.config), name))
+    }
+}
+
 pub(crate) async fn upgrade_connected<S>(
     stream: S,
     remote_url: url::Url,
+    pinned_wss: Option<&PinnedWss>,
 ) -> Result<Box<dyn Tunnel>, TunnelError>
 where
     S: VirtualTcpSocket,
@@ -391,7 +483,11 @@ where
 
     let client = ClientBuilder::from_uri(http::Uri::try_from(remote_url.to_string()).unwrap())
         .max_headers(128);
-    let stream: MaybeTlsStream<S> = if is_wss {
+    let stream: MaybeTlsStream<S> = if let Some(pinned) = pinned_wss {
+        let (config, server_name) = pinned.tls_for(&remote_url)?;
+        let tls = tokio_rustls::TlsConnector::from(config);
+        MaybeTlsStream::Rustls(tls.connect(server_name, stream).await?)
+    } else if is_wss {
         let tls = tokio_rustls::TlsConnector::from(Arc::new(get_insecure_tls_client_config()));
         let sni = remote_url.domain().unwrap_or("localhost").to_owned();
         let server_name = rustls::pki_types::ServerName::try_from(sni)
@@ -472,6 +568,65 @@ pub mod tests {
             .expect_err("send should fail");
         sink.close().await.expect_err("close should fail");
         assert!(sink.inner.close_called);
+    }
+
+    #[tokio::test]
+    async fn pinned_wss_never_falls_back_after_certificate_rejection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth();
+            let (certs, key) = get_insecure_tls_cert();
+            let config = config.with_single_cert(certs, key).unwrap();
+            let _ = TlsAcceptor::from(Arc::new(config)).accept(socket).await;
+        });
+        let (other_cert, _) = get_insecure_tls_cert();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(other_cert[0].clone()).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let url: url::Url = format!("wss://localhost:{}/mesh/et/", addr.port())
+            .parse()
+            .unwrap();
+        let pinned = PinnedWss {
+            url: url.clone(),
+            config: Arc::new(config),
+        };
+        for unexpected in [
+            format!("ws://localhost:{}/mesh/et/", addr.port()),
+            format!("wss://localhost:{}/other/", addr.port()),
+            format!("wss://127.0.0.1:{}/mesh/et/", addr.port()),
+        ] {
+            assert!(pinned.tls_for(&unexpected.parse().unwrap()).is_err());
+        }
+        let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let result = timeout(
+            CONNECT_TIMEOUT,
+            upgrade_connected(RuntimeTcpSocket::new(socket), url, Some(&pinned)),
+        )
+        .await
+        .unwrap();
+        let Err(TunnelError::IOError(error)) = result else {
+            panic!("WSS did not fail at the certificate handshake");
+        };
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<rustls::Error>()),
+            Some(rustls::Error::InvalidCertificate(_))
+        ));
+        server.await.unwrap();
     }
 
     #[tokio::test]

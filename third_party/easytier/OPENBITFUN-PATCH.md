@@ -235,6 +235,15 @@ network namespaces).
     `socket_map_guard` under `tid_to_socket` inverted lock order with
     `sockets`).
 
+17. **Opt-in TLS for a pinned WSS relay** (`tunnel/websocket.rs`,
+    `tunnel/protocol/adapters/websocket.rs`). `create_instance_with_pinned_wss`
+    hands a caller-supplied Rustls config and an exact WSS endpoint to the
+    instance's client adapter during synchronous construction. That adapter
+    rejects all other WebSocket URLs and never falls back to upstream's TLS
+    verifier; it uses the requested DNS name or IP for Rustls. JBots uses this
+    for its NAS relay with the same pin as the HTTPS issuer. Instances that do
+    not opt in, server-side WebSockets, and the wire protocol are unchanged.
+
 The data plane (`DataPlaneTcpStream`/`DataPlaneTcpListener`,
 `CoreInstance::data_plane_tcp_connect/bind`) is used unchanged: it is
 upstream's in-process virtual TCP over the node's smoltcp stack.

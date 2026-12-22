@@ -239,6 +239,39 @@ async fn invalidate_local_account_session_if_current(
     true
 }
 
+/// Link's normal directory check also validates NAS identity credentials.
+/// When the identity service has retired the pair, the compatibility login
+/// must not keep the desktop signed in. Never log out a replacement account.
+pub(crate) async fn reconcile_nas_sign_out(generation: u64) {
+    if !account_context_is_current(generation)
+        || !openbitfun_services_integrations::account_identity::nas_signed_out().await
+        || !account_context_is_current(generation)
+    {
+        return;
+    }
+    if let Ok((session, url)) = read_account_context_for_generation(generation).await {
+        if url == super::account_directory::directory_url()
+            && invalidate_local_account_session_if_current(
+                generation,
+                &session.token,
+                "NAS identity signed out",
+            )
+            .await
+        {
+            super::account_settings_sync_api::signed_out();
+        }
+    } else if account_context_is_current(generation)
+        && super::account_settings_sync_api::signed_out_if_active()
+    {
+        // A successful identity sign-in need not have a compatibility login.
+        release_device_routing_claim();
+        emit_account_event(
+            "account-identity-changed",
+            serde_json::json!({ "status": "signed-out" }),
+        );
+    }
+}
+
 fn sync_account_login_capability(logged_in: bool) {
     set_account_login_available(logged_in);
 }
@@ -1590,16 +1623,19 @@ async fn clear_account_login_state(revoke_relay_token: bool) {
 }
 
 // @backend-command
-pub async fn account_logout(app: HostHandle) -> Result<(), String> {
+pub async fn account_logout(app: HostHandle) -> Result<Option<&'static str>, String> {
     let mut identity = openbitfun_services_integrations::account_identity::AccountIdentityClient::from_environment()
         .await.map_err(|error| error.to_string())?;
-    identity.logout().await.map_err(|error| error.to_string())?;
+    let confirmed = identity
+        .logout_with_status()
+        .await
+        .map_err(|error| error.to_string())?;
     // The new-version directory session goes with the identity.
     super::account_directory::sign_out().await;
-    clear_account_login(true).await;
+    clear_account_login(confirmed).await;
     super::account_identity_api::emit_identity_changed(&app, "signed-out");
     log::info!("Account logged out");
-    Ok(())
+    Ok((!confirmed).then_some("local_only"))
 }
 
 // ── Account device directory ─────────────────────────────────────────
@@ -1630,16 +1666,29 @@ pub struct AccountDeviceInfo {
 // @backend-command
 pub async fn account_list_devices() -> Result<Vec<AccountDeviceInfo>, String> {
     let generation = account_context_generation();
-    let (session, relay_url) = read_account_context_for_generation(generation).await?;
-    let client = AccountClient::new();
-    let devices = match client.list_devices(&relay_url, &session).await {
-        Ok(devices) => devices,
-        Err(e) => {
-            let msg = format!("{e}");
-            if error_indicates_expired_token(&msg) {
-                invalidate_local_account_session_if_current(generation, &session.token, &msg).await;
+    let devices = if super::account_directory::current_sessions().is_nas_bound() {
+        // A directory 401 only expires the directory token. Use the same
+        // account-scoped retry as Fleet rather than clearing the login.
+        super::account_directory::with_directory_session(|session, url| async move {
+            AccountClient::new()
+                .list_devices(&url, &session)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await?
+    } else {
+        let (session, relay_url) = read_account_context_for_generation(generation).await?;
+        let client = AccountClient::new();
+        match client.list_devices(&relay_url, &session).await {
+            Ok(devices) => devices,
+            Err(e) => {
+                let msg = format!("{e}");
+                if error_indicates_expired_token(&msg) {
+                    invalidate_local_account_session_if_current(generation, &session.token, &msg)
+                        .await;
+                }
+                return Err(msg);
             }
-            return Err(msg);
         }
     };
     if !account_context_is_current(generation) {
@@ -1716,7 +1765,9 @@ pub async fn account_delete_device(targetDeviceId: String) -> Result<(), String>
         .await
     {
         let message = error.to_string();
-        if error_indicates_expired_token(&message) {
+        if error_indicates_expired_token(&message)
+            && !super::account_directory::current_sessions().is_nas_bound()
+        {
             invalidate_local_account_session_if_current(generation, &session.token, &message).await;
         }
         return Err(message);

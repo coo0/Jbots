@@ -363,13 +363,13 @@ export const remoteControlSaving = signal(false);
  * Whether other devices may control this one (`remote_connect_set_allowed`).
  * Off makes this device read as offline to the others; it can still drive them.
  */
-export async function setRemoteControlAllowed(allowed: boolean): Promise<void> {
+export async function setRemoteControlAllowed(allowed: boolean, refreshBots = true): Promise<void> {
   if (remoteControlSaving()) return;
   remoteControlSaving.set(true);
   connectorError.set("");
   try {
     await invokeCommand<unknown>("remote_connect_set_allowed", { allowed });
-    await refreshConnectorStatus();
+    await refreshConnectorStatus(refreshBots);
   } catch (error) {
     connectorError.set(
       `${tr("devices.remoteControlFailed")}: ${error instanceof Error ? error.message : String(error)}`,
@@ -397,8 +397,8 @@ export async function refreshFleetBots(): Promise<boolean> {
   }
 }
 
-export async function refreshConnectorStatus(): Promise<void> {
-  const updatedFleet = fleetBots() !== null ? await refreshFleetBots() : false;
+export async function refreshConnectorStatus(refreshBots = true): Promise<void> {
+  const updatedFleet = refreshBots && fleetBots() !== null ? await refreshFleetBots() : false;
   try {
     const rawStatus = await invokeRawCommand<Record<string, unknown>>("remote_connect_status", {});
     if (!rawStatus || typeof rawStatus !== "object") {

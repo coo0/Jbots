@@ -3,6 +3,8 @@
 //! Runtime ownership lives in `openbitfun-relay-service`. New code should depend
 //! on that crate directly; this facade keeps the standalone host thin.
 
+pub mod issuer_key;
+
 pub use openbitfun_relay_service::{
     admin, db, page_execution, relay, routes, AppState, DiskAssetStore, MemoryAssetStore,
     WebAssetStore,

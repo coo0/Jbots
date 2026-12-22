@@ -144,10 +144,17 @@ impl ListDevicesQuery {
 async fn list_devices(
     State(state): State<AppState>,
     headers: HeaderMap,
+    verifier: Option<axum::Extension<crate::identity::IdentityVerifier>>,
     axum::extract::Query(query): axum::extract::Query<ListDevicesQuery>,
 ) -> Result<Json<Vec<DeviceListEntry>>, StatusCode> {
     let include_cloud_agent = query.includes_cloud_agent();
     let auth = validate_user(&state, &headers).await?;
+    if matches!(
+        verifier.as_deref(),
+        Some(crate::identity::IdentityVerifier::Groups(_))
+    ) {
+        crate::jbots::enrollment::observe(&state.db, &auth).await?;
+    }
     let user_id = auth.user_id.clone();
 
     // The caller's own stored build decides compatibility. For a delegated

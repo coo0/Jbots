@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::remote_connect::relay_http::{relay_http_client, send_with_retry, RelayHttpRetry};
+use crate::remote_connect::relay_http::{directory_http_client, send_with_retry, RelayHttpRetry};
 
 const MAX_UPLOAD_BATCH_BASE64_BYTES: usize = 256 * 1024;
 const MAX_PAGE_BYTES: u64 = 100 * 1024 * 1024;
@@ -395,7 +395,7 @@ async fn save_page_version_from_collected_files(
         total_bytes
     );
 
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let relay_base = relay_url.trim_end_matches('/');
     let auth = format!("Bearer {token}");
 
@@ -582,7 +582,7 @@ pub async fn publish_page_to_relay(
 }
 
 pub async fn list_pages_from_relay(relay_url: &str, token: &str) -> Result<Vec<PageInfo>> {
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!("{}/api/pages", relay_url.trim_end_matches('/'));
     let resp = send_with_retry(
         "list pages",
@@ -611,7 +611,7 @@ pub async fn list_page_versions_from_relay(
     expected_generation: &str,
 ) -> Result<Vec<PageVersionInfo>> {
     validate_slug(slug)?;
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!(
         "{}/api/pages/{}/versions?expected_generation={}",
         relay_url.trim_end_matches('/'),
@@ -649,7 +649,7 @@ pub async fn create_page_open_link_on_relay(
     expected_generation: &str,
 ) -> Result<PageOpenLink> {
     validate_slug(slug)?;
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!("{}/api/pages/{}", relay_url.trim_end_matches('/'), slug);
     let resp = send_with_retry(
         "create page open link",
@@ -696,7 +696,7 @@ pub async fn deploy_page_version_on_relay(
     expected_generation: &str,
 ) -> Result<PageInfo> {
     validate_slug(slug)?;
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!(
         "{}/api/pages/{}/deploy",
         relay_url.trim_end_matches('/'),
@@ -732,7 +732,7 @@ pub async fn delete_page_version_on_relay(
     expected_generation: &str,
 ) -> Result<()> {
     validate_slug(slug)?;
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!(
         "{}/api/pages/{}/versions/{}?expected_generation={}",
         relay_url.trim_end_matches('/'),
@@ -767,7 +767,7 @@ pub async fn update_page_on_relay(
     if let Some(v) = visibility {
         validate_visibility(v)?;
     }
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!("{}/api/pages/{}", relay_url.trim_end_matches('/'), slug);
     let mut body = serde_json::Map::new();
     body.insert(
@@ -808,7 +808,7 @@ pub async fn unpublish_page_from_relay(
     expected_generation: &str,
 ) -> Result<()> {
     validate_slug(slug)?;
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!(
         "{}/api/pages/{}/unpublish?expected_generation={}",
         relay_url.trim_end_matches('/'),
@@ -840,7 +840,7 @@ pub async fn delete_page_from_relay(
     expected_generation: &str,
 ) -> Result<()> {
     validate_slug(slug)?;
-    let client = relay_http_client();
+    let (client, _) = directory_http_client(relay_url, None)?;
     let url = format!(
         "{}/api/pages/{}?expected_generation={}",
         relay_url.trim_end_matches('/'),

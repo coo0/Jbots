@@ -10,9 +10,7 @@
 use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use openbitfun_services_integrations::remote_connect::account::{
-    error_indicates_expired_token, AccountSession,
-};
+use openbitfun_services_integrations::remote_connect::account::AccountSession;
 use openbitfun_services_integrations::remote_connect::directory_session::DirectorySessions;
 use openbitfun_services_integrations::remote_connect::DeviceIdentity;
 
@@ -46,7 +44,7 @@ pub(crate) fn install_for_test(replacement: Arc<DirectorySessions>) {
 
 /// The directory base URL new-version paths join their API paths on.
 pub(crate) fn directory_url() -> String {
-    sessions().url().to_string()
+    sessions().current_url()
 }
 
 fn device_identity() -> Result<DeviceIdentity, String> {
@@ -56,12 +54,8 @@ fn device_identity() -> Result<DeviceIdentity, String> {
 /// The directory session and URL, signing in from the account identity when
 /// there is none yet.
 pub(crate) async fn read_directory_context() -> Result<(AccountSession, String), String> {
-    let sessions = sessions();
-    if let Some(context) = sessions.cached().await {
-        return Ok(context);
-    }
     let device = device_identity()?;
-    sessions
+    sessions()
         .context(&device)
         .await
         .map_err(|error| format!("account directory unavailable: {error}"))
@@ -73,16 +67,14 @@ where
     F: Fn(AccountSession, String) -> Fut,
     Fut: Future<Output = Result<T, String>>,
 {
-    let (session, url) = read_directory_context().await?;
-    let token = session.token.clone();
-    match call(session, url).await {
-        Err(error) if error_indicates_expired_token(&error) => {
-            sessions().invalidate(&token).await;
-            let (session, url) = read_directory_context().await?;
-            call(session, url).await
-        }
-        other => other,
-    }
+    let device = device_identity()?;
+    sessions()
+        .with_session(&device, |session, url| {
+            let result = call(session, url);
+            async move { result.await.map_err(anyhow::Error::msg) }
+        })
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Whether this process currently holds a cached 2.0 account directory session.
@@ -97,8 +89,17 @@ pub(crate) fn signed_in() {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
+    if let Some(mesh) = crate::mesh::global() {
+        mesh.invalidate_directory_cache();
+        mesh.wake();
+    }
     handle.spawn(async {
-        sessions().sign_out().await;
+        let sessions = sessions();
+        // The NAS directory checks the identity when opening a context. A
+        // delayed callback must not revoke a newer account's valid session.
+        if !sessions.is_nas_bound() {
+            sessions.sign_out().await;
+        }
         match read_directory_context().await {
             Ok(_) => {
                 super::remote_connect_api::sync_device_routing_claim().await;
@@ -120,12 +121,20 @@ pub(crate) fn signed_in() {
 /// The legacy account context moved to `account_id`: a directory session of
 /// another account is revoked.
 pub(crate) async fn retire_other_account(account_id: &str) {
-    sessions().retire_other_account(account_id).await;
+    let sessions = sessions();
+    // An older compatibility login can finish after another NAS sign-in.
+    // Do not use its account ID to retire the identity-scoped cache.
+    if !sessions.is_nas_bound() {
+        sessions.retire_other_account(account_id).await;
+    }
 }
 
 /// Sign-out: revoke and forget the directory session, then let the device
 /// network notice.
 pub(crate) async fn sign_out() {
+    if let Some(mesh) = crate::mesh::global() {
+        mesh.invalidate_directory_cache();
+    }
     sessions().sign_out().await;
     super::remote_connect_api::sync_device_routing_claim().await;
     crate::api::account_settings_sync_api::signed_out();

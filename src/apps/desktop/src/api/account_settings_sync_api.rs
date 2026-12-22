@@ -148,12 +148,16 @@ pub(crate) fn detach_replica() {
 /// Signed out: no replica until the next sign-in.
 pub(crate) fn signed_out() {
     SIGNED_IN.store(false, Ordering::SeqCst);
-    REPLICA
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
-    settings_sync::wake();
-    openbitfun_core::service::remote_connect::account_records::wake();
+    detach_replica();
+}
+
+/// Notify the identity-only desktop once, not at every Link reconciliation.
+pub(crate) fn signed_out_if_active() -> bool {
+    if !SIGNED_IN.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    detach_replica();
+    true
 }
 
 /// Signed in (the device network follows).

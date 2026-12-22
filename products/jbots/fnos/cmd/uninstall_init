@@ -1,0 +1,3 @@
+#!/bin/bash
+# fnOS still has the package paths and package user in this phase.
+exec "${0%/*}/main" uninstall

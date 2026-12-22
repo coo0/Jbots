@@ -1595,6 +1595,7 @@ dependencies = [
  "curve25519-dalek-derive",
  "digest 0.10.7",
  "fiat-crypto",
+ "rand_core 0.6.4",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -6724,10 +6725,15 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "hyper",
+ "hyper-util",
  "openbitfun-relay-service",
+ "rcgen",
  "rpassword",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
  "tower-http",
  "tracing",
  "tracing-subscriber",
@@ -6749,12 +6755,14 @@ dependencies = [
  "openbitfun-page-function-runtime",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
  "socketioxide",
+ "spake2",
  "sqlx",
  "tempfile",
  "tokio",
@@ -6876,6 +6884,7 @@ dependencies = [
  "cap-std",
  "chrono",
  "chrono-tz",
+ "dirs 6.0.0",
  "dunce",
  "encoding_rs",
  "filetime",
@@ -6955,6 +6964,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
+ "ring",
  "rmcp",
  "russh",
  "russh-keys",
@@ -6967,6 +6977,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "shellexpand",
+ "spake2",
  "sse-stream",
  "tar",
  "tempfile",
@@ -9943,6 +9954,18 @@ dependencies = [
  "serde",
  "serde_json",
  "socketioxide-core",
+]
+
+[[package]]
+name = "spake2"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a"
+dependencies = [
+ "curve25519-dalek",
+ "hkdf",
+ "rand_core 0.6.4",
+ "sha2",
 ]
 
 [[package]]

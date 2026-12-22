@@ -1,7 +1,9 @@
 //! The OpenBitFun account identity (email or GitHub) shared by every product
 //! surface: the token pair, the in-app email sign-in, the GitHub browser
 //! sign-in, and the one identity projection surfaces show.
+mod bootstrap;
 mod credentials;
+use openbitfun_services_core::tls_provider::{nas_endpoint, NasEndpoint};
 mod email;
 mod flow;
 #[cfg(test)]
@@ -14,7 +16,10 @@ pub use credentials::{
     StoredMarketCredentials,
 };
 pub use email::{cancel_email_sign_in, start_email_sign_in, verify_email_sign_in};
-pub use flow::{cancel_auth_flow, poll_auth_flow, start_auth_flow};
+pub use flow::{
+    cancel_auth_flow, poll_auth_flow, start_auth_flow, start_desktop_sign_in,
+    AccessKeySignInRequest,
+};
 use openbitfun_product_domains::account::{AccountIdentityView, GitHubUser};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -25,26 +30,61 @@ pub(crate) fn independent_services() -> bool {
     option_env!("JBOTS_SERVICES") == Some("1")
 }
 
-pub(crate) fn account_api() -> &'static str {
+/// Link already checks the identity through the directory. After a failed
+/// check only a confirmed empty vault for the same NAS means signed out.
+/// A network failure, a vault read failure or a route change is inconclusive.
+pub async fn nas_signed_out() -> bool {
+    let Some(endpoint) = nas_endpoint().filter(|_| independent_services()) else {
+        return false;
+    };
+    let store = CredentialStore::nas(&endpoint);
+    matches!(store.load().await, Ok(None)) && nas_endpoint().as_ref() == Some(&endpoint)
+}
+
+pub(crate) fn account_api() -> String {
+    if let Some(nas) = nas_endpoint() {
+        return format!("{}/account", nas.origin);
+    }
     if independent_services() {
         option_env!("JBOTS_ACCOUNT_URL")
             .unwrap_or_default()
             .trim()
             .trim_end_matches('/')
+            .to_owned()
     } else {
-        DEFAULT_ACCOUNT_API_URL
+        DEFAULT_ACCOUNT_API_URL.to_owned()
     }
 }
 
-fn enabled_account_api() -> Result<&'static str, MarketClientError> {
+fn enabled_account_api() -> Result<String, MarketClientError> {
     let url = account_api();
     if url.is_empty() {
         return Err(local_error("unavailable", "Account service is disabled."));
     }
+    if independent_services() && !valid_independent_account_api(&url) {
+        return Err(local_error(
+            "invalid_market_url",
+            "The configured account API must be a canonical HTTPS URL without credentials, a query, or a fragment.",
+        ));
+    }
     Ok(url)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn valid_independent_account_api(base: &str) -> bool {
+    reqwest::Url::parse(base).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            // The product build supplies a serialized URL. Do not silently
+            // normalize a different origin or path before appending API routes.
+            && url.as_str().trim_end_matches('/') == base
+    })
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAuthStart {
     pub transaction_id: String,
@@ -54,11 +94,24 @@ pub struct DesktopAuthStart {
     pub poll_interval_seconds: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for DesktopAuthStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopAuthStart").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAuthPollRequest {
     pub transaction_id: String,
     pub transaction_secret: String,
+}
+
+impl std::fmt::Debug for DesktopAuthPollRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopAuthPollRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +223,19 @@ const REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const DEFAULT_HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const DEFAULT_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+fn nas_client(endpoint: &NasEndpoint) -> Result<reqwest::Client, MarketClientError> {
+    let error = || local_error("nas_tls", "Invalid NAS identity.");
+    crate::reqwest_client_builder()
+        .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(DEFAULT_HTTP_CONNECT_TIMEOUT)
+        .timeout(DEFAULT_HTTP_TIMEOUT)
+        .tls_backend_preconfigured(endpoint.tls_config().map_err(|_| error())?)
+        .build()
+        .map_err(|_| error())
+}
+
 fn shared_account_client() -> Result<reqwest::Client, MarketClientError> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
         std::sync::OnceLock::new();
@@ -218,7 +284,10 @@ impl AccountIdentityClient {
             ));
         }
         let api = enabled_account_api()?;
-        let client = shared_verify_client()?;
+        let client = match nas_endpoint() {
+            Some(endpoint) => nas_client(&endpoint)?,
+            None => shared_verify_client()?,
+        };
         let response = client
             .get(format!("{api}/me"))
             .bearer_auth(access_token)
@@ -278,7 +347,15 @@ impl AccountIdentityClient {
                 "The GitHub account API must use HTTPS.",
             ));
         }
-        let client = shared_account_client()?;
+        let (client, store) = match nas_endpoint() {
+            Some(nas) if independent_services() => {
+                if base_url != format!("{}/account", nas.origin) {
+                    return Err(local_error("invalid_market_url", "NAS endpoint mismatch."));
+                }
+                (nas_client(&nas)?, CredentialStore::nas(&nas))
+            }
+            _ => (shared_account_client()?, store),
+        };
         let credentials = store.load().await.map_err(store_error)?;
         Ok(Self {
             base_url,
@@ -410,26 +487,43 @@ impl AccountIdentityClient {
     }
 
     pub async fn logout(&mut self) -> Result<(), MarketClientError> {
+        self.logout_with_status().await.map(|_| ())
+    }
+
+    /// False means the local NAS sign-out succeeded but revocation is unconfirmed.
+    pub async fn logout_with_status(&mut self) -> Result<bool, MarketClientError> {
+        self.logout_inner(matches!(self.store, CredentialStore::Nas(_)))
+            .await
+    }
+
+    async fn logout_inner(&mut self, nas: bool) -> Result<bool, MarketClientError> {
         let _guard = self.store.update_guard().await;
         let stored = self.store.load().await.map_err(store_error)?;
         let credentials = stored.as_ref().or(self.credentials.as_ref());
+        let mut confirmed = true;
         if let Some(credentials) = credentials {
             let response = self
                 .client
                 .post(self.url("/auth/logout"))
                 .bearer_auth(&credentials.access_token)
-                // The update guard is held across this request.
-                .timeout(REFRESH_TIMEOUT)
+                .timeout(if nas {
+                    std::time::Duration::from_secs(3)
+                } else {
+                    REFRESH_TIMEOUT
+                })
                 .send()
-                .await
-                .map_err(transport_error)?;
-            if !response.status().is_success() && response.status() != StatusCode::UNAUTHORIZED {
-                return Err(response_error(response).await);
+                .await;
+            match response {
+                Ok(response) if response.status().is_success() => {}
+                _ if nas => confirmed = false,
+                Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {}
+                Ok(response) => return Err(response_error(response).await),
+                Err(error) => return Err(transport_error(error)),
             }
         }
         self.store.clear().await.map_err(store_error)?;
         self.credentials = None;
-        Ok(())
+        Ok(confirmed)
     }
 
     async fn refresh_if_needed(&mut self) -> Result<(), MarketClientError> {
@@ -570,6 +664,69 @@ fn local_error(code: impl Into<String>, message: impl Into<String>) -> MarketCli
 impl std::fmt::Debug for MarketTokenPair {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccountTokenPair").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn independent_account_api_requires_an_unambiguous_https_base() {
+        assert!(valid_independent_account_api("https://account.example"));
+        assert!(valid_independent_account_api(
+            "https://account.example:8443/api/v1"
+        ));
+        for base in [
+            "",
+            "http://127.0.0.1/api/v1",
+            "https://user:pass@account.example/api/v1",
+            "https://@account.example/api/v1",
+            "https://account.example/api/v1?",
+            "https://account.example/api/v1#",
+            "https://account.example/api/../v1",
+            "https://account.example\\api/v1",
+        ] {
+            assert!(!valid_independent_account_api(base), "{base:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn account_http_client_does_not_follow_redirects() {
+        // The loopback fixture exercises the shared transport, not JBots' HTTPS gate.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let response = shared_account_client()
+            .unwrap()
+            .post(format!("http://{address}/auth/desktop/start"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            checked_response(response).await.unwrap_err().code,
+            "market_request_failed"
+        );
+        server.await.unwrap();
     }
 }
 

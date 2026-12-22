@@ -374,6 +374,21 @@ pub(crate) async fn login(
     )
     .await?;
     let db = state.db.as_ref();
+    // Serialize JBots registration with administrative removal until token issuance.
+    let enrollment = match verifier.as_deref() {
+        Some(crate::identity::IdentityVerifier::Groups(pool)) => Some(
+            crate::jbots::enrollment::register(
+                pool,
+                db,
+                &body.access_token,
+                &user.user_id,
+                &body.device_id,
+            )
+            .await
+            .map_err(|status| err("device registration unavailable", status))?,
+        ),
+        _ => None,
+    };
     make_directory_room(&state, &user.user_id, &body.device_id).await;
     DeviceRow::upsert_with_metadata(
         db,
@@ -408,9 +423,15 @@ pub(crate) async fn login(
             registration_error_status(&error),
         )
     })?;
+    if let Some((_, id)) = &enrollment {
+        crate::jbots::enrollment::associate(db, &user.user_id, &body.device_id, id)
+            .await
+            .map_err(|_| err("device association failed", StatusCode::SERVICE_UNAVAILABLE))?;
+    }
     let token = AuthToken::create_idempotent(db, &user.user_id, &body.device_id, &body.request_id)
         .await
         .map_err(|error| err("token creation failed", registration_error_status(&error)))?;
+    drop(enrollment);
     Ok(Json(AuthResponse {
         token: token.token,
         user_id: user.user_id,

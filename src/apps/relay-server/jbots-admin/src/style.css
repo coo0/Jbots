@@ -1,0 +1,94 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: var(--el-text-color-primary);
+  background: var(--el-bg-color-page);
+  line-height: 1.55;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: linear-gradient(165deg, var(--el-color-primary-light-9), transparent 22rem);
+}
+
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.6rem; line-height: 1.2; }
+h2 { font-size: 1.15rem; }
+h3 { font-size: 1rem; }
+
+.shell {
+  display: grid;
+  gap: 1rem;
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: clamp(1rem, 5vw, 3rem) clamp(1rem, 4vw, 2rem);
+}
+
+.page-header, .section-header, .brand, .actions, .device-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.page-header, .section-header, .device-list li { justify-content: space-between; }
+.page-header, .section-header, .actions { flex-wrap: wrap; }
+.page-header { margin-bottom: 0.5rem; }
+.login-header { justify-content: center; text-align: center; }
+.login-header .brand { flex-direction: column; }
+.actions .el-button + .el-button { margin-left: 0; }
+
+.brand-mark {
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  object-fit: contain;
+}
+
+.binding-summary { display: flex; align-items: center; gap: 0.35rem; }
+.revealed-password {
+  padding: 0.5rem;
+  border-radius: 0.35rem;
+  background: var(--el-fill-color-lighter);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.panel {
+  --el-card-border-radius: 1rem;
+  --el-card-padding: clamp(1rem, 4vw, 1.75rem);
+  min-width: 0;
+  box-shadow: var(--el-box-shadow-lighter);
+}
+
+.narrow { width: min(100%, 27rem); box-sizing: border-box; justify-self: center; }
+.login-panel h2, .login-panel .panel-description { text-align: center; }
+.status { text-align: center; padding: 1.75rem 0; }
+.panel-description { margin-top: 0.35rem; }
+.muted, .hint, .identifier { color: var(--el-text-color-secondary); }
+
+.form-stack, .field { display: grid; }
+.form-stack { gap: 1rem; margin-top: 1.3rem; }
+.field { gap: 0.35rem; min-width: 0; }
+.field label { font-size: 0.9rem; font-weight: 600; }
+.field .el-input { --el-input-height: 2.5rem; }
+.hint { font-size: 0.8rem; }
+.hint.invalid { color: var(--el-color-danger-dark-2); }
+.login-submit { width: 100%; }
+
+.device-list { list-style: none; padding: 0; margin: 1rem 0 0; }
+.device-list li { padding: 0.85rem 0; border-top: 1px solid var(--el-border-color-lighter); }
+.device-list li:last-child { padding-bottom: 0; }
+.device-details { min-width: 0; overflow-wrap: anywhere; }
+.device-title { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.identifier { font-size: 0.8rem; margin-top: 0.12rem; }
+.device-list .el-button { flex-shrink: 0; }
+
+.empty-state {
+  margin-top: 1rem;
+  padding: 1.4rem 0.85rem;
+  border-radius: 0.75rem;
+  background: var(--el-fill-color-lighter);
+  text-align: center;
+}
+.empty-state p { margin-top: 0.25rem; }
+.binding-summary .reveal-button { color: var(--el-color-primary); }

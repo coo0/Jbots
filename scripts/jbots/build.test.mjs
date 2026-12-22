@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plan } from './build.mjs';
+import { buildEnvironment, scopeArgs, stepCommand, verifyScope } from './limits.mjs';
 import { parseArgs, resolvePackageProduct } from '../desktop-nsh-package-common.mjs';
 import { selectedCliPlan } from '../cli-product.mjs';
 import { projectNshAppJson } from '../product-customization/projections.mjs';
@@ -116,4 +120,76 @@ test('Linux 发行只消费本次 JBots 桌面构建，不接受外部产物或�
       assert.match(desktop.assemblyDigest, /^[a-f0-9]{64}$/);
     }
   }
+});
+
+test('一个用户 scope 包含构建与打包，并验证内核实际应用的限额', () => {
+  const steps = [['scripts/desktop-nsh-package.mjs'], ['scripts/jbots/package-linux.sh', 'linux']];
+  const args = scopeArgs(steps);
+  assert.deepEqual(args.slice(0, -3), ['--user', '--scope', '--expand-environment=no',
+    '--property=MemoryHigh=7G', '--property=MemoryMax=8G', '--property=MemorySwapMax=0', '--property=CPUQuota=200%', '--']);
+  assert.deepEqual(JSON.parse(args.at(-1)), steps);
+
+  const group = '/user.slice/run-fixture.scope';
+  const limits = { 'memory.high': '7516192768', 'memory.max': '8589934592', 'memory.swap.max': '0', 'cpu.max': '200000 100000' };
+  const read = (overrides = {}, membership = `0::${group}\n`) => path => {
+    if (path === '/proc/self/cgroup') return membership;
+    assert.equal(path, join('/sys/fs/cgroup', group, path.split(/[\\/]/).at(-1)));
+    const key = path.split(/[\\/]/).at(-1);
+    return `${overrides[key] ?? limits[key]}\n`;
+  };
+  assert.doesNotThrow(() => verifyScope(read()));
+  for (const name of Object.keys(limits)) assert.throws(() => verifyScope(read({ [name]: 'max' })), /未生效/);
+  assert.throws(() => verifyScope(read({}, '2:memory:/\n')), /cgroup v2/);
+  assert.throws(() => verifyScope(path => {
+    if (path === '/proc/self/cgroup') return `0::${group}\n`;
+    throw new Error('缺少内核控制器');
+  }), /缺少内核控制器/);
+});
+
+test('受限构建覆盖并发变量，不继承调用者的 Cargo jobserver', () => {
+  const base = { CARGO_BUILD_JOBS: '8', OPENBITFUN_PARALLEL_CARGO: '1',
+    DPKG_DEB_THREADS_MAX: '16', MAKEFLAGS: '-j8', CARGO_MAKEFLAGS: '-j8', OPENBITFUN_PREBUILT_UI: '1', KEEP: 'value' };
+  assert.deepEqual(buildEnvironment(base, true), { CARGO_BUILD_JOBS: '1', OPENBITFUN_PARALLEL_CARGO: '0',
+    CMAKE_BUILD_PARALLEL_LEVEL: '1', DPKG_DEB_THREADS_MAX: '2', UV_THREADPOOL_SIZE: '2', RAYON_NUM_THREADS: '2', KEEP: 'value' });
+  const expected = { ...base };
+  delete expected.OPENBITFUN_PREBUILT_UI;
+  assert.deepEqual(buildEnvironment(base, false), expected);
+});
+
+test('AppImage 的 mksquashfs 收到两线程上限并保留原参数', { skip: process.platform !== 'linux' }, t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'jbots-package-test-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'scripts/jbots'), { recursive: true });
+  writeFileSync(join(cwd, 'scripts/jbots/package-linux.sh'), 'mksquashfs "$1" "$2" -noappend\n');
+  writeFileSync(join(cwd, 'mksquashfs'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const [command, ...args] = stepCommand(['scripts/jbots/package-linux.sh', 'App Dir', 'out.squashfs'], true);
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'App Dir\nout.squashfs\n-noappend\n-processors\n2\n');
+});
+
+test('检查不依赖 systemd，scope 启动失败不执行任何构建步骤', { skip: process.platform !== 'linux' }, t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'jbots-scope-test-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { ...process.env, PATH: cwd };
+  const check = spawnSync(process.execPath, ['scripts/jbots/build.mjs', 'check'], { cwd: root, env, encoding: 'utf8', windowsHide: true });
+  assert.equal(check.status, 0, check.stderr);
+  assert.deepEqual(JSON.parse(check.stdout).steps, []);
+
+  const run = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { runLimitedBuild } from './scripts/jbots/limits.mjs';
+     process.exitCode = runLimitedBuild([['-e', 'console.log("UNEXPECTED STEP")']], process.cwd());`],
+  { cwd: root, env, encoding: 'utf8', windowsHide: true });
+  const missing = run();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /ENOENT.*不会回退/);
+  assert.equal(missing.stdout, '');
+
+  writeFileSync(join(cwd, 'systemd-run'), '#!/bin/sh\necho "user bus unavailable" >&2\nexit 73\n', { mode: 0o755 });
+  const refusal = run();
+  assert.equal(refusal.status, 73);
+  assert.match(refusal.stderr, /user bus unavailable/);
+  assert.match(refusal.stderr, /不会回退/);
+  assert.equal(refusal.stdout, '');
 });

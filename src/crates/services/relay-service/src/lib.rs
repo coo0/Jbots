@@ -11,6 +11,10 @@
 //!   - Published Page assets are managed via `WebAssetStore`
 
 mod identity;
+pub mod jbots;
+pub mod jbots_admin;
+mod jbots_router;
+pub use jbots_router::{build_jbots_router, build_nas_router, local_link_router};
 pub mod realtime;
 
 #[cfg(test)]

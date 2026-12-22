@@ -304,6 +304,47 @@ async fn a_revoked_sign_in_is_still_signed_out() {
 }
 
 #[tokio::test]
+async fn nas_identity_probe_survives_outage_then_observes_revocation() {
+    let (profile, pair) = profile(false).await;
+    let mut client = profile.client().await;
+    let offline = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    client.base_url = format!("http://{}", offline.local_addr().unwrap());
+    drop(offline);
+    assert!(client.me().await.is_err());
+    assert!(profile.store.load().await.unwrap().is_some());
+    client.base_url = profile.url.clone();
+    assert!(client.me().await.unwrap().is_some());
+    profile
+        .service
+        .lock()
+        .unwrap()
+        .revoke_family_of(&pair.access_token);
+    assert!(client.me().await.unwrap().is_none());
+    assert!(profile.store.load().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn logout_offline_only_clears_the_nas_profile() {
+    let (profile, _) = profile(false).await;
+    let mut client = profile.client().await;
+    let offline = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    client.base_url = format!("https://{}", offline.local_addr().unwrap());
+    drop(offline);
+    assert!(client.logout().await.is_err());
+    assert!(profile.store.load().await.unwrap().is_some());
+    assert!(!client.logout_inner(true).await.unwrap());
+    assert!(client.credentials.is_none());
+    assert!(profile.store.load().await.unwrap().is_none());
+    assert!(profile
+        .client()
+        .await
+        .access_token()
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
 async fn logout_serializes_with_in_flight_refresh_via_update_guard() {
     let (profile, _) = profile(true).await;
     let mut refresher = profile.client().await;

@@ -1614,7 +1614,9 @@ fn command_account_github_poll(host: &Arc<NativeHost>, args: Value) -> DispatchF
 #[inline(never)]
 fn command_account_github_start(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
-        let result = crate::api::account_identity_api::account_github_start().await;
+        let result = crate::api::account_identity_api::account_github_start(
+            arg(&args, "request", "account_github_start")?,
+        ).await;
         CommandResponse(result).finish()
     })
 }

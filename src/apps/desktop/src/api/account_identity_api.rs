@@ -8,7 +8,7 @@ use openbitfun_product_domains::account::{
     AccountEmailVerifyResponse, AccountIdentityView, GitHubAuthPollRequest, GitHubAuthPollResponse,
     GitHubAuthStart,
 };
-use openbitfun_services_integrations::account_identity;
+use openbitfun_services_integrations::account_identity::{self, AccessKeySignInRequest};
 
 /// Sends an email sign-in code. Errors answer `<code>: <sentence>`
 /// (`invalid_email`, `rate_limited`, `unsupported`, `network`, `unavailable`).
@@ -65,8 +65,10 @@ async fn complete_sign_in(app: &HostHandle) {
 }
 
 // @backend-command
-pub async fn account_github_start() -> Result<GitHubAuthStart, String> {
-    account_identity::start_auth_flow()
+pub async fn account_github_start(
+    request: Option<AccessKeySignInRequest>,
+) -> Result<GitHubAuthStart, String> {
+    account_identity::start_desktop_sign_in(request)
         .await
         .map_err(|error| error.to_string())
 }

@@ -1,0 +1,5 @@
+{
+  "defaults": { "run-as": "package" },
+  "username": "jbots_relay",
+  "groupname": "jbots_relay"
+}

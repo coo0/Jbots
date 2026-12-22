@@ -1,4 +1,4 @@
-import { productService } from "./src/productLinks";
+import { hasProductPolicy, productService } from "./src/productLinks";
 import {
   batch,
   cleanup,
@@ -99,11 +99,13 @@ import {
   type MessageKey,
 } from "./src/i18n";
 import { accountDisplay } from "./src/accountDisplay";
+import { BitMatrixMark } from "./src/ui/SignInView";
+import { jbotsLocalName } from "./src/jbotsLocalName";
 import {
+  accountEntryAvailable,
   accountStatus,
   isAccountSignedIn,
   loadAccountState,
-  signOutAccount,
 } from "./src/homeStore";
 import { pendingPermissions, startPermissionPrompts } from "./src/permissionStore";
 import { startQuestionPrompts } from "./src/userQuestionStore";
@@ -327,6 +329,7 @@ import {
   AccountAuthModal,
   onAccountAuthChanged,
   openAccountAuthModal,
+  signOutWithNotice,
 } from "./src/ui/AccountAuthModal";
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
@@ -928,10 +931,16 @@ function NavBar(props: { windowInset?: number } = {}) {
   );
 }
 
-/** The name the account row shows: the backend's identity projection (`accountDisplay`), else "Sign in". */
+function showLocalDeviceIdentity(): boolean {
+  return hasProductPolicy() && windowShellId() === "nsh-desktop" && !controllerPort() && isAccountSignedIn();
+}
+
 function accountLabel(): string {
+  if (showLocalDeviceIdentity()) {
+    return jbotsLocalName();
+  }
   const display = accountDisplay();
-  if (!display.signedIn) return tr(productService("account") ? "nav.signIn" : "product.name");
+  if (!display.signedIn) return tr(accountEntryAvailable() ? "nav.signIn" : "product.name");
   return display.identity?.displayName || tr("signin.signedIn");
 }
 
@@ -1018,7 +1027,7 @@ function accountMenuItems(): DropdownMenuItem[] {
     accessibilityLabel: "footer-about",
     onSelect: () => openAboutDialog(),
   });
-  if (!controllerPort() && !isAccountSignedIn() && !productService("account")) return items;
+  if (!controllerPort() && !isAccountSignedIn() && !accountEntryAvailable()) return items;
   items.push(
     controllerPort()
       ? {
@@ -1037,7 +1046,7 @@ function accountMenuItems(): DropdownMenuItem[] {
           icon: "log-out",
           separator: true,
           accessibilityLabel: "account-menu-sign-out",
-          onSelect: () => void signOutAccount(),
+          onSelect: () => void signOutWithNotice(),
         }
       : {
           id: "account-sign-in",
@@ -1061,7 +1070,11 @@ function AccountRow() {
       <UiTheme.Provider value={componentChromeAppearance()}>
         <NavigationItem label="account-row" expanded={accountMenuOpen()} style={{ flex: 1 }}
           onPress={() => accountMenuOpen.update(open => !open)}
-          leading={<AccountAvatar size={space.xl} testID="sidebar-account-avatar" />}
+          leading={
+            <If when={showLocalDeviceIdentity()} else={<AccountAvatar size={space.xl} testID="sidebar-account-avatar" />}>
+              <BitMatrixMark size={space.xl} />
+            </If>
+          }
           actions={<>
             <If when={isUpdateDownloading()}>
               <UpdateProgress fraction={updateFraction()} accessibilityLabel={updateProgressLabel()} testID="app-update-progress" />
@@ -3759,7 +3772,7 @@ function StudioApp() {
     void localSidebarPinsReady.then(() => syncSidebarPinsFromHost());
     if (productService("account")) initAccountSync();
     ensureQuickActions();
-    if (productService("account")) void loadAccountState();
+    if (accountEntryAvailable()) void loadAccountState();
     void loadSavedConnections({ probeConnectivity: false });
   }));
   const stopSpaceAgentSurface = installSpaceAgentSurface(); // wave22-p4: the agent opens Spaces inside the app
@@ -4193,7 +4206,7 @@ function StudioApp() {
       </If>
       <GlobalSearchPanel open={searchOpen} commands={localizedCommandItems} settings={settingsSearchItems} capabilities={searchCapabilities}
         activate={runShellSearchItem} icon={searchItemIcon} shortcut={shortcutLabelFor("search.global")} />
-      {productService("account") ? <AccountAuthModal /> : null}
+      <If when={accountEntryAvailable()}><AccountAuthModal /></If>
       <RemoteDisclaimerModal />
       <SessionActionDialogs />
       <SideQuestionCloseDialog />

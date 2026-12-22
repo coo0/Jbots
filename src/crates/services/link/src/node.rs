@@ -125,9 +125,27 @@ impl LinkNode {
         options: NodeOptions,
         profile: NodeProfile,
     ) -> Result<Arc<Self>, String> {
+        Self::start_with_pinned_wss(options, profile, None).await
+    }
+
+    pub(crate) async fn start_with_pinned_wss(
+        options: NodeOptions,
+        profile: NodeProfile,
+        pinned_wss: Option<(String, Arc<rustls::ClientConfig>)>,
+    ) -> Result<Arc<Self>, String> {
         let role = profile.role;
         let config = TomlConfig::new_from_str(&options.config_toml)
             .map_err(|_| "the Link configuration was refused".to_string())?;
+        let instance = match pinned_wss {
+            Some((url, tls)) => easytier::tunnel::websocket::create_instance_with_pinned_wss(
+                config,
+                url.parse()
+                    .map_err(|_| "invalid pinned Link WSS URL".to_owned())?,
+                tls,
+            ),
+            None => create_instance_on_current_runtime(config),
+        }
+        .map_err(|error| format!("failed to create the Link node: {error}"))?;
         easytier::openbitfun::set_controller(
             &options.network_name,
             &options.hostname,
@@ -146,8 +164,6 @@ impl LinkNode {
                 .as_ref()
                 .map(|token| token.as_bytes().to_vec()),
         );
-        let instance = create_instance_on_current_runtime(config)
-            .map_err(|error| format!("failed to create the Link node: {error}"))?;
         // Subscribe before `start()` so early DHCP and relay peer events are never missed.
         let mut events = subscribe_native_instance_event(&instance);
         if let Err(error) = instance.start().await {

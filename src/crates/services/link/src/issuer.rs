@@ -2,13 +2,89 @@
 //! OpenBitFun identity access token, naming this device so the response
 //! carries a join token bound to it.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use openbitfun_services_core::tls_provider::{nas_endpoint, NasEndpoint};
+use sha2::{Digest, Sha256};
 
 use crate::credentials::{MeshCredentials, MESH_CREDENTIALS_PATH};
 
 static PLATFORM_CLIENT: Mutex<Option<reqwest::Client>> = Mutex::new(None);
 static BUNDLED_CLIENT: Mutex<Option<reqwest::Client>> = Mutex::new(None);
+
+const NAS_RELAY_PATH: &str = "/mesh/et/";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Issuer {
+    Configured(String),
+    Nas(NasEndpoint),
+}
+
+impl Issuer {
+    pub(crate) fn current(configured: &str) -> Self {
+        if option_env!("JBOTS_SERVICES") == Some("1") {
+            if let Some(endpoint) = nas_endpoint() {
+                return Self::Nas(endpoint);
+            }
+        }
+        Self::Configured(configured.to_owned())
+    }
+
+    pub(crate) fn base(&self) -> &str {
+        let base = match self {
+            Self::Configured(base) => base,
+            Self::Nas(endpoint) => &endpoint.origin,
+        };
+        base.trim().trim_end_matches('/')
+    }
+
+    pub(crate) fn cache_pin(&self) -> Option<String> {
+        match self {
+            Self::Nas(endpoint) => Some(format!("{:x}", Sha256::digest(&endpoint.cert))),
+            Self::Configured(_) => None,
+        }
+    }
+
+    pub(crate) fn pinned_tls(&self) -> Result<Option<Arc<rustls::ClientConfig>>, FetchError> {
+        let Self::Nas(endpoint) = self else {
+            return Ok(None);
+        };
+        self.relay_url()?;
+        let mut tls = endpoint.tls_config().map_err(FetchError::Refused)?;
+        // Both the issuer and the WebSocket upgrade use HTTP/1.1.
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Some(Arc::new(tls)))
+    }
+
+    pub(crate) fn relay_url(&self) -> Result<String, FetchError> {
+        same_origin_link(self.base())
+    }
+
+    pub(crate) fn check_peers(&self, peers: &[String]) -> Result<(), FetchError> {
+        match self {
+            Self::Nas(_) if peers != [self.relay_url()?] => Err(FetchError::Refused(
+                "The NAS issuer must use its same-origin pinned WSS relay".into(),
+            )),
+            Self::Configured(_)
+                if option_env!("JBOTS_SERVICES") == Some("1")
+                    && peers.iter().any(|peer| {
+                        peer == NAS_RELAY_PATH
+                            || reqwest::Url::parse(peer).is_ok_and(|url| {
+                                matches!(url.scheme(), "ws" | "wss")
+                                    && url.path().trim_end_matches('/')
+                                        == NAS_RELAY_PATH.trim_end_matches('/')
+                            })
+                    }) =>
+            {
+                Err(FetchError::Refused(
+                    "Configure the NAS certificate before joining its Link relay".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
 
 /// Why credentials could not be fetched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,8 +211,45 @@ pub async fn fetch_credentials_with(
     client_version: &str,
     roots: TlsRoots,
 ) -> Result<MeshCredentials, FetchError> {
-    let client = http_client(roots).map_err(FetchError::Transient)?;
-    let base = base_url.trim().trim_end_matches('/');
+    let issuer = Issuer::Configured(base_url.to_owned());
+    fetch_with_issuer(
+        &issuer,
+        None,
+        access_token,
+        device_id,
+        client_version,
+        roots,
+    )
+    .await
+}
+
+pub(crate) async fn fetch_with_issuer(
+    issuer: &Issuer,
+    pinned_tls: Option<&rustls::ClientConfig>,
+    access_token: &str,
+    device_id: &str,
+    client_version: &str,
+    roots: TlsRoots,
+) -> Result<MeshCredentials, FetchError> {
+    let base = issuer.base();
+    let client = match (issuer, pinned_tls) {
+        (Issuer::Nas(_), Some(tls)) => reqwest::Client::builder()
+            .https_only(true)
+            .http1_only()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .tls_backend_preconfigured(tls.clone())
+            .build()
+            .map_err(|error| FetchError::Refused(error.to_string()))?,
+        (Issuer::Configured(_), None) => http_client(roots).map_err(FetchError::Transient)?,
+        _ => {
+            return Err(FetchError::Refused(
+                "Missing or unexpected NAS TLS configuration".into(),
+            ))
+        }
+    };
     let response = client
         .post(format!("{base}{MESH_CREDENTIALS_PATH}"))
         .bearer_auth(access_token)
@@ -166,10 +279,17 @@ pub async fn fetch_credentials_with(
             "the mesh issuer answered HTTP {status}"
         )));
     }
-    let credentials: MeshCredentials = response
+    let mut credentials: MeshCredentials = response
         .json()
         .await
         .map_err(|error| FetchError::Transient(format!("unreadable Link credentials: {error}")))?;
+    if credentials.peers == [NAS_RELAY_PATH] {
+        if matches!(issuer, Issuer::Configured(_)) {
+            issuer.check_peers(&credentials.peers)?;
+        }
+        credentials.peers = vec![issuer.relay_url()?];
+    }
+    issuer.check_peers(&credentials.peers)?;
     credentials.validate().map_err(FetchError::Refused)?;
     Ok(credentials)
 }
@@ -190,5 +310,36 @@ mod tests {
                 TlsRoots::Platform
             }
         );
+    }
+}
+
+fn same_origin_link(base: &str) -> Result<String, FetchError> {
+    let invalid = || FetchError::Refused("Expected an HTTPS Link origin".into());
+    let url = reqwest::Url::parse(base).map_err(|_| invalid())?;
+    let origin = url.origin().ascii_serialization();
+    if url.scheme() != "https" || (base != origin && base != format!("{origin}:443")) {
+        return Err(invalid());
+    }
+    Ok(format!("wss://{}{NAS_RELAY_PATH}", &origin[8..]))
+}
+
+#[test]
+fn nas_peer_stays_on_the_configured_https_origin() {
+    assert_eq!(
+        same_origin_link("https://nas.example:8443").unwrap(),
+        "wss://nas.example:8443/mesh/et/"
+    );
+    assert_eq!(
+        same_origin_link("https://[::1]:443").unwrap(),
+        "wss://[::1]/mesh/et/"
+    );
+    for bad in [
+        "http://nas.example",
+        "https://user@nas.example",
+        "https://nas.example/path",
+        "https://nas.example?x=1",
+        "https://nas.example#fragment",
+    ] {
+        assert!(same_origin_link(bad).is_err());
     }
 }

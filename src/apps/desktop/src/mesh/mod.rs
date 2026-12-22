@@ -232,6 +232,12 @@ pub struct MeshDeviceEntry {
     pub error: Option<String>,
 }
 
+#[derive(Default)]
+struct DirectoryCache {
+    generation: u64,
+    names: Option<(Instant, HashMap<String, String>)>,
+}
+
 /// The device network of this process.
 pub struct MeshRuntime {
     obp: Option<Arc<ObpServer>>,
@@ -240,7 +246,7 @@ pub struct MeshRuntime {
     /// The account whose OBP mesh listener runs.
     serving: tokio::sync::Mutex<Option<AccountKey>>,
     probes: Mutex<HashMap<String, ProbeEntry>>,
-    directory: Mutex<Option<(Instant, HashMap<String, String>)>>,
+    directory: Mutex<DirectoryCache>,
 }
 
 static RUNTIME: OnceLock<Arc<MeshRuntime>> = OnceLock::new();
@@ -288,7 +294,7 @@ impl MeshRuntime {
             link,
             serving: tokio::sync::Mutex::new(None),
             probes: Mutex::new(HashMap::new()),
-            directory: Mutex::new(None),
+            directory: Mutex::new(DirectoryCache::default()),
         })
     }
 
@@ -316,10 +322,18 @@ impl MeshRuntime {
     }
 
     async fn account() -> Option<AccountKey> {
-        let (session, _) = match crate::api::account_directory::read_directory_context().await {
+        use crate::api::{account_directory, remote_connect_api};
+        let generation = remote_connect_api::account_context_generation();
+        let (session, _) = match account_directory::read_directory_context().await {
             Ok(context) => context,
             Err(_) => {
-                crate::api::remote_connect_api::sync_device_routing_claim().await;
+                if account_directory::current_sessions().is_nas_bound() {
+                    // The directory just checked /me. Avoid a second network
+                    // timeout via cached() when the NAS is unreachable.
+                    remote_connect_api::reconcile_nas_sign_out(generation).await;
+                } else {
+                    remote_connect_api::sync_device_routing_claim().await;
+                }
                 return None;
             }
         };
@@ -361,7 +375,7 @@ impl MeshRuntime {
                 server.stop_mesh();
             }
             lock(&self.probes).clear();
-            *lock(&self.directory) = None;
+            self.invalidate_directory_cache();
         }
         let Some(account) = account else {
             return;
@@ -482,23 +496,26 @@ impl MeshRuntime {
         entry
     }
 
-    /// Drops cached account-directory device names so the next `list_devices`
-    /// reads fresh aliases.
+    /// Drops cached and in-flight account-directory device names so the next
+    /// `list_devices` reads fresh aliases.
     pub fn invalidate_directory_cache(&self) {
-        *lock(&self.directory) = None;
+        let mut cache = lock(&self.directory);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.names = None;
     }
 
-    async fn directory_names(&self) -> HashMap<String, String> {
-        let stale = {
-            let guard = lock(&self.directory);
-            if let Some((at, names)) = guard.as_ref() {
+    async fn directory_names(&self) -> Option<(u64, HashMap<String, String>)> {
+        let (generation, stale) = {
+            let cache = lock(&self.directory);
+            if let Some((at, names)) = &cache.names {
                 if at.elapsed() < DIRECTORY_CACHE_TTL {
-                    return names.clone();
+                    return Some((cache.generation, names.clone()));
                 }
-                Some(names.clone())
-            } else {
-                None
             }
+            (
+                cache.generation,
+                cache.names.as_ref().map(|(_, names)| names.clone()),
+            )
         };
         let fetched = match crate::api::account_directory::read_directory_context().await {
             Ok((session, directory_url)) => {
@@ -526,12 +543,16 @@ impl MeshRuntime {
             }
             Err(_) => None,
         };
+        let mut cache = lock(&self.directory);
+        if cache.generation != generation {
+            return None;
+        }
         if let Some(names) = fetched {
-            *lock(&self.directory) = Some((Instant::now(), names.clone()));
-            return names;
+            cache.names = Some((Instant::now(), names.clone()));
+            return Some((generation, names));
         }
         // Do not cache transient directory failures as empty maps for 60s.
-        stale.unwrap_or_default()
+        stale.map(|names| (generation, names))
     }
 
     /// Devices of the account in the mesh, with reachability and protocol.
@@ -575,6 +596,9 @@ impl MeshRuntime {
                 }
             });
         let results = futures::future::join_all(probes).await;
+        // Probing can outlive a directory invalidation; check again before using names.
+        let cache = lock(&self.directory);
+        let names = names.filter(|(generation, _)| *generation == cache.generation);
         Ok(results
             .into_iter()
             .map(|(peer, probe)| {
@@ -588,7 +612,8 @@ impl MeshRuntime {
                     // The account directory's name first; a phone or
                     // browser session it does not list names itself in Link.
                     name: names
-                        .get(&peer.hostname)
+                        .as_ref()
+                        .and_then(|(_, names)| names.get(&peer.hostname))
                         .cloned()
                         .or_else(|| peer.display_name.clone()),
                     virtual_ip: peer.virtual_ip.clone(),

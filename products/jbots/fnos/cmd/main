@@ -1,0 +1,379 @@
+#!/bin/bash
+set +x +a
+set -u
+umask 077
+unset install_password
+install_password=${wizard_jbots_admin_password:-}
+unset wizard_jbots_admin_password
+trap 'unset install_password' EXIT
+export LC_ALL=C
+
+fail() {
+    if [[ -n ${TRIM_TEMP_LOGFILE:-} ]]; then
+        printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE"
+    else
+        printf '%s\n' "$1" >&2
+    fi
+    exit 1
+}
+
+[[ $EUID != 0 && -n ${TRIM_PKGVAR:-} && -n ${TRIM_APPDEST:-} ]] || fail '必须以 JBots 包用户执行。'
+state=$TRIM_PKGVAR/state
+relay=$TRIM_APPDEST/bin/jbots-relay
+link=$TRIM_APPDEST/bin/jbots-link-node
+settings=$state/fnos-settings
+relay_pidfile=$state/relay.pid
+link_pidfile=$state/link.pid
+
+link_port=11011
+
+validate_settings() {
+    local port
+    for port in "$web_port" "$relay_port"; do
+        [[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 && port != link_port )) ||
+            fail '端口须在 1024 至 65535 之间，且不能使用 11011。'
+    done
+    [[ $web_port != "$relay_port" ]] || fail 'Web 和中转端口不能相同。'
+}
+
+wizard_settings() {
+    web_port=${wizard_jbots_web_port-19731}
+    relay_port=${wizard_jbots_relay_port-19730}
+    validate_settings
+}
+
+load_settings() {
+    local -a saved
+    mapfile -t saved < "$settings" || fail '无法读取端口设置。'
+    web_port=${saved[0]:-}
+    relay_port=${saved[1]-19730}
+    validate_settings
+}
+
+save_settings() {
+    local temp
+    temp=$(mktemp -- "$state/.settings.XXXXXX") || fail '无法创建 JBots 配置。'
+    if ! printf '%s\n%s\n' "$web_port" "$relay_port" > "$temp" || ! mv -fT -- "$temp" "$settings"; then
+        rm -f -- "$temp"
+        fail '无法保存 JBots 配置。'
+    fi
+}
+
+validate_admin() {
+    local LC_ALL=C.UTF-8 username=${wizard_jbots_admin_username:-}
+    [[ $username =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$ ]] || fail '请输入有效的管理员用户名。'
+    [[ ${#install_password} -ge 6 && ${#install_password} -le 256 && $install_password != *[$'\r\n']* ]] ||
+        fail '管理员密码须为 6 至 256 个字符，且不能包含换行。'
+}
+
+init_admin() {
+    if [[ -e $state/admin.json || -L $state/admin.json ]]; then
+        [[ -s $state/admin.json && -s $state/issuer.key ]] || fail '已有管理员状态不完整，请从备份恢复；未覆盖任何文件。'
+        unset install_password
+        return 0
+    fi
+    validate_admin
+    local username=${wizard_jbots_admin_username:-}
+    [[ -x $relay ]] || fail '安装包缺少 JBots 中继程序。'
+    printf '%s\n' "$install_password" | JBOTS_STATE_DIR="$state" "$relay" init-admin "$username" --password-stdin 9>&- >/dev/null 2>&1 ||
+        fail '管理员初始化失败，请检查中继程序版本及状态目录。'
+    unset install_password
+    [[ -s $state/admin.json && -s $state/issuer.key ]] || fail '管理员初始化未生成完整状态。'
+}
+
+# Linux procfs start time distinguishes a stale PID file from a reused PID.
+process_birth() {
+    local stat
+    local -a fields
+    [[ $1 =~ ^[1-9][0-9]*$ ]] || return 1
+    { IFS= read -r stat < "/proc/$1/stat"; } 2>/dev/null || return 1
+    read -r -a fields <<< "${stat##*) }"
+    [[ ${fields[0]:-} != Z && ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${fields[19]}"
+}
+
+running() {
+    local expected actual
+    [[ -f $1 && ! -L $1 && -O $1 ]] && read -r pid expected < "$1" &&
+        actual=$(process_birth "$pid") && [[ $actual == "$expected" ]]
+}
+
+process_matches() {
+    local image
+    [[ /proc/$1/exe -ef $2 ]] && return 0
+    image=$(readlink -- "/proc/$1/exe") && [[ $image == "$2 (deleted)" ]]
+}
+
+stop_process() {
+    local pid i binary
+    if [[ -e $1 || -L $1 ]]; then
+        [[ ! -L $1 && -f $1 && -O $1 && $(stat -c '%h' -- "$1") == 1 ]] || return 1
+    fi
+    if running "$1"; then
+        binary=$(realpath -e -- "$2") && process_matches "$pid" "$binary" || return 1
+        kill -TERM "$pid" 2>/dev/null || ! running "$1" || return 1
+        for ((i=0; i<25; i++)); do
+            running "$1" || break
+            sleep 0.2
+        done
+        if running "$1"; then
+            process_matches "$pid" "$binary" || return 1
+            kill -KILL "$pid" 2>/dev/null || ! running "$1" || return 1
+            for ((i=0; i<10; i++)); do
+                running "$1" || break
+                sleep 0.2
+            done
+            running "$1" && return 1
+        fi
+    fi
+    rm -f -- "$1"
+}
+
+stop_service() {
+    local result=0
+    stop_process "$relay_pidfile" "$relay" || result=1
+    stop_process "$link_pidfile" "$link" || result=1
+    return "$result"
+}
+
+spawn_process() {
+    local record=$1 child birth
+    shift
+    "$@" 9>&- </dev/null >/dev/null 2>&1 &
+    child=$!
+    birth=$(process_birth "$child") || return 1
+    if ! printf '%s %s\n' "$child" "$birth" > "$record"; then
+        [[ $(process_birth "$child") == "$birth" ]] && kill -TERM "$child" 2>/dev/null
+        return 1
+    fi
+}
+
+# Check socket ownership so an unrelated port occupant cannot appear ready.
+owns_listener() {
+    local pid address status inode fd
+    local hex_port bind=${3:-0100007F}
+    printf -v hex_port '%04X' "$2"
+    running "$1" || return 1
+    while read -r _ address _ status _ _ _ _ _ inode _; do
+        [[ $address == "$bind:$hex_port" && $status == 0A && $inode != 0 ]] || continue
+        for fd in /proc/"$pid"/fd/*; do
+            [[ $(readlink -- "$fd" 2>/dev/null) == "socket:[$inode]" ]] && return 0
+        done
+    done < /proc/net/tcp
+    return 1
+}
+
+service_listening() {
+    local nas_bind=00000000
+    if [[ ${JBOTS_NAS_LOOPBACK:-} == 1 ]]; then nas_bind=0100007F; fi
+    owns_listener "$link_pidfile" "$link_port" &&
+        owns_listener "$relay_pidfile" "$relay_port" "$nas_bind" &&
+        owns_listener "$relay_pidfile" "$web_port" "$nas_bind"
+}
+
+admin_http_ready() {
+    local port=$1 code
+    code=$(curl -q --noproxy '*' --silent --max-time 1 --output /dev/null --write-out '%{http_code}' \
+        "http://127.0.0.1:$port/admin/") && [[ $code == 200 ]]
+}
+
+https_ready() {
+    local cert=$1 port=$2 host=$3 path=$4 code
+    [[ -r $cert ]] || return 1
+    code=$(curl -q --noproxy '*' --silent --max-time 1 --cacert "$cert" \
+        --resolve "$host:$port:127.0.0.1" --output /dev/null --write-out '%{http_code}' \
+        "https://$host:$port$path") && [[ $code == 200 ]]
+}
+
+start_failed() {
+    stop_service || fail 'JBots 未就绪且无法停止，请从应用中心重试停止。'
+    fail "$1"
+}
+
+start_service() {
+    local deadline
+    service_listening && return 0
+    stop_service || fail '无法清理上一次的 JBots 进程，请重试停止。'
+    [[ -s $state/admin.json ]] || fail '尚未初始化管理员。请在 NAS 终端以 jbots_relay 包用户运行 target/bin/init-admin 后再启动。'
+    [[ -s $state/issuer.key ]] || fail '缺少 issuer.key；请从同一实例的备份恢复，不要重置已有状态。'
+    [[ -x $link && -x $relay && -r $TRIM_APPDEST/admin/index.html ]] || fail '安装包缺少 Link 节点、中继程序或管理台文件。'
+    command -v curl >/dev/null || fail '系统缺少 curl，无法检查 JBots 启动状态。'
+
+    unset JBOTS_PUBLIC_ORIGIN MESH_ISSUER_PEERS
+    export JBOTS_STATE_DIR="$state"
+    "$relay" export-link-key 9>&- </dev/null >/dev/null 2>&1 && [[ -s $state/join.pub ]] ||
+        fail '无法导出 Link 公钥，请检查 issuer.key 和 join.pub 是否来自同一实例。'
+
+    spawn_process "$link_pidfile" "$link" --listeners "ws://127.0.0.1:$link_port/" \
+        --hostname jbots-link --join-public-key-file "$JBOTS_STATE_DIR/join.pub" ||
+        start_failed '无法启动或记录 JBots Link 节点。'
+    deadline=$((SECONDS + 8))
+    until owns_listener "$link_pidfile" "$link_port"; do
+        if (( SECONDS >= deadline )) || ! running "$link_pidfile"; then
+            start_failed 'JBots 内置 Link 节点未就绪，请检查程序版本、端口占用和运行依赖。'
+        fi
+        sleep 0.2
+    done
+
+    JBOTS_ADMIN_DIST="$TRIM_APPDEST/admin" MESH_ISSUER_KEY_FILE="$state/issuer.key" \
+        spawn_process "$relay_pidfile" "$relay" serve --nas-web-port "$web_port" --port "$relay_port" --local-link-port "$link_port" ||
+        start_failed '无法启动或记录 JBots 中继程序。'
+    deadline=$((SECONDS + 12))
+    while (( SECONDS < deadline )) && running "$relay_pidfile" && running "$link_pidfile"; do
+        if service_listening &&
+            admin_http_ready "$web_port" &&
+            https_ready "$state/relay-tls/cert.pem" "$relay_port" localhost /directory/health &&
+            service_listening; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    start_failed 'JBots 未就绪，请检查 HTTP 管理端口、中转端口占用、中转 TLS 证书和私有状态。'
+}
+
+canonical_path() {
+    local resolved
+    IFS= read -r -d '' resolved < <(realpath -ez -- "$1") && [[ $resolved == "$1" ]]
+}
+
+# Only the last component of an fnOS alias may be a symlink. The volume
+# path itself must be canonical and must refer to this exact package.
+resolve_package_dir() {
+    local supplied=$1 alias=$2 storage=$3 physical
+    [[ -L $alias ]] && canonical_path "${alias%/*}" || return 1
+    IFS= read -r -d '' physical < <(readlink -z -- "$alias") || return 1
+    [[ $physical =~ ^/vol[0-9]+/@${storage}/jbots-relay$ && -d $physical ]] &&
+        canonical_path "$physical" && [[ $alias -ef $physical ]] || return 1
+    [[ $supplied == "$alias" || $supplied == "$physical" ]] || return 1
+    printf '%s\n' "$physical"
+}
+
+prepare_uninstall() {
+    # fnOS can invoke the uninstall hook while replacing an older package.
+    [[ ${TRIM_APP_STATUS:-} == UNINSTALL ]] || exit 0
+    case ${wizard_jbots_purge:-} in
+        ''|'[]'|false|0) exit 0 ;;
+        purge|'["purge"]') ;;
+        *) fail '无法识别卸载选项，未删除数据。请重新选择。' ;;
+    esac
+    [[ ${TRIM_APPNAME:-} == jbots-relay && ${TRIM_UID:-} == "$EUID" &&
+        $(id -un) == jbots_relay ]] || fail '无法确认 JBots 包用户，未删除数据。'
+
+    pkgvar=$(resolve_package_dir "$TRIM_PKGVAR" /var/apps/jbots-relay/var appdata) &&
+        [[ -O $pkgvar && -w $pkgvar ]] || fail '无法确认 JBots 包私有数据目录，不会删除数据。'
+    local appdest
+    appdest=$(resolve_package_dir "$TRIM_APPDEST" /var/apps/jbots-relay/target appcenter) ||
+        fail '无法确认 JBots 安装目录，不会删除数据。'
+    relay=$appdest/bin/jbots-relay
+    link=$appdest/bin/jbots-link-node
+    [[ -f $relay && -x $relay && -f $link && -x $link ]] && canonical_path "$relay" &&
+        canonical_path "$link" || fail '无法确认 JBots 程序，不会删除数据。'
+
+    state=$pkgvar/state
+    settings=$state/fnos-settings
+    relay_pidfile=$state/relay.pid
+    link_pidfile=$state/link.pid
+}
+
+check_uninstall_mounts() {
+    # Unlike a device-number check, mountinfo also detects same-device bind mounts.
+    awk -v dir="$pkgvar" -v state="$state" '
+        $5 == dir || $5 == state || index($5, state "/") == 1 { mounted = 1 }
+        END { exit (NR == 0 || mounted) }
+    ' /proc/self/mountinfo || fail 'JBots 私有目录存在挂载点，或无法检查挂载；不会删除数据。'
+}
+
+check_uninstall_tree() {
+    local unexpected
+    [[ -d $state && ! -L $state && -O $state && $state -ef /proc/$$/fd/9 &&
+        $(stat -c '%a' -- "$state") == 700 ]] || fail 'JBots 状态目录已变更或权限异常，不会删除数据。'
+    check_uninstall_mounts
+    unexpected=$(find -P . -xdev \( ! -uid "$EUID" -o ! \( -type d -o -type f \) -o \
+        \( -type f -links +1 \) \) -printf x -quit) || fail '无法完整检查 JBots 私有数据，不会删除数据。'
+    [[ -z $unexpected ]] || fail 'JBots 私有数据含链接、特殊文件或非包用户所有的条目，不会删除数据。'
+}
+
+require_stopped() {
+    local exe process
+    for exe in /proc/[0-9]*/exe; do
+        process=$(readlink -- "$exe" 2>/dev/null) || continue
+        case $process in
+            "$relay"|"$link"|"$relay (deleted)"|"$link (deleted)")
+                fail '检测到仍在运行的 JBots 进程，请停止后重试；不会删除数据。' ;;
+        esac
+    done
+}
+
+uninstall_state() {
+    # Pin the directory so traversal never switches to a replacement path.
+    cd -P -- "$state" && [[ . -ef /proc/$$/fd/9 ]] || fail '无法定位已锁定的 JBots 状态目录。'
+    check_uninstall_tree
+    # Existing releases have no install marker. Require their private settings
+    # and the initialized administrator/issuer pair, not just a directory name.
+    [[ -s $settings && -s $state/admin.json && -s $state/issuer.key ]] &&
+        grep -Eq '"username"[[:space:]]*:' "$state/admin.json" &&
+        grep -Eq '"salt"[[:space:]]*:' "$state/admin.json" &&
+        grep -Eq '"hash"[[:space:]]*:' "$state/admin.json" ||
+        fail '无法确认 JBots 实例的状态特征，不会删除数据。'
+    load_settings
+    stop_service || fail '无法安全停止 JBots 服务，不会删除数据。'
+    require_stopped
+    check_uninstall_tree
+    find -P . -xdev -depth -mindepth 1 -delete &&
+        [[ ! -L $state && $state -ef /proc/$$/fd/9 ]] && rmdir -- "$state" ||
+        fail '未能清空全部 JBots 私有数据，卸载已中止。'
+}
+
+case ${1:-} in
+    validate-install) wizard_settings; validate_admin; exit 0 ;;
+    validate-config) wizard_settings; exit 0 ;;
+    install) ;;
+    uninstall)
+        prepare_uninstall
+        check_uninstall_mounts
+        if [[ ! -e $state && ! -L $state ]]; then
+            require_stopped
+            exit 0
+        fi
+        ;;
+    stop) [[ -d $state ]] || exit 0 ;;
+    status) [[ -d $state ]] || exit 3 ;;
+    start|configure) [[ -d $state ]] || fail '缺少 JBots 私有状态目录。' ;;
+    *) exit 1 ;;
+esac
+
+if [[ $1 == install && ! -e $state && ! -L $state ]]; then
+    mkdir -m 700 -- "$state" || [[ -d $state ]] || fail '无法创建 JBots 私有状态目录。'
+fi
+[[ -d $state && ! -L $state && -O $state ]] || fail 'JBots 私有状态目录必须由包用户拥有且不能是链接。'
+# Lock the inode, not a file which uninstall could unlink and another call recreate.
+exec 9< "$state" || fail '无法打开 JBots 生命周期锁。'
+flock -w 45 9 || fail 'JBots 正在执行另一个操作，请稍后重试。'
+[[ -d $state && ! -L $state && -O $state && $state -ef /proc/$$/fd/9 ]] ||
+    fail 'JBots 私有状态目录已变更，请从应用中心重试。'
+
+case $1 in
+    install)
+        wizard_settings
+        init_admin
+        save_settings
+        ;;
+    configure)
+        wizard_settings
+        if running "$relay_pidfile" || running "$link_pidfile"; then
+            stop_service || fail 'JBots 未停止，未修改端口配置。'
+            save_settings
+            start_service
+        else
+            save_settings
+        fi
+        ;;
+    start) load_settings; start_service ;;
+    uninstall) uninstall_state ;;
+    stop) stop_service || fail 'JBots 未在限定时间内停止，请稍后重试。' ;;
+    status)
+        [[ -f $settings ]] || exit 3
+        load_settings
+        service_listening || exit 3
+        ;;
+esac

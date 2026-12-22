@@ -251,6 +251,9 @@ pub enum AccountProvider {
     Email,
     /// A GitHub account (OAuth in the browser).
     Github,
+    /// A JBots device group, independent of email and GitHub accounts.
+    #[serde(rename = "device_group")]
+    DeviceGroup,
 }
 
 /// The signed-in account as every surface shows it: the sidebar row and its
@@ -264,7 +267,7 @@ pub struct AccountIdentityView {
     /// The stable account id the device directory and the issuer key by
     /// ([`GitHubUser::identity_id`]). Never shown.
     pub account_id: String,
-    /// The email for email accounts, the GitHub login for GitHub accounts.
+    /// The verified email for email accounts, the login for GitHub and device groups.
     pub display_name: String,
     /// One uppercase character for the avatar.
     pub initial: String,
@@ -282,19 +285,33 @@ pub fn is_email_account_id(account_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
+const DEVICE_GROUP_ACCOUNT_PREFIX: &str = "jbots-";
+
+/// Whether an account id is in the canonical JBots device group namespace.
+pub fn is_device_group_account_id(account_id: &str) -> bool {
+    account_id
+        .strip_prefix(DEVICE_GROUP_ACCOUNT_PREFIX)
+        .is_some_and(|suffix| {
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 impl AccountIdentityView {
     /// The projection of an account id and what the identity service said
-    /// about it: an email account shows its verified email, a GitHub account
-    /// its login. `None` when the name to show is missing (an email account
-    /// whose address was not reported), so no internal handle is ever shown.
+    /// about it: an email account shows its verified email, and GitHub accounts
+    /// and device groups show their login. Returns `None` if the name is missing
+    /// or the account id uses the device group prefix but is not canonical.
     pub fn from_parts(
         account_id: &str,
         email: Option<&str>,
         login: Option<&str>,
         avatar_url: Option<&str>,
     ) -> Option<Self> {
-        let account_id = account_id.trim();
-        if account_id.is_empty() {
+        let trimmed_account_id = account_id.trim();
+        if trimmed_account_id.is_empty() {
             return None;
         }
         let clean = |value: Option<&str>| {
@@ -303,11 +320,17 @@ impl AccountIdentityView {
                 .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
                 .map(str::to_string)
         };
-        let (provider, display_name) = if is_email_account_id(account_id) {
-            (AccountProvider::Email, clean(email)?)
-        } else {
-            (AccountProvider::Github, clean(login)?)
-        };
+        let (provider, display_name) =
+            if trimmed_account_id.starts_with(DEVICE_GROUP_ACCOUNT_PREFIX) {
+                if !is_device_group_account_id(account_id) {
+                    return None;
+                }
+                (AccountProvider::DeviceGroup, clean(login)?)
+            } else if is_email_account_id(trimmed_account_id) {
+                (AccountProvider::Email, clean(email)?)
+            } else {
+                (AccountProvider::Github, clean(login)?)
+            };
         let initial = display_name
             .chars()
             .find(|c| c.is_alphanumeric())
@@ -316,7 +339,7 @@ impl AccountIdentityView {
             .unwrap_or_default();
         Some(Self {
             provider,
-            account_id: account_id.to_string(),
+            account_id: trimmed_account_id.to_string(),
             display_name,
             initial,
             avatar_url: clean(avatar_url).filter(|url| url.starts_with("https://")),
@@ -419,11 +442,11 @@ pub fn email_sign_in_refusal_code(status: u16, service_code: &str) -> &'static s
     }
 }
 
-/// Verified GitHub profile for the global GitHub account.
+/// Verified identity profile, retaining the legacy GitHub wire fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubUser {
-    /// Provider-independent identity; absent in legacy GitHub payloads.
+    /// Explicit identity for email accounts and device groups; absent in legacy GitHub payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     pub github_id: i64,
@@ -609,7 +632,9 @@ impl GitHubUser {
         }
         self.account_id
             .as_ref()
-            .filter(|id| is_email_account_id(id))
+            .filter(|id| {
+                is_email_account_id(id) || (self.github_id == 0 && is_device_group_account_id(id))
+            })
             .cloned()
     }
 }
@@ -716,6 +741,75 @@ mod identity_view_tests {
         assert_eq!(wire["provider"], "email");
         assert_eq!(wire["displayName"], "alice@example.com");
         assert!(!wire.to_string().contains("user-87b5"));
+    }
+
+    #[test]
+    fn device_group_identity_round_trips_and_shows_login_without_email() {
+        let profile = serde_json::json!({
+            "accountId": "jbots-0123456789abcdef0123456789abcdef",
+            "githubId": 0,
+            "login": " My devices ",
+            "avatarUrl": ""
+        });
+        let user: GitHubUser = serde_json::from_value(profile.clone()).unwrap();
+        let account_id = user.account_id.as_deref().unwrap();
+        assert_eq!(user.identity_id().as_deref(), Some(account_id));
+        assert_eq!(serde_json::to_value(&user).unwrap(), profile);
+
+        let view = AccountIdentityView::from_profile(&user, None).unwrap();
+        assert_eq!(view.provider, AccountProvider::DeviceGroup);
+        assert_eq!(view.display_name, "My devices");
+        assert_eq!(view.initial, "M");
+        assert_eq!(
+            AccountIdentityView::from_profile(&user, Some("unused@example.com")).as_ref(),
+            Some(&view)
+        );
+        assert!(AccountIdentityView::from_parts(account_id, None, None, None).is_none());
+        let wire = serde_json::to_value(&view).unwrap();
+        assert_eq!(wire["provider"], "device_group");
+        assert_eq!(wire["accountId"], account_id);
+        assert_eq!(
+            serde_json::from_value::<AccountIdentityView>(wire).unwrap(),
+            view
+        );
+    }
+
+    #[test]
+    fn device_group_identity_requires_a_canonical_explicit_id_and_zero_github_id() {
+        let valid_id = "jbots-0123456789abcdef0123456789abcdef";
+        let mut user = GitHubUser {
+            account_id: None,
+            github_id: 0,
+            login: valid_id.into(),
+            avatar_url: String::new(),
+        };
+        assert!(user.identity_id().is_none());
+
+        for invalid_id in [
+            "jbots-",
+            "jbots-0123456789abcdef0123456789abcde",
+            "jbots-0123456789abcdef0123456789abcdef0",
+            "jbots-0123456789abcdef0123456789abcdeF",
+            "jbots-0123456789abcdef0123456789abcdeg",
+            "jbots-0123456789abcdef0123456789abcde/",
+            " jbots-0123456789abcdef0123456789abcdef",
+            "jbots-0123456789abcdef0123456789abcdef ",
+        ] {
+            assert!(!is_device_group_account_id(invalid_id), "{invalid_id:?}");
+            user.account_id = Some(invalid_id.into());
+            assert!(user.identity_id().is_none(), "{invalid_id:?}");
+            assert!(
+                AccountIdentityView::from_parts(invalid_id, None, Some("Group"), None).is_none()
+            );
+        }
+
+        user.account_id = Some(valid_id.into());
+        user.github_id = -1;
+        assert!(user.identity_id().is_none());
+        user.github_id = 42;
+        let view = AccountIdentityView::from_profile(&user, None).unwrap();
+        assert_eq!(view.provider, AccountProvider::Github);
+        assert_eq!(view.account_id, "42");
     }
 
     #[test]

@@ -86,6 +86,91 @@ pub(crate) fn relay_http_client() -> reqwest::Client {
         .clone()
 }
 
+/// Read the runtime binding on demand; it can be installed after host startup.
+pub(super) fn bound_nas() -> Option<openbitfun_services_core::tls_provider::NasEndpoint> {
+    if crate::account_identity::independent_services() {
+        openbitfun_services_core::tls_provider::nas_endpoint()
+    } else {
+        None
+    }
+}
+
+pub(super) fn nas_directory_base(origin: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(origin)?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(anyhow!("Invalid NAS service origin"));
+    }
+    url.set_path("/directory");
+    Ok(url)
+}
+
+fn matches_nas_directory(relay_url: &str, directory: &reqwest::Url) -> bool {
+    reqwest::Url::parse(relay_url).is_ok_and(|url| {
+        url.origin() == directory.origin()
+            && url.path().trim_end_matches('/') == directory.path()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+/// Never rewrite a caller's URL: it may accompany credentials issued by a
+/// previous directory. A TLS setup failure must not fall back to public roots.
+pub(super) fn directory_nas(
+    relay_url: &str,
+    nas_scope: Option<&reqwest::Url>,
+) -> Result<
+    Option<(
+        openbitfun_services_core::tls_provider::NasEndpoint,
+        reqwest::Url,
+    )>,
+> {
+    if nas_scope.is_some_and(|scope| !matches_nas_directory(relay_url, scope)) {
+        return Err(anyhow!(
+            "NAS directory credential belongs to another directory"
+        ));
+    }
+    let Some(nas) = bound_nas() else {
+        if nas_scope.is_some() {
+            return Err(anyhow!("NAS directory is no longer bound"));
+        }
+        return Ok(None);
+    };
+    let directory = nas_directory_base(&nas.origin)?;
+    if !matches_nas_directory(relay_url, &directory) {
+        return Err(anyhow!("Account directory does not match the bound NAS"));
+    }
+    Ok(Some((nas, directory)))
+}
+
+pub(super) fn directory_http_client(
+    relay_url: &str,
+    nas_scope: Option<&reqwest::Url>,
+) -> Result<(reqwest::Client, Option<reqwest::Url>)> {
+    let Some((nas, directory)) = directory_nas(relay_url, nas_scope)? else {
+        return Ok((relay_http_client(), None));
+    };
+    let tls = nas.tls_config().map_err(|error| anyhow!(error))?;
+    let client = crate::reqwest_client_builder()
+        .tls_backend_preconfigured(tls)
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(RELAY_HTTP_TIMEOUT)
+        .connect_timeout(RELAY_HTTP_CONNECT_TIMEOUT)
+        .read_timeout(RELAY_HTTP_READ_TIMEOUT)
+        .build()?;
+    Ok((client, Some(directory)))
+}
+
 pub(crate) async fn send_with_retry(
     operation: &'static str,
     request: RequestBuilder,
@@ -258,6 +343,29 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[test]
+    fn nas_directory_rejects_other_origins_and_routes() {
+        let directory = nas_directory_base("https://nas.example:8443").unwrap();
+        assert_eq!(directory.as_str(), "https://nas.example:8443/directory");
+        assert!(matches_nas_directory(
+            "https://nas.example:8443/directory/",
+            &directory
+        ));
+        for wrong in [
+            "http://nas.example:8443/directory",
+            "https://nas.example/directory",
+            "https://other.example:8443/directory",
+            "https://nas.example:8443/account",
+            "https://user@nas.example:8443/directory",
+            "https://nas.example:8443/directory?v=1",
+        ] {
+            assert!(!matches_nas_directory(wrong, &directory), "{wrong}");
+            assert!(directory_nas(wrong, Some(&directory)).is_err());
+        }
+        assert!(nas_directory_base("https://nas.example/not-an-origin").is_err());
+        assert!(nas_directory_base("http://nas.example").is_err());
+    }
 
     #[test]
     fn retries_only_transient_http_statuses() {

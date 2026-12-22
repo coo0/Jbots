@@ -1,0 +1,14 @@
+appname=jbots-relay
+version=2.0.9
+display_name=JBots Server
+desc=JBots Server 自建中转服务，内置 Link 节点。只穿透中转端口；管理台仅在可信内网通过 HTTP 使用（明文）。
+source=thirdparty
+platform=x86
+maintainer=JBots
+os_min_version=1.2.1200
+desktop_uidir=ui
+desktop_applaunchname=jbots-relay.admin
+ctl_stop=true
+service_port=${wizard_jbots_web_port},${wizard_jbots_relay_port}
+checkport=true
+disable_authorization_path=true

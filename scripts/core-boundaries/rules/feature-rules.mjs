@@ -38,11 +38,13 @@ export const optionalDependencyFeatureOwnerRules = [
   {
     crateName: 'services-core',
     // Offline recovery composes only existing storage/identity contracts.
-    reviewedAggregateFeatures: ['workspace-persistence', 'session-recovery', 'offline-renderer'],
+    // NAS profile composes product identity and TLS with atomic public-pin persistence.
+    reviewedAggregateFeatures: ['workspace-persistence', 'session-recovery', 'offline-renderer', 'nas-profile'],
     reason:
       'services-core optional implementation dependencies must stay behind their exact owner capability',
     dependencies: [
-      { depName: 'tempfile', ownerFeatures: ['offline-renderer'] },
+      { depName: 'tempfile', ownerFeatures: ['offline-renderer', 'nas-profile'] },
+      { depName: 'dirs', ownerFeatures: ['nas-profile'] },
       { depName: 'image', ownerFeatures: ['pet-packages', 'workspace-icons'] },
       { depName: 'zip', ownerFeatures: ['pet-packages'] },
       { depName: 'uuid', ownerFeatures: ['offline-renderer', 'pet-packages', 'resource-capacity', 'workspace-icons'] },

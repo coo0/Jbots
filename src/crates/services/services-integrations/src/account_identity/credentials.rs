@@ -400,14 +400,32 @@ pub async fn clear_market_credentials() -> Result<(), String> {
 pub(crate) enum CredentialStore {
     #[default]
     Profile,
+    Nas(String),
     #[cfg(test)]
     Vault(CredentialVault),
 }
 
 impl CredentialStore {
+    pub(crate) fn nas(endpoint: &super::NasEndpoint) -> Self {
+        let pin = ring::digest::digest(&ring::digest::SHA256, &endpoint.cert);
+        Self::Nas(format!(
+            "nas-{}",
+            pin.as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ))
+    }
+
     pub(crate) async fn load(&self) -> Result<Option<StoredMarketCredentials>, String> {
         match self {
             Self::Profile => load_market_credentials().await,
+            Self::Nas(entry) => profile_credential_vault()?
+                .get(entry)
+                .await
+                .map_err(|e| e.to_string())?
+                .map(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+                .transpose(),
             #[cfg(test)]
             Self::Vault(vault) => match vault
                 .get(CREDENTIAL_ENTRY)
@@ -425,6 +443,13 @@ impl CredentialStore {
     pub(crate) async fn save(&self, credentials: &StoredMarketCredentials) -> Result<(), String> {
         match self {
             Self::Profile => save_market_credentials(credentials).await,
+            Self::Nas(entry) => profile_credential_vault()?
+                .set(
+                    entry,
+                    &serde_json::to_vec(credentials).map_err(|e| e.to_string())?,
+                )
+                .await
+                .map_err(|e| e.to_string()),
             #[cfg(test)]
             Self::Vault(vault) => vault
                 .set(
@@ -439,6 +464,10 @@ impl CredentialStore {
     pub(crate) async fn clear(&self) -> Result<(), String> {
         match self {
             Self::Profile => clear_market_credentials().await,
+            Self::Nas(entry) => profile_credential_vault()?
+                .remove(entry)
+                .await
+                .map_err(|e| e.to_string()),
             #[cfg(test)]
             Self::Vault(vault) => vault
                 .remove(CREDENTIAL_ENTRY)
@@ -460,7 +489,7 @@ impl CredentialStore {
             .lock()
             .await;
         let vault = match self {
-            Self::Profile => profile_credential_vault(),
+            Self::Profile | Self::Nas(_) => profile_credential_vault(),
             #[cfg(test)]
             Self::Vault(vault) => Ok(vault.clone()),
         };

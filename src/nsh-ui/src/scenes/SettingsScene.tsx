@@ -1,4 +1,5 @@
-import { productService } from "../productLinks";
+import { hasProductPolicy, productService } from "../productLinks";
+import { JBotsConnectionsPage } from "./JBotsConnectionsPage";
 import { WorkspaceIndexStatus } from "../ui/WorkspaceIndexStatus";
 import {
   batch,
@@ -832,10 +833,15 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
       },
       {
         id: "devices",
-        labelKey: "settings.page.devices",
-        descriptionKey: "settings.page.devicesDesc",
+        // Preserve the route id used by deep links. Policy is installed after imports.
+        get labelKey(): MessageKey { return hasProductPolicy() ? "settings.page.connections" : "settings.page.devices"; },
+        get descriptionKey(): MessageKey { return hasProductPolicy() ? "settings.page.connectionsDesc" : "settings.page.devicesDesc"; },
         icon: "smartphone",
-        keywords: ["devices", "phone", "browser", "telegram", "feishu", "wechat", "bot", "chat", "设备", "手机", "浏览器", "远程", "飞书", "微信", "机器人"],
+        get keywords() {
+          return hasProductPolicy()
+            ? ["devices", "phone", "browser", "设备", "手机", "浏览器", "远程"]
+            : ["devices", "phone", "browser", "telegram", "feishu", "wechat", "bot", "chat", "设备", "手机", "浏览器", "远程", "飞书", "微信", "机器人"];
+        },
         anchors: [],
       },
       {
@@ -1023,6 +1029,7 @@ const SETTINGS_PAGE_ALIASES: Partial<Record<SettingsPageId, { pageId: SettingsPa
 
 /** The page an id draws on (an alias resolves to the page that hosts it). */
 export function resolveSettingsPage(id: SettingsPageId, anchor?: string): SettingsPageId {
+  if (hasProductPolicy() && (id === "profile" || id === "openbitfun")) return "devices";
   if ((id === "profile" || id === "openbitfun") && !productService("account")) return "general";
   // Preserve deep links from builds that embedded ACP in the MCP page.
   if (id === "mcp" && anchor === "acp") return "external-agents";
@@ -1040,6 +1047,7 @@ export function settingsScopeOf(id: SettingsPageId): SettingsScope {
 }
 
 function settingsPageVisible(page: SettingsPageEntry): boolean {
+  if (hasProductPolicy() && (page.id === "profile" || page.id === "openbitfun")) return false;
   if ((page.id === "profile" || page.id === "openbitfun") && !productService("account")) return false;
   if (page.id === "openbitfun" && !superAgentUi()) return false; // wave23-E: Super Agent gated off
   if (page.nativeOnly && windowShellId() !== "nsh-desktop") return false;
@@ -9039,6 +9047,7 @@ function SettingsPageBody(props: { pageId: SettingsPageId }) {
       </SettingsGroup>
     );
   }
+  if (hasProductPolicy() && (page === "devices" || page === "profile")) return <JBotsConnectionsPage />;
   if (page === "profile") {
     return (
       <View style={{ gap: layout.sectionGap }}>

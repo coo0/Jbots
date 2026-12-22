@@ -1,0 +1,35 @@
+[
+  {
+    "stepTitle": "JBots Server 端口配置",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_jbots_web_port",
+        "label": "Web 管理端口",
+        "initValue": "19731",
+        "rules": [
+          {
+            "required": true,
+            "pattern": "^[1-9][0-9]{3,4}$",
+            "message": "请输入 1024 至 65535 之间的端口"
+          }
+        ],
+        "helpText": "仅在可信局域网打开 http://NAS地址:Web端口/admin/。HTTP 不加密，管理员密码和会话凭据可能被窃听，操作也可能被篡改。请勿通过代理或端口穿透暴露管理端口。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_jbots_relay_port",
+        "label": "中转端口",
+        "initValue": "19730",
+        "rules": [
+          {
+            "required": true,
+            "pattern": "^[1-9][0-9]{3,4}$",
+            "message": "请输入 1024 至 65535 之间的端口"
+          }
+        ],
+        "helpText": "中转默认监听所有 IPv4 地址并自动生成独立证书。只透传此端口的原始 TCP 流量（首次认证和 HTTPS/WebSocket 共用）；不要用 HTTP 反向代理或在入口终止 TLS。勿与管理端口或 11011 重复。"
+      }
+    ]
+  }
+]

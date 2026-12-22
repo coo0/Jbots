@@ -1,0 +1,3 @@
+#!/bin/bash
+# State is owned by fnOS; never reset it during this phase.
+exit 0

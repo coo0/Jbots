@@ -112,3 +112,8 @@ mod tests {
         );
     }
 }
+
+mod nas;
+#[cfg(feature = "nas-profile")]
+pub use nas::bind_nas;
+pub use nas::{nas_endpoint, NasEndpoint};

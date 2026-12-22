@@ -124,7 +124,7 @@ test("account sign-in runs the host's browser flow in the dialog, polls its stat
     if (action === "account_logout") {
       expect(isRaw).toBe(true);
       signedIn = false;
-      return { ok: true, value: null, transport: "dev" };
+      return { ok: true, value: "local_only", transport: "dev" };
     }
     if (
       action === "get_latest_insights" ||
@@ -171,6 +171,7 @@ test("account sign-in runs the host's browser flow in the dialog, polls its stat
   await app.press("label:account-row");
   await app.press("label:account-menu-sign-out");
   await app.waitFor("text:Sign in");
+  await app.waitFor("label:Signed out on this device. Could not confirm session revocation on the relay.");
   expect(recorded.some(c => c.action === "account_logout" && c.raw)).toBe(true);
 });
 
