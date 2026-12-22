@@ -181,7 +181,7 @@ requireThat(typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9
 switch (process.argv[2]) {
   case 'prepare': {
     if (env.GITHUB_EVENT_NAME === 'push') {
-      requireThat(env.GITHUB_REF === `refs/tags/jbots-v${version}`, `Expected version tag jbots-v${version}`);
+      requireThat(env.GITHUB_REF === `refs/tags/jbots-v${version}` || env.GITHUB_REF === `refs/tags/jbots-build-${env.GITHUB_SHA.slice(0, 12)}`, `Expected version tag jbots-v${version}`);
     } else {
       requireThat(env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'Unexpected desktop CI event');
     }

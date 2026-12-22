@@ -5,6 +5,7 @@ on:
   push:
     tags:
       - 'jbots-v*'
+      - 'jbots-build-*'
 
 permissions:
   contents: read
