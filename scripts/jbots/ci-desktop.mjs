@@ -1,3 +1,4 @@
+import { configureWindowsTar } from './windows-tar.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
@@ -81,11 +82,8 @@ async function checksums(dir, files) {
 // Git Bash puts GNU tar before bsdtar. Keep the same environment for the
 // preflight and every nested NSH build, including the motion runtime.
 function checkWindowsTar(buildEnv) {
-  const system = join(buildEnv.SystemRoot, 'System32');
-  const tar = join(system, 'tar.exe');
-  const path = Object.keys(buildEnv).find(key => key.toLowerCase() === 'path');
-  requireThat(path && existsSync(tar), `Missing Windows PATH or ${tar}`);
-  buildEnv[path] = `${system};${buildEnv[path]}`;
+  const tar = configureWindowsTar(buildEnv);
+  requireThat(existsSync(tar), `Missing Windows tar: ${tar}`);
   const work = mkdtempSync(join(tmpdir(), 'jbots tar '));
   try {
     const options = { cwd: work, env: buildEnv };
@@ -96,7 +94,14 @@ function checkWindowsTar(buildEnv) {
     run('tar', ['--version'], options);
     run('tar', ['-xf', archive, '--strip-components', '1'], options);
     requireThat(readFileSync(join(work, 'probe.txt'), 'utf8') === 'JBots', 'Windows tar extraction mismatch');
-    console.log('Windows tar absolute-path extraction passed');
+    const zip = join(work, 'portable.zip');
+    const dest = join(work, 'extracted');
+    mkdirSync(dest);
+    run(tar, ['-a', '-cf', zip, '-C', work, 'source'], options);
+    run(tar, ['-xf', zip, '-C', dest, 'source/probe.txt'], options);
+    requireThat(readFileSync(join(dest, 'source', 'probe.txt'), 'utf8') === 'JBots', 'Windows ZIP mismatch');
+    console.log('Windows tar and ZIP round trips passed');
+    return tar;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -111,7 +116,7 @@ async function packageDesktop() {
   const { desktop, steps } = plan([linux ? 'linux' : 'desktop', '--profile', profile]);
   requireThat(desktop.fileStem === 'JBots' && desktop.bundleId === 'com.jbots.desktop', 'Unexpected desktop product identity');
   const buildEnv = { ...env, OPENBITFUN_PARALLEL_CARGO: '0' };
-  if (platform === 'win32') checkWindowsTar(buildEnv);
+  const windowsTar = platform === 'win32' ? checkWindowsTar(buildEnv) : null;
   delete buildEnv.OPENBITFUN_PREBUILT_UI; // Upstream prebuilt UI must never be reused for JBots.
   if (linux) {
     // Do not change the local build entry point or retry a failed local systemd scope.
@@ -149,7 +154,7 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
     // The existing installer wraps this same directory with Inno's x64compatible mode.
     const binaries = [`${desktop.binaryName}.exe`, 'openbitfun_desktop_lib.dll'];
     copyFileSync(installer, join(stage, files[0]));
-    const tar = join(env.SystemRoot, 'System32', 'tar.exe');
+    const tar = windowsTar;
     const zip = join(stage, files[1]);
     run(tar, ['-a', '-cf', zip, '-C', dirname(app), basename(app)]);
     const scratch = mkdtempSync(join(tmpdir(), 'jbots-zip-'));
