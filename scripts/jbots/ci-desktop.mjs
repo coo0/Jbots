@@ -78,6 +78,30 @@ async function checksums(dir, files) {
   return lines.join('');
 }
 
+// Git Bash puts GNU tar before bsdtar. Keep the same environment for the
+// preflight and every nested NSH build, including the motion runtime.
+function checkWindowsTar(buildEnv) {
+  const system = join(buildEnv.SystemRoot, 'System32');
+  const tar = join(system, 'tar.exe');
+  const path = Object.keys(buildEnv).find(key => key.toLowerCase() === 'path');
+  requireThat(path && existsSync(tar), `Missing Windows PATH or ${tar}`);
+  buildEnv[path] = `${system};${buildEnv[path]}`;
+  const work = mkdtempSync(join(tmpdir(), 'jbots tar '));
+  try {
+    const options = { cwd: work, env: buildEnv };
+    const archive = join(work, 'probe.crate');
+    mkdirSync(join(work, 'source'));
+    writeFileSync(join(work, 'source', 'probe.txt'), 'JBots');
+    run(tar, ['-czf', archive, 'source'], options);
+    run('tar', ['--version'], options);
+    run('tar', ['-xf', archive, '--strip-components', '1'], options);
+    requireThat(readFileSync(join(work, 'probe.txt'), 'utf8') === 'JBots', 'Windows tar extraction mismatch');
+    console.log('Windows tar absolute-path extraction passed');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 async function packageDesktop() {
   const name = env.JBOTS_PLATFORM;
   requireThat(Object.hasOwn(hosts, name), `Unsupported desktop platform: ${name}`);
@@ -87,6 +111,7 @@ async function packageDesktop() {
   const { desktop, steps } = plan([linux ? 'linux' : 'desktop', '--profile', profile]);
   requireThat(desktop.fileStem === 'JBots' && desktop.bundleId === 'com.jbots.desktop', 'Unexpected desktop product identity');
   const buildEnv = { ...env, OPENBITFUN_PARALLEL_CARGO: '0' };
+  if (platform === 'win32') checkWindowsTar(buildEnv);
   delete buildEnv.OPENBITFUN_PREBUILT_UI; // Upstream prebuilt UI must never be reused for JBots.
   if (linux) {
     // Do not change the local build entry point or retry a failed local systemd scope.
