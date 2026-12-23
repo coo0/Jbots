@@ -75,7 +75,8 @@ jobs:
               return json.loads(raw) if raw else None
           def state():
               r = gh(release)
-              assert r['draft'] and r['tag_name'] == 'jbots-v2.0.0'
+              assert r['id']==494035659 and r['draft'] is True, 'Expected existing unpublished draft 494035659'
+              assert r['name'].startswith('JBots Desktop 2.0.0') and 'JBots Server 2.0.1' in r['name'], 'Unexpected release title'
               return r, {a['name']: a for a in r['assets']}
           def digest(f):
               with f.open('rb') as stream:
