@@ -31,6 +31,7 @@ jobs:
           JBOTS_VERSION: '2.0.0'
         run: |
           set -euo pipefail
+          mkdir -p jbots-artifacts
           while read -r platform run id; do
             name="jbots-desktop-$JBOTS_VERSION-$platform"
             api="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
