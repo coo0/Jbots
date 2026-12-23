@@ -1,0 +1,79 @@
+name: JBots Desktop Draft
+
+on:
+  push:
+    branches: [develop]
+    paths: ['.github/workflows/jbots-desktop-draft.yml']
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: jbots-desktop-draft
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/develop' && github.repository == 'coo0/Jbots'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Verify pinned Actions archives and six package hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JBOTS_VERSION: '2.0.0'
+        run: |
+          set -euo pipefail
+          while read -r platform run id; do
+            name="jbots-desktop-$JBOTS_VERSION-$platform"
+            api="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            meta=$(gh api "$api")
+            jq -e --arg name "$name" --argjson run "$run" '.name == $name and .workflow_run.id == $run and .expired == false' <<< "$meta"
+            gh api "$api/zip" > "$RUNNER_TEMP/$id.zip"
+            digest=$(jq -er '.digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' <<< "$meta")
+            echo "$digest  $RUNNER_TEMP/$id.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/$id.zip" -d "jbots-artifacts/$name"
+          done <<'ARCHIVES'
+          windows-x64 51238737490 17626705147
+          macos-arm64 51214188514 17617597577
+          macos-x64 51214188514 17620691335
+          linux-x64 51214188514 17617761856
+          ARCHIVES
+          node scripts/jbots/ci-desktop.mjs collect
+          cd jbots-release
+          test "$(wc -l < SHA256SUMS)" -eq 6
+          sha256sum -c SHA256SUMS
+      - name: Attach verified files to a draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: jbots-v2.0.0
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases"
+          releases=$(gh api --paginate --slurp "$api" | jq --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)]')
+          if [[ $(jq length <<< "$releases") == 0 ]]; then
+            id=$(gh api "$api" -X POST -f tag_name="$TAG" -f target_commitish=f3ee2656c420f44f39e7ebc4b5e3d00c3aa52d92 \
+              -f name='JBots Desktop 2.0.0' -F draft=true \
+              -f body='桌面版支持设备管理、本机访问控制和中转地址记忆。Windows x64 提供 EXE 安装版和 ZIP 便携版，macOS 分 Apple 芯片与 Intel 两种 DMG，Linux x64 提供 AppImage 和 DEB。请使用 SHA256SUMS 校验。Windows 未签名，macOS 未公证。Windows 构建自 f3ee2656c，其他平台构建自 00375428a，仅打包流程不同。' --jq '.id')
+          else
+            id=$(jq -er 'select(length == 1) | .[0] | select(.draft and .name == "JBots Desktop 2.0.0") | .id' <<< "$releases")
+          fi
+          cd jbots-release
+          for file in *; do
+            state=$(gh api "$api/$id")
+            jq -e --arg tag "$TAG" '.draft and .tag_name == $tag' <<< "$state"
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            if ! jq -e --arg f "$file" 'any(.assets[]; .name == $f)' <<< "$state"; then
+              gh api "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$file" -X POST -H 'Content-Type: application/octet-stream' --input "$file" --silent
+            fi
+            gh api "$api/$id" | jq -e --arg f "$file" --arg d "$digest" '.draft and any(.assets[]; .name == $f and .state == "uploaded" and .digest == $d)'
+            echo "Verified $file"
+          done
+          gh api "$api/$id" | jq -er 'select(.draft and (.assets | length == 7)) | .html_url' >> "$GITHUB_STEP_SUMMARY"
