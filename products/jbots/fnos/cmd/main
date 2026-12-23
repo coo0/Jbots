@@ -37,8 +37,8 @@ validate_settings() {
 }
 
 wizard_settings() {
-    web_port=${wizard_jbots_web_port-19731}
-    relay_port=${wizard_jbots_relay_port-19730}
+    web_port=${wizard_jbots_web_port-35731}
+    relay_port=${wizard_jbots_relay_port-35730}
     validate_settings
 }
 

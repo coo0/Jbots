@@ -50,7 +50,7 @@ enum Action {
         origin: Option<String>,
         #[arg(long, conflicts_with = "origin", requires_all = ["admin_dist", "local_link_port"])]
         nas_web_port: Option<u16>,
-        #[arg(long, default_value_t = 19730)]
+        #[arg(long, default_value_t = 35730)]
         port: u16,
         #[arg(long, env = "MESH_ISSUER_KEY_FILE")]
         issuer_key: String,

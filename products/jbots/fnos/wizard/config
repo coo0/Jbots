@@ -6,7 +6,7 @@
         "type": "text",
         "field": "wizard_jbots_web_port",
         "label": "Web 管理端口",
-        "initValue": "19731",
+        "initValue": "35731",
         "rules": [
           {
             "required": true,
@@ -20,7 +20,7 @@
         "type": "text",
         "field": "wizard_jbots_relay_port",
         "label": "中转端口",
-        "initValue": "19730",
+        "initValue": "35730",
         "rules": [
           {
             "required": true,

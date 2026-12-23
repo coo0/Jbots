@@ -1,0 +1,98 @@
+name: JBots Server fnOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop]
+    paths: ['.github/workflows/jbots-fnos.yml']
+
+permissions:
+  contents: read
+concurrency: jbots-desktop-draft
+
+env:
+  FPK: JBots-Server-2.0.10-x86_64-debug.fpk
+
+jobs:
+  package:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CMAKE_BUILD_PARALLEL_LEVEL: '1'
+      RAYON_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check product and install verified fnpack
+        run: |
+          set -euo pipefail
+          node scripts/jbots/build.mjs check
+          grep -Fx 'version=2.0.10' products/jbots/fnos/manifest
+          curl -fsSL --retry 3 --max-time 90 https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64 -o "$RUNNER_TEMP/fnpack"
+          echo "f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269  $RUNNER_TEMP/fnpack" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/fnpack"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends imagemagick protobuf-compiler libssl-dev libclang-dev
+      - name: Build only the relay, Link node and admin UI
+        run: FNPACK="$RUNNER_TEMP/fnpack" bash scripts/jbots/package-fnos.sh
+      - name: Check package contents and lifecycle
+        run: |
+          set -euo pipefail
+          pkg=dist/jbots/fnos/$FPK
+          (cd dist/jbots/fnos && sha256sum -c "$FPK.sha256")
+          tar -xOf "$pkg" manifest > "$RUNNER_TEMP/fnos-manifest"
+          python3 - "$RUNNER_TEMP/fnos-manifest" <<'PYTHON'
+          import sys, pathlib
+          fields = dict(tuple(v.strip().strip(chr(34)) for v in line.split('=', 1)) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if '=' in line)
+          for key, expected in [('appname', 'jbots-relay'), ('version', '2.0.10'), ('platform', 'x86')]:
+              if fields.get(key) != expected:
+                  raise SystemExit(f'Unexpected package {key}: {fields.get(key)}')
+          PYTHON
+          tar -xOf "$pkg" app.tgz | tar -xz -C "$RUNNER_TEMP"
+          for bin in jbots-relay jbots-link-node; do
+            test -x "$RUNNER_TEMP/bin/$bin"
+            file "$RUNNER_TEMP/bin/$bin" | grep 'ELF 64-bit.*x86-64'
+          done
+          test -s "$RUNNER_TEMP/admin/index.html"
+          bash scripts/jbots/test-fnos-lifecycle.sh "$pkg"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jbots-fnos-2.0.10-x86_64
+          path: dist/jbots/fnos/*.fpk*
+          if-no-files-found: error
+  draft:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: jbots-fnos-2.0.10-x86_64
+      - name: Append to existing draft without replacing any assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c "$FPK.sha256"
+          api="repos/$GITHUB_REPOSITORY/releases"
+          id=$(gh api --paginate --slurp "$api" | jq -er '[.[][] | select(.tag_name == "jbots-v2.0.0")] | select(length == 1) | .[0] | select(.draft and .name == "JBots Desktop 2.0.0") | .id')
+          for file in "$FPK" "$FPK.sha256"; do
+            state=$(gh api "$api/$id")
+            jq -e '.draft and .tag_name == "jbots-v2.0.0"' <<< "$state"
+            if ! jq -e --arg f "$file" 'any(.assets[]; .name == $f)' <<< "$state"; then
+              gh api "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$file" -X POST -H 'Content-Type: application/octet-stream' --input "$file" --silent
+            fi
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            gh api "$api/$id" | jq -e --arg f "$file" --arg d "$digest" '.draft and any(.assets[]; .name == $f and .state == "uploaded" and .digest == $d)'
+            echo "$file $digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+          gh api "$api/$id" | jq -er 'select(.draft) | .html_url' >> "$GITHUB_STEP_SUMMARY"
