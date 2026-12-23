@@ -61,7 +61,11 @@ jobs:
         working-directory: jbots-release
         run: |
           python3 - <<'PYTHON'
-          import hashlib, json, pathlib, subprocess
+          import hashlib, json, pathlib, subprocess, sys, traceback
+          def failed(kind, err, tb):
+              print('::error::'+str(traceback.extract_tb(tb)[-1].lineno)+' '+str(err)[:300])
+              sys.__excepthook__(kind, err, tb)
+          sys.excepthook=failed
           api = 'repos/coo0/Jbots/releases'
           release = api + '/494035659'
           def gh(url, *args, body=None):
@@ -103,35 +107,47 @@ jobs:
 
           [桌面构建](https://github.com/coo0/Jbots/actions/runs/51289001566) · [飞牛构建](https://github.com/coo0/Jbots/actions/runs/51289001725)'''
           previous = {n.replace('2.0.11','2.0.10') for n in want}
-          if set(old)==set(want) and all(old[n]['digest']==d for n,d in want.items()) and r['name']==title:
+          if set(old)==set(want) and all(old[n]['digest']==d for n,d in want.items()) and r['name']==title and r['body']==notes and all(a['state']=='uploaded' for a in old.values()):
               print('Already verified', r['html_url'])
               exit(0)
-          assert set(old)==previous and '2.0.10' in r['name'], list(old)
-          changes = {n:d for n,d in want.items() if old.get(n,{}).get('digest')!=d}
-          staged = {}
-          for name,d in changes.items():
+          allowed = previous | set(want) | {'previous-'+n for n in previous} | {'staged-'+n for n in want}
+          print('::notice::Existing files: '+', '.join(old))
+          assert set(old) <= allowed and ('2.0.10' in r['name'] or r['name']==title)
+          def matches(a,n):
+              return a and a.get('digest')==want[n] and a['state']=='uploaded'
+          def rename(a, name):
               state()
-              a=gh('https://uploads.github.com/'+release+'/assets?name=staged-'+name,'-X','POST','-H','Content-Type: application/octet-stream','--input',name)
-              assert a['digest']==d and a['state']=='uploaded'
-              staged[name]=a['id']
-          def rename(i, name):
-              state()
-              gh(f'{api}/assets/{i}', '-X','PATCH',body={'name':name})
-          retired = {n:a['id'] for n,a in old.items() if n not in want or n in changes}
-          for n,i in retired.items(): rename(i,'previous-'+n)
-          for n,i in staged.items(): rename(i,n)
+              gh(f"{api}/assets/{a['id']}", '-X','PATCH',body={'name':name})
+          for n in want:
+              assets=state()[1]
+              if matches(assets.get(n),n): continue
+              tmp='staged-'+n
+              if tmp not in assets:
+                  gh('https://uploads.github.com/'+release+'/assets?name='+tmp,'-X','POST','-H','Content-Type: application/octet-stream','--input',n)
+              assert matches(state()[1][tmp],n), n
+          for n in want:
+              assets=state()[1]
+              if matches(assets.get(n),n): continue
+              assert matches(assets['staged-'+n],n)
+              if n in assets:
+                  assert n in previous and 'previous-'+n not in assets
+                  rename(assets[n],'previous-'+n)
+              rename(assets['staged-'+n],n)
           def verify():
               r, assets=state()
-              for n,d in want.items():
-                  assert assets[n]['digest']==d and assets[n]['state']=='uploaded', n
+              for n in want:
+                  assert matches(assets.get(n),n), n
               return r,assets
-          verify()
-          gh(release,'-X','PATCH',body={'draft':True,'name':title,'body':notes})
+          r,assets=verify()
+          if r['name']!=title or r['body']!=notes:
+              gh(release,'-X','PATCH',body={'draft':True,'name':title,'body':notes})
           r,assets=verify()
           assert r['name']==title and '35731' in r['body'] and '35730' in r['body']
-          for n,i in retired.items():
-              assert state()[1]['previous-'+n]['id']==i
-              gh(f'{api}/assets/{i}','-X','DELETE')
+          for n in set(assets)-set(want):
+              assert n in previous-set(want) or n.startswith('previous-') or (n.startswith('staged-') and matches(assets[n],n[7:]))
+              i=assets[n]['id']
+              assert verify()[1][n]['id']==i
+              gh(f'{api}/assets/{i}','-X','DELETE','--silent')
           r,assets=verify()
           assert set(assets)==set(want) and r['name']==title
           print('Verified draft', r['html_url'], list(assets))
