@@ -693,6 +693,32 @@ async fn serves_the_web_bundle_with_csp_and_the_owner_launch_link() {
 }
 
 #[tokio::test]
+async fn inbound_gate_disconnects_and_reopens_without_replacing_owner() {
+    let harness = harness(ConnectionLimits::default(), None).await;
+    let mut socket = connect_owner(&harness, None).await.unwrap();
+    hello(&mut socket, json!({})).await;
+    harness.server.set_inbound_allowed(false);
+    assert!(harness
+        .server
+        .register_connection_via(Scope::Owner, true)
+        .is_none());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(message)) = socket.next().await {
+            if matches!(message, Message::Close(_)) {
+                return;
+            }
+        }
+        panic!("expected an orderly close");
+    })
+    .await
+    .unwrap();
+    harness.server.set_inbound_allowed(true);
+    let mut reopened = connect_owner(&harness, None).await.unwrap();
+    hello(&mut reopened, json!({})).await;
+    harness.server.shutdown();
+}
+
+#[tokio::test]
 async fn shutdown_closes_connections_and_removes_the_token_file() {
     let harness = harness(ConnectionLimits::default(), None).await;
     let token_file = harness

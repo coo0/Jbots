@@ -473,7 +473,9 @@ async fn upgrade(
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            let (id, stop) = server.register_connection_via(scope.clone(), via_mesh);
+            let Some((id, stop)) = server.register_connection_via(scope.clone(), via_mesh) else {
+                return;
+            };
             struct UnregisterGuard {
                 server: Arc<ObpServer>,
                 id: u64,

@@ -705,7 +705,9 @@ pub(super) async fn account_device_upgrade(
         .max_message_size(crate::OBP_MAX_MESSAGE_BYTES)
         .max_frame_size(crate::OBP_MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            let (id, stop) = served.register_connection(scope.clone());
+            let Some((id, stop)) = served.register_connection(scope.clone()) else {
+                return;
+            };
             struct UnregisterGuard {
                 server: Arc<ObpServer>,
                 id: u64,

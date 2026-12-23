@@ -336,6 +336,7 @@ pub struct ObpServer {
     store: Mutex<store::ObpStore>,
     loopback: Mutex<Option<RunningListener>>,
     connections: Mutex<HashMap<u64, ConnectionEntry>>,
+    inbound_allowed: std::sync::atomic::AtomicBool,
     next_connection: AtomicU64,
     mesh: mesh::MeshListenerState,
     ui_bundle: Arc<UiBundleSource>,
@@ -395,6 +396,7 @@ impl ObpServer {
             store: Mutex::new(store),
             loopback: Mutex::new(None),
             connections: Mutex::new(HashMap::new()),
+            inbound_allowed: std::sync::atomic::AtomicBool::new(true),
             next_connection: AtomicU64::new(1),
             mesh: mesh::MeshListenerState::default(),
             ui_bundle,
@@ -656,7 +658,21 @@ impl ObpServer {
         Ok(removed)
     }
 
-    fn register_connection(&self, scope: Scope) -> (u64, watch::Receiver<Option<StopReason>>) {
+    /// Applies only to served OBP connections, never to outbound fleet clients.
+    pub fn set_inbound_allowed(&self, allowed: bool) {
+        let connections = lock(&self.connections);
+        self.inbound_allowed.store(allowed, Ordering::Relaxed);
+        if !allowed {
+            for entry in connections.values() {
+                entry.stop.send_replace(Some(StopReason::Shutdown));
+            }
+        }
+    }
+
+    fn register_connection(
+        &self,
+        scope: Scope,
+    ) -> Option<(u64, watch::Receiver<Option<StopReason>>)> {
         let via_mesh = scope.is_mesh_device();
         self.register_connection_via(scope, via_mesh)
     }
@@ -665,13 +681,18 @@ impl ObpServer {
         &self,
         scope: Scope,
         via_mesh: bool,
-    ) -> (u64, watch::Receiver<Option<StopReason>>) {
+    ) -> Option<(u64, watch::Receiver<Option<StopReason>>)> {
         let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
         let (stop, stopped) = watch::channel(None);
         if let Scope::PairedClient { client_id } = &scope {
             lock(&self.store).touch_client(client_id);
         }
-        lock(&self.connections).insert(
+        // Serialize admission with revocation, including upgrades already in flight.
+        let mut connections = lock(&self.connections);
+        if !self.inbound_allowed.load(Ordering::Relaxed) {
+            return None;
+        }
+        connections.insert(
             id,
             ConnectionEntry {
                 scope,
@@ -679,7 +700,7 @@ impl ObpServer {
                 via_mesh,
             },
         );
-        (id, stopped)
+        Some((id, stopped))
     }
 
     fn unregister_connection(&self, id: u64) {

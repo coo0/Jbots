@@ -39,6 +39,7 @@ import {
   pollGitHubSignIn,
   requestEmailCode,
   signOutAccount,
+  savedJoinAddress,
   startAccountJoin,
   startGitHubSignIn,
   usesAccountJoin,
@@ -307,6 +308,10 @@ function HostSignIn(props: { header: boolean; step: () => SignInStep; extra?: Pa
 
 function AccountJoin() {
   const serverAddress = signal("");
+  let edited = false;
+  void savedJoinAddress().then(address => {
+    if (!edited && address) serverAddress.set(address);
+  });
   const accessKey = signal("");
   const pending = () => accountJoinFlow()?.status === "pending";
   const retry = () => Boolean(accountJoinError()) || accountJoinFlow()?.status === "expired";
@@ -348,10 +353,10 @@ function AccountJoin() {
         <TextField
           label={tr("signin.joinServerAddress")}
           accessibilityLabel="account-join-server-address"
-          placeholder="192.168.1.10:19730"
+          placeholder="192.168.1.10:35730"
           value={serverAddress()}
           disabled={accountJoinBusy()}
-          onChange={value => serverAddress.set(value)}
+          onChange={value => { edited = true; serverAddress.set(value); }}
           onSubmit={submit}
         />
         <TextField

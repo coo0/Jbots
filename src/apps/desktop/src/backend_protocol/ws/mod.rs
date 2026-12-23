@@ -173,6 +173,12 @@ pub async fn start_for_native_host(service: BackendService, data_dir: &Path) {
             return;
         }
     };
+    if option_env!("JBOTS_SERVICES") == Some("1") {
+        server.set_inbound_allowed(
+            openbitfun_services_integrations::remote_connect::device::remote_control_allowed()
+                .unwrap_or(false),
+        );
+    }
     if let Err(error) = server.start_loopback().await {
         log::warn!("OBP loopback listener failed to start: {}", error);
     }

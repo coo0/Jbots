@@ -542,6 +542,13 @@ async fn revoke_replaced_account(client: &AccountClient, account: Option<Account
 /// Tauri command: get the persisted credential hint for pre-filling the login form.
 // @backend-command
 pub async fn account_get_credential_hint() -> Option<AccountHint> {
+    if option_env!("JBOTS_SERVICES") == Some("1") {
+        let endpoint = openbitfun_services_core::tls_provider::nas_endpoint()?;
+        return Some(AccountHint {
+            username: String::new(),
+            relay_url: endpoint.origin.strip_prefix("https://")?.to_owned(),
+        });
+    }
     load_credential_hint()
 }
 
@@ -702,11 +709,20 @@ async fn maintain_device_session() -> anyhow::Result<bool> {
     Ok(true)
 }
 
+fn sync_inbound_access() {
+    if option_env!("JBOTS_SERVICES") == Some("1") {
+        if let Some(server) = crate::backend_protocol::ws::global_server() {
+            server.set_inbound_allowed(device::remote_control_allowed().unwrap_or(false));
+        }
+    }
+}
+
 fn monitor_remote_control_permission() {
     let mut allowed = device::remote_control_allowed().unwrap_or(false);
     tokio::spawn(async move {
         loop {
             allowed = device::wait_for_remote_control_change(allowed).await;
+            sync_inbound_access();
             if allowed {
                 restore_saved_bots().await;
             } else {
@@ -1081,7 +1097,9 @@ pub struct SetRemoteControlRequest {
 
 // @backend-command
 pub async fn remote_connect_set_allowed(request: SetRemoteControlRequest) -> Result<(), String> {
-    device::set_remote_control_allowed(request.allowed).map_err(|e| e.to_string())
+    device::set_remote_control_allowed(request.allowed).map_err(|e| e.to_string())?;
+    sync_inbound_access();
+    Ok(())
 }
 
 // @backend-command

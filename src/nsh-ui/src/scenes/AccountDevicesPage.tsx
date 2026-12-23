@@ -1201,7 +1201,7 @@ export function AccountDevicesPage(props: { showChatApps?: boolean }) {
   void loadObpStatus();
   return (
     <View style={{ gap: layout.sectionGap }}>
-      {productService("remote") ? <AccountDevicesSection showChatApps={showChatApps} /> : null}
+      {(!showChatApps || productService("remote")) ? <AccountDevicesSection showChatApps={showChatApps} /> : null}
       <If when={obpStatus()?.available === true && (obpStatus()?.pairedClients?.length ?? 0) > 0}>
         <ObpPairingCard autoload={false} />
       </If>

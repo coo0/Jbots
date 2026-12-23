@@ -6,7 +6,10 @@ for (const independent of [true, false]) {
     const backend = createBackend();
     const invoke = backend.handlers["openbitfun.invoke"];
     backend.handlers["openbitfun.invoke"] = data => {
-      if ((data as { action?: string }).action === "obp_get_status") {
+      const action = (data as { action?: string }).action;
+      if (action === "remote_connect_status") return { ok: true, value: { remote_control_allowed: true } };
+      if (action === "account_get_credential_hint") return { ok: true, value: { relay_url: "nas.example.test:35730" } };
+      if (action === "obp_get_status") {
         return { ok: true, value: { available: true, webUi: false, pairedClients: [
           { id: "test-phone", name: "Paired phone", createdAtMs: 1763000000000, lastSeenAtMs: null, connected: false },
         ] } };
@@ -35,6 +38,9 @@ for (const independent of [true, false]) {
     expect(app.shows("label:channels-section")).toBe(!independent);
     const commands = () => [...host.calls, ...host.fleetCalls].map(call => call.command);
     if (independent) {
+      await app.waitFor("label:account-devices-list");
+      await app.waitFor("label:account-this-device-group");
+      await app.waitFor("label:remote-control-allowed");
       expect(commands()).not.toContain("fleet_bots");
       expect(commands()).not.toContain("remote_connect_get_methods");
       expect(commands()).not.toContain("remote_connect_get_form_state");
@@ -51,6 +57,7 @@ for (const independent of [true, false]) {
       await app.press("label:jbots-group-action");
       await app.waitFor("label:account-join-server-address");
       await app.waitFor("label:account-join-access-key");
+      await app.waitFor("text:nas.example.test:35730");
       expect(app.shows("remote-disclaimer-modal")).toBe(false);
       expect(app.shows("text:Devices and chat apps")).toBe(false);
     }

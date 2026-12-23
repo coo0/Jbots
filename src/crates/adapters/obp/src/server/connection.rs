@@ -636,12 +636,13 @@ where
 
     let mut stop = context.stop.clone();
     let hello = tokio::select! {
+        biased;
+        _ = stop.changed() => None,
         hello = handshake(&mut stream, &outbox, &context) => hello,
         _ = tokio::time::sleep(context.limits.hello_timeout) => {
             let _ = outbox.send(Message::Close(Some(CloseFrame { code: 4001, reason: "hello timeout".into() }))).await;
             None
         }
-        _ = stop.changed() => None,
     };
     let Some(session) = hello else {
         drop(outbox);
@@ -687,6 +688,9 @@ where
     ping.tick().await;
     let mut last_heard = tokio::time::Instant::now();
     let stop_reason = loop {
+        if let Some(reason) = *stop.borrow() {
+            break Some(reason);
+        }
         tokio::select! {
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break None };

@@ -485,7 +485,9 @@ pub(crate) async fn serve(server: Arc<ObpServer>, mut stream: Box<dyn MeshIo>, p
     // The directory row kind picked the scope (`cloud-agent` for the
     // account's cloud agent, `account-device` otherwise).
     let scope = verified.scope;
-    let (id, stop) = server.register_connection(scope.clone());
+    let Some((id, stop)) = server.register_connection(scope.clone()) else {
+        return;
+    };
     let context = ConnectionContext {
         backend: Arc::clone(&server.backend),
         scope,

@@ -449,6 +449,16 @@ export function validBindingPassword(password: string): boolean {
 let joinAttempt = 0;
 const localJoin = { localDesktopOnly: true };
 
+export async function savedJoinAddress(): Promise<string> {
+  if (!canJoinAccount()) return "";
+  try {
+    const hint = await invokeRawCommand<{ relay_url?: string } | null>("account_get_credential_hint", {}, localJoin);
+    return typeof hint?.relay_url === "string" ? hint.relay_url : "";
+  } catch {
+    return ""; // Older hosts may not supply a hint.
+  }
+}
+
 export async function startAccountJoin(serverAddress: string, accessKey: string): Promise<void> {
   serverAddress = serverAddress.trim();
   if (!canJoinAccount() || accountJoinBusy() || !serverAddress || !validBindingPassword(accessKey)) return;
