@@ -120,7 +120,7 @@ jobs:
         shell: pwsh
         run: node --test scripts/jbots/windows-tar.test.mjs
       - name: Build, verify and stage JBots packages
-        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+        shell: ${{ matrix.platform.name == 'windows-x64' && 'pwsh' || 'bash' }}
         env:
           JBOTS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
