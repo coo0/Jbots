@@ -164,6 +164,30 @@ async fn group_enrollment_scopes_directory_and_mesh_issuance() {
         ids.sort_unstable();
         assert_eq!(ids.as_slice(), expected);
     }
+    let report = format!("{DEVICES}?remote_control_allowed=false&device_id=a1");
+    send(
+        &app,
+        bearer(Request::get(report), &sessions[1].1),
+        Body::empty(),
+        OK,
+    )
+    .await;
+    let listed = read_json(
+        send(
+            &app,
+            bearer(Request::get(DEVICES), &sessions[0].1),
+            Body::empty(),
+            OK,
+        )
+        .await,
+    )
+    .await;
+    let rows = listed.as_array().unwrap();
+    let a1 = rows.iter().find(|row| row["device_id"] == "a1").unwrap();
+    let a2 = rows.iter().find(|row| row["device_id"] == "a2").unwrap();
+    assert!(a1.get("remote_control_allowed").is_none());
+    assert_eq!(a2["remote_control_allowed"], false);
+    assert_eq!(a2["directory_online"], true);
     for (index, status) in [(1, OK), (2, StatusCode::NOT_FOUND)] {
         send(
             &app,

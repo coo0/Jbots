@@ -723,6 +723,7 @@ fn monitor_remote_control_permission() {
         loop {
             allowed = device::wait_for_remote_control_change(allowed).await;
             sync_inbound_access();
+            super::account_directory::wake_heartbeat();
             if allowed {
                 restore_saved_bots().await;
             } else {
@@ -739,6 +740,7 @@ pub fn init_on_startup() {
     // and Fleet digest observer before any digest or replica sync runs.
     let _ = bot_control();
     monitor_remote_control_permission();
+    super::account_directory::start_heartbeat();
     tokio::spawn(async {
         let startup_generation = account_context_generation();
         let error = session_store::renew_session_if_due(false).await.err();
@@ -1099,6 +1101,7 @@ pub struct SetRemoteControlRequest {
 pub async fn remote_connect_set_allowed(request: SetRemoteControlRequest) -> Result<(), String> {
     device::set_remote_control_allowed(request.allowed).map_err(|e| e.to_string())?;
     sync_inbound_access();
+    super::account_directory::wake_heartbeat();
     Ok(())
 }
 
@@ -1674,6 +1677,10 @@ pub struct AccountDeviceInfo {
     /// Directory presence.
     pub online: bool,
     pub last_seen_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_online: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_control_allowed: Option<bool>,
     /// `directory` (the account directory says online) or `offline`. (1.x
     /// hosts also sent `live` for their relay socket's presence.)
     pub presence: &'static str,
@@ -1732,6 +1739,8 @@ pub async fn account_list_devices() -> Result<Vec<AccountDeviceInfo>, String> {
             compatible: d.compatible,
             online: d.online,
             last_seen_at: d.last_seen_at,
+            directory_online: d.directory_online,
+            remote_control_allowed: d.remote_control_allowed,
         })
         .collect();
     Ok(devices)

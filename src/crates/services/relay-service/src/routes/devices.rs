@@ -114,6 +114,10 @@ pub struct DeviceListEntry {
     pub online: bool,
     pub last_seen_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_online: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_control_allowed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
 }
 
@@ -125,6 +129,8 @@ pub struct DeviceListEntry {
 struct ListDevicesQuery {
     #[serde(default)]
     include: Option<String>,
+    #[serde(default)]
+    remote_control_allowed: Option<bool>,
 }
 
 impl ListDevicesQuery {
@@ -149,12 +155,15 @@ async fn list_devices(
 ) -> Result<Json<Vec<DeviceListEntry>>, StatusCode> {
     let include_cloud_agent = query.includes_cloud_agent();
     let auth = validate_user(&state, &headers).await?;
-    if matches!(
+    let statuses = if matches!(
         verifier.as_deref(),
         Some(crate::identity::IdentityVerifier::Groups(_))
     ) {
-        crate::jbots::enrollment::observe(&state.db, &auth).await?;
-    }
+        crate::jbots::enrollment::observe(&state.db, &auth, query.remote_control_allowed).await?;
+        crate::jbots::enrollment::device_statuses(&state.db, &auth.user_id).await?
+    } else {
+        Default::default()
+    };
     let user_id = auth.user_id.clone();
 
     // The caller's own stored build decides compatibility. For a delegated
@@ -204,6 +213,8 @@ async fn list_devices(
                 compatible: true,
                 online: false,
                 last_seen_at: row.last_seen_at,
+                directory_online: None,
+                remote_control_allowed: None,
                 public_key: row.public_key.filter(|key| !key.is_empty()),
             });
             continue;
@@ -214,6 +225,8 @@ async fn list_devices(
         }
         let is_online = online_ids.contains(&row.device_id);
         let target_protocol = row.client_protocol_u32();
+        let (directory_online, remote_control_allowed) =
+            statuses.get(&row.device_id).copied().unwrap_or_default();
         devices.push(DeviceListEntry {
             device_id: row.device_id,
             device_name: row.device_name.unwrap_or_default(),
@@ -227,6 +240,8 @@ async fn list_devices(
             compatible: crate::db::client_builds_compatible(caller_protocol, target_protocol),
             online: is_online,
             last_seen_at: row.last_seen_at,
+            directory_online,
+            remote_control_allowed,
             public_key: row.public_key.filter(|key| !key.is_empty()),
         });
     }
@@ -252,6 +267,8 @@ async fn list_devices(
                 compatible: crate::db::client_builds_compatible(caller_protocol, None),
                 online: true,
                 last_seen_at: None,
+                directory_online: None,
+                remote_control_allowed: None,
                 public_key: None,
             });
         }

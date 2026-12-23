@@ -8,7 +8,9 @@
 // E2E peer migration, and live/offline unbind actions. Older 2.0 hosts fall
 // back cleanly to local status.
 
-import { cleanup, computed, signal, Text, View } from "nsh";
+import { Canvas, Path2D, cleanup, computed, effect, signal, Text, View } from "nsh";
+import { accountDisplay } from "../accountDisplay";
+import { invokeCommand, listenEvent } from "../bridge";
 import { formatCount } from "../format";
 import {
   connectorBusy,
@@ -62,7 +64,7 @@ import {
   type DropdownMenuItem,
   type SelectDropdownOption,
 } from "../ui/overlays";
-import { Badge, Button, ConfigRow, ConfigSection, IconButton, InlineBanner, InputBox, ToggleSwitch } from "../ui/primitives";
+import { Badge, Button, ConfigRow, ConfigSection, IconButton, InlineBanner, InputBox, resolveTooltip, ToggleSwitch } from "../ui/primitives";
 import { MoreMenu, QrCodeView } from "../ui/studio";
 import { ObpPairingCard } from "./ObpPairingCard";
 import { productService } from "../productLinks";
@@ -1038,17 +1040,80 @@ function deviceDetail(device: FleetDevice): string {
   return parts.join(" · ");
 }
 
+interface DirectoryDeviceStatus {
+  device_id: string;
+  directory_online?: boolean;
+  remote_control_allowed?: boolean;
+}
+
+function useDirectoryDeviceStatus() {
+  const rows = signal(new Map<string, DirectoryDeviceStatus>());
+  const account = () => accountDisplay().identity?.accountId;
+  let serial = 0;
+  async function refresh(id: string) {
+    const request = ++serial;
+    try {
+      const result = await invokeCommand<DirectoryDeviceStatus[]>("account_list_devices");
+      if (request === serial && id === account()) rows.set(new Map(result.map(row => [row.device_id, row])));
+    } catch {
+      if (request === serial && id === account()) rows.set(new Map());
+    }
+  }
+  effect(() => {
+    ++serial;
+    rows.set(new Map());
+    const id = account();
+    if (id) void refresh(id);
+  });
+  cleanup(listenEvent("account://directory-presence-changed", () => {
+    const id = account();
+    if (id) void refresh(id);
+  }));
+  cleanup(() => { ++serial; });
+  return (deviceId: string) => rows().get(deviceId);
+}
+
+function RemoteControlMark(props: { allowed?: boolean; deviceId: string }) {
+  const label = () => tr(props.allowed === true ? "devices.remoteControlPermitted"
+    : props.allowed === false ? "devices.remoteControlDenied" : "devices.remoteControlUnreported");
+  const path = () => props.allowed === false
+    ? "M2 2l20 20M8 6H20a2 2 0 0 1 2 2v8M2 6v10a2 2 0 0 0 2 2h14M8 22h8M12 18v4"
+    : "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8m-4-4v4"
+      + (props.allowed === true ? "M9 10l2 2 4-4" : "M10 8a2 2 0 1 1 2 2v1m0 3h.01");
+  const draw = computed(() => {
+    const outline = new Path2D(path());
+    const color = palette().textSecondary;
+    return (cx: import("nsh").CanvasRenderingContext2D, size: { width: number; height: number }) => {
+      cx.save();
+      cx.scale(size.width / 24, size.height / 24);
+      cx.lineWidth = 2;
+      cx.lineCap = "round";
+      cx.lineJoin = "round";
+      cx.strokeStyle = color;
+      cx.stroke(outline);
+      cx.restore();
+    };
+  });
+  return (
+    <View accessibilityLabel={label()} testID={`device-control-${props.deviceId}`} tooltip={resolveTooltip(label())}>
+      <Canvas style={{ width: space.md, height: space.md, pointerEvents: "none" }} draw={draw()} />
+    </View>
+  );
+}
+
 /** Pair a status word with a mark so reachability never depends on color. */
-function DeviceStateText(props: { device: FleetDevice }) {
-  const exception = () => deviceException(props.device.state);
+function DeviceStateText(props: { device: FleetDevice; directoryOnline?: boolean }) {
+  const state = () => props.directoryOnline === true ? "online"
+    : props.directoryOnline === false ? "offline" : props.device.state;
+  const exception = () => deviceException(state());
   const word = () => {
     if (exception() === "update_required") return tr("state.updateNeeded");
     if (exception() === "offline") return tr("state.offline");
-    return tr(props.device.state === "online" ? "settings.devicesPage.online" : "common.unknown");
+    return tr(state() === "online" ? "settings.devicesPage.online" : "common.unknown");
   };
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-      <StateMark size={12} label={word()} state={props.device.state === "online" ? "done"
+      <StateMark size={12} label={word()} state={state() === "online" ? "done"
         : exception() === "update_required" ? "needs_you" : "idle"} />
       <Text style={textStyle("caption", { color: palette().textSecondary })}>{word()}</Text>
     </View>
@@ -1066,8 +1131,11 @@ function AllowControlRow(props: { showChatApps: boolean }) {
   return (
     <ConfigRow label={tr("devices.remoteControlAllowed")} divider={false}
       description={tr(props.showChatApps ? "devices.remoteControlAllowedHint" : "settings.connections.remoteControlAllowedHint")}>
+      <If when={!props.showChatApps}>
+        <RemoteControlMark deviceId="local" allowed={connectorStatus()?.remoteControlAllowed} />
+      </If>
       <If when={connectorStatus()?.remoteControlAllowed !== undefined}
-        else={<Text style={textStyle("label", { color: palette().textSecondary })}>{tr("devices.remoteControlUnreported")}</Text>}>
+        else={props.showChatApps ? <Text style={textStyle("label", { color: palette().textSecondary })}>{tr("devices.remoteControlUnreported")}</Text> : undefined}>
         <ToggleSwitch
           value={connectorStatus()?.remoteControlAllowed === true}
           disabled={remoteControlSaving()}
@@ -1082,7 +1150,7 @@ function AllowControlRow(props: { showChatApps: boolean }) {
 const DEVICE_ROWS_PER_PAGE = 5;
 
 /** Keep the navigator's display order. Only mount the visible page of each disclosure. */
-function DeviceRows(props: { rows: FleetDevice[]; offline: boolean }) {
+function DeviceRows(props: { rows: FleetDevice[]; offline: boolean; directoryStatus?: (id: string) => DirectoryDeviceStatus | undefined }) {
   const requested = signal(0);
   const pages = () => Math.ceil(props.rows.length / DEVICE_ROWS_PER_PAGE);
   const page = () => Math.max(0, Math.min(requested(), pages() - 1));
@@ -1120,7 +1188,12 @@ function DeviceRows(props: { rows: FleetDevice[]; offline: boolean }) {
               <If when={device().isClientDevice}>
                 <Badge label={tr("devices.thisDevice")} size="xs" />
               </If>
-              <DeviceStateText device={device()} />
+              <If when={props.directoryStatus !== undefined}>
+                <RemoteControlMark deviceId={device().deviceId}
+                  allowed={device().isClientDevice ? connectorStatus()?.remoteControlAllowed
+                    : props.directoryStatus?.(device().deviceId)?.remote_control_allowed} />
+              </If>
+              <DeviceStateText device={device()} directoryOnline={props.directoryStatus?.(device().deviceId)?.directory_online} />
             </View>
           </ConfigRow>
         )}
@@ -1149,14 +1222,19 @@ function AccountDevicesSection(props: { showChatApps: boolean }) {
   const showOffline = signal(false);
   const visibleDevices = computed(() => superAgentUi()
     ? fleetDevices() : fleetDevices().filter(device => device.hostKind.toLowerCase() !== "cloud"));
-  const active = computed(() => visibleDevices().filter(device => deviceException(device.state) !== "offline"));
-  const offline = computed(() => visibleDevices().filter(device => deviceException(device.state) === "offline"));
+  const directoryStatus = props.showChatApps ? undefined : useDirectoryDeviceStatus();
+  const isOffline = (device: FleetDevice) => {
+    const online = directoryStatus?.(device.deviceId)?.directory_online;
+    return typeof online === "boolean" ? !online : deviceException(device.state) === "offline";
+  };
+  const active = computed(() => visibleDevices().filter(device => !isOffline(device)));
+  const offline = computed(() => visibleDevices().filter(isOffline));
   return (
     <View accessibilityLabel="account-devices-section" style={{ gap: layout.sectionGap }}>
       <ConfigSection title={tr("settings.devicesPage.devices")} accessibilityLabel="account-devices-list" flush>
         <If when={visibleDevices().length > 0}
           else={<ConfigRow label={tr("settings.devicesPage.none")} divider={false} />}>
-          <DeviceRows rows={active()} offline={false} />
+          <DeviceRows rows={active()} offline={false} directoryStatus={directoryStatus} />
           <If when={offline().length > 0}>
             <ConfigRow label={tr("state.offline")} topDivider={active().length > 0} divider={false}
               accessibilityLabel="account-devices-offline" expanded={showOffline()} wrap={false}
@@ -1164,7 +1242,7 @@ function AccountDevicesSection(props: { showChatApps: boolean }) {
               <Text style={textStyle("caption", { tabular: true })}>{formatCount(offline().length)}</Text>
               <Icon name={showOffline() ? "chevron-down" : "chevron-right"} size={14} color={palette().textMuted} />
             </ConfigRow>
-            <If when={showOffline()}><DeviceRows rows={offline()} offline /></If>
+            <If when={showOffline()}><DeviceRows rows={offline()} offline directoryStatus={directoryStatus} /></If>
           </If>
         </If>
       </ConfigSection>

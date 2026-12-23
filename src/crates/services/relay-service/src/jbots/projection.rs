@@ -36,7 +36,20 @@ pub(super) async fn devices(
     // Scope both joins by account before indexing the resulting rows by id.
     // Recent authenticated directory activity, not a live socket guarantee.
     // Neither a login nor the legacy online flag establishes a fresh poll.
-    const POLL_WINDOW_SECONDS: i64 = 180;
+    let has_control_reports: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM directory.sqlite_schema WHERE type='table' AND name='jbots_control_reports')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let (permission, join) = if has_control_reports {
+        (
+            "CASE WHEN r.reported_at >= e.last_poll-?1 THEN r.allowed END",
+            "LEFT JOIN directory.jbots_control_reports r ON r.user_id=e.user_id
+                AND r.device_id=e.device_id AND r.enrollment_id=e.enrollment_id",
+        )
+    } else {
+        ("NULL", "")
+    };
     type Device = (
         String,
         String,
@@ -44,27 +57,30 @@ pub(super) async fn devices(
         Option<String>,
         Option<i64>,
         Option<bool>,
+        Option<bool>,
     );
-    let rows = sqlx::query_as::<_, Device>(
+    let sql = format!(
         "SELECT a.id, COALESCE(NULLIF(TRIM(d.device_alias), ''), NULLIF(TRIM(d.device_name), ''), a.name, a.id),
                 NULLIF(TRIM(COALESCE(d.device_os, '') || ' ' || COALESCE(d.device_os_version, '')), ''),
                 d.client_version,
                 CASE WHEN d.last_seen_at IS NULL OR e.last_poll > d.last_seen_at
                      THEN e.last_poll ELSE d.last_seen_at END,
-                e.last_poll BETWEEN unixepoch() - ? AND unixepoch()
+                e.last_poll BETWEEN unixepoch() - ?1 AND unixepoch(), {permission}
          FROM main.devices a
          JOIN directory.jbots_enrollments e ON e.user_id = a.group_id AND e.enrollment_id = a.id
          JOIN directory.devices d ON d.user_id = e.user_id AND d.device_id = e.device_id
+         {join}
          WHERE a.refresh_expires_at > unixepoch()",
-    )
-    .bind(POLL_WINDOW_SECONDS)
-    .fetch_all(&mut *tx)
-    .await?;
+    );
+    let rows = sqlx::query_as::<_, Device>(&sql)
+        .bind(crate::jbots::enrollment::POLL_WINDOW_SECONDS)
+        .fetch_all(&mut *tx)
+        .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, os, version, last_seen, online)| {
+        .map(|(id, name, os, version, last_seen, online, allowed)| {
             let device = json!({"id": id, "name": name, "online": online,
-            "os": os, "version": version, "lastSeenAt": last_seen});
+            "os": os, "version": version, "lastSeenAt": last_seen, "remoteControlAllowed": allowed});
             (id, device)
         })
         .collect())
@@ -134,7 +150,8 @@ mod tests {
             assert_eq!(
                 list["groups"][index]["devices"][0],
                 json!({
-                    "id": ids[index], "name": alias, "online": null, "os": "Linux 6", "version": "2.0", "lastSeenAt": 100
+                    "id": ids[index], "name": alias, "online": null, "os": "Linux 6", "version": "2.0", "lastSeenAt": 100,
+                    "remoteControlAllowed": null
                 })
             );
         }
@@ -142,10 +159,31 @@ mod tests {
         let auth = AuthToken::create(&directory, group, "same-id")
             .await
             .unwrap();
-        enrollment::observe(&directory, &auth).await.unwrap();
+        enrollment::observe(&directory, &auth, Some(true))
+            .await
+            .unwrap();
+        let enabled = list_accounts(&path, true).await.unwrap();
+        assert_eq!(
+            enabled["groups"][0]["devices"][0]["remoteControlAllowed"],
+            true
+        );
+        enrollment::observe(&directory, &auth, Some(false))
+            .await
+            .unwrap();
+        enrollment::observe(&directory, &auth, None).await.unwrap();
         let fresh = list_accounts(&path, true).await.unwrap();
         assert_eq!(fresh["groups"][0]["devices"][0]["online"], true);
-        assert!(fresh["groups"][0]["devices"][0]["lastSeenAt"].as_i64().unwrap() > 100);
+        assert_eq!(
+            fresh["groups"][0]["devices"][0]["remoteControlAllowed"],
+            false
+        );
+        assert!(fresh["groups"][1]["devices"][0]["remoteControlAllowed"].is_null());
+        assert!(
+            fresh["groups"][0]["devices"][0]["lastSeenAt"]
+                .as_i64()
+                .unwrap()
+                > 100
+        );
         assert!(fresh["groups"][1]["devices"][0]["online"].is_null());
         sqlx::query("UPDATE jbots_enrollments SET last_poll=unixepoch()-160 WHERE user_id=?")
             .bind(group)

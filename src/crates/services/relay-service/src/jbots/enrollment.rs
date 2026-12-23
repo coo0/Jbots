@@ -84,7 +84,37 @@ pub(crate) async fn initialize(directory: &SqlitePool) -> Result<(), sqlx::Error
         PRIMARY KEY(user_id,device_id), UNIQUE(user_id,enrollment_id),
         FOREIGN KEY(user_id,device_id) REFERENCES devices(user_id,device_id) ON DELETE CASCADE)")
         .execute(directory).await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS jbots_control_reports (
+        user_id TEXT NOT NULL, device_id TEXT NOT NULL, enrollment_id TEXT NOT NULL,
+        allowed INTEGER NOT NULL, reported_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id,device_id),
+        FOREIGN KEY(user_id,device_id) REFERENCES jbots_enrollments(user_id,device_id) ON DELETE CASCADE)")
+        .execute(directory).await?;
     Ok(())
+}
+
+pub(crate) const POLL_WINDOW_SECONDS: i64 = 180;
+
+pub(crate) async fn device_statuses(
+    directory: &SqlitePool,
+    user_id: &str,
+) -> Result<std::collections::HashMap<String, (Option<bool>, Option<bool>)>, StatusCode> {
+    let rows = sqlx::query_as::<_, (String, Option<bool>, Option<bool>)>(
+        "SELECT e.device_id, e.last_poll BETWEEN unixepoch()-? AND unixepoch(),
+                CASE WHEN r.reported_at >= e.last_poll-? THEN r.allowed END
+         FROM jbots_enrollments e LEFT JOIN jbots_control_reports r
+           USING(user_id,device_id,enrollment_id) WHERE e.user_id=?",
+    )
+    .bind(POLL_WINDOW_SECONDS)
+    .bind(POLL_WINDOW_SECONDS)
+    .bind(user_id)
+    .fetch_all(directory)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, online, allowed)| (id, (online, allowed)))
+        .collect())
 }
 
 /// Native Link uses the directory, not the legacy realtime WebSocket. Record
@@ -92,22 +122,33 @@ pub(crate) async fn initialize(directory: &SqlitePool) -> Result<(), sqlx::Error
 pub(crate) async fn observe(
     directory: &SqlitePool,
     auth: &crate::db::AuthToken,
+    remote_control_allowed: Option<bool>,
 ) -> Result<(), StatusCode> {
     if !auth.is_device_token() {
         return Ok(());
     }
+    let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
+    let mut tx = directory.begin().await.map_err(unavailable)?;
     let seen = sqlx::query(
         "UPDATE jbots_enrollments SET last_poll=unixepoch() WHERE user_id=? AND device_id=?",
     )
     .bind(&auth.user_id)
     .bind(&auth.device_id)
-    .execute(directory)
+    .execute(&mut *tx)
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    .map_err(unavailable)?;
     if seen.rows_affected() == 0 {
         // The existing client retries directory login once after a 401. This
         // upgrades a cached pre-mapping session without guessing the enrollment.
         return Err(StatusCode::UNAUTHORIZED);
     }
-    Ok(())
+    if let Some(allowed) = remote_control_allowed {
+        sqlx::query("INSERT INTO jbots_control_reports(user_id,device_id,enrollment_id,allowed,reported_at)
+            SELECT user_id,device_id,enrollment_id,?,last_poll FROM jbots_enrollments WHERE user_id=? AND device_id=?
+            ON CONFLICT(user_id,device_id) DO UPDATE SET
+                enrollment_id=excluded.enrollment_id, allowed=excluded.allowed, reported_at=excluded.reported_at")
+            .bind(allowed).bind(&auth.user_id).bind(&auth.device_id)
+            .execute(&mut *tx).await.map_err(unavailable)?;
+    }
+    tx.commit().await.map_err(unavailable)
 }

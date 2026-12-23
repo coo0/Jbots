@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ElAlert, ElButton, ElCard, ElInput, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElCard, ElInput, ElTag, ElTooltip } from 'element-plus'
 import { HttpError, listGroups, post, revealBinding, type Device, type Group } from './api'
 import './style.css'
 import AdminDialog from './AdminDialog.vue'
+
+function controlLabel(allowed: Device['remoteControlAllowed']) {
+  return allowed === true ? '允许远程控制' : allowed === false ? '禁止远程控制' : '远程控制权限未知'
+}
 
 const phase = ref<'checking' | 'unavailable' | 'login' | 'ready'>('checking')
 const busy = ref(false)
@@ -443,6 +447,19 @@ onUnmounted(() => {
                   <ElTag size="small" :type="device.online === true ? 'success' : 'info'">
                     {{ device.online === true ? '在线' : device.online === false ? '离线' : '状态未知' }}
                   </ElTag>
+                  <ElTooltip :content="controlLabel(device.remoteControlAllowed)">
+                    <span tabindex="0" role="img" :aria-label="controlLabel(device.remoteControlAllowed)" style="display: inline-flex">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path v-if="device.remoteControlAllowed === false" d="M2 2l20 20M8 6H20a2 2 0 0 1 2 2v8M2 6v10a2 2 0 0 0 2 2h14M8 22h8M12 18v4" />
+                        <template v-else>
+                          <rect x="2" y="3" width="20" height="14" rx="2" />
+                          <path d="M8 21h8m-4-4v4" />
+                          <path v-if="device.remoteControlAllowed === true" d="m9 10 2 2 4-4" />
+                          <path v-else d="M10 8a2 2 0 1 1 2 2v1m0 3h.01" />
+                        </template>
+                      </svg>
+                    </span>
+                  </ElTooltip>
                 </div>
                 <p class="identifier">系统：{{ device.os || '未知' }} · 客户端版本：{{ device.version || '未知' }}</p>
                 <p class="identifier">最后在线：{{ createdTime(device.lastSeenAt) }}</p>

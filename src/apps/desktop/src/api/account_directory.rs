@@ -15,6 +15,52 @@ use openbitfun_services_integrations::remote_connect::directory_session::Directo
 use openbitfun_services_integrations::remote_connect::DeviceIdentity;
 
 static SESSIONS: OnceLock<RwLock<Arc<DirectorySessions>>> = OnceLock::new();
+static HEARTBEAT_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub(crate) fn wake_heartbeat() {
+    if option_env!("JBOTS_SERVICES") == Some("1") {
+        HEARTBEAT_WAKE.notify_one();
+    }
+}
+
+/// Keep directory presence alive even if this desktop is not serving OBP.
+/// One writer serializes reports so a toggle cannot be overwritten by a
+/// concurrent periodic heartbeat.
+pub(crate) fn start_heartbeat() {
+    if option_env!("JBOTS_SERVICES") != Some("1") {
+        return;
+    }
+    tokio::spawn(async {
+        loop {
+            if sessions().is_nas_bound() {
+                let result = with_directory_session(|session, url| async move {
+                    use openbitfun_services_integrations::remote_connect::{
+                        account::AccountClient, device,
+                    };
+                    AccountClient::new()
+                        .report_directory_presence(
+                            &url,
+                            &session,
+                            device::remote_control_allowed().ok(),
+                        )
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+                if let Err(error) = result {
+                    log::debug!("NAS device heartbeat unavailable: {error}");
+                }
+                if let Some(app) = super::remote_connect_api::account_app_handle() {
+                    let _ = app.emit("account://directory-presence-changed", ());
+                }
+            }
+            tokio::select! {
+                _ = HEARTBEAT_WAKE.notified() => {},
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {},
+            }
+        }
+    });
+}
 
 fn slot() -> &'static RwLock<Arc<DirectorySessions>> {
     SESSIONS.get_or_init(|| RwLock::new(Arc::new(DirectorySessions::from_environment(false))))
@@ -86,6 +132,7 @@ pub(crate) async fn has_cached_directory_session() -> bool {
 /// belong to another account), sign in to the directory and wake the device
 /// network. Never blocks the caller.
 pub(crate) fn signed_in() {
+    wake_heartbeat();
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };

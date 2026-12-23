@@ -690,7 +690,20 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, false).await
+        self.list_directory_devices(relay_url, session, false, None)
+            .await
+    }
+
+    /// Refresh the NAS directory heartbeat and report this device's inbound setting.
+    /// An older NAS ignores the optional query parameter.
+    pub async fn report_directory_presence(
+        &self,
+        relay_url: &str,
+        session: &AccountSession,
+        remote_control_allowed: Option<bool>,
+    ) -> Result<Vec<DeviceInfo>> {
+        self.list_directory_devices(relay_url, session, false, remote_control_allowed)
+            .await
     }
 
     /// [`Self::list_devices`] plus the account's cloud node row (kind
@@ -702,7 +715,8 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, true).await
+        self.list_directory_devices(relay_url, session, true, None)
+            .await
     }
 
     async fn list_directory_devices(
@@ -710,10 +724,17 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
         include_cloud_agent: bool,
+        remote_control_allowed: Option<bool>,
     ) -> Result<Vec<DeviceInfo>> {
         let mut url = Self::endpoint(relay_url, "/api/devices")?;
         if include_cloud_agent {
             url.set_query(Some("include=cloud_agent"));
+        }
+        if let Some(allowed) = remote_control_allowed {
+            url.query_pairs_mut().append_pair(
+                "remote_control_allowed",
+                if allowed { "true" } else { "false" },
+            );
         }
         let (http, nas_scope) = directory_http_client(relay_url, session.nas_scope.as_ref())?;
         let check_account = || async {
@@ -892,6 +913,10 @@ pub struct DeviceInfo {
     pub compatible: Option<bool>,
     pub online: bool,
     pub last_seen_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_online: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control_allowed: Option<bool>,
 }
 
 impl DeviceInfo {
@@ -939,6 +964,10 @@ struct DeviceListEntry {
     online: Option<bool>,
     #[serde(default)]
     last_seen_at: Option<i64>,
+    #[serde(default)]
+    directory_online: Option<bool>,
+    #[serde(default)]
+    remote_control_allowed: Option<bool>,
 }
 
 fn project_device_list_entry(entry: DeviceListEntry) -> DeviceInfo {
@@ -957,6 +986,8 @@ fn project_device_list_entry(entry: DeviceListEntry) -> DeviceInfo {
         // devices; treat a missing field as online.
         online: entry.online.unwrap_or(true),
         last_seen_at: entry.last_seen_at,
+        directory_online: entry.directory_online,
+        remote_control_allowed: entry.remote_control_allowed,
     }
 }
 

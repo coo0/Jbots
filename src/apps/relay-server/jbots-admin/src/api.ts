@@ -2,6 +2,7 @@ export interface Device {
   id: string
   name: string
   online?: boolean | null
+  remoteControlAllowed?: boolean | null
   os?: string | null
   version?: string | null
   lastSeenAt?: number | null

@@ -69,7 +69,7 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
   const navigator = {
     revision: 1, full: true, removedDeviceIds: [],
     totals: { running: 0, waiting: 0, unread: 0 },
-    devices: [fleetDeviceRow("peer", "Other computer", []), local],
+    devices: [fleetDeviceRow("peer", "Other computer", []), fleetDeviceRow("legacy", "Legacy computer", []), local],
   };
   const backend = createBackend();
   const invoke = backend.handlers["openbitfun.invoke"];
@@ -79,7 +79,9 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
       case "account_status":
         return { ok: true, value: { logged_in: true } };
       case "account_identity":
-        return { ok: true, value: { provider: "device_group", displayName: "Example Group", initial: "E" } };
+        return { ok: true, value: { provider: "device_group", accountId: "group", displayName: "Example Group", initial: "E" } };
+      case "account_list_devices":
+        return { ok: true, value: [{ device_id: "peer", directory_online: true, remote_control_allowed: false }] };
       case "account_update_device_alias":
         if (request?.device_id !== "local" || request.device_alias !== "Desk alias") {
           return { ok: false, error: "unexpected device alias request" };
@@ -102,6 +104,9 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
   await app.press("id:nav-settings-button");
   await app.waitFor("nav-settings-page-devices");
   await app.press("nav-settings-page-devices");
+  await app.waitFor("label:account-device-peer >> label:Remote control blocked");
+  await app.waitFor("label:account-device-peer >> text:Online");
+  await app.waitFor("label:account-device-legacy >> label:Remote control permission unknown");
   const name = "label:jbots-local-device >> text:Office computer";
   const rename = "id:jbots-local-device-rename";
   await app.waitFor(name);
