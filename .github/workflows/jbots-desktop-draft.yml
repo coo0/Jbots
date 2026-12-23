@@ -32,49 +32,107 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p jbots-artifacts
-          while read -r platform run id; do
-            name="jbots-desktop-$JBOTS_VERSION-$platform"
-            api="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-            meta=$(gh api "$api")
-            jq -e --arg name "$name" --argjson run "$run" '.name == $name and .workflow_run.id == $run and .expired == false' <<< "$meta"
-            gh api "$api/zip" > "$RUNNER_TEMP/$id.zip"
+          for run in 51289001566 51289001725; do
+            api="repos/$GITHUB_REPOSITORY/actions/runs/$run"
+            gh api "$api" | jq -e '.head_sha == "de054314d9c7e71273c6b35d6096cf0651f7e7f0" and .conclusion == "success"'
+            gh api "$api/artifacts" > "$RUNNER_TEMP/$run.json"
+          done
+          for name in jbots-desktop-2.0.0-{windows-x64,macos-x64,macos-arm64,linux-x64} jbots-fnos-2.0.11-x86_64; do
+            run=51289001566
+            if [[ $name == jbots-fnos-* ]]; then run=51289001725; fi
+            meta=$(jq -ce --arg n "$name" '[.artifacts[]|select(.name==$n and .expired==false)]|select(length==1)|.[0]' "$RUNNER_TEMP/$run.json")
+            id=$(jq -er .id <<< "$meta")
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$id.zip"
             digest=$(jq -er '.digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' <<< "$meta")
             echo "$digest  $RUNNER_TEMP/$id.zip" | sha256sum -c -
             unzip -q "$RUNNER_TEMP/$id.zip" -d "jbots-artifacts/$name"
-          done <<'ARCHIVES'
-          windows-x64 51238737490 17626705147
-          macos-arm64 51214188514 17617597577
-          macos-x64 51214188514 17620691335
-          linux-x64 51214188514 17617761856
-          ARCHIVES
+          done
           node scripts/jbots/ci-desktop.mjs collect
+          cp jbots-artifacts/jbots-fnos-2.0.11-x86_64/JBots-Server-2.0.11-x86_64-debug.fpk{,.sha256} jbots-release/
           cd jbots-release
           test "$(wc -l < SHA256SUMS)" -eq 6
           sha256sum -c SHA256SUMS
-      - name: Attach verified files to a draft only
+          f=JBots-Server-2.0.11-x86_64-debug.fpk
+          sha256sum "$f" | cmp - "$f.sha256"
+          tar -xOf "$f" manifest | grep -Ex 'version[[:space:]]*=[[:space:]]*2[.]0[.]11'
+      - name: Verify staged uploads before retiring previous draft assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: jbots-v2.0.0
+        working-directory: jbots-release
         run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY/releases"
-          releases=$(gh api --paginate --slurp "$api" | jq --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)]')
-          if [[ $(jq length <<< "$releases") == 0 ]]; then
-            id=$(gh api "$api" -X POST -f tag_name="$TAG" -f target_commitish=f3ee2656c420f44f39e7ebc4b5e3d00c3aa52d92 \
-              -f name='JBots Desktop 2.0.0' -F draft=true \
-              -f body='桌面版支持设备管理、本机访问控制和中转地址记忆。Windows x64 提供 EXE 安装版和 ZIP 便携版，macOS 分 Apple 芯片与 Intel 两种 DMG，Linux x64 提供 AppImage 和 DEB。请使用 SHA256SUMS 校验。Windows 未签名，macOS 未公证。Windows 构建自 f3ee2656c，其他平台构建自 00375428a，仅打包流程不同。' --jq '.id')
-          else
-            id=$(jq -er 'select(length == 1) | .[0] | select(.draft and .name == "JBots Desktop 2.0.0") | .id' <<< "$releases")
-          fi
-          cd jbots-release
-          for file in *; do
-            state=$(gh api "$api/$id")
-            jq -e --arg tag "$TAG" '.draft and .tag_name == $tag' <<< "$state"
-            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
-            if ! jq -e --arg f "$file" 'any(.assets[]; .name == $f)' <<< "$state"; then
-              gh api "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$file" -X POST -H 'Content-Type: application/octet-stream' --input "$file" --silent
-            fi
-            gh api "$api/$id" | jq -e --arg f "$file" --arg d "$digest" '.draft and any(.assets[]; .name == $f and .state == "uploaded" and .digest == $d)'
-            echo "Verified $file"
-          done
-          gh api "$api/$id" | jq -er 'select(.draft and (.assets | length == 7)) | .html_url' >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PYTHON'
+          import hashlib, json, pathlib, subprocess
+          api = 'repos/coo0/Jbots/releases'
+          release = api + '/494035659'
+          def gh(url, *args, body=None):
+              if body is not None:
+                  args += ('--input', '-')
+              raw = subprocess.check_output(['gh', 'api', url, *args], input=json.dumps(body).encode() if body is not None else None)
+              return json.loads(raw) if raw else None
+          def state():
+              r = gh(release)
+              assert r['draft'] and r['tag_name'] == 'jbots-v2.0.0'
+              return r, {a['name']: a for a in r['assets']}
+          def digest(f):
+              with f.open('rb') as stream:
+                  return 'sha256:' + hashlib.file_digest(stream, 'sha256').hexdigest()
+          want = {p.name:digest(p) for p in pathlib.Path('.').iterdir()}
+          assert len(want)==9
+          r, old = state()
+          title = 'JBots Desktop 2.0.0（桌面版）｜JBots Server 2.0.11（飞牛 NAS）'
+          notes = '''## 本次更新 · de054314d
+          桌面版与飞牛后台分别显示设备在线状态和远程控制权限。关闭「允许其他设备控制本机」时，设备保持在线，已有入站控制断开，新入站请求被拒绝。本机仍可控制其他电脑。重新开启无需重新登录。旧设备未上报权限时显示未知。
+
+          ## JBots Desktop 2.0.0 · 下载与安装
+          在下方 Assets（资产）中按系统选择一个桌面包。本次桌面版本号不变，请用新的 `SHA256SUMS` 核对文件。
+
+          | 系统 | 选择与安装 |
+          | --- | --- |
+          | Windows x64 | EXE 安装版，或完整解压 portable.zip 使用便携版 |
+          | macOS Apple 芯片（M 系列） | 打开 macos-arm64.dmg，拖入应用程序 |
+          | macOS Intel | 打开 macos-x64.dmg，拖入应用程序 |
+          | Linux x64 | AppImage 添加执行权限后运行；Ubuntu / Debian 也可安装 amd64.deb |
+
+          ## JBots Server 2.0.11 · 飞牛 NAS x86_64
+          1. 在飞牛应用中心手动安装 `JBots-Server-2.0.11-x86_64-debug.fpk`，设置管理员账号、密码和端口。升级后以实际配置为准。
+          2. Web 管理后台默认 **35731（HTTP）**，例如 `http://192.168.1.100:35731/admin/`。仅在可信局域网使用，禁止对外开放。登录后台创建绑定密码。
+          3. 设备中转默认 **35730（TCP）**。桌面填写 `192.168.1.100:35730` 和绑定密码，不填管理员密码。同一绑定密码归入同一账号。请替换示例地址；外网仅透传中转 TCP 端口，填写外部域名与映射端口。
+
+          ## 校验与来源
+          桌面包使用 `SHA256SUMS`，飞牛包使用同名 `.fpk.sha256`。校验不一致请勿安装。Windows 未签名，macOS 未公证，飞牛为未签名调试包。
+
+          [桌面构建](https://github.com/coo0/Jbots/actions/runs/51289001566) · [飞牛构建](https://github.com/coo0/Jbots/actions/runs/51289001725)'''
+          previous = {n.replace('2.0.11','2.0.10') for n in want}
+          if set(old)==set(want) and all(old[n]['digest']==d for n,d in want.items()) and r['name']==title:
+              print('Already verified', r['html_url'])
+              exit(0)
+          assert set(old)==previous and '2.0.10' in r['name'], list(old)
+          changes = {n:d for n,d in want.items() if old.get(n,{}).get('digest')!=d}
+          staged = {}
+          for name,d in changes.items():
+              state()
+              a=gh('https://uploads.github.com/'+release+'/assets?name=staged-'+name,'-X','POST','-H','Content-Type: application/octet-stream','--input',name)
+              assert a['digest']==d and a['state']=='uploaded'
+              staged[name]=a['id']
+          def rename(i, name):
+              state()
+              gh(f'{api}/assets/{i}', '-X','PATCH',body={'name':name})
+          retired = {n:a['id'] for n,a in old.items() if n not in want or n in changes}
+          for n,i in retired.items(): rename(i,'previous-'+n)
+          for n,i in staged.items(): rename(i,n)
+          def verify():
+              r, assets=state()
+              for n,d in want.items():
+                  assert assets[n]['digest']==d and assets[n]['state']=='uploaded', n
+              return r,assets
+          verify()
+          gh(release,'-X','PATCH',body={'draft':True,'name':title,'body':notes})
+          r,assets=verify()
+          assert r['name']==title and '35731' in r['body'] and '35730' in r['body']
+          for n,i in retired.items():
+              assert state()[1]['previous-'+n]['id']==i
+              gh(f'{api}/assets/{i}','-X','DELETE')
+          r,assets=verify()
+          assert set(assets)==set(want) and r['name']==title
+          print('Verified draft', r['html_url'], list(assets))
+          PYTHON
