@@ -119,8 +119,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: node --test scripts/jbots/windows-tar.test.mjs
+      - name: Build, verify and stage JBots Windows packages
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          JBOTS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
+          JBOTS_PLATFORM: ${{ matrix.platform.name }}
+        run: node scripts/jbots/ci-desktop.mjs package
       - name: Build, verify and stage JBots packages
-        shell: ${{ matrix.platform.name == 'windows-x64' && 'pwsh' || 'bash' }}
+        if: runner.os != 'Windows'
         env:
           JBOTS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
