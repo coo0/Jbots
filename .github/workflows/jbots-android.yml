@@ -1,0 +1,145 @@
+name: JBots Android ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jbots-android-arm64
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      build: ${{ steps.identity.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Check product and choose upgrade version
+        id: identity
+        run: |
+          node scripts/jbots/build.mjs check
+          node --test scripts/jbots/android.test.mjs
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { androidManifest } from './scripts/jbots/android.mjs';
+          import { plan } from './scripts/jbots/build.mjs';
+          const { version, build } = androidManifest(plan(['check']).desktop);
+          if (build < 16) throw new Error('Expected build 16 or newer');
+          console.log(`version=${version}\nbuild=${build}`);
+          JS
+      - name: Install Android and NSH dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld pkg-config libssl-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libasound2-dev
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          pnpm install --frozen-lockfile
+          pnpm run nsh:install
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - name: Package under verified resource limits, without signing secrets
+        run: |
+          log="$RUNNER_TEMP/android-build.log"
+          sudo systemd-run --scope --expand-environment=no -p CPUQuota=200% -p MemoryHigh=7G -p MemoryMax=8G -p MemorySwapMax=0 \
+            sudo -u "$(id -un)" -H env "PATH=$PATH" "JAVA_HOME=$JAVA_HOME" "ANDROID_HOME=$ANDROID_HOME" \
+            "RUNNER_TEMP=$RUNNER_TEMP" GITHUB_ACTIONS=true CMAKE_BUILD_PARALLEL_LEVEL=1 \
+            node scripts/jbots/android.mjs --stage-ci 2>&1 | tee "$log"
+          if grep -Ei 'error TS[0-9]+|warn type errors' "$log"; then exit 1; fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: internal-candidate-${{ github.run_attempt }}
+          path: dist/jbots/android/candidate.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: jbots-android-signing
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      BUILD: ${{ needs.package.outputs.build }}
+      CERT: cd07487d0450be79bf9498e091faa0eb61511e8c348502cee791784436a0bdcb
+    steps:
+      # Fresh runner: no checkout, dependency installation scripts or build caches.
+      - uses: actions/download-artifact@v7
+        with:
+          name: internal-candidate-${{ github.run_attempt }}
+          path: incoming
+      - name: Prepare verification tools and check candidate
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          echo "$tools" >> "$GITHUB_PATH"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD" =~ ^[0-9]+$ && "$BUILD" -ge 16 ]]
+          "$tools/aapt" dump badging incoming/candidate.apk > candidate.txt
+          grep -F "package: name='com.jbots.mobile' versionCode='$BUILD' versionName='$VERSION'" candidate.txt
+          grep -Fx "application-label:'JBots'" candidate.txt
+          grep -Fx "native-code: 'arm64-v8a'" candidate.txt
+          "$tools/zipalign" -c -P 16 4 incoming/candidate.apk
+          mkdir output
+      - name: Sign only with the existing JBots certificate
+        env:
+          STORE_B64: ${{ secrets.JBOTS_ANDROID_P12_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.JBOTS_ANDROID_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${STORE_B64:?Missing PKCS12}" "${STORE_PASSWORD:?Missing password}"
+          keys=$(mktemp -d "$RUNNER_TEMP/jbots.XXXXXXXX")
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s' "$STORE_B64" | base64 --decode > "$keys/store.p12"
+          printf '%s\n' "$STORE_PASSWORD" > "$keys/pass"
+          unset STORE_B64 STORE_PASSWORD
+          digest=$(keytool -exportcert -keystore "$keys/store.p12" -storetype PKCS12 -alias jbots-debug -storepass:file "$keys/pass" | sha256sum)
+          [[ "${digest%% *}" == "$CERT" ]] || { echo 'Wrong JBots certificate'; exit 1; }
+          apksigner sign --ks "$keys/store.p12" --ks-key-alias jbots-debug --ks-pass "file:$keys/pass" \
+            --v4-signing-enabled false --out "output/JBots-$VERSION-$BUILD-android-arm64-v8a-debug.apk" --in incoming/candidate.apk
+      - name: Verify final APK and publish checksum in job summary
+        run: |
+          cd output
+          apk="JBots-$VERSION-$BUILD-android-arm64-v8a-debug.apk"
+          apksigner verify --verbose --print-certs "$apk" > ../signers.txt
+          grep -Fx 'Number of signers: 1' ../signers.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $CERT" ../signers.txt
+          grep -E '^Verified using v2 scheme .*: true$' ../signers.txt
+          grep -E '^Verified using v3 scheme .*: true$' ../signers.txt
+          aapt dump badging "$apk" > ../final.txt
+          cmp ../candidate.txt ../final.txt
+          zipalign -c -P 16 4 "$apk"
+          unzip -tq "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          sha256sum -c "$apk.sha256"
+          cat "$apk.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: JBots-Android-ARM64-signed-${{ needs.package.outputs.build }}-${{ github.run_attempt }}
+          path: |
+            output/*.apk
+            output/*.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

@@ -28,13 +28,16 @@ export function plan([command = 'check', ...args]) {
       steps.push(['scripts/jbots/package-linux.sh', command, join(desktop.outputDir, 'desktop-nsh'),
         identity.assemblyDigest, args[1] ?? 'release']);
     }
+  } else if (command === 'android' && !args.length) {
+    if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Android 调试包需要 Linux x86_64');
+    steps.push(['scripts/jbots/android.mjs']);
   } else if (command === 'fnos' && !args.length) {
     if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('飞牛打包需要 Linux x86_64');
     steps.push(['scripts/jbots/package-fnos.sh']);
   } else if (command === 'cli' && !args.length) {
     steps.push(['scripts/prepare-plugin-host.mjs'], ['scripts/cli-product.mjs', 'build', ...selector]);
   } else if (command !== 'check' || args.length) {
-    throw new Error('用法：node scripts/jbots/build.mjs check | (desktop|linux|appimage|deb) [--profile release|release-fast] | fnos | cli');
+    throw new Error('用法：node scripts/jbots/build.mjs check | (desktop|linux|appimage|deb) [--profile release|release-fast] | android | fnos | cli');
   }
   return {
     desktop: { ...identity, output: join(desktop.outputDir, 'desktop-nsh'), cargo: productBuildEnvironment(desktop).CARGO_TARGET_DIR },
@@ -48,7 +51,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const build = plan(process.argv.slice(2));
     console.log(JSON.stringify(build, null, 2));
     if (build.steps.length) {
-      const limited = process.platform === 'linux' && ['scripts/desktop-nsh-package.mjs', 'scripts/jbots/package-fnos.sh'].includes(build.steps[0][0]);
+      const limited = process.platform === 'linux' && ['scripts/desktop-nsh-package.mjs', 'scripts/jbots/package-fnos.sh', 'scripts/jbots/android.mjs'].includes(build.steps[0][0]);
       process.exitCode = limited ? runLimitedBuild(build.steps, root) : runSteps(build.steps, { cwd: root });
     }
   } catch (error) {

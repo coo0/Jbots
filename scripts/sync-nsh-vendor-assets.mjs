@@ -186,7 +186,7 @@ export function prepareWhiteboardRendererAsset({ check = false } = {}) {
 }
 
 /** Brings each app copy in line with the shared renderer assets. */
-export function syncVendorAssets({ check = false } = {}) {
+export function syncVendorAssets({ check = false, targets = VENDOR_TARGETS } = {}) {
   const stale = [
     ...prepareWhiteboardRendererAsset({ check }),
     ...preparePdfRendererAsset({ check }), ...prepareFigureRendererAsset({ check }), ...prepareFigureMapAssets({ check }),
@@ -211,7 +211,7 @@ export function syncVendorAssets({ check = false } = {}) {
       if (!check) rmSync(join(target, file));
     }
   };
-  for (const target of VENDOR_TARGETS) {
+  for (const target of targets) {
     const filter = target === DESKTOP_VENDOR_TARGET ? DESKTOP_NATIVE_VENDOR_FILTER : () => true;
     syncDirectory(VENDOR_SOURCE, target, filter);
     syncDirectory(join(dirname(VENDOR_SOURCE), 'model-pools'), join(dirname(target), 'model-pools'));

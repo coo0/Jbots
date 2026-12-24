@@ -23,7 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP_DIR = path.join(ROOT, 'src', 'apps', 'mobile-nsh');
 export const MOBILE_TARGETS = ['ios-simulator', 'ios', 'android', 'harmonyos'];
 
-export function mobilePackageCommand(args, env = process.env) {
+export function mobilePackageCommand(args, env = process.env, appDir = APP_DIR) {
   const [target, ...rest] = args;
   if (!MOBILE_TARGETS.includes(target)) {
     throw new Error(`Choose a target: ${MOBILE_TARGETS.join(', ')}`);
@@ -40,7 +40,7 @@ export function mobilePackageCommand(args, env = process.env) {
       : rest;
   return {
     command: 'nsh',
-    args: ['package', APP_DIR, '--target', target, '-o', out, ...flags],
+    args: ['package', appDir, '--target', target, '-o', out, ...flags],
     env,
     out,
   };
