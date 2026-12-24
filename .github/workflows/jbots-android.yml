@@ -1,6 +1,7 @@
 name: JBots Android ARM64
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [develop]
@@ -23,8 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     outputs:
-      version: ${{ steps.identity.outputs.version }}
+      version: ${{ steps.identity.outputs.android }}
       build: ${{ steps.identity.outputs.build }}
+      candidate: internal-candidate-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,13 +48,7 @@ jobs:
         run: |
           node scripts/jbots/build.mjs check
           node --test scripts/jbots/android.test.mjs
-          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
-          import { androidManifest } from './scripts/jbots/android.mjs';
-          import { plan } from './scripts/jbots/build.mjs';
-          const { version, build } = androidManifest(plan(['check']).desktop);
-          if (build < 16) throw new Error('Expected build 16 or newer');
-          console.log(`version=${version}\nbuild=${build}`);
-          JS
+          node scripts/jbots/release/version.mjs >> "$GITHUB_OUTPUT"
       - name: Install Android and NSH dependencies
         run: |
           sudo apt-get update
@@ -78,6 +74,7 @@ jobs:
           compression-level: 0
 
   sign:
+    name: Sign Android
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -90,7 +87,7 @@ jobs:
       # Fresh runner: no checkout, dependency installation scripts or build caches.
       - uses: actions/download-artifact@v7
         with:
-          name: internal-candidate-${{ github.run_attempt }}
+          name: ${{ needs.package.outputs.candidate }}
           path: incoming
       - name: Prepare verification tools and check candidate
         run: |

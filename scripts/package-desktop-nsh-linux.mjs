@@ -20,7 +20,7 @@
 // portable package in a writable installation directory.
 
 import { desktopWebSite } from "./build-desktop-web-ui.mjs";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { desktopPackageFiles } from "./release-assets.mjs";
 import {
@@ -36,7 +36,6 @@ import {
   productIcon,
   requireFiles,
   resolvePackageProduct,
-  root,
   run,
   runDesktopTargetGc,
   writePackageInfo,
@@ -44,7 +43,7 @@ import {
 } from "./desktop-nsh-package-common.mjs";
 
 const options = parseArgs();
-const { identity, productEnv, outDir } = resolvePackageProduct(options);
+const { identity, productEnv, outDir, version } = resolvePackageProduct(options);
 const crossTarget = options.target && options.target.includes("linux");
 if (process.platform !== "linux" && !crossTarget) {
   console.error("package-desktop-nsh-linux: run on Linux, or pass --target <triple>-unknown-linux-gnu");
@@ -56,7 +55,6 @@ const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
 const webSite = desktopWebSite(webOut, identity);
 
-const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const appName = identity.fileStem;
 const app = join(outDir, "linux", appName);
 rmSync(app, { recursive: true, force: true });
@@ -102,8 +100,8 @@ profile ${identity.productId}-nsh /opt/${identity.productId}/openbitfun-nsh flag
 }
 `);
 
-const artifact = { appName, version: pkg.version, os: "linux", arch: packageTargetTriple(options.target) };
-writePackageInfo(app, { ...options, identity, version: pkg.version, inBundle: true, executable: "openbitfun-nsh" });
+const artifact = { appName, version, os: "linux", arch: packageTargetTriple(options.target) };
+writePackageInfo(app, { ...options, identity, version, inBundle: true, executable: "openbitfun-nsh" });
 const archive = join(outDir, desktopPackageFiles(artifact).installer);
 rmSync(archive, { force: true });
 run("tar", ["-czf", archive, "-C", join(outDir, "linux"), appName]);

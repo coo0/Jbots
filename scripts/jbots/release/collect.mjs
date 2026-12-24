@@ -3,6 +3,7 @@ import { copyFileSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, read
   readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { release } from './version.mjs';
 import { desktopPackageFiles } from '../../release-assets.mjs';
 
 export const platforms = JSON.parse(readFileSync(new URL('../../desktop-package-platforms.json', import.meta.url), 'utf8'));
@@ -12,12 +13,8 @@ export const hosts = {
   'macos-arm64': ['darwin', 'arm64'],
   'macos-x64': ['darwin', 'x64'],
 };
-export const version = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version;
+export const version = release.desktop;
 export const manifest = 'SHA256SUMS';
-
-if (!(typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version))) {
-  throw new Error('Desktop CI requires a MAJOR.MINOR.PATCH package.json version');
-}
 
 export function platformInfo(name) {
   const [platform, arch] = hosts[name];

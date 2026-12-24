@@ -4,6 +4,8 @@
 
 ## 当前状态
 
+**[P0-06I](P0-06I.md)**：I1–I7 已在本地接入，发行 2.0.16 preview，未推送。下次获授权后先在 `develop` 运行 JBots Build All（不勾 draft），核对七包、说明和清单，再单独授权草稿。历史草稿不接管，自动更新未启用。
+
 | 负责窗口 | 版本与证据 | 继续位置 |
 |---|---|---|
 | [桌面](desktop/HANDOVER.md) | 2.0.0，Ubuntu 实测；Windows x64、macOS 两架构与 Linux CI 共五包 | 桌面重命名接口与跨平台安装、升级验证 |

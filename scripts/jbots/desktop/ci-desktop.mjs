@@ -5,6 +5,7 @@ import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtemp
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { plan } from '../build.mjs';
+import { release } from '../release/version.mjs';
 import { checksums, collect, hosts, manifest, platformInfo, platforms, version } from '../release/collect.mjs';
 
 const { env } = process;
@@ -125,7 +126,11 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
     const scratch = mkdtempSync(join(tmpdir(), 'jbots-zip-'));
     try {
       const entries = binaries.map(file => `${desktop.fileStem}/${file}`);
-      run(tar, ['-xf', zip, '-C', scratch, ...entries]);
+      const info = `${desktop.fileStem}/openbitfun-package.json`;
+      run(tar, ['-xf', zip, '-C', scratch, ...entries, info]);
+      const pkg = JSON.parse(readFileSync(join(scratch, info), 'utf8'));
+      requireThat(pkg.version === version && pkg.bundleId === desktop.bundleId && pkg.assemblyDigest === desktop.assemblyDigest,
+        'Unexpected JBots version or product identity in portable ZIP');
       for (const entry of entries) verifyPe(join(scratch, entry), [0x8664]);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
@@ -137,8 +142,10 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
       run('hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg]);
       try {
         const contents = join(mount, `${desktop.displayName}.app`, 'Contents');
-        requireThat(capture('/usr/libexec/PlistBuddy', '-c', 'Print :CFBundleIdentifier', join(contents, 'Info.plist')) === desktop.bundleId,
-          'Unexpected bundle ID in DMG');
+        for (const [key, expected] of [['CFBundleIdentifier', desktop.bundleId], ['CFBundleShortVersionString', version], ['CFBundleVersion', version]]) {
+          requireThat(capture('/usr/libexec/PlistBuddy', '-c', `Print :${key}`, join(contents, 'Info.plist')) === expected,
+            `Unexpected ${key} in DMG`);
+        }
         for (const file of [`MacOS/${desktop.fileStem}`, 'Frameworks/libopenbitfun_desktop_lib.dylib']) {
           const machine = arch === 'x64' ? 'x86_64' : 'arm64';
           requireThat(capture('lipo', '-archs', join(contents, file)) === machine, `Expected ${machine} Mach-O: ${file}`);
@@ -157,19 +164,28 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
 
 switch (process.argv[2]) {
   case 'prepare': {
-    const windowsOnly = env.GITHUB_EVENT_NAME === 'push' && /^([0-9a-f]{40})$/.test(env.GITHUB_SHA ?? '')
-      && env.GITHUB_REF === `refs/tags/jbots-build-windows-${env.GITHUB_SHA.slice(0, 12)}`;
-    if (env.GITHUB_EVENT_NAME === 'push') {
-      requireThat(env.GITHUB_REF === `refs/tags/jbots-v${version}` || windowsOnly || env.GITHUB_REF === `refs/tags/jbots-build-${env.GITHUB_SHA?.slice(0, 12)}`, `Expected version tag jbots-v${version}`);
+    const commit = capture('git', 'rev-parse', 'HEAD');
+    requireThat(env.GITHUB_SHA === commit, 'Desktop checkout does not match the workflow commit');
+    let platform = env.JBOTS_PLATFORM || 'all';
+    if (env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/develop') {
+      requireThat(env.GITHUB_WORKFLOW === 'JBots Build All' && platform === 'all', 'Expected the full build workflow');
+    } else if (env.GITHUB_EVENT_NAME === 'push') {
+      const short = commit.slice(0, 12);
+      const windowsOnly = env.GITHUB_REF === `refs/tags/jbots-build-windows-${short}`;
+      requireThat(windowsOnly || env.GITHUB_REF === `refs/tags/jbots-build-${short}` ||
+        [version, release.version].some(v => env.GITHUB_REF === `refs/tags/jbots-v${v}`), 'Unexpected desktop CI tag');
+      platform = windowsOnly ? 'windows-x64' : 'all';
     } else {
-      requireThat(env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'Unexpected desktop CI event');
+      // Called workflows inherit the caller's event, including workflow_dispatch.
+      requireThat(['workflow_dispatch', 'workflow_call'].includes(env.GITHUB_EVENT_NAME) &&
+        env.GITHUB_REF === 'refs/heads/develop', 'Expected a desktop build on develop');
     }
     const matrix = platforms.filter(({ name }) => Object.hasOwn(hosts, name)).map(({ name, os, target }) => ({ name, os, target }));
     requireThat(matrix.length === Object.keys(hosts).length && new Set(matrix.map(row => row.name)).size === matrix.length,
       'Incomplete desktop runner matrix');
-    const selected = windowsOnly ? matrix.filter(row => row.name === 'windows-x64') : matrix;
-    requireThat(!windowsOnly || selected.length === 1, 'Expected exactly one Windows runner');
-    appendFileSync(env.GITHUB_OUTPUT, `version=${version}\ncommit=${capture('git', 'rev-parse', 'HEAD')}\nmatrix=${JSON.stringify(selected)}\n`);
+    const selected = platform === 'all' ? matrix : matrix.filter(row => row.name === platform);
+    requireThat(selected.length > 0, `Unsupported desktop platform: ${platform}`);
+    appendFileSync(env.GITHUB_OUTPUT, `version=${version}\ncommit=${commit}\nmatrix=${JSON.stringify(selected)}\n`);
     break;
   }
   case 'package':

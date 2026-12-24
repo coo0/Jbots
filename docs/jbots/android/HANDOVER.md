@@ -2,6 +2,8 @@
 
 ## 基线与现状
 
+**[P0-06I](../P0-06I.md)**：安卓独立工作流保留，另可由总入口调用。改 `products/jbots/mobile/android.json` 时同步 `products/jbots/release.jsonc` 的 `android` 和 `build`，正式升级递增构建号，`android-build.txt` 仅触发。签名环境 `jbots-android-signing` 不变，统一归集仅取签名整包，再校验证书、版本与对齐。未改安卓业务或重签。
+
 - `develop`：上游初始基线 `d88e67b1c`，H1 盘点截止 `cbc9645c1`；H3–H8 下文按当前未提交迁移工作树记录，不是验收结论。接手先看[开发入口](../README.md)、[总交接](../HANDOVER.md)、[开发与测试](../DEVELOPMENT.md)、[上游同步规则](../UPSTREAM-SYNC.md)及[移动宿主说明](../../../src/apps/mobile-nsh/README.md)；各阶段验证清单以 [P0-06H 总方案](../P0-06H.md) 为准。
 - **真机证据**：用户已确认 Ubuntu 桌面 2.0.0 + 飞牛 JBots Server 2.0.16 + Android 构建 15 的五项验收通过；五项明细见[总交接](../HANDOVER.md)。构建 15 为本地 ARM64 调试整包，`com.jbots.mobile` 2.0.0，历史记录 SHA-256 `8ea79b2a7bfa8d4552d0823b38466e88220d69346c617aa561996efa1e800da3`。此前飞牛 2.0.13 / Android 构建 14 的十项联调是独立记录。
 - **提交不等于产物**：`06f22d1b4` 落地飞牛 2.0.16 及桌面目录；`9396f0f87` 增加手动安卓打包、独立签名；`1320e32c9` 提交移动实现并增加 `develop` 触发；`df8788ec8` 把设备页分流修到共享 NSH 源目录；`cbc9645c1` 增加 CI 临时类型适配。当前 `android.json` 的构建号是 **16**；`android-build.txt` 的 `16.1 → 16.2 → 16.3` 是触发标记，不是三个 APK 版本。无后续 CI 成功、产物可用、签名连续性或真机覆盖升级结论。

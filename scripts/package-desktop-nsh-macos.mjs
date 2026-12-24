@@ -23,7 +23,7 @@
 // Requires Rust 1.97 or newer for the NSH crates.
 
 import { desktopWebSite } from "./build-desktop-web-ui.mjs";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   backendResources,
@@ -57,14 +57,13 @@ const target = packageTargetTriple(options.target);
 if (!["aarch64-apple-darwin", "x86_64-apple-darwin"].includes(target)) {
   throw new Error(`Unsupported macOS target: ${target}`);
 }
-const { identity, productEnv, outDir } = resolvePackageProduct(options);
+const { identity, productEnv, outDir, version } = resolvePackageProduct(options);
 const nshOut = join(outDir, "nsh-release");
 const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
 const webSite = desktopWebSite(webOut, identity);
 
-const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const artifact = { appName: identity.fileStem, version: pkg.version, os: "macos", arch: target };
+const artifact = { appName: identity.fileStem, version, os: "macos", arch: target };
 const files = desktopPackageFiles(artifact);
 const appName = identity.displayName;
 const executable = identity.fileStem;
@@ -115,8 +114,8 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>CFBundleDisplayName</key><string>${xml(appName)}</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>${pkg.version}</string>
-	<key>CFBundleVersion</key><string>${pkg.version}</string>
+	<key>CFBundleShortVersionString</key><string>${version}</string>
+	<key>CFBundleVersion</key><string>${version}</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>NSHighResolutionCapable</key><true/>
@@ -129,7 +128,7 @@ writeFileSync(join(contents, "Info.plist"), plist);
 
 // Ad hoc signature for local runs; release signing and notarization belong to the release pipeline.
 run("codesign", ["--force", "--deep", "--sign", "-", app]);
-writePackageInfo(app, { ...options, identity, version: pkg.version, executable: `Contents/MacOS/${executable}` });
+writePackageInfo(app, { ...options, identity, version, executable: `Contents/MacOS/${executable}` });
 console.log(`packaged ${app}`);
 
 if (!process.argv.includes("--skip-dmg")) {

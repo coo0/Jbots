@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { androidEnvironment, androidManifest, runnerEnvironment } from './android.mjs';
 import { plan } from '../build.mjs';
+import { release } from '../release/version.mjs';
 import { mobilePackageCommand } from '../../package-mobile-nsh.mjs';
 
 test('Android 只投影独立安装身份，保留上游能力和默认入口', () => {
@@ -10,7 +11,7 @@ test('Android 只投影独立安装身份，保留上游能力和默认入口', 
   const original = JSON.parse(readFileSync(new URL('../../../src/apps/mobile-nsh/nsh.json', import.meta.url)));
   assert.equal(original.id, 'com.openbitfun.mobile');
   const projected = androidManifest(desktop);
-  assert.deepEqual(projected, { ...original, android: { permissions: ['VIBRATE'] }, name: 'JBots', id: 'com.jbots.mobile', icon: './icon.png', version: '2.0.0', build: 16 });
+  assert.deepEqual(projected, { ...original, android: { permissions: ['VIBRATE'] }, name: 'JBots', id: 'com.jbots.mobile', icon: './icon.png', version: release.android, build: release.build });
   assert.throws(() => androidManifest(desktop, original));
   assert.throws(() => androidManifest(desktop, { ...projected, version: '../1' }));
   assert.match(mobilePackageCommand(['android']).args[1], /src[\\/]apps[\\/]mobile-nsh$/);

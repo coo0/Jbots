@@ -38,7 +38,7 @@ export function createWebEntry(rootDir) {
       cpSync(join(ui, item), join(dir, item), { recursive: true });
     }
     const config = JSON.parse(readFileSync(join(ui, 'nsh.json'), 'utf8'));
-    writeFileSync(join(dir, 'nsh.json'), JSON.stringify({ ...config, id, name: identity.displayName }));
+    writeFileSync(join(dir, 'nsh.json'), JSON.stringify({ ...config, id, name: identity.displayName, version: identity.version }));
     // Side-effect imports run in dependency order, before WebApp imports App.
     const file = join(dir, 'Entry.tsx');
     writeFileSync(file, 'import "./install";\nimport "./WebApp";\n');

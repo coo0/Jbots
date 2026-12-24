@@ -1,3 +1,4 @@
+import { readRelease } from '../jbots/release/read-version.mjs';
 import { readServiceEnvironment } from '../jbots/services.mjs';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -92,6 +93,7 @@ export function desktopPackageIdentity(resolution) {
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^[-.]+|[-.]+$/g, '');
   return {
+    ...(resolution.assembly.productId === 'jbots' ? { version: readRelease(resolution.rootDir).desktop } : {}),
     productId: resolution.assembly.productId,
     dataNamespace: resolution.assembly.dataNamespace,
     bundleId: resolution.assembly.bundleId,

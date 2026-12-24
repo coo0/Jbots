@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +52,61 @@ test('发行归集仅执行校验收集步骤，不编译、不发布、不接�
   for (const args of [[], ['publish'], ['collect', '--skip-check'], ['collect', '--profile', 'release']]) {
     assert.throws(() => plan(['release', ...args]), /用法/);
   }
+});
+
+test('三端构建可独立调用或复用，不能直接写入发行草稿', () => {
+  const workflows = join(root, '.github/workflows');
+  assert.ok(!existsSync(join(workflows, 'jbots-desktop-draft.yml')));
+  for (const name of ['desktop', 'android', 'fnos']) {
+    const source = readFileSync(join(workflows, `jbots-${name}.yml`), 'utf8');
+    for (const trigger of ['workflow_call', 'workflow_dispatch', 'push']) {
+      assert.match(source, new RegExp(`^  ${trigger}:`, 'm'));
+    }
+    assert.match(source, /^  contents: read$/m);
+    assert.doesNotMatch(source, /contents: write|gh release|uploads\.github\.com|github\.run_number/);
+    if (name !== 'android') assert.match(source, /overwrite: true/);
+    if (name === 'desktop') assert.ok(source.includes('name: Package (${{ matrix.platform.name }})'));
+    if (name === 'fnos') assert.match(source, /name: Package fnOS$/m);
+    if (name === 'android') {
+      const [build, sign] = source.split('\n  sign:\n');
+      assert.match(sign, /name: Sign Android$/m);
+      assert.doesNotMatch(build, /secrets\.|jbots-android-signing/);
+      assert.match(sign, /environment: jbots-android-signing/);
+      assert.doesNotMatch(sign, /actions\/checkout/);
+      assert.match(sign, /needs\.package\.outputs\.candidate/);
+    }
+  }
+});
+
+test('桌面支持完整矩阵与定向补包，拒绝未知平台、错误分支和提交', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'jbots matrix '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'output');
+  const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, windowsHide: true, encoding: 'utf8' });
+  assert.equal(git.status, 0, git.stderr);
+  const sha = git.stdout.trim();
+  function prepare(platform, event = 'workflow_dispatch', ref = 'refs/heads/develop', commit = sha) {
+    writeFileSync(output, '');
+    const result = spawnSync(process.execPath, ['scripts/jbots/ci-desktop.mjs', 'prepare'], {
+      cwd: root, windowsHide: true, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output,
+        GITHUB_WORKFLOW: 'JBots Build All', GITHUB_EVENT_NAME: event, GITHUB_SHA: commit, GITHUB_REF: ref, JBOTS_PLATFORM: platform },
+    });
+    if (result.status !== 0) throw new Error(result.stderr);
+    const plan = readFileSync(output, 'utf8');
+    assert.match(plan, new RegExp(`^commit=${sha}$`, 'm'));
+    return JSON.parse(plan.match(/^matrix=(.+)$/m)[1]).map(row => row.name).sort();
+  }
+  const platforms = ['linux-x64', 'macos-arm64', 'macos-x64', 'windows-x64'];
+  for (const platform of platforms) assert.deepEqual(prepare(platform), [platform]);
+  assert.deepEqual(prepare('all', 'workflow_call'), platforms);
+  assert.deepEqual(prepare('all', 'push'), platforms);
+  assert.throws(() => prepare('linux-x64', 'push'), /full build workflow/);
+  assert.deepEqual(prepare('', 'push', `refs/tags/jbots-build-${sha.slice(0, 12)}`), platforms);
+  assert.deepEqual(prepare('', 'push', `refs/tags/jbots-build-windows-${sha.slice(0, 12)}`), ['windows-x64']);
+  assert.throws(() => prepare('linux-arm64'), /Unsupported desktop platform/);
+  assert.throws(() => prepare('all', 'workflow_dispatch', 'refs/heads/other'), /develop/);
+  assert.throws(() => prepare('all', 'push', 'refs/tags/jbots-build-fake'), /Unexpected desktop CI tag/);
+  assert.throws(() => prepare('all', 'workflow_dispatch', 'refs/heads/develop', '0'.repeat(40)), /workflow commit/);
 });
 
 test('原生启动器和后端使用同一份品牌，默认构建不注入覆盖', () => {

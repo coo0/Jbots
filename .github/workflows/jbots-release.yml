@@ -1,0 +1,92 @@
+name: JBots Unified Release
+on:
+  workflow_call:
+    inputs:
+      draft:
+        type: boolean
+        default: false
+      draft_id:
+        type: string
+        required: false
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: 'JSON mapping all, desktop, platform, android or fnos to runID@fullSHA'
+        type: string
+        required: true
+      draft:
+        description: Write an unpublished preview draft
+        type: boolean
+        default: false
+      draft_id:
+        description: Existing managed draft ID (only when updating)
+        type: string
+        required: false
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      bundle: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Verify Actions provenance and archives
+        env:
+          SOURCES: ${{ inputs.sources }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/jbots/release/sources.py
+      - run: node scripts/jbots/release/bundle.mjs
+      - name: Recheck Android identity, certificate and alignment without signing secrets
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          bash scripts/jbots/release/verify-apk.sh jbots-release/*.apk
+      - uses: actions/upload-artifact@v6
+        id: archive
+        with:
+          name: jbots-preview-${{ github.run_attempt }}
+          path: |
+            jbots-release/
+            release-notes.md
+            release-manifest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  preview:
+    needs: verify
+    if: inputs.draft && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    permissions:
+      contents: write
+      actions: read
+    concurrency: jbots-unified-draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.verify.outputs.bundle }}
+          merge-multiple: true
+          path: verified
+      - name: Create or update unpublished preview only
+        working-directory: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: node ../scripts/jbots/release/draft.mjs

@@ -1,7 +1,18 @@
 name: JBots Desktop Package
 
 on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: all
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop platform to build
+        type: choice
+        default: all
+        options: [all, windows-x64, macos-arm64, macos-x64, linux-x64]
   push:
     tags:
       - 'jbots-v*'
@@ -11,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: jbots-desktop-${{ github.event_name }}-${{ github.ref }}
+  group: jbots-desktop-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: false
 
 defaults:
@@ -20,6 +31,7 @@ defaults:
 
 jobs:
   prepare:
+    if: github.repository == 'coo0/Jbots'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -36,6 +48,8 @@ jobs:
           package-manager-cache: false
       - name: Resolve version and native runner matrix
         id: plan
+        env:
+          JBOTS_PLATFORM: ${{ inputs.platform || 'all' }}
         run: node scripts/jbots/ci-desktop.mjs prepare
 
   package:
@@ -141,54 +155,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-
-  draft:
-    name: Assemble JBots draft release
-    needs: [prepare, package]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/jbots-v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: jbots-desktop-${{ needs.prepare.outputs.version }}-*
-          path: jbots-artifacts
-      - name: Verify all five packages and combine checksums
-        env:
-          JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
-        run: node scripts/jbots/ci-desktop.mjs collect
-      - name: Create draft only (never update an existing release)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          BUILD_COMMIT: ${{ needs.prepare.outputs.commit }}
-        run: |
-          [[ "$TAG" == "jbots-v$VERSION" ]]
-          ref="refs/tags/$TAG"
-          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-            ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}")
-          tag_commit=$(awk -v ref="$ref" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 }
-            END { print peeled ? peeled : direct }' <<< "$refs")
-          if [[ "$tag_commit" != "$BUILD_COMMIT" ]]; then
-            echo 'The version tag no longer points to the packaged commit.' >&2
-            exit 1
-          fi
-          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
-          if grep -Fxq -- "$TAG" <<< "$existing"; then
-            echo 'A release or draft already exists for this tag; refusing to modify it.' >&2
-            exit 1
-          fi
-          gh release create "$TAG" jbots-release/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --title "JBots Desktop $VERSION" \
-            --notes 'Review-only build: Windows is unsigned; macOS is ad hoc signed and not notarized. On Ubuntu, run the verified executable AppImage with --install for the dedicated browser sandbox profile. Verify the packages before publishing.'

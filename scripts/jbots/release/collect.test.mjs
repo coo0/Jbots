@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const version = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url))).version;
+import { release } from './version.mjs';
+
+const version = release.desktop;
 const packages = {
   'linux-x64': [`JBots-${version}-x86_64.AppImage`],
   'windows-x64': [`JBots-Desktop-${version}-windows-x64.exe`, `JBots-Desktop-${version}-windows-x64-portable.zip`],

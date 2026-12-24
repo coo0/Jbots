@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { parse } from 'yaml';
+
+const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const workflow = name => parse(read(`../../../.github/workflows/jbots-${name}.yml`));
+const all = workflow('build-all');
+const release = workflow('release');
+
+test('总入口复用三个独立工作流，默认仅归集，所有构建成功后才能汇总', () => {
+  const producers = ['desktop', 'android', 'fnos'];
+  for (const name of [...producers, 'release']) {
+    const job = all.jobs[name];
+    assert.equal(job.uses, `./.github/workflows/jbots-${name}.yml`);
+    assert.ok('workflow_call' in workflow(name).on);
+    assert.equal(job.secrets, undefined);
+    if (name !== 'release') assert.equal(job.needs, 'check');
+  }
+  assert.deepEqual(all.jobs.release.needs, producers);
+  assert.equal(all.on.workflow_dispatch.inputs.draft.default, false);
+  assert.equal(all.jobs.release.with.draft, "${{ github.event_name == 'workflow_dispatch' && inputs.draft == true }}");
+  assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
+  assert.equal(all.permissions.contents, 'read');
+});
+
+test('汇总不重新编译，唯一写作业只能读取本次已验证的归档', () => {
+  const { verify, preview } = release.jobs;
+  assert.equal(release.permissions.contents, 'read');
+  for (const entry of Object.values(release.on)) assert.equal(entry.inputs.draft.default, false);
+  assert.equal(verify.permissions, undefined);
+  assert.equal(preview.permissions.contents, 'write');
+  assert.equal(preview.needs, 'verify');
+  assert.match(preview.if, /inputs\.draft && .*refs\/heads\/develop/);
+  assert.equal(preview.concurrency, 'jbots-unified-draft');
+  assert.equal(verify.outputs.bundle, '${{ steps.archive.outputs.artifact-id }}');
+  const download = preview.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with['artifact-ids'], '${{ needs.verify.outputs.bundle }}');
+  assert.equal(download.with.path, preview.steps.at(-1)['working-directory']);
+  assert.doesNotMatch(JSON.stringify(release), /cargo build|package-desktop|android\.mjs|package-fnos|secrets\./);
+  const pin = workflow('android').jobs.sign.env.CERT;
+  assert.ok(read('verify-apk.sh').includes(`cert=${pin}\n`));
+});

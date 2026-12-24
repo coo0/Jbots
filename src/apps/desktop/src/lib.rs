@@ -2202,7 +2202,13 @@ fn spawn_workspace_search_feature_listener(app_handle: HostHandle) {
     });
 }
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = match (
+    option_env!("JBOTS_SERVICES"),
+    option_env!("JBOTS_DESKTOP_VERSION"),
+) {
+    (Some(_), Some(version)) => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 #[cfg(test)]
 mod event_loop_driver_tests {

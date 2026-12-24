@@ -12,9 +12,11 @@ OpenBitFun 已有的功能优先复用原有组件、交互和实现，不为 JB
 
 账号操作统一复用 `src/apps/relay-server/jbots-admin/src/AdminDialog.vue`。表单、查看和危险确认使用相同宽度、圆角、间距及按钮排列，内容高度自适应。删除、移除使用明确的危险按钮和后果说明，不混用独立消息框。图标按钮应带可访问名称；旧账号不支持的操作要明确说明原因及下一步。
 
-## GitHub 桌面打包
+## GitHub 三端打包
 
-`.github/workflows/jbots-desktop.yml` 使用 GitHub 托管的四种原生环境。工作流进入默认分支后，手动运行 `JBots Desktop Package` 只生成 Actions 附件；经批准推送与 `package.json` 版本匹配的 `jbots-vX.Y.Z` 标签才建立草稿，不会自动公开。Windows x64 提供安装包和免安装 ZIP（仍使用用户配置目录），Linux x64 仅提供 AppImage（四个平台共五包），macOS 分 Apple Silicon 和 Intel 两份 DMG。检查 SHA256SUMS 和真机安装升级结果后再考虑发布；Windows 未签名、macOS 仅临时签名。
+以 [P0-06I](P0-06I.md) 为准。`node scripts/jbots/release/version.mjs` 检查组件配置；`JBots Build All` 统一构建，`JBots Unified Release` 仅归集与可选草稿。
+
+`.github/workflows/jbots-desktop.yml` 使用 GitHub 托管的四种原生环境。工作流进入默认分支后，手动运行 `JBots Desktop Package` 只生成 Actions 附件；标签也只构建，不再写草稿。Windows x64 提供安装包和免安装 ZIP（仍使用用户配置目录），Linux x64 仅提供 AppImage（四个平台共五包），macOS 分 Apple Silicon 和 Intel 两份 DMG。检查 SHA256SUMS 和真机安装升级结果后再考虑发布；Windows 未签名、macOS 仅临时签名。
 
 飞牛调试包通过 `bash scripts/jbots/test-fnos-lifecycle.sh <FPK路径>` 回归升级、默认保留和非法删除路径；该测试不操作真实 NAS。
 

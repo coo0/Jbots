@@ -6,6 +6,7 @@ JBots 基于 OpenBitFun 2.0 Preview 独立发行。根目录说明主要面向�
 |---|---|
 | 接手某一端 | [总交接](HANDOVER.md) → [桌面](desktop/HANDOVER.md) / [安卓](android/HANDOVER.md) / [飞牛](fnos/HANDOVER.md) |
 | 目录与上游差异 | [治理方案](P0-06H.md) → [共享边界](shared/INVENTORY.md) → [逐文件清单](shared/BASELINE.md) |
+| 打包与统一下载 | [P0-06I 三端发行](P0-06I.md) · [版本配置](../../products/jbots/release.jsonc) |
 | 新服务器接手 | [交接](HANDOVER.md) → [Linux 搭建](SERVER-SETUP.md) → [开发与测试](DEVELOPMENT.md) |
 | 了解产品 | [技术架构](ARCHITECTURE.md) · [开发路线](ROADMAP.md) |
 | 改品牌、服务、更新 | [独立化方案及八项审查](P0-03.md) · [产品配置](../../products/jbots/) |

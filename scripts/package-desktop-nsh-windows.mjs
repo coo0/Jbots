@@ -24,7 +24,7 @@
 // the WebView2 runtime on the machine that runs the app.
 
 import { desktopWebSite } from "./build-desktop-web-ui.mjs";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { desktopArchitecture } from "./release-assets.mjs";
 import {
@@ -40,7 +40,6 @@ import {
   productIcon,
   requireFiles,
   resolvePackageProduct,
-  root,
   run,
   runDesktopTargetGc,
   writePackageInfo,
@@ -52,7 +51,7 @@ import {
 } from "./windows-installer.mjs";
 
 const options = parseArgs();
-const { identity, productEnv, outDir } = resolvePackageProduct(options);
+const { identity, productEnv, outDir, version } = resolvePackageProduct(options);
 const crossTarget = options.target && options.target.includes("windows");
 if (process.platform !== "win32" && !crossTarget) {
   console.error("package-desktop-nsh-windows: run on Windows, or pass --target <triple>-pc-windows-*");
@@ -70,7 +69,6 @@ const webOut = join(outDir, "web-release");
 if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
 const webSite = desktopWebSite(webOut, identity);
 
-const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const appName = identity.fileStem;
 const executable = `${identity.binaryName}.exe`;
 const app = join(outDir, "windows", appName);
@@ -95,7 +93,7 @@ copyResources(
   app,
 );
 
-writePackageInfo(app, { ...options, identity, version: pkg.version, inBundle: true, executable });
+writePackageInfo(app, { ...options, identity, version, inBundle: true, executable });
 console.log(`packaged ${app}`);
 if (buildInstaller) {
   const arch = desktopArchitecture(packageTargetTriple(options.target));
@@ -103,7 +101,7 @@ if (buildInstaller) {
     sourceDir: app,
     outputDir: outDir,
     identity,
-    version: pkg.version,
+    version,
     arch,
     executable,
     iconPath: existsSync(icon) ? icon : undefined,
@@ -112,7 +110,7 @@ if (buildInstaller) {
   });
   if (!installer.built) throw new Error(`Cannot build Windows installer: ${installer.reason}`);
   requireFiles([installer.outputPath]);
-  preserveLegacyPackages(outDir, { appName, version: pkg.version, os: "windows", arch });
+  preserveLegacyPackages(outDir, { appName, version, os: "windows", arch });
   console.log(`installer ${installer.outputPath}`);
 }
 if (!options.skipBuild) {

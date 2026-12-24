@@ -26,6 +26,7 @@
 // `openbitfun_obp::ui_bundle`; both are checked against
 // `src/crates/adapters/obp/src/ui_bundle_fixture.json`.
 
+import { readRelease } from './jbots/release/read-version.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -194,7 +195,7 @@ export function buildUiBundleManifest(bundleDir, { product = 'openbitfun', versi
   const manifest = {
     schema: MANIFEST_SCHEMA,
     product,
-    version: version ?? readJson(join(root, 'package.json')).version,
+    version: version ?? (product === 'jbots' ? readRelease(root).desktop : readJson(join(root, 'package.json')).version),
     nsh: nsh ?? nshVersion(),
     entry: 'index.html',
     files,

@@ -24,7 +24,7 @@ case "$machine" in
   aarch64) arch=arm64; debarch=arm64; pin=9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900 ;;
   *) echo "Unsupported architecture: $machine" >&2; exit 1 ;;
 esac
-version=$(jq -er '.version' package.json)
+version=$(node scripts/jbots/release/version.mjs | sed -n 's/^desktop=//p')
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
 archive="JBots-Desktop-$version-linux-$arch.tar.gz"
 app="$output/linux/JBots"

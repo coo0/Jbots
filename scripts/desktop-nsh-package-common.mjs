@@ -130,7 +130,9 @@ export function resolvePackageProduct({ productConfig, target } = {}) {
   const outDir = resolution.isDefaultProduct
     ? join(root, "target/desktop-nsh")
     : join(ensureProductOutputDirectory(resolution), "desktop-nsh");
-  return { resolution, identity, productEnv, outDir };
+  const version = identity.version ?? JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  if (identity.productId === "jbots") productEnv.JBOTS_DESKTOP_VERSION = version;
+  return { resolution, identity, productEnv, outDir, version };
 }
 
 /** The product's icon for `platform`, or the OpenBitFun one. */
@@ -695,6 +697,7 @@ export function copyUiBundle(nshOut, dest, identity, platform) {
   if (identity) {
     const appJson = join(dest, "app.json");
     const current = existsSync(appJson) ? JSON.parse(readFileSync(appJson, "utf8")) : {};
+    if (identity.version) current.version = identity.version;
     writeFileSync(appJson, `${JSON.stringify(projectNshAppJson(current, identity, platform))}\n`);
   }
 }
