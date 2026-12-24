@@ -27,6 +27,7 @@ pub async fn account_email_verify(
     app: HostHandle,
     request: AccountEmailVerifyRequest,
 ) -> Result<AccountEmailVerifyResponse, String> {
+    let _transition = super::account_directory::identity_transition().await;
     account_identity::verify_email_sign_in(request)
         .await
         .map_err(|error| error.coded_message())?;
@@ -54,6 +55,7 @@ async fn current_identity() -> Option<AccountIdentityView> {
 async fn complete_sign_in(app: &HostHandle) {
     // The account directory signs in from the identity and wakes the device
     // network.
+    super::account_directory::identity_changed();
     super::account_directory::signed_in();
     if let Err(error) =
         super::remote_connect_api::account_login(super::remote_connect_api::AccountAuthRequest {})
@@ -68,6 +70,7 @@ async fn complete_sign_in(app: &HostHandle) {
 pub async fn account_github_start(
     request: Option<AccessKeySignInRequest>,
 ) -> Result<GitHubAuthStart, String> {
+    let _transition = super::account_directory::identity_transition().await;
     account_identity::start_desktop_sign_in(request)
         .await
         .map_err(|error| error.to_string())
@@ -78,6 +81,7 @@ pub async fn account_github_poll(
     app: HostHandle,
     request: GitHubAuthPollRequest,
 ) -> Result<GitHubAuthPollResponse, String> {
+    let _transition = super::account_directory::identity_transition().await;
     let response = account_identity::poll_auth_flow(request)
         .await
         .map_err(|error| error.to_string())?;

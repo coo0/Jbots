@@ -22,7 +22,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -226,6 +226,7 @@ fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
 
 async fn credentials(
     State(state): State<IssuerState>,
+    nas: Option<Extension<crate::jbots_router::link::NasLink>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -278,15 +279,45 @@ async fn credentials(
         .unwrap_or_default();
     // A device that names itself gets a join token bound to it; without one
     // the Link relay refuses the device (credentials alone do not join).
-    let join = request
-        .device_id
-        .as_deref()
-        .filter(|device| valid_link_device_id(device))
-        .map(|device| {
-            state
-                .signer
-                .mint(&network.network_name, &account_id, device, issued_at)
-        });
+    let join = match (
+        nas,
+        request
+            .device_id
+            .as_deref()
+            .filter(|id| valid_link_device_id(id)),
+    ) {
+        (Some(Extension(nas)), Some(device)) => match nas
+            .issue(
+                &state.signer,
+                token,
+                &network.network_name,
+                &account_id,
+                device,
+            )
+            .await
+        {
+            Ok(join) => Some(join),
+            Err(status) => {
+                let code = if status == StatusCode::UNAUTHORIZED {
+                    "unauthorized"
+                } else {
+                    "link_ticket_unavailable"
+                };
+                return refusal(
+                    status,
+                    code,
+                    "could not issue a Link ticket for this device",
+                );
+            }
+        },
+        (_, Some(device)) => Some(state.signer.mint(
+            &network.network_name,
+            &account_id,
+            device,
+            issued_at,
+        )),
+        (_, None) => None,
+    };
     tracing::info!(
         "Mesh credentials issued: network={}, join_token={}",
         network.network_name,

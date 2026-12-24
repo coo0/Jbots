@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Exercise trusted release payloads with synthetic user data and a private desktop session.
 set -euo pipefail
-if [[ $# != 2 ]]; then echo 'Usage: test-linux-instance.sh IMAGE DEB' >&2; exit 2; fi
+if (( $# < 1 || $# > 2 )); then echo 'Usage: test-linux-instance.sh IMAGE [DEB]' >&2; exit 2; fi
 image=$(realpath "$1")
-deb=$(realpath "$2")
+if [[ $# == 2 ]]; then deb=$(realpath "$2"); fi
 work=$(mktemp -d /tmp/jbots-instance.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -14,13 +14,16 @@ mkdir -m700 home config data cache state run tmp
 clean=(env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$work/home" TMPDIR="$work/tmp"
   XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
   XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/run"
-  OPENBITFUN_MODELS_DEV_PATH="$work/models-dev.json"
+  OPENBITFUN_MODELS_DEV_PATH="$work/models-dev.json" JBOTS_APPIMAGE_PORTABLE=1
   OPENBITFUN_MESH=off OPENBITFUN_OBP_LISTENER=off)
-"${clean[@]}" dpkg-deb -x "$deb" "$work/deb"
-runner="$work/deb/opt/jbots/openbitfun-nsh"
+runners=("$image")
+if [[ $# == 2 ]]; then
+  "${clean[@]}" dpkg-deb -x "$deb" "$work/deb"
+  runners+=("$work/deb/opt/jbots/openbitfun-nsh")
+fi
 printf '%s\n' '{"openai":{"id":"openai","name":"OpenAI","models":{"gpt-test":{"id":"gpt-test","name":"GPT Test"}}}}' > models-dev.json
 
-"${clean[@]}" xvfb-run -a dbus-run-session -- bash -seu -o pipefail -- "$image" "$runner" <<'TEST'
+"${clean[@]}" xvfb-run -a dbus-run-session -- bash -seu -o pipefail -- "${runners[@]}" <<'TEST'
 marker=jbots-test-upstream-only
 upstream=(home/.openbitfun config/openbitfun data/OpenBitFun)
 session="home/.openbitfun/projects/$marker/sessions/$marker"
@@ -64,7 +67,7 @@ ready() {
     grep -rqi 'backend ready' config/jbots/logs 2>/dev/null
 }
 
-for first in "$1" "$2"; do
+for first in "$@"; do
   "$first" >primary.log 2>&1 & pid=$!
   trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do
@@ -82,7 +85,7 @@ for first in "$1" "$2"; do
   else
     cp home/.jbots/device_identity.json first-device
   fi
-  for next in "$1" "$2"; do
+  for next in "$@"; do
     timeout 15 "$next" >secondary.log 2>&1 || { tail secondary.log; exit 1; }
     if grep -q 'Desktop Starting' secondary.log; then echo 'Duplicate backend started' >&2; exit 1; fi
     test "$(owner)" = "(uint32 $pid,)"
@@ -92,7 +95,7 @@ for first in "$1" "$2"; do
   trap - EXIT
   check_isolation
   mv config/jbots/logs "logs-$pid"
-  echo "Primary $pid retained after AppImage and DEB launches; upstream fixtures unchanged"
+  echo "Primary $pid retained after repeated launches; upstream fixtures unchanged"
 done
 echo 'Verified explicit startup disable switches only; no network traffic was measured.'
 TEST

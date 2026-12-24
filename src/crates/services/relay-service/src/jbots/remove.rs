@@ -57,8 +57,7 @@ pub(crate) async fn delete_account(path: &Path, group: &str) -> Result<()> {
 
     // Normal SQL failures roll back both databases. The live directory uses
     // WAL, so SQLite does not guarantee cross-file atomicity on a host crash.
-    tx.commit().await?;
-    Ok(())
+    crate::jbots_router::link::commit_revocation(tx, path, group, None).await
 }
 
 async fn attach_directory(tx: &mut sqlx::SqliteConnection, directory: &Path) -> Result<bool> {
@@ -102,8 +101,12 @@ pub(super) async fn revoke_directory(
         .fetch_one(&mut *tx).await?;
     if mapped {
         // Cascades to auth_tokens, delegated keys and the enrollment mapping.
-        sqlx::query("DELETE FROM directory.devices WHERE user_id=? AND device_id=(SELECT device_id FROM directory.jbots_enrollments WHERE user_id=? AND enrollment_id=?)")
-            .bind(group).bind(group).bind(enrollment).execute(&mut *tx).await?;
+        let removed: Option<String> = sqlx::query_scalar("DELETE FROM directory.devices WHERE user_id=? AND device_id=(SELECT device_id FROM directory.jbots_enrollments WHERE user_id=? AND enrollment_id=?) RETURNING device_id")
+            .bind(group).bind(group).bind(enrollment).fetch_optional(&mut *tx).await?;
+        if let Some(device) = removed {
+            sqlx::query("INSERT INTO main.nas_revoked_devices(group_id,device_id) VALUES(?,?) ON CONFLICT DO NOTHING")
+                .bind(group).bind(device).execute(&mut *tx).await?;
+        }
     }
     Ok(())
 }

@@ -694,6 +694,48 @@ impl AccountClient {
             .await
     }
 
+    /// Watch the NAS membership log, not the list of control targets (which
+    /// deliberately omits phones). An old NAS must not look like an empty set.
+    pub async fn watch_nas_enrollments(
+        &self,
+        relay_url: &str,
+        session: &AccountSession,
+        revision: Option<&str>,
+    ) -> Result<Option<(String, Vec<String>)>> {
+        #[derive(Deserialize)]
+        struct Snapshot {
+            revision: String,
+            revoked_device_ids: Vec<String>,
+        }
+        let Some(scope) = session.nas_scope.as_ref() else {
+            return Ok(None);
+        };
+        let (http, pinned) = directory_http_client(relay_url, Some(scope))?;
+        if pinned.is_none() {
+            return Err(anyhow!("NAS directory binding required"));
+        }
+        let mut url = Self::endpoint(relay_url, "/api/enrollment-revocations")?;
+        if let Some(cursor) = revision {
+            url.query_pairs_mut().append_pair("revision", cursor);
+        }
+        let response = http
+            .get(url)
+            .header("Authorization", Self::auth_header(session))
+            .send()
+            .await?;
+        match response.status().as_u16() {
+            404 | 405 => return Ok(None),
+            200 => {}
+            _ => return Err(Self::into_error(response).await),
+        }
+        let snapshot: Snapshot = response.json().await?;
+        super::relay_http::directory_nas(relay_url, Some(scope))?;
+        if snapshot.revision.is_empty() || snapshot.revision.len() > 128 {
+            return Err(anyhow!("Invalid NAS enrollment revision"));
+        }
+        Ok(Some((snapshot.revision, snapshot.revoked_device_ids)))
+    }
+
     /// Refresh the NAS directory heartbeat and report this device's inbound setting.
     /// An older NAS ignores the optional query parameter.
     pub async fn report_directory_presence(

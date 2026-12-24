@@ -1197,7 +1197,7 @@ mod tests {
             issuer_pin: issuer.cache_pin(),
             credentials,
         };
-        let save = |cached| {
+        let save = |cached: &CachedCredentials| {
             write_private(
                 &dir.path().join(NAS_CREDENTIALS_FILE),
                 &serde_json::to_vec(cached).unwrap(),

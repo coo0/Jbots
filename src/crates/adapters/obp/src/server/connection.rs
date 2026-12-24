@@ -645,8 +645,12 @@ where
         }
     };
     let Some(session) = hello else {
+        if let Some(reason) = *stop.borrow() {
+            let _ = outbox.try_send(Message::Close(Some(reason.close_frame())));
+        }
         drop(outbox);
-        let _ = writer.await;
+        let _ = tokio::time::timeout(Duration::from_millis(250), &mut writer).await;
+        writer.abort();
         return;
     };
     let credit = session.credit.clone();
@@ -688,58 +692,62 @@ where
     ping.tick().await;
     let mut last_heard = tokio::time::Instant::now();
     let stop_reason = loop {
-        if let Some(reason) = *stop.borrow() {
-            break Some(reason);
-        }
-        tokio::select! {
-            message = stream.next() => {
-                let Some(Ok(message)) = message else { break None };
-                last_heard = tokio::time::Instant::now();
-                match message {
-                    Message::Text(text) => {
-                        handle_message(text.as_str(), &context, &outbox, credit.as_deref(), &calls, fleet.as_ref()).await;
+        let next = tokio::select! {
+            biased;
+            result = stop.wait_for(Option::is_some) => {
+                break Some(result.ok().and_then(|reason| *reason).unwrap_or(StopReason::Shutdown));
+            }
+            next = async {
+                tokio::select! {
+                    message = stream.next() => {
+                        let Some(Ok(message)) = message else { return false };
+                        last_heard = tokio::time::Instant::now();
+                        match message {
+                            Message::Text(text) => {
+                                handle_message(text.as_str(), &context, &outbox, credit.as_deref(), &calls, fleet.as_ref()).await;
+                            }
+                            Message::Binary(_) => {
+                                let frame = error_frame(&Value::Null, &RpcError::new(INVALID_REQUEST, "binary frames are not part of OBP"));
+                                let _ = send_text(&outbox, frame).await;
+                            }
+                            Message::Close(_) => return false,
+                            Message::Ping(_) | Message::Pong(_) => {}
+                        }
                     }
-                    Message::Binary(_) => {
-                        let frame = error_frame(&Value::Null, &RpcError::new(INVALID_REQUEST, "binary frames are not part of OBP"));
-                        let _ = send_text(&outbox, frame).await;
+                    _ = ping.tick() => {
+                        if last_heard.elapsed() > context.limits.idle_timeout {
+                            log::debug!("OBP connection idle; closing: scope={}", context.scope.wire_name());
+                            return false;
+                        }
+                        let _ = outbox.send(Message::Ping(Vec::new().into())).await;
                     }
-                    Message::Close(_) => break None,
-                    Message::Ping(_) | Message::Pong(_) => {}
                 }
-            }
-            _ = ping.tick() => {
-                if last_heard.elapsed() > context.limits.idle_timeout {
-                    log::debug!("OBP connection idle; closing: scope={}", context.scope.wire_name());
-                    break None;
-                }
-                let _ = outbox.send(Message::Ping(Vec::new().into())).await;
-            }
-            changed = stop.changed() => {
-                if changed.is_err() { break Some(StopReason::Shutdown); }
-                if let Some(reason) = *stop.borrow() { break Some(reason); }
-            }
+                true
+            } => next,
+        };
+        if !next {
+            break None;
         }
     };
     pump.abort();
+    // Bound the flush even when the peer is no longer reading and detached
+    // RPC tasks still hold outbox senders.
+    let _ = tokio::time::timeout(Duration::from_millis(250), async {
+        if let Some(reason) = stop_reason {
+            let _ = outbox
+                .send(Message::Close(Some(reason.close_frame())))
+                .await;
+        } else {
+            let _ = outbox.try_send(Message::Close(None));
+        }
+        drop(outbox);
+        let _ = (&mut writer).await;
+    })
+    .await;
+    writer.abort();
     #[cfg(feature = "fleet")]
     if let Some(binding) = &fleet {
         binding.mux.drop_client(binding.key).await;
-    }
-    if let Some(reason) = stop_reason {
-        let _ = outbox
-            .send(Message::Close(Some(reason.close_frame())))
-            .await;
-        drop(outbox);
-        let _ = writer.await;
-    } else {
-        // The peer already closed or disconnected. Send a best-effort Close
-        // sentinel and detach/abort the writer if detached RPC tasks still
-        // hold `outbox` clones so the socket sink, connection entry, and
-        // `fleet_clients` slot are released promptly instead of blocking.
-        let _ = outbox.try_send(Message::Close(None));
-        drop(outbox);
-        let _ = tokio::time::timeout(Duration::from_millis(250), &mut writer).await;
-        writer.abort();
     }
 }
 

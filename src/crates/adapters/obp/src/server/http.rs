@@ -473,7 +473,8 @@ async fn upgrade(
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            let Some((id, stop)) = server.register_connection_via(scope.clone(), via_mesh) else {
+            let Some((id, stop)) = server.register_connection_via(scope.clone(), via_mesh, None)
+            else {
                 return;
             };
             struct UnregisterGuard {

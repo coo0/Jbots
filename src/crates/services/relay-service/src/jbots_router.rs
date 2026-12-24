@@ -1,6 +1,6 @@
 //! JBots-only control plane. Both consumers use the same local authority;
 //! no upstream identity URL or network fallback is constructed here.
-mod link;
+pub(crate) mod link;
 use crate::{identity::IdentityVerifier, jbots, mesh_issuer};
 use axum::{Extension, Router};
 pub use link::local_link_router;
@@ -49,12 +49,21 @@ pub async fn build_nas_router(
         easytier_version: "2.7.1".into(),
     };
     jbots::enrollment::initialize(&directory).await?;
+    let admission = link::NasLink {
+        identity_path: tokio::fs::canonicalize(identity).await?,
+        identity: pool.clone(),
+        directory: directory.clone(),
+        verifier: crate::link_token::JoinTokenSigner::from_issuer_key(&key).verifier(),
+    };
+    let revocations = jbots::revocations::router(pool.clone(), directory.clone());
     let devices = crate::build_directory_router(Instant::now(), directory, version, vec![])
-        .layer(Extension(verifier.clone()));
+        .layer(Extension(verifier.clone()))
+        .merge(revocations);
     Ok(mesh_issuer::router_with_verifier(issuer, verifier)
+        .layer(Extension(admission.clone()))
         .nest("/account", jbots::native_router(pool))
         .nest("/directory", devices)
-        .merge(local_link_router(link_port))
+        .merge(link::nas_router(link_port, admission))
         .layer(axum::middleware::from_fn(
             |req: axum::extract::Request, next: axum::middleware::Next| async move {
                 use axum::{http::StatusCode, response::IntoResponse};

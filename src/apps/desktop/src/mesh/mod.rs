@@ -22,7 +22,7 @@ pub mod route;
 #[cfg(test)]
 mod directory_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -52,11 +52,29 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 struct AccountKey {
     user_id: String,
     device_id: String,
+    nas_scope: Option<crate::api::account_directory::NasScope>,
+}
+
+fn nas_retired() -> bool {
+    crate::api::account_directory::NasScope::current().is_some_and(|scope| scope.is_retired())
 }
 
 /// The same-account directory through the signed-in account session.
 struct AccountMeshAuthority {
     account: AccountKey,
+}
+
+impl AccountMeshAuthority {
+    fn check_device(&self, device_id: &str) -> Result<(), String> {
+        if self.account.nas_scope != crate::api::account_directory::NasScope::current()
+            || !peer_authorized(device_id)
+        {
+            return Err(format!(
+                "mesh_revoked: NAS authorization changed for {device_id}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl MeshAuthority for AccountMeshAuthority {
@@ -66,6 +84,7 @@ impl MeshAuthority for AccountMeshAuthority {
 
     fn pair_key<'a>(&'a self, device_id: &'a str) -> PairKeyFuture<'a> {
         Box::pin(async move {
+            self.check_device(device_id)?;
             if !openbitfun_link::handshake::valid_device_id(device_id) {
                 return Err("invalid device id".to_string());
             }
@@ -87,6 +106,7 @@ impl MeshAuthority for AccountMeshAuthority {
 
     fn refresh_pair_key<'a>(&'a self, device_id: &'a str) -> PairKeyFuture<'a> {
         Box::pin(async move {
+            self.check_device(device_id)?;
             if !openbitfun_link::handshake::valid_device_id(device_id) {
                 return Err("invalid device id".to_string());
             }
@@ -109,6 +129,7 @@ impl MeshAuthority for AccountMeshAuthority {
     /// gives the account's cloud agent its narrow scope.
     fn device_kind<'a>(&'a self, device_id: &'a str) -> openbitfun_obp::DeviceKindFuture<'a> {
         Box::pin(async move {
+            self.check_device(device_id)?;
             crate::api::account_directory::with_directory_session(
                 |session, directory_url| async move {
                     if session.user_id != self.account.user_id {
@@ -126,27 +147,90 @@ impl MeshAuthority for AccountMeshAuthority {
 }
 
 /// The desktop's account session as Link needs it.
-struct DesktopAccountSession;
+#[derive(Default)]
+struct DesktopAccountSession {
+    last_nas: Mutex<Option<(crate::api::account_directory::NasScope, AccountIdentity)>>,
+}
+
+impl DesktopAccountSession {
+    fn remember_nas(
+        &self,
+        scope: crate::api::account_directory::NasScope,
+        account: Result<Option<AccountIdentity>, ()>,
+        retired: bool,
+    ) -> Option<AccountIdentity> {
+        let mut last = lock(&self.last_nas);
+        match account {
+            _ if retired => {
+                *last = None;
+                None
+            }
+            Ok(Some(account)) => {
+                *last = Some((scope, account.clone()));
+                Some(account)
+            }
+            Ok(None) => {
+                *last = None;
+                None
+            }
+            Err(()) => last
+                .as_ref()
+                .filter(|(previous, _)| previous == &scope)
+                .map(|(_, account)| account.clone()),
+        }
+    }
+}
 
 impl AccountSession for DesktopAccountSession {
     fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>> {
-        Box::pin(async {
-            MeshRuntime::account().await.map(|account| AccountIdentity {
-                user_id: account.user_id,
-                device_id: account.device_id,
-            })
+        Box::pin(async move {
+            use crate::api::account_directory::{confirmed_nas_sign_out, NasScope};
+            let scope = NasScope::current();
+            if scope.as_ref().is_some_and(NasScope::is_retired) {
+                *lock(&self.last_nas) = None;
+                return None;
+            }
+            let account = MeshRuntime::account().await;
+            if NasScope::current() != scope {
+                return None;
+            }
+            let Some(scope) = scope else {
+                *lock(&self.last_nas) = None;
+                return account.ok().flatten();
+            };
+            let confirmed = account.is_err() && confirmed_nas_sign_out(&scope).await;
+            if !scope.is_current() {
+                return None;
+            }
+            let retired = confirmed || scope.is_retired();
+            self.remember_nas(scope, account, retired)
         })
     }
 
     fn access_token(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
-        Box::pin(async {
+        Box::pin(async move {
+            use crate::api::account_directory::NasScope;
+            let scope = NasScope::current();
+            if let Some(scope) = &scope {
+                if scope.is_retired()
+                    || !lock(&self.last_nas)
+                        .as_ref()
+                        .is_some_and(|(verified, _)| verified == scope)
+                {
+                    return Ok(None);
+                }
+            }
             let mut identity = openbitfun_services_integrations::account_identity::AccountIdentityClient::from_environment()
                 .await
                 .map_err(|error| error.to_string())?;
-            identity
+            let token = identity
                 .access_token()
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
+            if NasScope::current() != scope || scope.as_ref().is_some_and(NasScope::is_retired) {
+                return Ok(None);
+            }
+            token
         })
     }
 }
@@ -238,15 +322,43 @@ struct DirectoryCache {
     names: Option<(Instant, HashMap<String, String>)>,
 }
 
+#[derive(Default)]
+struct RevokedPeers {
+    account: Option<(crate::api::account_directory::NasScope, String)>,
+    ids: HashSet<String>,
+    generations: HashMap<String, u64>,
+}
+
+impl RevokedPeers {
+    fn replace(&mut self, ids: HashSet<String>) -> (Vec<String>, Vec<String>) {
+        let revoked: Vec<_> = ids.difference(&self.ids).cloned().collect();
+        let restored = self.ids.difference(&ids).cloned().collect();
+        for id in &revoked {
+            let generation = self.generations.entry(id.clone()).or_default();
+            *generation = generation.wrapping_add(1);
+        }
+        self.ids = ids;
+        (revoked, restored)
+    }
+
+    /// A re-enrollment permits new dials, not ones that started before removal.
+    fn dial_generation(&self, device_id: &str) -> Option<u64> {
+        (!self.ids.contains(device_id))
+            .then(|| self.generations.get(device_id).copied().unwrap_or_default())
+    }
+}
+
 /// The device network of this process.
 pub struct MeshRuntime {
     obp: Option<Arc<ObpServer>>,
     link: Arc<Link>,
+    account_session: Arc<DesktopAccountSession>,
     status: watch::Sender<MeshStatus>,
     /// The account whose OBP mesh listener runs.
     serving: tokio::sync::Mutex<Option<AccountKey>>,
     probes: Mutex<HashMap<String, ProbeEntry>>,
     directory: Mutex<DirectoryCache>,
+    revoked_peers: Mutex<RevokedPeers>,
 }
 
 static RUNTIME: OnceLock<Arc<MeshRuntime>> = OnceLock::new();
@@ -254,6 +366,10 @@ static RUNTIME: OnceLock<Arc<MeshRuntime>> = OnceLock::new();
 /// The running network runtime, when the native host started one.
 pub fn global() -> Option<Arc<MeshRuntime>> {
     RUNTIME.get().cloned()
+}
+
+pub(crate) fn peer_authorized(device_id: &str) -> bool {
+    !nas_retired() && !global().is_some_and(|mesh| mesh.is_revoked(device_id))
 }
 
 impl MeshRuntime {
@@ -265,6 +381,7 @@ impl MeshRuntime {
             .into_iter()
             .filter(|peer| {
                 !peer.role.is_controller()
+                    && !self.is_revoked(&peer.hostname)
                     && openbitfun_link::handshake::valid_device_id(&peer.hostname)
             })
             .map(|peer| peer.hostname)
@@ -287,14 +404,20 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl MeshRuntime {
-    fn new(link: Arc<Link>, obp: Option<Arc<ObpServer>>) -> Arc<Self> {
+    fn new(
+        link: Arc<Link>,
+        account_session: Arc<DesktopAccountSession>,
+        obp: Option<Arc<ObpServer>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             obp,
             status: watch::channel(link.status()).0,
             link,
+            account_session,
             serving: tokio::sync::Mutex::new(None),
             probes: Mutex::new(HashMap::new()),
             directory: Mutex::new(DirectoryCache::default()),
+            revoked_peers: Mutex::new(RevokedPeers::default()),
         })
     }
 
@@ -321,65 +444,167 @@ impl MeshRuntime {
         self.link.wake();
     }
 
-    async fn account() -> Option<AccountKey> {
+    async fn account() -> Result<Option<AccountIdentity>, ()> {
         use crate::api::{account_directory, remote_connect_api};
-        let generation = remote_connect_api::account_context_generation();
         let (session, _) = match account_directory::read_directory_context().await {
             Ok(context) => context,
             Err(_) => {
-                if account_directory::current_sessions().is_nas_bound() {
-                    // The directory just checked /me. Avoid a second network
-                    // timeout via cached() when the NAS is unreachable.
-                    remote_connect_api::reconcile_nas_sign_out(generation).await;
-                } else {
+                if !account_directory::current_sessions().is_nas_bound() {
                     remote_connect_api::sync_device_routing_claim().await;
                 }
-                return None;
+                return Err(());
             }
         };
-        if !crate::api::remote_connect_api::claim_primary_device_routing_for_link().await {
-            return None;
+        if !remote_connect_api::claim_primary_device_routing_for_link().await {
+            return Ok(None);
         }
-        let device_id = crate::api::remote_connect_api::current_device_id_for_peer().ok()?;
-        Some(AccountKey {
+        let device_id = remote_connect_api::current_device_id_for_peer().map_err(|_| ())?;
+        Ok(Some(AccountIdentity {
             user_id: session.user_id,
             device_id,
-        })
+        }))
+    }
+
+    /// Applies a successful NAS revocation snapshot, never Link presence.
+    /// Caller holds the identity transition boundary for `scope`.
+    pub(crate) async fn apply_nas_revocations(
+        &self,
+        scope: crate::api::account_directory::NasScope,
+        session: openbitfun_services_integrations::remote_connect::account::AccountSession,
+        directory_url: &str,
+        ids: HashSet<String>,
+    ) -> bool {
+        let serving = self.serving.lock().await;
+        let Some(account) = serving.as_ref().filter(|account| {
+            account.user_id == session.user_id && account.nas_scope.as_ref() == Some(&scope)
+        }) else {
+            return false;
+        };
+        if !scope.is_current() || scope.is_retired() {
+            return false;
+        }
+        let ids = ids
+            .into_iter()
+            .filter(|id| {
+                id != &account.device_id && openbitfun_link::handshake::valid_device_id(id)
+            })
+            .collect();
+        let (revoked, restored) = {
+            let mut state = lock(&self.revoked_peers);
+            state.account = Some((scope, session.user_id.clone()));
+            state.replace(ids)
+        };
+        if let Some(server) = &self.obp {
+            for id in &revoked {
+                server.set_inbound_device_allowed(id, false);
+            }
+            for id in restored {
+                server.set_inbound_device_allowed(&id, true);
+            }
+        }
+        for id in &revoked {
+            lock(&self.probes).remove(id);
+            route::DesktopMeshRoute::global().disconnect(id);
+            crate::api::html_preview_api::release_peer_previews(id);
+        }
+        for id in &revoked {
+            peer_link::global().disconnect(id).await;
+            if let Err(error) = session.invalidate_peer_key(directory_url, id).await {
+                log::debug!("NAS device key invalidation failed: {error}");
+            }
+        }
+        if !revoked.is_empty() {
+            self.invalidate_directory_cache();
+            crate::fleet::presence_changed();
+        }
+        true
+    }
+
+    fn is_revoked(&self, device_id: &str) -> bool {
+        self.dial_generation(device_id).is_none()
+    }
+
+    fn dial_generation(&self, device_id: &str) -> Option<u64> {
+        lock(&self.revoked_peers).dial_generation(device_id)
+    }
+
+    fn reset_peer_revocations_for(&self, account: &AccountKey) {
+        let restored = {
+            let mut state = lock(&self.revoked_peers);
+            let same_account = state.account.as_ref().is_some_and(|(scope, user_id)| {
+                user_id == &account.user_id && scope.is_same_endpoint()
+            });
+            if same_account {
+                return;
+            }
+            state.account = None;
+            state.generations.clear();
+            std::mem::take(&mut state.ids)
+        };
+        if let Some(server) = &self.obp {
+            for id in restored {
+                server.set_inbound_device_allowed(&id, true);
+            }
+        }
+    }
+
+    pub(crate) async fn retire_nas(&self) {
+        self.wake();
+        let mut serving = self.serving.lock().await;
+        if serving.take().is_some() {
+            self.stop_serving().await;
+        }
+    }
+
+    async fn stop_serving(&self) {
+        if let Some(server) = &self.obp {
+            server.stop_mesh();
+        }
+        crate::fleet::stop();
+        crate::api::account_settings_sync_api::detach_replica();
+        crate::api::html_preview_api::release_all_previews();
+        route::DesktopMeshRoute::global().clear();
+        peer_link::shutdown_global().await;
+        lock(&self.probes).clear();
+        self.invalidate_directory_cache();
     }
 
     /// Keeps the OBP mesh listener in step with Link: serving while Link
     /// runs for an account, stopped (with every mesh connection and Peer
     /// Device Mode link) when it stops or the account changes.
     async fn reconcile_listener(self: &Arc<Self>, status: &MeshStatus) {
+        use crate::api::account_directory::NasScope;
+        let scope = NasScope::current();
         let account = if status.state == MeshState::Running {
-            self.link.account().await.map(|account| AccountKey {
-                user_id: account.user_id,
-                device_id: account.device_id,
+            self.link.account().await.and_then(|account| {
+                if let Some(scope) = &scope {
+                    if !lock(&self.account_session.last_nas).as_ref().is_some_and(
+                        |(verified, identity)| verified == scope && identity == &account,
+                    ) {
+                        return None;
+                    }
+                }
+                Some(AccountKey {
+                    user_id: account.user_id,
+                    device_id: account.device_id,
+                    nas_scope: scope.clone(),
+                })
             })
         } else {
             None
         };
         let mut serving = self.serving.lock().await;
+        let account = account.filter(|_| NasScope::current() == scope && !nas_retired());
         if *serving == account {
             return;
         }
         if serving.take().is_some() {
-            // The fleet, mesh route cache, HTML previews, and peer links ride
-            // the network; they end with it.
-            crate::fleet::stop();
-            crate::api::account_settings_sync_api::detach_replica();
-            crate::api::html_preview_api::release_all_previews();
-            route::DesktopMeshRoute::global().clear();
-            peer_link::shutdown_global().await;
-            if let Some(server) = &self.obp {
-                server.stop_mesh();
-            }
-            lock(&self.probes).clear();
-            self.invalidate_directory_cache();
+            self.stop_serving().await;
         }
         let Some(account) = account else {
             return;
         };
+        self.reset_peer_revocations_for(&account);
         if let Some(server) = &self.obp {
             let authority: Arc<dyn MeshAuthority> = Arc::new(AccountMeshAuthority {
                 account: account.clone(),
@@ -436,6 +661,13 @@ impl MeshRuntime {
 
     async fn dialer(&self) -> Result<MeshDialer, String> {
         let account = self.serving.lock().await.clone();
+        if nas_retired()
+            || account.as_ref().is_some_and(|account| {
+                account.nas_scope != crate::api::account_directory::NasScope::current()
+            })
+        {
+            return Err("mesh_signed_out: local NAS authorization changed".to_string());
+        }
         match (self.link.node(), account) {
             (Some(_), Some(account)) => Ok(MeshDialer {
                 connector: Arc::new(LinkConnector(Arc::clone(&self.link))),
@@ -564,7 +796,10 @@ impl MeshRuntime {
         let probes = status
             .peers
             .iter()
-            .filter(|peer| openbitfun_link::handshake::valid_device_id(&peer.hostname))
+            .filter(|peer| {
+                !self.is_revoked(&peer.hostname)
+                    && openbitfun_link::handshake::valid_device_id(&peer.hostname)
+            })
             .map(|peer| {
                 let dialer = &dialer;
                 let own_ip = own_ip.clone();
@@ -644,6 +879,11 @@ impl MeshRuntime {
         device_id: &str,
         options: MeshConnectOptions,
     ) -> Result<MeshObpConnection, String> {
+        use crate::api::account_directory::NasScope;
+        let scope = NasScope::current();
+        let generation = self
+            .dial_generation(device_id)
+            .ok_or_else(|| format!("mesh_revoked: NAS revoked device {device_id}"))?;
         let dialer = self.dialer().await?;
         // Use the same Link snapshot that wakes the peer pool. The desktop
         // publishes its UI copy after reconciling the listener.
@@ -680,9 +920,13 @@ impl MeshRuntime {
             virtual_ip,
             port,
         };
-        match dialer.connect(&target, options.clone()).await {
+        let result = match dialer.connect(&target, options.clone()).await {
             Ok(connection) => Ok(connection),
-            Err(error) if port.is_some() => {
+            Err(error)
+                if port.is_some()
+                    && self.dial_generation(device_id) == Some(generation)
+                    && NasScope::current() == scope =>
+            {
                 lock(&self.probes).remove(device_id);
                 dialer
                     .connect(
@@ -696,7 +940,16 @@ impl MeshRuntime {
                     .map_err(|_| error)
             }
             Err(error) => Err(error),
+        };
+        let connection = result?;
+        if self.dial_generation(device_id) != Some(generation)
+            || nas_retired()
+            || NasScope::current() != scope
+        {
+            connection.request_close();
+            return Err("mesh_revoked: device or local NAS authorization changed".to_string());
         }
+        Ok(connection)
     }
 
     /// Opens an OBP connection to the account's cloud node (`cloud-…`) at
@@ -782,11 +1035,16 @@ pub fn start_for_native_host(data_dir: &Path) {
         log::info!("Device network disabled by OPENBITFUN_MESH");
         return;
     }
+    let account_session = Arc::new(DesktopAccountSession::default());
     let link = Link::start(
         LinkOptions::from_environment(data_dir.join("mesh"), crate::VERSION),
-        Arc::new(DesktopAccountSession),
+        account_session.clone(),
     );
-    let runtime = MeshRuntime::new(link, crate::backend_protocol::ws::global_server());
+    let runtime = MeshRuntime::new(
+        link,
+        account_session,
+        crate::backend_protocol::ws::global_server(),
+    );
     if RUNTIME.set(Arc::clone(&runtime)).is_err() {
         log::warn!("Device network runtime was already started in this process");
         return;

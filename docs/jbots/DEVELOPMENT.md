@@ -12,7 +12,7 @@ OpenBitFun 已有的功能优先复用原有组件、交互和实现，不为 JB
 
 ## GitHub 桌面打包
 
-`.github/workflows/jbots-desktop.yml` 使用 GitHub 托管的四种原生环境。工作流进入默认分支后，手动运行 `JBots Desktop Package` 只生成 Actions 附件；经批准推送与 `package.json` 版本匹配的 `jbots-vX.Y.Z` 标签才建立草稿，不会自动公开。Windows x64 提供安装包和免安装 ZIP（仍使用用户配置目录），Linux x64 提供 AppImage 和 DEB，macOS 分 Apple Silicon 和 Intel 两份 DMG。检查 SHA256SUMS 和真机安装升级结果后再考虑发布；Windows 未签名、macOS 仅临时签名，DEB 维护者邮箱仍是占位值。
+`.github/workflows/jbots-desktop.yml` 使用 GitHub 托管的四种原生环境。工作流进入默认分支后，手动运行 `JBots Desktop Package` 只生成 Actions 附件；经批准推送与 `package.json` 版本匹配的 `jbots-vX.Y.Z` 标签才建立草稿，不会自动公开。Windows x64 提供安装包和免安装 ZIP（仍使用用户配置目录），Linux x64 仅提供 AppImage（四个平台共五包），macOS 分 Apple Silicon 和 Intel 两份 DMG。检查 SHA256SUMS 和真机安装升级结果后再考虑发布；Windows 未签名、macOS 仅临时签名。
 
 飞牛调试包通过 `bash scripts/jbots/test-fnos-lifecycle.sh <FPK路径>` 回归升级、默认保留和非法删除路径；该测试不操作真实 NAS。
 
@@ -35,22 +35,27 @@ release-fast 用于本机验收；默认桌面构建不等于已公证或发布�
 在 Ubuntu 24.04 本机构建，除桌面开发环境外需 `jq`、`desktop-file-utils`、`dpkg-dev`、`squashfs-tools`、`curl` 与 WebKitGTK 6 运行库，确保 `nsh` 在 PATH。先执行上面的 `check`，然后按需选择：
 
 ```bash
-node scripts/jbots/build.mjs linux --profile release-fast  # 一次桌面构建生成两种格式
 node scripts/jbots/build.mjs appimage --profile release-fast
-node scripts/jbots/build.mjs deb --profile release-fast
 (cd dist/jbots && sha256sum -c SHA256SUMS)
 ```
 
 默认配置为 `release`。每次均从产品入口构建，`dist/jbots/SHA256SUMS` 只列本次选中的格式及 tar.gz；同名文件被替换，其他历史文件不属于本次交付。AppImage 默认下载并验证对应架构的 Type 2 runtime；离线时可设置 `JBOTS_APPIMAGE_RUNTIME` 为本地 runtime 路径，仍强制校验。哈希变化时停止并审查来源，不跳过校验。
 
-AppImage 直接启动挂载目录中的 JBots，内含桌面条目但不自动注册到宿主。DEB 的 `jbots-desktop` 安装到 `/opt/jbots`，命令为 `/usr/bin/jbots-desktop`，包含系统桌面入口及图标。用户级同名 `.desktop` 优先于系统入口，安装验收前应核实实际启动路径。可先用 `apt-get -s install ./dist/jbots/JBots-2.0.0-amd64.deb` 模拟依赖解析，替换为实际文件名。正式发布前需确认维护者联系方式，当前包使用 `.invalid` 占位地址。
+校验下载的 `SHA256SUMS` 后，以普通桌面用户执行（文件名按版本调整）：
+
+```bash
+chmod +x JBots-2.0.0-x86_64.AppImage
+./JBots-2.0.0-x86_64.AppImage --install
+```
+
+安装和更新通过 `pkexec` 请求管理员确认，固定安装到 `/opt/JBots/JBots.AppImage`，注册图标和桌面入口。Ubuntu 限制用户命名空间时只为该路径加载 `/etc/apparmor.d/jbots-appimage`，不关闭系统限制或 WebKit 沙箱。不要用 sudo 运行主程序。受限环境下直接启动可选择继续便携运行，但内置浏览器可能不可用。检查主进程 `/proc/<PID>/attr/current` 应为 `jbots-appimage (unconfined)`，再实际打开网页。历史 `deb` 和 `linux` 命令仅保留本地兼容，旧六包草稿任务不再随推送触发。
 
 ### Linux 单实例回归
 
-在联合打包完成后，用同一批次的两个包运行以下命令（按版本调整文件名），需 `xvfb-run`、`xauth`、`dbus-run-session`、`gdbus` 和可用的 FUSE。测试在独立用户目录和桌面总线下执行，不安装 DEB；验证双向重复启动、进程归属及上游目录哨兵文件，不等同于窗口恢复或真实账号验收。
+用本次 AppImage 运行以下命令（可另追加同批次旧 DEB 路径）（按版本调整文件名），需 `xvfb-run`、`xauth`、`dbus-run-session`、`gdbus` 和可用的 FUSE。测试在独立用户目录和桌面总线下执行，不安装 DEB；验证重复启动、进程归属及上游目录哨兵文件，不等同于窗口恢复或真实账号验收。
 
 ```bash
-bash scripts/jbots/test-linux-instance.sh dist/jbots/JBots-2.0.0-x86_64.AppImage dist/jbots/JBots-2.0.0-amd64.deb
+bash scripts/jbots/test-linux-instance.sh dist/jbots/JBots-2.0.0-x86_64.AppImage
 ```
 
 ## 回归检查

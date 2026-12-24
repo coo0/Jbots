@@ -471,7 +471,27 @@ pub(crate) async fn serve(server: Arc<ObpServer>, mut stream: Box<dyn MeshIo>, p
     let Ok(answer) = serde_json::to_vec(&answer) else {
         return;
     };
-    if write_record(&mut stream, &answer).await.is_err() {
+    let device_id = verified.device;
+    let scope = verified.scope;
+    let device_revision = verified.device_revision;
+    let Some((id, mut stop)) =
+        server.register_connection_via(scope.clone(), true, Some(device_revision))
+    else {
+        if !server.inbound_device_allowed(&device_id, device_revision) {
+            let refusal = HandshakeRefusal::device_revoked();
+            refuse(&mut stream, refusal.code, refusal.message).await;
+        }
+        return;
+    };
+    let answered = tokio::select! {
+        biased;
+        _ = stop.changed() => false,
+        result = tokio::time::timeout(HANDSHAKE_TIMEOUT, write_record(&mut stream, &answer)) => {
+            matches!(result, Ok(Ok(())))
+        }
+    };
+    if !answered {
+        server.unregister_connection(id);
         return;
     }
     let (c2s, s2c) = derive_keys(
@@ -481,13 +501,6 @@ pub(crate) async fn serve(server: Arc<ObpServer>, mut stream: Box<dyn MeshIo>, p
         &server_proof,
     );
 
-    let device_id = verified.device;
-    // The directory row kind picked the scope (`cloud-agent` for the
-    // account's cloud agent, `account-device` otherwise).
-    let scope = verified.scope;
-    let Some((id, stop)) = server.register_connection(scope.clone()) else {
-        return;
-    };
     let context = ConnectionContext {
         backend: Arc::clone(&server.backend),
         scope,

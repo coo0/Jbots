@@ -103,6 +103,7 @@ async fn pair_keys_and_kinds_come_from_the_directory_session() {
         account: AccountKey {
             user_id: "42".into(),
             device_id: LOCAL.into(),
+            nas_scope: None,
         },
     };
     let key = authority.pair_key(PEER).await.unwrap();
@@ -124,6 +125,7 @@ async fn pair_keys_and_kinds_come_from_the_directory_session() {
         account: AccountKey {
             user_id: "43".into(),
             device_id: LOCAL.into(),
+            nas_scope: None,
         },
     };
     assert!(other.pair_key(PEER).await.is_err());
@@ -162,4 +164,63 @@ async fn pair_keys_and_kinds_come_from_the_directory_session() {
     assert_eq!(alias_of(PEER), Some("Build Box"));
     assert_eq!(alias_of(LOCAL), Some("Work Mac"));
     server.abort();
+}
+
+#[test]
+fn nas_identity_survives_temporary_failure_only_in_the_same_scope() {
+    use crate::api::account_directory::NasScope;
+    use crate::mesh::DesktopAccountSession;
+    use openbitfun_link::session::AccountIdentity;
+
+    let state = DesktopAccountSession::default();
+    let account = AccountIdentity {
+        user_id: "account".into(),
+        device_id: LOCAL.into(),
+    };
+    let scale = NasScope::fixture("https://nas.example", 1);
+    assert_eq!(
+        state.remember_nas(scale.clone(), Ok(Some(account.clone())), false),
+        Some(account.clone())
+    );
+    assert_eq!(
+        state.remember_nas(scale.clone(), Err(()), false),
+        Some(account)
+    );
+    assert_eq!(
+        state.remember_nas(NasScope::fixture("https://nas.example", 2), Err(()), false),
+        None
+    );
+    assert_eq!(
+        state.remember_nas(
+            NasScope::fixture("https://other.example", 1),
+            Err(()),
+            false
+        ),
+        None
+    );
+    assert_eq!(state.remember_nas(scale.clone(), Err(()), true), None);
+    assert_eq!(state.remember_nas(scale, Err(()), false), None);
+}
+
+#[test]
+fn nas_revocation_snapshot_applies_only_changes_and_releases_reenrollment() {
+    use crate::mesh::RevokedPeers;
+
+    let mut peers = RevokedPeers::default();
+    let old_dial = peers.dial_generation(PEER).unwrap();
+    let other_dial = peers.dial_generation(LOCAL).unwrap();
+    let ids = [PEER.to_string()].into_iter().collect();
+    assert_eq!(peers.replace(ids), (vec![PEER.to_string()], vec![]));
+    assert_eq!(peers.dial_generation(PEER), None);
+    assert_eq!(
+        peers.replace([PEER.to_string()].into_iter().collect()),
+        (vec![], vec![])
+    );
+    assert_eq!(
+        peers.replace(Default::default()),
+        (vec![], vec![PEER.to_string()])
+    );
+    let restored_dial = peers.dial_generation(PEER).unwrap();
+    assert_ne!(restored_dial, old_dial);
+    assert_eq!(peers.dial_generation(LOCAL), Some(other_dial));
 }

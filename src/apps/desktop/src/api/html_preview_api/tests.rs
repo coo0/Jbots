@@ -76,7 +76,7 @@ async fn fixture(bytes: Vec<u8>) -> (HtmlPreviewCreateResponse, Arc<Reader>, req
         reading: Default::default(),
         unblock: Default::default(),
     });
-    let preview = start_preview(reader.clone(), resource_request())
+    let preview = start_preview(reader.clone(), None, resource_request())
         .await
         .unwrap();
     let client = reqwest::Client::builder()
@@ -150,7 +150,9 @@ async fn site_fixture(
     )
     .await
     .unwrap();
-    let preview = start_preview(Arc::new(reader), request).await.unwrap();
+    let preview = start_preview(Arc::new(reader), None, request)
+        .await
+        .unwrap();
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -367,7 +369,7 @@ async fn site_document_routes_preserve_owner_errors_instead_of_reading_the_entry
             error,
             entry_reads: Default::default(),
         });
-        let preview = start_preview(reader.clone(), resource_request())
+        let preview = start_preview(reader.clone(), None, resource_request())
             .await
             .unwrap();
         let reply = client.get(&preview.url).send().await.unwrap();

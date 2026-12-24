@@ -7,11 +7,14 @@ pub use bootstrap::bootstrap;
 pub use store::{save_binding, set_binding};
 mod http;
 mod remove;
+pub(crate) mod revocations;
 mod store;
 pub(crate) use remove::delete_account;
 pub(crate) use store::{reveal_binding, save_protected};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use store::{binding_materials, start_bound, AccessKeyStart};
 
 use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};

@@ -257,6 +257,45 @@ struct ConnectionEntry {
     via_mesh: bool,
 }
 
+struct InboundConnections {
+    allowed: bool,
+    entries: HashMap<u64, ConnectionEntry>,
+    devices: HashMap<String, DeviceAdmission>,
+}
+
+#[derive(Clone, Copy)]
+struct DeviceAdmission {
+    allowed: bool,
+    revision: u64,
+}
+
+impl Default for DeviceAdmission {
+    fn default() -> Self {
+        Self {
+            allowed: true,
+            revision: 0,
+        }
+    }
+}
+
+impl InboundConnections {
+    fn device(&self, device_id: &str) -> DeviceAdmission {
+        self.devices.get(device_id).copied().unwrap_or_default()
+    }
+
+    fn device_allowed(&self, device_id: &str, revision: u64) -> bool {
+        let current = self.device(device_id);
+        current.allowed && current.revision == revision
+    }
+}
+
+fn authenticated_device_id(scope: &Scope) -> Option<&str> {
+    match scope {
+        Scope::AccountDevice { device_id } | Scope::CloudAgent { device_id } => Some(device_id),
+        Scope::Owner | Scope::PairedClient { .. } => None,
+    }
+}
+
 /// Status of the listeners, for the Devices scene.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,8 +374,7 @@ pub struct ObpServer {
     registry_digest: String,
     store: Mutex<store::ObpStore>,
     loopback: Mutex<Option<RunningListener>>,
-    connections: Mutex<HashMap<u64, ConnectionEntry>>,
-    inbound_allowed: std::sync::atomic::AtomicBool,
+    connections: Mutex<InboundConnections>,
     next_connection: AtomicU64,
     mesh: mesh::MeshListenerState,
     ui_bundle: Arc<UiBundleSource>,
@@ -395,8 +433,11 @@ impl ObpServer {
             registry_digest: openbitfun_product_domains::remote_surface::digest(),
             store: Mutex::new(store),
             loopback: Mutex::new(None),
-            connections: Mutex::new(HashMap::new()),
-            inbound_allowed: std::sync::atomic::AtomicBool::new(true),
+            connections: Mutex::new(InboundConnections {
+                allowed: true,
+                entries: HashMap::new(),
+                devices: HashMap::new(),
+            }),
             next_connection: AtomicU64::new(1),
             mesh: mesh::MeshListenerState::default(),
             ui_bundle,
@@ -561,7 +602,8 @@ impl ObpServer {
         let lan_owner_url = loopback
             .zip(lan_ip)
             .map(|(addr, ip)| format!("http://{}:{}/?token={owner_token}", ip, addr.port()));
-        let connections = lock(&self.connections);
+        let inbound = lock(&self.connections);
+        let connections = &inbound.entries;
         let connected: Vec<&str> = connections
             .values()
             .filter_map(|entry| match &entry.scope {
@@ -647,7 +689,7 @@ impl ObpServer {
         let removed = lock(&self.store)
             .revoke(client_id)
             .map_err(|error| format!("failed to store the revocation: {error}"))?;
-        for entry in lock(&self.connections).values() {
+        for entry in lock(&self.connections).entries.values() {
             if matches!(&entry.scope, Scope::PairedClient { client_id: id } if id == client_id) {
                 entry.stop.send_replace(Some(StopReason::Revoked));
             }
@@ -660,39 +702,72 @@ impl ObpServer {
 
     /// Applies only to served OBP connections, never to outbound fleet clients.
     pub fn set_inbound_allowed(&self, allowed: bool) {
-        let connections = lock(&self.connections);
-        self.inbound_allowed.store(allowed, Ordering::Relaxed);
+        let mut inbound = lock(&self.connections);
+        inbound.allowed = allowed;
         if !allowed {
-            for entry in connections.values() {
+            for entry in inbound.entries.values() {
                 entry.stop.send_replace(Some(StopReason::Shutdown));
             }
         }
     }
 
-    fn register_connection(
-        &self,
-        scope: Scope,
-    ) -> Option<(u64, watch::Receiver<Option<StopReason>>)> {
-        let via_mesh = scope.is_mesh_device();
-        self.register_connection_via(scope, via_mesh)
+    /// Controls admission for one authenticated account device or cloud agent.
+    /// Denial stops its active connections and invalidates in-flight handshakes.
+    /// Reallowing requires a fresh handshake and does not override the global gate.
+    /// This policy is in-memory for this server instance and never affects outbound calls.
+    pub fn set_inbound_device_allowed(&self, device_id: &str, allowed: bool) {
+        let mut inbound = lock(&self.connections);
+        let current = inbound.device(device_id);
+        if current.allowed == allowed {
+            return;
+        }
+        // Retain the revision on restore so earlier handshakes stay invalid.
+        inbound.devices.insert(
+            device_id.to_owned(),
+            DeviceAdmission {
+                allowed,
+                revision: current.revision + 1,
+            },
+        );
+        if !allowed {
+            for entry in inbound.entries.values() {
+                if authenticated_device_id(&entry.scope) == Some(device_id) {
+                    entry.stop.send_replace(Some(StopReason::Revoked));
+                }
+            }
+        }
+    }
+
+    fn inbound_device_revision(&self, device_id: &str) -> u64 {
+        lock(&self.connections).device(device_id).revision
+    }
+
+    fn inbound_device_allowed(&self, device_id: &str, revision: u64) -> bool {
+        lock(&self.connections).device_allowed(device_id, revision)
     }
 
     fn register_connection_via(
         &self,
         scope: Scope,
         via_mesh: bool,
+        device_revision: Option<u64>,
     ) -> Option<(u64, watch::Receiver<Option<StopReason>>)> {
-        let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
-        let (stop, stopped) = watch::channel(None);
         if let Scope::PairedClient { client_id } = &scope {
             lock(&self.store).touch_client(client_id);
         }
         // Serialize admission with revocation, including upgrades already in flight.
-        let mut connections = lock(&self.connections);
-        if !self.inbound_allowed.load(Ordering::Relaxed) {
+        let mut inbound = lock(&self.connections);
+        if !inbound.allowed {
             return None;
         }
-        connections.insert(
+        if let Some(device_id) = authenticated_device_id(&scope) {
+            if !inbound.device_allowed(device_id, device_revision?) {
+                return None;
+            }
+        }
+        let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
+        let (stop, stopped) = watch::channel(None);
+        inbound.entries.insert(
             id,
             ConnectionEntry {
                 scope,
@@ -704,7 +779,7 @@ impl ObpServer {
     }
 
     fn unregister_connection(&self, id: u64) {
-        lock(&self.connections).remove(&id);
+        lock(&self.connections).entries.remove(&id);
     }
 
     /// Stops both listeners and every connection, and removes the token file.
@@ -713,7 +788,7 @@ impl ObpServer {
             listener.stop();
         }
         self.stop_mesh();
-        for entry in lock(&self.connections).values() {
+        for entry in lock(&self.connections).entries.values() {
             entry.stop.send_replace(Some(StopReason::Shutdown));
         }
         lock(&self.store).remove_owner_token();

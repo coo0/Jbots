@@ -1,9 +1,7 @@
 name: JBots Desktop Draft
 
 on:
-  push:
-    branches: [develop]
-    paths: ['.github/workflows/jbots-desktop-draft.yml']
+  # Historical six-file refresh only. Never run on pushes or use a newer collector.
   workflow_dispatch:
 
 permissions:
@@ -20,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: de054314d9c7e71273c6b35d6096cf0651f7e7f0
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:

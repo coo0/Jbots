@@ -18,7 +18,7 @@ const hosts = {
 };
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const stage = resolve('dist/jbots-ci');
-const profile = 'release-fast'; // Lets draft builds use the existing development-only DEB maintainer policy.
+const profile = 'release-fast';
 const manifest = 'SHA256SUMS';
 
 function requireThat(condition, message) {
@@ -41,7 +41,7 @@ function platformInfo(name) {
   const os = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : 'linux';
   const { installer } = desktopPackageFiles({ appName: 'JBots', version, os, arch: target });
   const files = platform === 'linux'
-    ? [`JBots-${version}-x86_64.AppImage`, `JBots-${version}-amd64.deb`]
+    ? [`JBots-${version}-x86_64.AppImage`]
     : platform === 'win32' ? [installer, `JBots-Desktop-${version}-windows-${arch}-portable.zip`] : [installer];
   return { platform, arch, files };
 }
@@ -113,7 +113,7 @@ async function packageDesktop() {
   const { platform, arch, files } = platformInfo(name);
   requireThat(process.platform === platform && process.arch === arch, `Expected native ${platform}/${arch} runner`);
   const linux = platform === 'linux';
-  const { desktop, steps } = plan([linux ? 'linux' : 'desktop', '--profile', profile]);
+  const { desktop, steps } = plan([linux ? 'appimage' : 'desktop', '--profile', profile]);
   requireThat(desktop.fileStem === 'JBots' && desktop.bundleId === 'com.jbots.desktop', 'Unexpected desktop product identity');
   const buildEnv = { ...env, OPENBITFUN_PARALLEL_CARGO: '0' };
   const windowsTar = platform === 'win32' ? checkWindowsTar(buildEnv) : null;
@@ -125,7 +125,7 @@ async function packageDesktop() {
       'The systemd-free Linux packaging path is only for GitHub-hosted Actions runners');
     for (const key of ['CARGO_MAKEFLAGS', 'MAKEFLAGS', 'MFLAGS']) delete buildEnv[key];
     Object.assign(buildEnv, { CARGO_BUILD_JOBS: '1', CMAKE_BUILD_PARALLEL_LEVEL: '1',
-      DPKG_DEB_THREADS_MAX: '2', UV_THREADPOOL_SIZE: '2', RAYON_NUM_THREADS: '2',
+      UV_THREADPOOL_SIZE: '2', RAYON_NUM_THREADS: '2',
       RUSTFLAGS: '-C link-arg=-fuse-ld=lld' });
   }
   for (const [script, ...args] of steps) {
@@ -141,10 +141,9 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
   mkdirSync(stage, { recursive: true });
   if (linux) {
     const app = join(desktop.output, 'linux', desktop.fileStem);
-    // The Linux packager compares both extracted payloads against this directory.
+    // The Linux packager compares the extracted AppImage against this directory.
     for (const file of ['openbitfun-nsh', 'libopenbitfun_desktop_lib.so']) verifyElf(join(app, file));
     verifyElf(join('dist/jbots', files[0]));
-    requireThat(capture('dpkg-deb', '-f', join('dist/jbots', files[1]), 'Architecture') === 'amd64', 'Expected amd64 DEB');
     for (const file of files) copyFileSync(join('dist/jbots', file), join(stage, file));
   } else if (platform === 'win32') {
     const installer = join(desktop.output, files[0]);

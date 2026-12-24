@@ -700,7 +700,7 @@ async fn inbound_gate_disconnects_and_reopens_without_replacing_owner() {
     harness.server.set_inbound_allowed(false);
     assert!(harness
         .server
-        .register_connection_via(Scope::Owner, true)
+        .register_connection_via(Scope::Owner, true, None)
         .is_none());
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(message)) = socket.next().await {

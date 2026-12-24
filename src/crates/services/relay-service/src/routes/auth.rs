@@ -431,7 +431,25 @@ pub(crate) async fn login(
     let token = AuthToken::create_idempotent(db, &user.user_id, &body.device_id, &body.request_id)
         .await
         .map_err(|error| err("token creation failed", registration_error_status(&error)))?;
-    drop(enrollment);
+    if let Some((mut tx, _)) = enrollment {
+        let restored = crate::jbots::revocations::restore(&mut tx, &user.user_id, &body.device_id)
+            .await
+            .map_err(|_| {
+                err(
+                    "device registration unavailable",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+            })?;
+        tx.commit().await.map_err(|_| {
+            err(
+                "device registration unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+            )
+        })?;
+        if restored {
+            crate::jbots::revocations::changed();
+        }
+    }
     Ok(Json(AuthResponse {
         token: token.token,
         user_id: user.user_id,

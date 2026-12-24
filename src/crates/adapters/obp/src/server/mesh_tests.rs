@@ -174,6 +174,99 @@ pub(super) const BOB: [u8; 32] = [23; 32];
 pub(super) const MALLORY: [u8; 32] = [31; 32];
 
 #[tokio::test]
+async fn inbound_device_revocation_invalidates_inflight_auth_and_upgrades() {
+    use openbitfun_link::handshake::{self, Claims, Role};
+
+    const TARGET: &str = "revoke-auth-target";
+    const PEER: &str = "revoke-auth-peer";
+    const KEY: [u8; 32] = [42; 32];
+
+    #[derive(Default)]
+    struct DelayedAuthority(tokio::sync::Notify);
+
+    impl MeshAuthority for DelayedAuthority {
+        fn local_device_id(&self) -> Option<String> {
+            Some(TARGET.into())
+        }
+
+        fn pair_key<'a>(&'a self, _device_id: &'a str) -> PairKeyFuture<'a> {
+            Box::pin(async { Ok(KEY) })
+        }
+
+        fn device_kind<'a>(&'a self, _device_id: &'a str) -> crate::DeviceKindFuture<'a> {
+            Box::pin(async move {
+                self.0.notified().await;
+                Ok(Some(CLOUD_AGENT_DEVICE_KIND.into()))
+            })
+        }
+    }
+
+    async fn authenticate(
+        server: &ObpServer,
+    ) -> Result<mesh::VerifiedClient, mesh::HandshakeRefusal> {
+        let claims = Claims {
+            client_device_id: PEER.into(),
+            server_device_id: TARGET.into(),
+            cert_fingerprint: "test-fingerprint".into(),
+            time_ms: crate::now_ms(),
+            nonce: handshake::new_nonce(),
+        };
+        let proof = handshake::prove(&handshake::handshake_key(&KEY), Role::Client, &claims);
+        mesh::verify_client(
+            server,
+            mesh::ClientClaims {
+                device: PEER,
+                target: TARGET,
+                time_ms: claims.time_ms,
+                nonce: &claims.nonce,
+                fingerprint: Some(claims.cert_fingerprint),
+                proof: &proof,
+            },
+        )
+        .await
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = ObpServer::new(
+        Arc::new(EchoBackend {
+            hub: EventHub::new(64),
+        }),
+        ObpServerOptions::new(dir.path().join("obp")),
+    )
+    .unwrap();
+    let authority = Arc::new(DelayedAuthority::default());
+    server.start_mesh(authority.clone()).await.unwrap();
+
+    let pending = authenticate(&server);
+    tokio::pin!(pending);
+    assert!(futures::poll!(pending.as_mut()).is_pending());
+    server.set_inbound_device_allowed(PEER, false);
+    server.set_inbound_device_allowed(PEER, true);
+    authority.0.notify_one();
+    assert_eq!(pending.await.err().unwrap().code, "device_revoked");
+
+    // A successful authentication still cannot register across a revocation.
+    authority.0.notify_one();
+    let verified = authenticate(&server).await.unwrap();
+    assert!(matches!(&verified.scope, Scope::CloudAgent { .. }));
+    server.set_inbound_device_allowed(PEER, false);
+    server.set_inbound_device_allowed(PEER, true);
+    assert!(server
+        .register_connection_via(verified.scope, true, Some(verified.device_revision))
+        .is_none());
+
+    authority.0.notify_one();
+    let verified = authenticate(&server).await.unwrap();
+    let (id, stop) = server
+        .register_connection_via(verified.scope, true, Some(verified.device_revision))
+        .unwrap();
+    server.set_inbound_device_allowed(PEER, false);
+    assert_eq!(*stop.borrow(), Some(StopReason::Revoked));
+    server.unregister_connection(id);
+    server.shutdown();
+}
+
+#[tokio::test]
 async fn account_devices_call_and_stream_with_the_device_handshake() {
     let _range = SHARED_DEVICE_ID_RANGE.lock().await;
     let bob = device("bob-device", BOB, &[("alice-device", ALICE)]);

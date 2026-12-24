@@ -78,6 +78,7 @@ make_image() {
   bundle_runtime "$dir"
   cp -a "$app" "$dir/JBots"
   install -m755 scripts/jbots/AppRun "$dir/AppRun"
+  install -m755 scripts/jbots/install-appimage.sh "$dir/install-appimage.sh"
   cp "$app/jbots.png" "$dir/"
   ln -s jbots.png "$dir/.DirIcon"
   sed 's/^Exec=.*/Exec=AppRun %U/' "$app/jbots.desktop" > "$dir/jbots.desktop"

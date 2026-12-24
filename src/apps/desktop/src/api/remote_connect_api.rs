@@ -1645,6 +1645,7 @@ async fn clear_account_login_state(revoke_relay_token: bool) {
 
 // @backend-command
 pub async fn account_logout(app: HostHandle) -> Result<Option<&'static str>, String> {
+    let _transition = super::account_directory::identity_transition().await;
     let mut identity = openbitfun_services_integrations::account_identity::AccountIdentityClient::from_environment()
         .await.map_err(|error| error.to_string())?;
     let confirmed = identity
@@ -1652,6 +1653,7 @@ pub async fn account_logout(app: HostHandle) -> Result<Option<&'static str>, Str
         .await
         .map_err(|error| error.to_string())?;
     // The new-version directory session goes with the identity.
+    super::account_directory::identity_changed();
     super::account_directory::sign_out().await;
     clear_account_login(confirmed).await;
     super::account_identity_api::emit_identity_changed(&app, "signed-out");

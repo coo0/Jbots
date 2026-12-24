@@ -163,7 +163,7 @@ jobs:
         with:
           pattern: jbots-desktop-${{ needs.prepare.outputs.version }}-*
           path: jbots-artifacts
-      - name: Verify all six packages and combine checksums
+      - name: Verify all five packages and combine checksums
         env:
           JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/jbots/ci-desktop.mjs collect
@@ -191,4 +191,4 @@ jobs:
           fi
           gh release create "$TAG" jbots-release/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "JBots Desktop $VERSION" \
-            --notes 'Review-only build: Windows is unsigned, macOS is ad hoc signed and not notarized, and the Linux DEB uses the release-fast profile. Verify the packages before publishing.'
+            --notes 'Review-only build: Windows is unsigned; macOS is ad hoc signed and not notarized. On Ubuntu, run the verified executable AppImage with --install for the dedicated browser sandbox profile. Verify the packages before publishing.'

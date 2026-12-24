@@ -10,13 +10,12 @@
 //! stops sending events after it (calls are not windowed).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use openbitfun_services_integrations::remote_connect::mesh_route::AccountDeviceMeshRoute;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 use super::MeshRuntime;
 use crate::backend_protocol::ws::mesh_client::{MeshConnectOptions, MeshObpConnection};
@@ -24,13 +23,19 @@ use crate::backend_protocol::ws::mesh_client::{MeshConnectOptions, MeshObpConnec
 /// Smallest event window the server accepts; the route only makes calls.
 const CALL_ONLY_CREDIT_BYTES: u64 = 64 * 1024;
 
-type Slot = Arc<Mutex<Option<(u64, Arc<MeshObpConnection>)>>>;
+type Connection = Arc<Mutex<Option<Arc<MeshObpConnection>>>>;
+
+#[derive(Default)]
+struct Slot {
+    connection: Connection,
+    // Only the map owns the sender. Removing the slot cancels dials and calls.
+    lifetime: watch::Sender<()>,
+}
 
 static GLOBAL_ROUTE: OnceLock<Arc<DesktopMeshRoute>> = OnceLock::new();
 
 #[derive(Default)]
 pub struct DesktopMeshRoute {
-    generation: AtomicU64,
     connections: std::sync::Mutex<HashMap<String, Slot>>,
 }
 
@@ -41,46 +46,35 @@ impl DesktopMeshRoute {
         Arc::clone(GLOBAL_ROUTE.get_or_init(|| Arc::new(Self::default())))
     }
 
-    /// Drops every cached peer connection and bumps the generation so any
-    /// in-flight dial from the previous account/session cannot repopulate it.
     pub fn clear(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        let drained: Vec<Slot> = {
-            let mut connections = self
-                .connections
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            connections.drain().map(|(_, slot)| slot).collect()
-        };
-        for slot in drained {
-            if let Ok(mut guard) = slot.try_lock() {
-                guard.take();
-            }
-        }
+        self.connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
-    fn slot(&self, device_id: &str) -> Slot {
-        let mut connections = self
-            .connections
+    pub(crate) fn disconnect(&self, device_id: &str) {
+        self.connections
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(connections.entry(device_id.to_string()).or_default())
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(device_id);
+    }
+
+    fn slot(&self, device_id: &str) -> (Connection, watch::Receiver<()>) {
+        let mut connections = self.connections.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = connections.entry(device_id.to_owned()).or_default();
+        (slot.connection.clone(), slot.lifetime.subscribe())
     }
 
     async fn connection(
-        &self,
+        slot: &Connection,
         runtime: &MeshRuntime,
         device_id: &str,
         fresh: bool,
     ) -> Result<Arc<MeshObpConnection>, String> {
-        let generation = self.generation.load(Ordering::Acquire);
-        let slot = self.slot(device_id);
         let mut guard = slot.lock().await;
-        if fresh {
-            guard.take();
-        }
-        if let Some((conn_gen, connection)) = guard.as_ref() {
-            if *conn_gen == generation {
+        if let Some(connection) = guard.as_ref() {
+            if !fresh && !connection.caller().is_closed() && connection.closed().is_none() {
                 return Ok(Arc::clone(connection));
             }
             guard.take();
@@ -96,10 +90,7 @@ impl DesktopMeshRoute {
                 )
                 .await?,
         );
-        // Only cache if no sign-out / account reset happened while dialing.
-        if self.generation.load(Ordering::Acquire) == generation {
-            *guard = Some((generation, Arc::clone(&connection)));
-        }
+        *guard = Some(Arc::clone(&connection));
         Ok(connection)
     }
 
@@ -110,10 +101,31 @@ impl DesktopMeshRoute {
         command: &str,
         args: Value,
     ) -> Result<Value, String> {
-        let connection = self.connection(runtime, device_id, false).await?;
+        let (slot, mut lifetime) = self.slot(device_id);
+        tokio::select! {
+            biased;
+            _ = lifetime.changed() => Err("Mesh device authorization changed".into()),
+            result = Self::call_on_slot(&slot, runtime, device_id, command, args) => result,
+        }
+    }
+
+    async fn call_on_slot(
+        slot: &Connection,
+        runtime: &MeshRuntime,
+        device_id: &str,
+        command: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let connection = Self::connection(slot, runtime, device_id, false).await?;
+        // A transport failure after dispatch is not proof of non-execution.
+        // Reconnect on the next request, never replay a JBots mutation.
+        if option_env!("JBOTS_SERVICES") == Some("1") {
+            return connection
+                .call(command, args)
+                .await
+                .map_err(|error| error.message);
+        }
         match connection.call(command, args.clone()).await {
-            // Code 0 is a transport failure (a cached connection that closed):
-            // reconnect once over the mesh, never over the relay.
             Err(error) if error.code == 0 => {
                 log::info!(
                     "Mesh route reconnecting: device={}, command={}, error={}",
@@ -121,7 +133,7 @@ impl DesktopMeshRoute {
                     command,
                     error
                 );
-                let connection = self.connection(runtime, device_id, true).await?;
+                let connection = Self::connection(slot, runtime, device_id, true).await?;
                 connection
                     .call(command, args)
                     .await
@@ -173,5 +185,24 @@ impl AccountDeviceMeshRoute for DesktopMeshRoute {
             return Vec::new();
         };
         runtime.online_peer_ids()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revocation_cancels_only_the_removed_route() {
+        let route = DesktopMeshRoute::default();
+        let (old, a) = route.slot("a");
+        let (_, b) = route.slot("b");
+        route.disconnect("a");
+        assert!(a.has_changed().is_err());
+        assert_eq!(b.has_changed().ok(), Some(false));
+        let (new, next) = route.slot("a");
+        assert!(!Arc::ptr_eq(&old, &new));
+        route.clear();
+        assert!(b.has_changed().is_err() && next.has_changed().is_err());
     }
 }

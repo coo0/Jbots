@@ -173,7 +173,18 @@ pub(crate) async fn open_pool(db_path: &Path) -> Result<SqlitePool> {
         WHERE NOT EXISTS (SELECT 1 FROM nas_accounts WHERE group_id = groups.id) ORDER BY rowid;
     CREATE TRIGGER IF NOT EXISTS nas_account_created AFTER INSERT ON groups BEGIN
         INSERT INTO nas_accounts(group_id, created_at) VALUES (NEW.id, unixepoch());
-    END;").await?;
+    END;
+    CREATE TABLE IF NOT EXISTS nas_link_tickets (
+        id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL, expires_at INTEGER NOT NULL, redeemed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS nas_link_ticket_enrollment ON nas_link_tickets(enrollment_id);
+    CREATE INDEX IF NOT EXISTS nas_link_ticket_expiry ON nas_link_tickets(expires_at);
+    CREATE TABLE IF NOT EXISTS nas_revoked_devices (
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        PRIMARY KEY(group_id,device_id)
+    );").await?;
     tx.commit().await?;
     Ok(pool)
 }
@@ -372,6 +383,13 @@ async fn write_binding(
         .bind(&group)
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "DELETE FROM nas_link_tickets WHERE redeemed = 0 AND enrollment_id IN
+        (SELECT id FROM devices WHERE group_id = ?)",
+    )
+    .bind(&group)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -669,8 +687,7 @@ pub async fn revoke_device(db_path: &Path, group_id: &str, device_id: &str) -> R
     if devices.rows_affected() == 1 {
         super::remove::revoke_directory(&mut tx, db_path, group_id, device_id).await?;
     }
-    tx.commit().await?;
-    Ok(())
+    crate::jbots_router::link::commit_revocation(tx, db_path, group_id, Some(device_id)).await
 }
 
 pub(crate) async fn verified_group(pool: &SqlitePool, token: &str) -> Result<String, StatusCode> {

@@ -344,7 +344,7 @@ impl ObpServer {
         *lock(&self.mesh.incoming) = None;
         *lock(&self.mesh.authority) = None;
         lock(&self.mesh.peer_key_refreshes).clear();
-        for entry in lock(&self.connections).values() {
+        for entry in lock(&self.connections).entries.values() {
             if entry.via_mesh {
                 entry.stop.send_replace(Some(StopReason::Shutdown));
             }
@@ -470,6 +470,14 @@ impl HandshakeRefusal {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
     }
 
+    pub(super) fn device_revoked() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "device_revoked",
+            "inbound OBP access for this device was revoked",
+        )
+    }
+
     fn signed_out() -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -503,6 +511,7 @@ pub(super) struct VerifiedClient {
     pub key: [u8; 32],
     pub claims: Claims,
     pub scope: Scope,
+    pub device_revision: u64,
 }
 
 /// Verifies a client's device proof against this account's directory.
@@ -515,6 +524,9 @@ pub(super) async fn verify_client(
             "missing or invalid client device id",
         ));
     }
+    // Capture before any asynchronous directory lookup. Only enforce the
+    // device policy once the claimed identity has been verified.
+    let device_revision = server.inbound_device_revision(claims.device);
     if !handshake::valid_nonce(claims.nonce) {
         return Err(HandshakeRefusal::unauthorized(
             "missing or invalid handshake nonce",
@@ -618,6 +630,9 @@ pub(super) async fn verify_client(
                 "the account device directory could not be read; try again shortly",
             )
         })?;
+    if !server.inbound_device_allowed(claims.device, device_revision) {
+        return Err(HandshakeRefusal::device_revoked());
+    }
     if !server.consume_mesh_nonce(claims.nonce, now) {
         return Err(HandshakeRefusal::unauthorized(
             "the handshake was already used",
@@ -628,14 +643,11 @@ pub(super) async fn verify_client(
         key,
         claims: verified,
         scope: super::scope::scope_for_device(claims.device.to_string(), kind.as_deref()),
+        device_revision,
     })
 }
 
-/// The verified client's scope and the server proof for its `101`.
-async fn authenticate(
-    server: &ObpServer,
-    headers: &HeaderMap,
-) -> Result<(Scope, String), Response> {
+async fn authenticate(server: &ObpServer, headers: &HeaderMap) -> Result<VerifiedClient, Response> {
     if headers.contains_key(header::ORIGIN) {
         // Only native clients speak the device handshake; a browser page
         // must never reach this listener (browsers come through the server
@@ -661,7 +673,7 @@ async fn authenticate(
         .ok_or_else(|| unauthorized("missing handshake time"))?;
     let nonce = header_text(headers, handshake::HEADER_NONCE)
         .ok_or_else(|| unauthorized("missing or invalid handshake nonce"))?;
-    let verified = verify_client(
+    verify_client(
         server,
         ClientClaims {
             device,
@@ -673,11 +685,7 @@ async fn authenticate(
         },
     )
     .await
-    .map_err(HandshakeRefusal::into_response)?;
-    Ok((
-        verified.scope,
-        handshake::prove(&verified.key, Role::Server, &verified.claims),
-    ))
+    .map_err(HandshakeRefusal::into_response)
 }
 
 /// The `account-device` upgrade (`http::upgrade` routes requests carrying
@@ -687,27 +695,32 @@ pub(super) async fn account_device_upgrade(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let (scope, server_proof) = match authenticate(&server, &headers).await {
+    let verified = match authenticate(&server, &headers).await {
         Ok(verified) => verified,
         Err(response) => return response,
     };
-    let device_id = match &scope {
-        Scope::AccountDevice { device_id } | Scope::CloudAgent { device_id } => device_id.clone(),
-        Scope::Owner | Scope::PairedClient { .. } => String::new(),
-    };
-    log::info!(
-        "OBP mesh connection accepted: device={}, scope={}",
-        device_id,
-        scope.wire_name()
-    );
+    let server_proof = handshake::prove(&verified.key, Role::Server, &verified.claims);
+    let VerifiedClient {
+        device,
+        scope,
+        device_revision,
+        ..
+    } = verified;
     let served = Arc::clone(&server);
     let mut response = upgrade
         .max_message_size(crate::OBP_MAX_MESSAGE_BYTES)
         .max_frame_size(crate::OBP_MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            let Some((id, stop)) = served.register_connection(scope.clone()) else {
+            let Some((id, stop)) =
+                served.register_connection_via(scope.clone(), true, Some(device_revision))
+            else {
                 return;
             };
+            log::info!(
+                "OBP mesh connection accepted: device={}, scope={}",
+                device,
+                scope.wire_name()
+            );
             struct UnregisterGuard {
                 server: Arc<ObpServer>,
                 id: u64,

@@ -292,6 +292,49 @@ async fn browser_controllers_call_and_stream_over_the_end_to_end_channel() {
 }
 
 #[tokio::test]
+async fn inbound_device_revocation_closes_only_that_devices_channels() {
+    let target = "e2e-revoke-target";
+    let revoked = "e2e-revoke-peer";
+    let other = "e2e-other-peer";
+    let (server, _hub, _dir) =
+        server(device(target, BOB, &[(revoked, ALICE), (other, MALLORY)])).await;
+    let addr = server.mesh_addr().unwrap();
+    let public = device_crypto::public_key(&BOB);
+    let connect = |id, secret| open_channel(addr, id, secret, target, public, Tamper::default());
+    let mut active = connect(revoked, ALICE).await.unwrap();
+    let mut unaffected = connect(other, MALLORY).await.unwrap();
+    for client in [&mut active, &mut unaffected] {
+        assert_eq!(
+            client.rpc("hello", json!({})).await["result"]["scope"],
+            "account-device"
+        );
+    }
+
+    server.set_inbound_device_allowed(revoked, false);
+    loop {
+        if let Message::Close(frame) = active.receive().await {
+            assert_eq!(frame.unwrap().code, 4003);
+            break;
+        }
+    }
+    let refused = connect(revoked, ALICE).await.err().unwrap();
+    assert_eq!(refused["error"], "device_revoked");
+    let answer = unaffected
+        .rpc("call", json!({ "command": "open_workspace", "args": {} }))
+        .await;
+    assert_eq!(answer["result"]["command"], "open_workspace");
+    assert!(connect(other, MALLORY).await.is_ok());
+
+    server.set_inbound_device_allowed(revoked, true);
+    let mut restored = connect(revoked, ALICE).await.unwrap();
+    assert_eq!(
+        restored.rpc("hello", json!({})).await["result"]["scope"],
+        "account-device"
+    );
+    server.shutdown();
+}
+
+#[tokio::test]
 async fn the_end_to_end_channel_refuses_strangers_tampering_and_replays() {
     let bob = device("e2e-desk-2", BOB, &[("e2e-browser-2", ALICE)]);
     let (server, _hub, _dir) = server(bob).await;

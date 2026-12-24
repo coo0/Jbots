@@ -139,6 +139,7 @@ fn require_preview_capability(
 impl PreviewReader for PeerPreviewReader {
     fn is_current(&self) -> bool {
         account_context_is_current(self.account_generation)
+            && crate::mesh::peer_authorized(&self.device_id)
     }
     async fn read(
         &self,
@@ -180,6 +181,20 @@ struct PreviewState {
 struct PreviewSessionEntry {
     shutdown: watch::Sender<bool>,
     last_activity: Arc<std::sync::atomic::AtomicU64>,
+    peer: Option<Arc<PeerPreviewReader>>,
+}
+
+impl PreviewSessionEntry {
+    fn stop(&self) {
+        let _ = self.shutdown.send(true);
+        if let Some(peer) = &self.peer {
+            if let Ok(mut connection) = peer.connection.try_lock() {
+                if let Some(connection) = connection.take() {
+                    connection.request_close();
+                }
+            }
+        }
+    }
 }
 
 static SESSIONS: std::sync::OnceLock<
@@ -199,8 +214,26 @@ pub(crate) fn release_all_previews() {
         map.drain().map(|(_, entry)| entry).collect()
     };
     for entry in entries {
-        let _ = entry.shutdown.send(true);
+        entry.stop();
     }
+}
+
+pub(crate) fn release_peer_previews(device_id: &str) {
+    sessions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|_, entry| {
+            if entry
+                .peer
+                .as_ref()
+                .is_some_and(|peer| peer.device_id == device_id)
+            {
+                entry.stop();
+                false
+            } else {
+                true
+            }
+        });
 }
 
 // @backend-command
@@ -210,6 +243,7 @@ pub async fn html_preview_create(
 ) -> Result<HtmlPreviewCreateResponse, String> {
     let is_peer = request.peer_device_mode || request.peer_device_id.is_some();
     let reader: Arc<dyn PreviewReader>;
+    let mut peer_reader = None;
     let workspace_id;
     if is_peer {
         let device_id = request
@@ -228,7 +262,9 @@ pub async fn html_preview_create(
         peer.ensure_supported()
             .await
             .map_err(|error| error.message)?;
-        reader = Arc::new(peer);
+        let peer = Arc::new(peer);
+        peer_reader = Some(Arc::clone(&peer));
+        reader = peer;
     } else {
         workspace_id = match request.workspace_id {
             Some(id) => id,
@@ -255,6 +291,7 @@ pub async fn html_preview_create(
     }
     start_preview(
         reader,
+        peer_reader,
         HtmlPreviewResourceRequest {
             workspace_id,
             file_path: request.file_path,
@@ -278,6 +315,7 @@ pub async fn html_preview_read_resource(
 
 async fn start_preview(
     reader: Arc<dyn PreviewReader>,
+    peer: Option<Arc<PeerPreviewReader>>,
     mut request: HtmlPreviewResourceRequest,
 ) -> Result<HtmlPreviewCreateResponse, String> {
     let (shutdown, closed) = watch::channel(false);
@@ -314,6 +352,9 @@ async fn start_preview(
         let mut map = sessions()
             .lock()
             .map_err(|_| "HTML preview registry poisoned")?;
+        if peer.as_ref().is_some_and(|reader| !reader.is_current()) {
+            return Err("HTML preview peer authorization changed".to_string());
+        }
         let mut evicted = Vec::new();
         while map.len() >= MAX_PREVIEW_SESSIONS {
             let lru_key = map
@@ -336,6 +377,7 @@ async fn start_preview(
             PreviewSessionEntry {
                 shutdown,
                 last_activity: Arc::clone(&last_activity),
+                peer,
             },
         );
         evicted

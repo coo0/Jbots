@@ -2,6 +2,64 @@
 set -eu
 base=$(dirname "$(readlink -f "$0")")
 app="$base/JBots"
+# Higher-priority user entries are never edited by the system installer.
+case ${XDG_DATA_HOME:-} in
+  /*) user_entry=$XDG_DATA_HOME/applications/com.jbots.desktop.desktop ;;
+  *) user_entry=${HOME:-}/.local/share/applications/com.jbots.desktop.desktop ;;
+esac
+show_warning() {
+  case "$1" in
+    zenity) zenity --warning --title=JBots --text="$2" || : ;;
+    kdialog) kdialog --title JBots --sorry "$2" || : ;;
+  esac
+}
+install_image() {
+  "$base/install-appimage.sh" || return "$?"
+  if [ -e "$user_entry" ] || [ -L "$user_entry" ]; then
+    notice='Your personal JBots menu entry takes precedence over the new system entry and was left unchanged. If it shows an old icon or opens an old copy, move the personal entry aside to use the system entry.'
+    printf '%s\n%s\n' "$notice" "$user_entry" >&2
+    show_warning "${1:-}" "$notice"
+  fi
+}
+if [ "${1:-}" = --install ]; then
+  if [ "$#" -ne 1 ]; then
+    echo 'Usage: JBots.AppImage --install' >&2
+    exit 2
+  fi
+  install_image
+  exit 0
+fi
+
+# Probe only when AppArmor restricts user namespaces. Creating a user namespace
+# alone is not enough: WebKit's sandbox also needs a private mount namespace.
+# The probe leaves mount propagation untouched.
+installed=/opt/JBots/JBots.AppImage
+if [ "${JBOTS_APPIMAGE_PORTABLE:-}" != 1 ] &&
+   [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] &&
+   [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] &&
+   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || :)" = 1 ] &&
+   ! unshare --user --map-root-user --mount --propagation unchanged -- /usr/bin/true 2>/dev/null; then
+  if [ "$APPIMAGE" = "$installed" ]; then
+    echo 'JBots AppArmor profile is not effective; check jbots-appimage before using WebKit features.' >&2
+  else
+    question='Ubuntu is restricting the user namespaces JBots uses for WebKit. Install or update JBots in /opt/JBots and add a JBots-only AppArmor profile? Administrator authentication is required. Choose No to continue in portable mode.'
+    dialog=
+    if command -v zenity >/dev/null 2>&1; then
+      dialog=zenity
+      zenity --question --default-cancel --title=JBots --text="$question" || dialog=
+    elif command -v kdialog >/dev/null 2>&1; then
+      dialog=kdialog
+      kdialog --title JBots --warningyesno "$question" || dialog=
+    fi
+    if [ -n "$dialog" ]; then
+      if install_image "$dialog"; then
+        exec "$installed" "$@"
+      fi
+      show_warning "$dialog" 'JBots installation did not complete. Launching the portable copy; check terminal output or retry with --install.'
+    fi
+  fi
+fi
+
 # Prefer host libraries; never extract to an upstream installation directory.
 if ldd "$app/openbitfun-nsh" "$app/libopenbitfun_desktop_lib.so" | grep -q 'not found'; then
   export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
