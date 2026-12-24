@@ -1,4 +1,6 @@
 import { View } from "nsh";
+import { controllerPort } from "../controller/controllerPort";
+import { NasConnectionsPage } from "../ui/phone/NasConnectionsPage";
 import { accountDisplay } from "../accountDisplay";
 import { openRenameDevice } from "../deviceActions";
 import { jbotsLocalDevice, jbotsLocalName } from "../jbotsLocalName";
@@ -10,6 +12,7 @@ import { Button, ConfigRow, ConfigSection, IconButton } from "../ui/primitives";
 import { AccountDevicesPage } from "./AccountDevicesPage";
 
 export function JBotsConnectionsPage() {
+  if (controllerPort()?.bindNas) return <NasConnectionsPage />;
   const signedIn = () => accountDisplay().signedIn;
   const renameLocalDevice = () => {
     const device = jbotsLocalDevice();
