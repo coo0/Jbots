@@ -1,0 +1,33 @@
+# JBots 桌面交接 · P0-06H
+
+[开发入口](../README.md) · [总交接与历史证据](../HANDOVER.md) · [分工方案](../P0-06H.md) · [构建指南](../DEVELOPMENT.md) · [上游同步](../UPSTREAM-SYNC.md)
+
+## 基线与状态
+
+- H1/H2 盘点以 `develop` 的 `cbc9645c1` 为锚点，对照 `d88e67b1c..cbc9645c1`（起点是 OpenBitFun 2.0 Preview 初始基线，不是最新上游）；当时仅做盘点与交接。用户现已授权完整 P0-06H，下文按当前工作树中可见的迁移更新入口，不将未提交变化归入历史提交或视作验收通过。
+- H8 已生成 Ubuntu 2.0.0 AppImage；包内 Web、隔离单实例和模拟安装回退通过。详见[本地验收记录](../P0-06H.md#六本地验收记录)。
+- **用户实测**：Ubuntu x86_64 桌面 2.0.0 AppImage + 飞牛 Server 2.0.16 + 安卓构建 15，五项联测已确认；Ubuntu 安装启动、单实例与 AppArmor 另有[历史记录](../archive/HANDOVER-before-H2.md)。不把旧版十项验收拼为本轮明细，也不把 CI 算作其他桌面平台实测。
+- **CI / 发行**：`06f22d1b4` 桌面四个构建目标成功：Linux x64 AppImage、Windows x64 安装包与便携 ZIP、macOS ARM64 和 x64 两个 DMG，共五包。草稿未发布；这不是 `cbc9645c1` 的新构建记录，也不证明 Windows/macOS 安装、签名或远控实机通过。
+
+## H3～H7 当前入口与兼容边界
+
+| 阶段 | 实现位置、保留入口及检查点 |
+|---|---|
+| H3 构建与产物 | `products/jbots/desktop/linux.json`；`scripts/jbots/desktop/` 下的 `ci-desktop.mjs`、`linux/{AppRun,install-appimage.sh,package-linux.sh}`、`windows/windows-tar.mjs`。共享脚本在 `scripts/jbots/shared/`，收集实现在 `scripts/jbots/release/collect.mjs`。`scripts/jbots/build.mjs` 不变，旧配置和脚本路径通过链接、转发或再导出兼容；`.github/workflows/jbots-desktop.yml` 仍调用旧入口。Linux 包与摘要归 `dist/jbots/desktop/`，同时保留 `dist/jbots/` 同名文件（硬链接或复制）。CI 暂存 `dist/jbots-ci/`，`ci-desktop.mjs collect` 输出 `jbots-release/`；本地 `node scripts/jbots/build.mjs release collect` 输出 `dist/jbots/release/`，只归集桌面包，不发布。历史六包 `jbots-desktop-draft.yml` 锁定旧提交，不用于当前五包。 |
+| H4 共享展示 | `src/nsh-ui/src/jbots/shared/` 下的 `components/JBotsDeviceStatus.tsx`、`devices/jbotsLocalName.ts`、`product/{productArtwork,productLinks}.ts`、三语 `locales/`；保留通用 i18n 与旧模块导出。`src/nsh-ui/test/jbots/shared/` 放品牌和链接用例，旧 `.test.*` 入口仍导入用例。核对三语、主题、四种在线/权限组合、未知权限与移动设备无盾牌。 |
+| H5 分端页面 | `src/nsh-ui/src/jbots/shared/entry/JBotsConnectionsPage.tsx` 按 `controllerPort()?.bindNas` 分流；`desktop/settings/` 下的 `DesktopConnectionsPage`、`DeviceDirectory.tsx` 和 `desktop/account/AccountJoin.tsx` 保留桌面布局与意图，复用 `AccountDevicesPage`、`AccountAuthModal`、旧 `profile`/`devices` 路由。桌面用例在 `src/nsh-ui/test/jbots/desktop/`，旧 `test/jbots-connections.test.tsx` 可继续运行。当前清空别名只由桌面本机入口开启 `openRenameDevice` 的 `allowClear`；需复核恢复原名、默认弹窗不变及移动/默认产品分流。 |
+| H6 飞牛依赖 | `src/apps/relay-server/jbots-admin/src/{views,components,api,utils,styles}/` 和 `src/crates/services/relay-service/src/jbots/{account,devices,admin,router,storage}/`；桌面仍走原目录、撤销和绑定接口，飞牛保留 `routes/devices.rs` 和原路由导出。核对旧绑定、混版本目录、升级保留数据和撤销重绑；飞牛产物与实机记录由[飞牛交接](../fnos/HANDOVER.md)维护。 |
+| H7 宿主与契约 | `src/apps/desktop/src/jbots/`：`account.rs`（`NasScope`、心跳与撤销）、`devices.rs`（`managed_devices`、`nas_targets`、`check_nas_target`、`sync_inbound_access`）、`login.rs`、`presence.rs`、`remote.rs`。`api/{account_directory,remote_connect_api}.rs`、`mesh/{mod,route}.rs`、`fleet/mod.rs` 与 `backend_protocol/` 仍是通用接入点。`src/apps/desktop-nsh/native/src/jbots/{mod,linux}.rs` 处理产品链接和 Linux 桥，保留 NSH 的 C ABI 边界。共享实现位于 `src/crates/services/services-integrations/src/{account_identity,remote_connect}/jbots/`；`src/crates/contracts/product-domains/src/jbots/device_group.rs` 的 `is_device_group_account_id` 由原 `account.rs` 再导出。保留 `account_github_start` 的旧空参数、命令调度生成链、持久化和 Link/OBP 授权边界。 |
+
+## H8 回归入口与证据边界
+
+- **构建**：先 `node scripts/jbots/build.mjs check`，再按需选 `desktop --profile release-fast` 或 `appimage --profile release-fast`。Linux 在 `dist/jbots/desktop/` 校验 `SHA256SUMS` 并比对旧路径；限双核、内存 7/8 GiB、无交换、Cargo/CMake 单任务，同用户跨工作树锁冲突退出 75，限额失败不降级。桌面 CI 手动只产 Actions 附件，标签草稿不自动发布。
+- **定向入口**：`node --test --test-concurrency=1 scripts/jbots/{build,limits,web,windows-tar}.test.mjs`；Linux 用 `scripts/jbots/desktop/linux/` 下的 `test-appimage-install.sh`、`test-linux-instance.sh <AppImage>`、`test-linux-web.mjs <AppImage>`。在 `src/nsh-ui` 跑 `nsh check`，按改动选 `nsh test test/jbots-connections.test.tsx`、`test/product-brand.test.tsx`、`test/product-links.test.ts` 或登录、侧栏用例；涉及三语、主题或工作流则跑相应审计。后端按需用 `cargo check -p openbitfun-desktop --lib`、`cargo test --locked -p openbitfun-desktop --lib nas_control_targets` 和 `pnpm run desktop-nsh:check-dispatch`，门禁改动用 `cargo test --locked -p openbitfun-obp --features server --lib inbound_`。
+- **实机与远程**：本地构建和隔离测试不等同于实际升级。Windows/macOS 安装、保留数据升级、签名/公证及远控不能用历史 CI 代验。公网/设备中继、NAS 失联后撤销分别记录；Ubuntu 三端历史联测不替代 SSH 远程工作区、独立 Fleet 设备路由、浏览器/IM 远控或脱机派发验收。
+
+## 上游同步与回退检查点
+
+1. **入口与发行**：并排核对新实现、旧链接/转发、工作流、产物摘要和五包资产名，特别是 Windows 系统 tar、上游 `scripts/package-desktop-nsh-{linux,macos,windows}.mjs`、产品投影及 Web 包。切回上一版也要整套匹配，不能混用脚本、原生壳、后端、Web 包或摘要。Linux 固定 `/opt/JBots/JBots.AppImage`，AppArmor 仅针对该路径，不关闭系统限制。
+2. **默认行为与数据**：在隔离测试目录对照 OpenBitFun 和 JBots 的双开、单实例、托盘、本机浏览器访问和升级。保留 `com.jbots.desktop`、`jbots` 数据命名空间、配置、会话、绑定与凭据；确认空服务/更新不回落上游且不影响用户模型端点。回退不清数据、不改数据路径或兼容标识。
+3. **跨版本权限**：管理视图 `GET /directory/api/devices?view=management` 由 `x-jbots-device-directory: 1` 标记，认证轮询 180 秒的目录在线不等于 Link 可达。只有明确在线、允许、兼容且 Link 可达的电脑可控；旧载荷的未知权限、缺失形态不猜。核对禁控只断入站、出站仍可用；离线/禁控不是撤销，NAS 失联不保证即时撤销；不重放已派发且结果未知的 RPC。共享负责人复核 Link、OBP、EasyTier 补丁说明与飞牛端兼容，桌面不接管通用实现。
+4. **隔离与回退**：实际同步另属 P0-09，按[同步指南](../UPSTREAM-SYNC.md)先记共同祖先和两侧提交，只在隔离工作树审查上游差异、重建与回归；上游只读拉取，不动 `feature/bot`。失败停止当前阶段；未提交时保留并行改动，不重置或清理共享树；演练合并只在隔离目录中撤销，已共享变更用独立回退提交。保留上次验证的产物和草稿附件，未经批准不替换附件、不部署、不推送、不发布。

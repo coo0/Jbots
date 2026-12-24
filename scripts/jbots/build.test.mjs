@@ -47,6 +47,13 @@ test('检查不执行构建，拒绝更换产品和复用旧产物', () => {
   }
 });
 
+test('发行归集仅执行校验收集步骤，不编译、不发布、不接受额外参数', () => {
+  assert.deepEqual(plan(['release', 'collect']).steps, [['scripts/jbots/release/collect.mjs']]);
+  for (const args of [[], ['publish'], ['collect', '--skip-check'], ['collect', '--profile', 'release']]) {
+    assert.throws(() => plan(['release', ...args]), /用法/);
+  }
+});
+
 test('原生启动器和后端使用同一份品牌，默认构建不注入覆盖', () => {
   const { identity, productEnv } = resolvePackageProduct(parseArgs(plan(['desktop']).steps[0].slice(1)));
   assert.equal(productEnv.OPENBITFUN_PRODUCT_DISPLAY_NAME, identity.displayName);
@@ -159,14 +166,16 @@ test('受限构建覆盖并发变量，不继承调用者的 Cargo jobserver', (
 test('AppImage 的 mksquashfs 收到两线程上限并保留原参数', { skip: process.platform !== 'linux' }, t => {
   const cwd = mkdtempSync(join(tmpdir(), 'jbots-package-test-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, 'scripts/jbots'), { recursive: true });
-  writeFileSync(join(cwd, 'scripts/jbots/package-linux.sh'), 'mksquashfs "$1" "$2" -noappend\n');
+  mkdirSync(join(cwd, 'scripts/jbots/desktop/linux'), { recursive: true });
   writeFileSync(join(cwd, 'mksquashfs'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-  const [command, ...args] = stepCommand(['scripts/jbots/package-linux.sh', 'App Dir', 'out.squashfs'], true);
-  const result = spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true,
-    env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` } });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'App Dir\nout.squashfs\n-noappend\n-processors\n2\n');
+  for (const script of ['scripts/jbots/package-linux.sh', 'scripts/jbots/desktop/linux/package-linux.sh']) {
+    writeFileSync(join(cwd, script), 'mksquashfs "$1" "$2" -noappend\n');
+    const [command, ...args] = stepCommand([script, 'App Dir', 'out.squashfs'], true);
+    const result = spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'App Dir\nout.squashfs\n-noappend\n-processors\n2\n', script);
+  }
 });
 
 test('检查不依赖 systemd，scope 启动失败不执行任何构建步骤', { skip: process.platform !== 'linux' }, t => {

@@ -34,6 +34,7 @@ pub mod desktop_cards;
 mod external_control;
 pub mod fleet;
 pub mod host;
+mod jbots;
 pub mod logging;
 pub mod mesh;
 mod miniapp_desktop;

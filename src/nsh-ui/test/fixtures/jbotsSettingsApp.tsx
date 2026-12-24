@@ -1,2 +1,1 @@
-import "./jbotsSettingsPolicy";
-import "./settingsApp";
+import "../jbots/desktop/fixtures/jbotsSettingsApp";

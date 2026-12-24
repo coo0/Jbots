@@ -23,6 +23,7 @@
 //! reported unreadable; the next sign-in replaces it. JBots has a separate
 //! key and sealed record; it never opens or writes a plaintext fallback.
 
+#[cfg(not(feature = "jbots"))]
 use std::sync::OnceLock;
 
 use jni::objects::{JByteArray, JObject, JValue};
@@ -31,9 +32,13 @@ use jni::{JNIEnv, JavaVM};
 use crate::keystore::{RecordSealer, SealedRecord, SecretStore};
 
 #[cfg(feature = "jbots")]
-const KEY_ALIAS: &str = "com.jbots.mobile.controller.record.v1";
+#[path = "jbots/android_store.rs"]
+mod android_store;
 #[cfg(feature = "jbots")]
-const RECORD_AAD: &[u8] = b"jbots-mobile-record-v1";
+use android_store::RECORD_AAD;
+#[cfg(feature = "jbots")]
+pub(crate) use android_store::{recover, store};
+
 #[cfg(not(feature = "jbots"))]
 const KEY_ALIAS: &str = "com.openbitfun.mobile.controller.record.v1";
 #[cfg(not(feature = "jbots"))]
@@ -43,19 +48,6 @@ const ENCRYPT_MODE: i32 = 1;
 const DECRYPT_MODE: i32 = 2;
 /// `KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT`.
 const PURPOSE_ENCRYPT_DECRYPT: i32 = 1 | 2;
-
-#[cfg(feature = "jbots")]
-fn java_vm() -> Option<&'static JavaVM> {
-    static VM: OnceLock<JavaVM> = OnceLock::new();
-    if let Some(vm) = VM.get() {
-        return Some(vm);
-    }
-    // NSH registers the process context before running native modules.
-    let context = std::panic::catch_unwind(ndk_context::android_context).ok()?;
-    // SAFETY: NSH retains this VM for the lifetime of the process.
-    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
-    Some(VM.get_or_init(|| vm))
-}
 
 #[cfg(not(feature = "jbots"))]
 fn java_vm() -> Option<&'static JavaVM> {
@@ -107,44 +99,6 @@ unsafe fn find_java_vm() -> Option<JavaVM> {
     }
     // SAFETY: a live VM pointer from the invocation API.
     unsafe { JavaVM::from_raw(vm) }.ok()
-}
-
-#[cfg(feature = "jbots")]
-pub(crate) fn store(data_dir: &std::path::Path) -> Box<dyn SecretStore> {
-    Box::new(nas_store(data_dir))
-}
-
-#[cfg(feature = "jbots")]
-fn nas_store(data_dir: &std::path::Path) -> crate::keystore::NasStore<AndroidKeystore> {
-    let path = data_dir.join("controller/jbots-identity.sealed");
-    let alias = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| SealedRecord::parse(&bytes).ok())
-        .map(|record| record.alias().to_owned())
-        .filter(|alias| {
-            alias
-                .strip_prefix(KEY_ALIAS)
-                .and_then(|tail| tail.strip_prefix('.'))
-                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
-        .unwrap_or_else(|| KEY_ALIAS.to_owned());
-    crate::keystore::NasStore {
-        sealer: java_vm().map(|vm| AndroidKeystore { vm, alias }),
-        path,
-    }
-}
-
-#[cfg(feature = "jbots")]
-pub(crate) fn recover(data_dir: &std::path::Path) -> Result<(), String> {
-    let vm = java_vm().ok_or("unavailable: no JVM (nas_vm)")?;
-    let alias = format!("{KEY_ALIAS}.{}", crate::crypto::new_device_id());
-    let bytes = crate::controller::new_nas_identity()?;
-    nas_store(data_dir).recover(AndroidKeystore { vm, alias }, &bytes)?;
-    // Reopen through the startup path, including alias selection and a fresh key lookup.
-    if nas_store(data_dir).load() != Ok(Some(bytes)) {
-        return Err("unavailable: cannot reload new identity (nas_reload)".into());
-    }
-    Ok(())
 }
 
 /// The upstream app keeps an owner-only private file if the JVM is unreachable.
@@ -309,29 +263,6 @@ fn java_exception(env: &mut JNIEnv<'_>) -> String {
         });
     let _ = env.exception_clear();
     text.unwrap_or_else(|_| "a Java exception".to_string())
-}
-
-#[cfg(feature = "jbots")]
-impl crate::keystore::NasSealer for AndroidKeystore {
-    fn alias(&self) -> &str {
-        &self.alias
-    }
-
-    fn forget_key(&self) -> Result<(), String> {
-        self.with_env(|env| {
-            let store = key_store(env)?;
-            let alias = env.new_string(&self.alias).map_err(|e| e.to_string())?;
-            call(env, |env| {
-                env.call_method(
-                    &store,
-                    "deleteEntry",
-                    "(Ljava/lang/String;)V",
-                    &[JValue::Object(&*alias)],
-                )
-            })?;
-            Ok(())
-        })
-    }
 }
 
 fn key_store<'local>(env: &mut JNIEnv<'local>) -> Result<JObject<'local>, String> {

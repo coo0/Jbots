@@ -239,38 +239,9 @@ async fn invalidate_local_account_session_if_current(
     true
 }
 
-/// Link's normal directory check also validates NAS identity credentials.
-/// When the identity service has retired the pair, the compatibility login
-/// must not keep the desktop signed in. Never log out a replacement account.
-pub(crate) async fn reconcile_nas_sign_out(generation: u64) {
-    if !account_context_is_current(generation)
-        || !openbitfun_services_integrations::account_identity::nas_signed_out().await
-        || !account_context_is_current(generation)
-    {
-        return;
-    }
-    if let Ok((session, url)) = read_account_context_for_generation(generation).await {
-        if url == super::account_directory::directory_url()
-            && invalidate_local_account_session_if_current(
-                generation,
-                &session.token,
-                "NAS identity signed out",
-            )
-            .await
-        {
-            super::account_settings_sync_api::signed_out();
-        }
-    } else if account_context_is_current(generation)
-        && super::account_settings_sync_api::signed_out_if_active()
-    {
-        // A successful identity sign-in need not have a compatibility login.
-        release_device_routing_claim();
-        emit_account_event(
-            "account-identity-changed",
-            serde_json::json!({ "status": "signed-out" }),
-        );
-    }
-}
+#[path = "../jbots/login.rs"]
+mod nas_login;
+pub(crate) use nas_login::reconcile_nas_sign_out;
 
 fn sync_account_login_capability(logged_in: bool) {
     set_account_login_available(logged_in);
@@ -542,12 +513,8 @@ async fn revoke_replaced_account(client: &AccountClient, account: Option<Account
 /// Tauri command: get the persisted credential hint for pre-filling the login form.
 // @backend-command
 pub async fn account_get_credential_hint() -> Option<AccountHint> {
-    if option_env!("JBOTS_SERVICES") == Some("1") {
-        let endpoint = openbitfun_services_core::tls_provider::nas_endpoint()?;
-        return Some(AccountHint {
-            username: String::new(),
-            relay_url: endpoint.origin.strip_prefix("https://")?.to_owned(),
-        });
+    if crate::jbots::enabled() {
+        return nas_login::credential_hint();
     }
     load_credential_hint()
 }
@@ -709,20 +676,12 @@ async fn maintain_device_session() -> anyhow::Result<bool> {
     Ok(true)
 }
 
-fn sync_inbound_access() {
-    if option_env!("JBOTS_SERVICES") == Some("1") {
-        if let Some(server) = crate::backend_protocol::ws::global_server() {
-            server.set_inbound_allowed(device::remote_control_allowed().unwrap_or(false));
-        }
-    }
-}
-
 fn monitor_remote_control_permission() {
     let mut allowed = device::remote_control_allowed().unwrap_or(false);
     tokio::spawn(async move {
         loop {
             allowed = device::wait_for_remote_control_change(allowed).await;
-            sync_inbound_access();
+            crate::jbots::devices::sync_inbound_access();
             super::account_directory::wake_heartbeat();
             if allowed {
                 restore_saved_bots().await;
@@ -1100,7 +1059,7 @@ pub struct SetRemoteControlRequest {
 // @backend-command
 pub async fn remote_connect_set_allowed(request: SetRemoteControlRequest) -> Result<(), String> {
     device::set_remote_control_allowed(request.allowed).map_err(|e| e.to_string())?;
-    sync_inbound_access();
+    crate::jbots::devices::sync_inbound_access();
     super::account_directory::wake_heartbeat();
     Ok(())
 }
@@ -1698,15 +1657,7 @@ pub struct AccountDeviceInfo {
 pub async fn account_list_devices() -> Result<Vec<AccountDeviceInfo>, String> {
     let generation = account_context_generation();
     let devices = if super::account_directory::current_sessions().is_nas_bound() {
-        // A directory 401 only expires the directory token. Use the same
-        // account-scoped retry as Fleet rather than clearing the login.
-        super::account_directory::with_directory_session(|session, url| async move {
-            AccountClient::new()
-                .list_managed_devices(&url, &session)
-                .await
-                .map_err(|error| error.to_string())
-        })
-        .await?
+        crate::jbots::devices::managed_devices().await?
     } else {
         let (session, relay_url) = read_account_context_for_generation(generation).await?;
         let client = AccountClient::new();

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Device } from './api'
-import { deviceStatus } from './deviceDisplay'
+import type { Device } from '../api'
+import { deviceStatus } from '../utils/deviceDisplay'
 
 const props = defineProps<{ device: Device; name: string }>()
 const status = computed(() => deviceStatus(props.device))

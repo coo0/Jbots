@@ -36,8 +36,10 @@ export function plan([command = 'check', ...args]) {
     steps.push(['scripts/jbots/package-fnos.sh']);
   } else if (command === 'cli' && !args.length) {
     steps.push(['scripts/prepare-plugin-host.mjs'], ['scripts/cli-product.mjs', 'build', ...selector]);
+  } else if (command === 'release' && args.length === 1 && args[0] === 'collect') {
+    steps.push(['scripts/jbots/release/collect.mjs']);
   } else if (command !== 'check' || args.length) {
-    throw new Error('用法：node scripts/jbots/build.mjs check | (desktop|linux|appimage|deb) [--profile release|release-fast] | android | fnos | cli');
+    throw new Error('用法：node scripts/jbots/build.mjs check | (desktop|linux|appimage|deb) [--profile release|release-fast] | android | fnos | cli | release collect');
   }
   return {
     desktop: { ...identity, output: join(desktop.outputDir, 'desktop-nsh'), cargo: productBuildEnvironment(desktop).CARGO_TARGET_DIR },

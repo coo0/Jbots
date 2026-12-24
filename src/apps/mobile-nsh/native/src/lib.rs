@@ -14,6 +14,7 @@
 
 mod account;
 #[cfg(all(feature = "jbots", target_os = "android"))]
+#[path = "jbots/android_alert.rs"]
 mod android_alert;
 mod controller;
 mod crypto;
@@ -23,6 +24,7 @@ mod keystore;
 mod keystore_android;
 mod logging;
 #[cfg(feature = "jbots")]
+#[path = "jbots/nas.rs"]
 mod nas;
 #[cfg(all(test, feature = "jbots"))]
 use nas as account_identity;

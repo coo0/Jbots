@@ -927,6 +927,7 @@ test("Account › Devices places a rename button right next to each device name 
   await app.press("account-device-rename-dev-b");
   await app.waitFor("device-rename-field");
   await app.clear("device-rename-field");
+  expect(app.enabled("device-rename-save")).toBe(false);
   await app.type("device-rename-field", "gpu-box");
   await app.press("device-rename-save");
   await app.waitUntil(() => backend.calls.some(call => call.action === "account_update_device_alias"));

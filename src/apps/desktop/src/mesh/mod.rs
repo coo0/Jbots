@@ -22,17 +22,18 @@ pub mod route;
 #[cfg(test)]
 mod directory_tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub(crate) use crate::jbots::devices::nas_control_target;
+use crate::jbots::devices::{check_nas_target, nas_targets};
 use openbitfun_link::session::{AccountIdentity, AccountSession, BoxFuture, Link, LinkOptions};
 use openbitfun_link::{MeshPath, MeshRoute, MeshState, MeshStatus, NodeRole};
-use openbitfun_services_integrations::remote_connect::account::{
-    AccountClient, DeviceInfo, DEVICE_KIND_DESKTOP,
-};
+#[cfg(test)]
+use openbitfun_services_integrations::remote_connect::account::DeviceInfo;
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -153,35 +154,6 @@ impl MeshAuthority for AccountMeshAuthority {
 #[derive(Default)]
 struct DesktopAccountSession {
     last_nas: Mutex<Option<(crate::api::account_directory::NasScope, AccountIdentity)>>,
-}
-
-impl DesktopAccountSession {
-    fn remember_nas(
-        &self,
-        scope: crate::api::account_directory::NasScope,
-        account: Result<Option<AccountIdentity>, ()>,
-        retired: bool,
-    ) -> Option<AccountIdentity> {
-        let mut last = lock(&self.last_nas);
-        match account {
-            _ if retired => {
-                *last = None;
-                None
-            }
-            Ok(Some(account)) => {
-                *last = Some((scope, account.clone()));
-                Some(account)
-            }
-            Ok(None) => {
-                *last = None;
-                None
-            }
-            Err(()) => last
-                .as_ref()
-                .filter(|(previous, _)| previous == &scope)
-                .map(|(_, account)| account.clone()),
-        }
-    }
 }
 
 impl AccountSession for DesktopAccountSession {
@@ -325,31 +297,9 @@ struct DirectoryCache {
     names: Option<(Instant, HashMap<String, String>)>,
 }
 
-#[derive(Default)]
-struct RevokedPeers {
-    account: Option<(crate::api::account_directory::NasScope, String)>,
-    ids: HashSet<String>,
-    generations: HashMap<String, u64>,
-}
-
-impl RevokedPeers {
-    fn replace(&mut self, ids: HashSet<String>) -> (Vec<String>, Vec<String>) {
-        let revoked: Vec<_> = ids.difference(&self.ids).cloned().collect();
-        let restored = self.ids.difference(&ids).cloned().collect();
-        for id in &revoked {
-            let generation = self.generations.entry(id.clone()).or_default();
-            *generation = generation.wrapping_add(1);
-        }
-        self.ids = ids;
-        (revoked, restored)
-    }
-
-    /// A re-enrollment permits new dials, not ones that started before removal.
-    fn dial_generation(&self, device_id: &str) -> Option<u64> {
-        (!self.ids.contains(device_id))
-            .then(|| self.generations.get(device_id).copied().unwrap_or_default())
-    }
-}
+#[path = "../jbots/remote.rs"]
+mod nas_remote;
+use nas_remote::RevokedPeers;
 
 /// The device network of this process.
 pub struct MeshRuntime {
@@ -373,58 +323,6 @@ pub fn global() -> Option<Arc<MeshRuntime>> {
 
 pub(crate) fn peer_authorized(device_id: &str) -> bool {
     !nas_retired() && !global().is_some_and(|mesh| mesh.is_revoked(device_id))
-}
-
-/// A NAS heartbeat is independent of the legacy relay socket (`online`).
-/// The local inbound switch is deliberately not part of outbound policy.
-pub(crate) fn nas_control_target(device: &DeviceInfo) -> bool {
-    device.device_kind.as_deref() == Some(DEVICE_KIND_DESKTOP)
-        && device.directory_online == Some(true)
-        && device.remote_control_allowed == Some(true)
-        && device.is_compatible()
-}
-
-/// Never use the mesh name cache as permission to start a new connection.
-async fn nas_targets() -> Result<Option<HashMap<String, String>>, String> {
-    use crate::api::account_directory::{with_directory_session, NasScope};
-    let Some(scope) = NasScope::current() else {
-        return Ok(None);
-    };
-    let devices = with_directory_session(|session, url| async move {
-        AccountClient::new()
-            .list_devices(&url, &session)
-            .await
-            .map_err(|e| e.to_string())
-    })
-    .await?;
-    if !scope.is_current() || scope.is_retired() {
-        return Err("NAS directory changed during target selection".into());
-    }
-    Ok(Some(
-        devices
-            .into_iter()
-            .filter(nas_control_target)
-            .map(|device| {
-                let name = device
-                    .device_alias
-                    .filter(|alias| !alias.trim().is_empty())
-                    .unwrap_or(device.device_name);
-                (device.device_id, name)
-            })
-            .collect(),
-    ))
-}
-
-async fn check_nas_target(device_id: &str) -> Result<(), String> {
-    if nas_targets()
-        .await?
-        .is_some_and(|targets| !targets.contains_key(device_id))
-    {
-        return Err(format!(
-            "mesh_unreachable: {device_id} is not an available remote control target"
-        ));
-    }
-    Ok(())
 }
 
 impl MeshRuntime {
@@ -528,97 +426,6 @@ impl MeshRuntime {
             user_id: session.user_id,
             device_id,
         }))
-    }
-
-    /// Applies a successful NAS revocation snapshot, never Link presence.
-    /// Caller holds the identity transition boundary for `scope`.
-    pub(crate) async fn apply_nas_revocations(
-        &self,
-        scope: crate::api::account_directory::NasScope,
-        session: openbitfun_services_integrations::remote_connect::account::AccountSession,
-        directory_url: &str,
-        ids: HashSet<String>,
-    ) -> bool {
-        let serving = self.serving.lock().await;
-        let Some(account) = serving.as_ref().filter(|account| {
-            account.user_id == session.user_id && account.nas_scope.as_ref() == Some(&scope)
-        }) else {
-            return false;
-        };
-        if !scope.is_current() || scope.is_retired() {
-            return false;
-        }
-        let ids = ids
-            .into_iter()
-            .filter(|id| {
-                id != &account.device_id && openbitfun_link::handshake::valid_device_id(id)
-            })
-            .collect();
-        let (revoked, restored) = {
-            let mut state = lock(&self.revoked_peers);
-            state.account = Some((scope, session.user_id.clone()));
-            state.replace(ids)
-        };
-        if let Some(server) = &self.obp {
-            for id in &revoked {
-                server.set_inbound_device_allowed(id, false);
-            }
-            for id in restored {
-                server.set_inbound_device_allowed(&id, true);
-            }
-        }
-        for id in &revoked {
-            lock(&self.probes).remove(id);
-            route::DesktopMeshRoute::global().disconnect(id);
-            crate::api::html_preview_api::release_peer_previews(id);
-        }
-        for id in &revoked {
-            peer_link::global().disconnect(id).await;
-            if let Err(error) = session.invalidate_peer_key(directory_url, id).await {
-                log::debug!("NAS device key invalidation failed: {error}");
-            }
-        }
-        if !revoked.is_empty() {
-            self.invalidate_directory_cache();
-            crate::fleet::presence_changed();
-        }
-        true
-    }
-
-    fn is_revoked(&self, device_id: &str) -> bool {
-        self.dial_generation(device_id).is_none()
-    }
-
-    fn dial_generation(&self, device_id: &str) -> Option<u64> {
-        lock(&self.revoked_peers).dial_generation(device_id)
-    }
-
-    fn reset_peer_revocations_for(&self, account: &AccountKey) {
-        let restored = {
-            let mut state = lock(&self.revoked_peers);
-            let same_account = state.account.as_ref().is_some_and(|(scope, user_id)| {
-                user_id == &account.user_id && scope.is_same_endpoint()
-            });
-            if same_account {
-                return;
-            }
-            state.account = None;
-            state.generations.clear();
-            std::mem::take(&mut state.ids)
-        };
-        if let Some(server) = &self.obp {
-            for id in restored {
-                server.set_inbound_device_allowed(&id, true);
-            }
-        }
-    }
-
-    pub(crate) async fn retire_nas(&self) {
-        self.wake();
-        let mut serving = self.serving.lock().await;
-        if serving.take().is_some() {
-            self.stop_serving().await;
-        }
     }
 
     async fn stop_serving(&self) {
@@ -1050,7 +857,7 @@ impl MeshRuntime {
             &crate::api::account_directory::directory_url(),
         )
         .or_else(|| {
-            (option_env!("JBOTS_SERVICES") != Some("1"))
+            (!crate::jbots::enabled())
                 .then(|| openbitfun_obp::client::cloud::DEFAULT_CLOUD_NODE_URL.to_string())
         })
         .ok_or_else(|| "Cloud directory is disabled.".to_string())?;

@@ -1,3 +1,1 @@
-import "./installObpSocket";
-import "./installJBotsSidebarShell";
-import "../../App";
+import "../jbots/desktop/fixtures/jbotsSidebarApp";

@@ -1,5 +1,7 @@
 # 上游同步与回退
 
+演练前查[共享风险与同步检查点](shared/INVENTORY.md)、[H1 固定差异清单](shared/BASELINE.md)。快照不代表上游最新状态；按实际选定提交重算，并检查各端交接所列工作树差异。
+
 `origin` 是 coo0/Jbots。`develop` 日常开发，`main` 保留给正式发行，`upstream-base` 记录初始上游，`feature/bot` 保存早期功能，`snapshot/jbots-p0-01` 和标签 `jbots-p0-01` 用于恢复。源码同步不等于向客户端发布更新。
 
 ## 新克隆仅配置一次

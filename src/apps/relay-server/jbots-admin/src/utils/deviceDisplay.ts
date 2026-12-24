@@ -1,4 +1,4 @@
-import type { Device } from './api'
+import type { Device } from '../api'
 
 export function deviceIcon(device: Device) {
   const os = device.os?.trim() ?? ''

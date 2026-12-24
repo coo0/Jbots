@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deviceDetails, controlLabel, deviceIcon, deviceLabel, deviceStatus } from './src/deviceDisplay.ts'
+import { deviceDetails, controlLabel, deviceIcon, deviceLabel, deviceStatus } from './src/utils/deviceDisplay.ts'
 
 test('Android registration is a controller even with no kind, misleading name or stale report', () => {
   const legacy = { id: 'a', name: 'Office tablet', os: 'Android 15', remoteControlAllowed: false }

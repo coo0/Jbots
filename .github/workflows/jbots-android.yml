@@ -61,13 +61,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run nsh:install
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-      # The desktop-only view is type-checked even though Android mounts NasConnectionsPage.
-      # Drop its extra JS argument only while the checked-out helper has two parameters.
-      - name: Match the desktop view to its checked-out rename API in the Android runner
-        run: |
-          if grep -Fq 'function openRenameDevice(deviceId: string, name: string): void' src/nsh-ui/src/deviceActions.tsx; then
-            sed -i 's/openRenameDevice(device().deviceId, device().name, !!props.directoryStatus)/openRenameDevice(device().deviceId, device().name)/' src/nsh-ui/src/scenes/AccountDevicesPage.tsx
-          fi
       - name: Package under verified resource limits, without signing secrets
         run: |
           log="$RUNNER_TEMP/android-build.log"

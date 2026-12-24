@@ -119,7 +119,7 @@ impl DesktopMeshRoute {
         let connection = Self::connection(slot, runtime, device_id, false).await?;
         // A transport failure after dispatch is not proof of non-execution.
         // Reconnect on the next request, never replay a JBots mutation.
-        if option_env!("JBOTS_SERVICES") == Some("1") {
+        if crate::jbots::enabled() {
             return connection
                 .call(command, args)
                 .await

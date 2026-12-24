@@ -1,2 +1,1 @@
-import "./installObpSocket";
-import "./installJBotsSidebarShell";
+import "../jbots/desktop/fixtures/jbotsSettingsPolicy";

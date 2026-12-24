@@ -512,7 +512,7 @@ pub(crate) async fn save_remark(path: &Path, group: &str, name: &str) -> Result<
     Ok(())
 }
 
-#[path = "projection.rs"]
+#[path = "../devices/projection.rs"]
 mod projection;
 
 pub(crate) async fn list_accounts(path: &Path, nas: bool) -> Result<Value> {

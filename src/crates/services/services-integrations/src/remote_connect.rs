@@ -18,6 +18,7 @@ pub mod encryption;
 pub mod file_projection;
 pub mod host_stream;
 pub mod html_preview;
+mod jbots;
 pub mod mesh_route;
 pub mod message_encoding;
 mod model_write_fence;

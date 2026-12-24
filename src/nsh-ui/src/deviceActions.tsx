@@ -28,7 +28,7 @@ interface DeviceUpdate {
   command?: string;
 }
 
-const renameTarget = signal<{ deviceId: string; name: string } | null>(null);
+const renameTarget = signal<{ deviceId: string; name: string; allowClear: boolean } | null>(null);
 const renameDraft = signal("");
 const updateTarget = signal<{ deviceId: string; name: string; reason?: string } | null>(null);
 const updateDetail = signal<DeviceUpdate | null>(null);
@@ -36,9 +36,9 @@ const detailUnsupportedEntries = new Set<string>();
 const checkingDeviceUpdates = signal<ReadonlySet<string>>(new Set());
 
 /** Opens the shared device rename dialog for `deviceId` (mounted by `DeviceActionDialogs`). */
-export function openRenameDevice(deviceId: string, name: string): void {
+export function openRenameDevice(deviceId: string, name: string, allowClear = false): void {
   renameDraft.set(name);
-  renameTarget.set({ deviceId, name });
+  renameTarget.set({ deviceId, name, allowClear });
 }
 
 async function onDevice(node: DeviceTreeNode): Promise<void> {
@@ -244,7 +244,7 @@ export function DeviceRenameDialog(): JSX.Element {
   const canSave = () => {
     const target = renameTarget();
     const trimmed = renameDraft().trim();
-    return Boolean(target) && trimmed.length > 0 && trimmed !== target!.name;
+    return !!target && (target.allowClear || trimmed.length > 0) && trimmed !== target.name;
   };
   const submit = () => {
     const target = renameTarget();

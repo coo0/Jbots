@@ -12,7 +12,9 @@
 
 mod identity;
 pub mod jbots;
+#[path = "jbots/admin/mod.rs"]
 pub mod jbots_admin;
+#[path = "jbots/router/mod.rs"]
 mod jbots_router;
 pub use jbots_router::{build_jbots_router, build_nas_router, local_link_router};
 pub mod realtime;

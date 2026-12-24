@@ -14,6 +14,7 @@
 //! serve a signed macOS bundle, Windows installer or portable ZIP, and Linux
 //! portable tarball under their respective native platform keys.
 
+use crate::jbots::{configured_feed, enabled as independent_updates};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -46,19 +47,6 @@ fn package_kind() -> Result<&'static str, String> {
         "linux" => "nsh-tar",
         _ => "nsh-app",
     })
-}
-
-fn independent_updates() -> bool {
-    option_env!("JBOTS_SERVICES") == Some("1")
-}
-
-fn configured_feed() -> Option<(&'static str, Option<&'static str>, &'static str)> {
-    let primary = option_env!("JBOTS_UPDATE_URL")?.trim();
-    let key = option_env!("JBOTS_UPDATE_PUBKEY")?.trim();
-    let fallback = option_env!("JBOTS_UPDATE_FALLBACK")
-        .map(str::trim)
-        .filter(|url| !url.is_empty() && *url != primary);
-    (!primary.is_empty() && !key.is_empty()).then_some((primary, fallback, key))
 }
 
 fn local_update_supported() -> bool {

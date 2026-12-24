@@ -1,21 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ElAlert, ElButton, ElCard, ElInput } from 'element-plus'
+import { ElAlert, ElButton, ElInput } from 'element-plus'
 import { HttpError, listGroups, post, revealBinding, type Device, type Group } from './api'
-import './style.css'
-import AdminDialog from './AdminDialog.vue'
-import DeviceStatus from './DeviceStatus.vue'
-import { deviceIcon, deviceLabel, deviceDetails } from './deviceDisplay'
-
-const devicePaths = {
-  android: 'M2 17a10 10 0 0 1 20 0ZM7 8 5 4m12 4 2-4M8 13h.1M16 13h.1',
-  mobile: 'M6 3h12v18H6zM10 17h4',
-  phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2',
-  tablet: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM18 11v2',
-  watch: 'M5 6h14v12H5zM8 6V2h8v4m0 12v4H8v-4',
-  computer: 'M2 3h20v14H2zM8 21h8m-4-4v4',
-  device: 'M4 4h16v16H4zM8 9h8M8 14h4',
-}
+import './styles/style.css'
+import AdminDialog from './components/AdminDialog.vue'
+import AccountsView from './views/AccountsView.vue'
+import LoginView from './views/LoginView.vue'
+import { deviceName, groupName, groupRemark } from './utils/display'
 
 const phase = ref<'checking' | 'unavailable' | 'login' | 'ready'>('checking')
 const busy = ref(false)
@@ -297,31 +288,9 @@ function saveBinding() {
   })
 }
 
-function displayName(name: string, id: string) {
-  const trimmed = name.trim()
-  return trimmed === id ? '' : trimmed
-}
-
-function groupRemark(group: Group) {
-  return displayName(group.name, group.id)
-}
-
-function groupName(group: Group) {
-  const number = group.number ?? 0
-  const label = `账号 ${String(Number.isSafeInteger(number) && number > 0 ? number : 1).padStart(2, '0')}`
-  return groupRemark(group) || label
-}
-
-function deviceName(device: Device) {
-  return displayName(device.name, device.id) || '未命名设备'
-}
-
-function createdTime(seconds?: number | null) {
-  if (typeof seconds !== 'number' || seconds <= 0) return '未知'
-  const date = new Date(seconds * 1000)
-  if (!Number.isFinite(date.getTime())) return '未知'
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+function requestRemoval(group: Group, device?: Device) {
+  error.value = ''
+  removal.value = { group, device }
 }
 
 function confirmRemoval() {
@@ -393,76 +362,16 @@ onUnmounted(() => {
       <ElButton :disabled="busy" @click="checkSession">重新加载</ElButton>
     </div>
 
-    <ElCard v-else-if="phase === 'login'" class="panel narrow login-panel" shadow="never">
-      <h2>管理台登录</h2>
-      <p class="muted panel-description">请使用此 NAS 管理台的用户名和密码。</p>
-      <form class="form-stack" @submit.prevent="login">
-        <div class="field">
-          <label for="username">用户名</label>
-          <ElInput id="username" v-model="username" autocomplete="username" :disabled="busy" />
-        </div>
-        <div class="field">
-          <label for="password">登录密码</label>
-          <ElInput id="password" v-model="password" type="password" autocomplete="current-password" :disabled="busy" />
-        </div>
-        <ElButton class="login-submit" type="primary" native-type="submit" :loading="busy" :disabled="!username.trim() || !password">登录</ElButton>
-      </form>
-    </ElCard>
+    <LoginView
+      v-else-if="phase === 'login'" v-model:username="username" v-model:password="password"
+      :busy="busy" @login="login"
+    />
 
     <template v-else>
-      <div class="section-header">
-        <h2>账号与设备</h2>
-        <ElButton text :disabled="busy" @click="refresh">刷新</ElButton>
-      </div>
-      <p v-if="stale" class="muted" role="status">{{ busy ? '正在刷新账号列表…' : '账号列表未更新，请刷新后再操作已有账号。' }}</p>
-      <p v-else-if="pollFailed" class="muted" role="status">自动刷新失败，当前显示上次获取的数据，稍后会自动重试。</p>
-      <p v-else-if="!groups.length" class="muted">还没有账号。点击「新增绑定密码」创建账号。</p>
-
-      <ElCard v-for="group in groups" :key="group.id" class="panel" shadow="never">
-        <section :aria-label="groupName(group)" :aria-busy="busy">
-          <div class="section-header">
-            <div class="device-details">
-              <h3>{{ groupName(group) }}</h3>
-              <p class="muted">创建时间：{{ createdTime(group.createdAt) }}</p>
-              <div class="binding-summary muted">
-                <span>绑定密码：{{ group.hasBinding ? '********' : group.hasBinding === false ? '未设置' : '未知' }}</span>
-                <ElButton
-                  v-if="group.hasBinding" text circle class="reveal-button" aria-label="查看绑定密码" title="查看绑定密码"
-                  :disabled="busy || stale" @click="openReveal(group)"
-                >
-                  <svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true">
-                    <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </ElButton>
-              </div>
-            </div>
-            <div class="actions">
-              <ElButton plain :disabled="busy || stale" @click="openBinding({ mode: 'remark', group })">修改备注</ElButton>
-              <ElButton v-if="typeof group.hasBinding === 'boolean'" plain :disabled="busy || stale" @click="openBinding({ mode: 'existing', group })">
-                {{ group.hasBinding ? '修改绑定密码' : '设置绑定密码' }}
-              </ElButton>
-              <ElButton type="danger" plain :disabled="busy || stale" @click="error = ''; removal = { group }">删除账号</ElButton>
-            </div>
-          </div>
-          <p v-if="typeof group.hasBinding !== 'boolean'" class="muted panel-description">服务端未返回绑定状态，暂不能设置或修改此账号的绑定密码。</p>
-          <p class="panel-description muted">已绑定设备（{{ group.devices.length }} 台）</p>
-          <ul v-if="group.devices.length" class="device-list">
-            <li v-for="device in group.devices" :key="device.id">
-              <div class="device-title">
-                <svg role="img" :aria-label="deviceLabel(device)" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path :d="devicePaths[deviceIcon(device)]" />
-                </svg>
-                <strong>{{ deviceName(device) }}</strong>
-                <DeviceStatus :device="device" :name="deviceName(device)" />
-                <ElButton size="small" type="danger" plain :disabled="busy || stale" @click="error = ''; removal = { group, device }">移除</ElButton>
-              </div>
-              <span class="device-meta muted">{{ deviceDetails(device, createdTime(device.lastSeenAt)) }}</span>
-            </li>
-          </ul>
-          <p v-else class="empty-state muted">还没有绑定设备。</p>
-        </section>
-      </ElCard>
+      <AccountsView
+        :groups="groups" :busy="busy" :stale="stale" :poll-failed="pollFailed"
+        @refresh="refresh" @binding="openBinding" @reveal="openReveal" @remove="requestRemoval"
+      />
 
       <AdminDialog
         v-if="removal" :title="removal.device ? '移除设备' : '删除账号'" :busy="busy"

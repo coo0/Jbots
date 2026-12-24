@@ -9,6 +9,7 @@
 // every one too old) or when the user asks for it (Switch device).
 
 import { batch, Clipboard, computed, openUrl, signal } from "nsh";
+import { createNasInventory } from "../jbots/mobile/controller/nasInventory";
 import { IdleControllerError } from "./controllerPort";
 import { forgetSessionHint } from "./sessionHint";
 import { installBackendConnection } from "../bridge";
@@ -29,7 +30,6 @@ import {
   ControllerError,
   isValidGitHubAuthUrl,
   type ControllerAccount,
-  type NasInventory,
   type ControllerCodeChallenge,
   type ControllerGitHubChallenge,
   type ControllerConnection,
@@ -55,51 +55,12 @@ export interface ControllerFailure {
 
 export const controllerPhase = signal<ControllerPhase>("starting");
 export const controllerAccount = signal<ControllerAccount | null>(null);
-// Inventory is never used to populate controllerTargets or fleet routes.
-export const nasInventory = signal<NasInventory | null>(null);
-export const nasInventoryFailed = signal(false);
-let inventoryRead: Promise<void> | null = null;
-export function refreshNasInventory(): Promise<void> {
-  const account = controllerAccount();
-  const read = controllerPort()?.nasInventory;
-  if (!account || !read) return Promise.resolve();
-  if (inventoryRead) return inventoryRead;
-  const pending = read().then(result => {
-    if (inventoryRead !== pending || controllerAccount() !== account) return;
-    const self = result.account;
-    if (account.deviceId !== self.deviceId || account.accountId !== self.accountId || account.nasOrigin !== self.nasOrigin) {
-      throw new Error("Changed binding");
-    }
-    batch(() => {
-      nasInventory.set(result);
-      nasInventoryFailed.set(false);
-      if (self.deviceName !== account.deviceName || self.deviceAlias !== account.deviceAlias) controllerAccount.set(self);
-    });
-  }).catch(() => {
-    if (inventoryRead === pending && controllerAccount() === account) nasInventoryFailed.set(true);
-  }).finally(() => { if (inventoryRead === pending) inventoryRead = null; });
-  inventoryRead = pending;
-  return pending;
-}
-
-export async function renameNasDevice(name: string): Promise<void> {
-  const current = controllerAccount();
-  const rename = controllerPort()?.renameNas;
-  if (!current || !rename || nasTransitionPending()) throw new Error("Unavailable binding");
-  inventoryRead = null;
-  const result = await rename(name);
-  if (controllerAccount() !== current || current.deviceId !== result.deviceId ||
-      current.accountId !== result.accountId || current.nasOrigin !== result.nasOrigin || !result.deviceName) {
-    throw new Error("Changed binding");
-  }
-  inventoryRead = null;
-  controllerAccount.set({ ...current, deviceName: result.deviceName, deviceAlias: result.deviceAlias });
-}
+const { nasInventory, nasInventoryFailed, refreshNasInventory, renameNasDevice, resetNasInventory } =
+  createNasInventory(controllerAccount, nasTransitionPending);
+export { nasInventory, nasInventoryFailed, refreshNasInventory, renameNasDevice };
 
 function setControllerAccount(account: ControllerAccount | null): void {
-  inventoryRead = null;
-  nasInventory.set(null);
-  nasInventoryFailed.set(false);
+  resetNasInventory();
   const previous = controllerAccount()?.accountId;
   if (previous && previous !== account?.accountId) forgetSessionHint(previous);
   controllerAccount.set(account);

@@ -31,6 +31,7 @@ use crate::obp;
 #[cfg(feature = "jbots")]
 use openbitfun_services_core::tls_provider::NasEndpoint;
 #[cfg(feature = "jbots")]
+#[path = "jbots/nas_session.rs"]
 mod nas_session;
 
 const RECORD_VERSION: u32 = 1;
@@ -1890,6 +1891,7 @@ mod tests {
             {"device_id": "off", "device_name": "Laptop", "device_kind": "desktop", "online": false},
         ]))
         .unwrap();
+        #[cfg(not(feature = "jbots"))]
         assert_eq!(
             expected_route_devices("phone", &devices),
             ["mac", "pc", "browser", "old", "off"],
@@ -1912,16 +1914,55 @@ mod tests {
                 None,
             ),
         ];
+        #[cfg(feature = "jbots")]
+        let devices = {
+            // Legacy rows remain visible, but even a live route cannot imply consent.
+            assert!(expected_route_devices("phone", &devices).is_empty());
+            let legacy = device_rows("phone", &devices, &status);
+            assert_eq!(legacy.len(), devices.len());
+            for (row, device) in legacy.iter().zip(&devices) {
+                assert_eq!(row["deviceId"], device.device_id);
+                assert_eq!(row["remoteControlAllowed"], Value::Null);
+                assert_eq!(row["selectable"], false);
+                assert_eq!(row["connectable"], false);
+            }
+
+            let mut devices = devices;
+            for device in &mut devices {
+                if matches!(device.device_id.as_str(), "mac" | "pc") {
+                    device.directory_online = Some(true);
+                    device.remote_control_allowed = Some(true);
+                    device.compatible = Some(true);
+                }
+            }
+            assert_eq!(expected_route_devices("phone", &devices), ["mac", "pc"]);
+            devices
+        };
         let rows = device_rows("phone", &devices, &status);
         let ids: Vec<&str> = rows
             .iter()
             .map(|row| row["deviceId"].as_str().unwrap())
             .collect();
+        #[cfg(not(feature = "jbots"))]
         assert_eq!(
             ids,
             ["mac", "pc", "old", "off"],
             "this phone and controllers are left out"
         );
+        #[cfg(feature = "jbots")]
+        let rows = {
+            assert_eq!(
+                ids,
+                ["phone", "mac", "pc", "tablet", "cloud-1", "browser", "old", "off"]
+            );
+            for row in &rows {
+                let allowed = matches!(row["deviceId"].as_str(), Some("mac" | "pc"));
+                assert_eq!(row["selectable"], allowed);
+                assert_eq!(row["connectable"], allowed);
+            }
+            // Compare the same four hosts in both products below.
+            [&rows[1], &rows[2], &rows[6], &rows[7]]
+        };
         let mac = &rows[0];
         assert_eq!(mac["name"], "Work Mac");
         assert_eq!(mac["connectable"], true);

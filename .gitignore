@@ -146,6 +146,7 @@ src/apps/desktop-nsh/assets/vendor/
 src/apps/mobile-nsh/assets/vendor/
 src/apps/desktop-nsh/assets/model-pools/
 src/apps/mobile-nsh/assets/model-pools/
+/src/apps/.jbots-android-*/
 src/nsh-ui/assets/vendor/pdf-reader.js
 src/nsh-ui/assets/vendor/figure-renderer.js
 src/nsh-ui/assets/vendor/session-whiteboard.js

@@ -1,5 +1,7 @@
 # 日常开发
 
+按[总交接](HANDOVER.md)分端维护；动手前用[共享清单](shared/INVENTORY.md)确认写入人、上游入口和已有改动。共享模块只允许一个窗口写入，其他窗口分别回归。提交、打包、实机验收和发布分开记录。[目录方案](P0-06H.md)不是当前命令或路径清单。
+
 先完成[服务器初始化](SERVER-SETUP.md)或参考[上游贡献说明](../../CONTRIBUTING_CN.md)。多机只用 Git 传递源码。检查 `git --no-pager status -sb`，仅在干净的 develop 上用 `git --no-pager pull --ff-only origin develop` 快进。
 
 ## 桌面界面

@@ -1,0 +1,55 @@
+# 飞牛交接 · P0-06H
+
+## 盘点范围
+
+H1/H2 历史基线：`develop` 上对照 OpenBitFun 初始基线 `d88e67b1c` 与 `cbc9645c1`，另查当时工作树；基线不是实时上游。H3–H8 已获授权。下文映射本次读取时已落盘的工作树，包含未提交迁移，不表示已合入、构建或验收。总状态见[总交接](../HANDOVER.md)，协议背景见[设备目录](../DEVICE-DIRECTORY.md)。
+
+## 专属代码与构建
+
+以下路径相对仓库根；“专属”不等于当前已集中在一个目录。
+
+| 归属 | 现有路径、代表符号与职责 |
+|---|---|
+| 套件 | `products/jbots/fnos/{manifest,app,cmd,config,wizard}`：套件 ID `jbots-relay`，版本 `2.0.16`，`platform=x86`（包内 x86_64），最低 fnOS `1.2.1200`；`cmd/main` 的 `start_service`、`uninstall_state` 管双进程与数据生命周期。 |
+| 启动宿主 | `src/apps/relay-server/src/bin/{jbots-relay.rs,jbots_relay/nas_tls.rs}`：`main` 装配管理 HTTP、原生入网及中转；复用 `src/apps/relay-server/link-node` 提供 Link 流量节点。只转发与管理账号、绑定、设备，不运行 AI 或承接会话数据。 |
+| 服务 | `src/crates/services/relay-service/src/` 下 `jbots.rs` 保留门面；`jbots/{bootstrap,http}.rs` 保留启动认证与账号路由，`jbots/account/{enrollment,revocations}.rs` 管登记和撤销，`jbots/devices/{management,projection,remove}.rs` 管目录、投影与移除，`jbots/storage/store.rs` 提供 `save_binding` 等存储操作。`jbots/admin/mod.rs::nas_router` 提供管理员接口，`jbots/router/mod.rs::build_nas_router` 组合账号、目录、签发及 Link 接入；`jbots/router/link.rs::commit_revocation` 联动定向断开。`lib.rs` 保留 `jbots_admin`、`build_nas_router` 等原导出。 |
+| 管理台 | `src/apps/relay-server/jbots-admin/` 仍是独立 Vue/Vite 项目：`main.ts` 挂载 `App.vue`；`views/{LoginView,AccountsView}.vue` 拆分登录和账号展示，`components/{AdminDialog,DeviceRow,DeviceStatus}.vue` 承载弹窗与设备行；`api/index.ts`、`utils/{deviceDisplay,display}.ts`、`styles/style.css` 分别承载接口、展示和样式。`deviceDisplay.test.mjs` 改为引用 `src/utils/deviceDisplay.ts`，不与 NSH 共享渲染。 |
+| 打包与 CI | 实现迁至 `scripts/jbots/fnos/{package-fnos.sh,test-fnos-lifecycle.sh}`；旧 `scripts/jbots/` 同名脚本转发，`.github/workflows/jbots-fnos.yml` 仍走兼容入口。`build.mjs` 和 `limits.mjs` 仍为共享入口，限额公用逻辑在 `shared/limits.mjs`；产品图标、Cargo 清单/锁文件和版本装配有共享消费者。包内保留仓库许可、第三方声明及 EasyTier 许可。 |
+
+## 混改共享与上游接入点
+
+- **中转服务负责人**：`relay-service/src/{identity.rs,routes/auth.rs,routes/devices.rs,mesh_issuer.rs,lib.rs}` 仍是共享入口。`IdentityVerifier::Groups` 和 `routes/auth.rs` 的 `register`/`associate` 调用接本地绑定；`list_devices` 按视图分流至 `jbots/devices/management.rs::management_devices`，`DeviceListEntry` 有可选状态字段；签发复用共享 Mesh issuer。宿主 `src/apps/relay-server/src/{issuer_key.rs,bin/mesh_issuer.rs}` 复用密钥加载。同步时保留默认身份验证、旧目录路由、授权与数据隔离，不用整文件覆盖专属分支。
+- **跨端目录契约由服务端接口负责人统一维护，桌面和安卓各自回归**：`services-integrations/src/{account_identity/jbots/,remote_connect/jbots/}` 收拢绑定与目录差异；共享 `remote_connect/account.rs` 保留 `DeviceInfo` 和 `AccountClient`，`jbots/devices.rs` 实现 `watch_nas_enrollments`。桌面 `src/apps/desktop/src/jbots/` 接专属登录、设备和权限，`api/account_directory.rs`、`mesh/`、`fleet/` 保留接入；安卓由 `src/apps/mobile-nsh/native/src/jbots/{nas,nas_session,directory}.rs` 消费同一服务。`src/crates/contracts/product-domains/src/jbots/device_group.rs` 的组账号判定从 `account.rs` 重导出，不代表已经统一三端全部目录 DTO。NSH 共享设置、设备状态和控制器仅做各端展示和交互。
+- **传输由 Link/OBP 负责人维护**：`services-core/src/tls_provider/nas.rs::NasEndpoint`、`link/src/{issuer,session,node}.rs` 接入绑定的 NAS；`src/crates/adapters/obp/src/server/{mod,mesh,connection,e2e}.rs` 复用入站门禁及定向撤销。`third_party/easytier/OPENBITFUN-PATCH.md` 第 17 条记录 `create_instance_with_pinned_wss` 及 WebSocket 两处接入；同步须核对未启用 NAS 的默认路径、凭据作用域及许可，不放宽验证、不回退上游，也不重放已派发但结果未知的 Mesh RPC。
+
+## 协议、升级与运维风险
+
+- `GET /directory/api/devices?view=management` 用响应头 `x-jbots-device-directory: 1` 标记同组有效绑定清单；无能力头按旧目录处理。认证请求头 `x-jbots-device-form-factor: phone|tablet` 只更新自身移动绑定；可选 `device_form_factor` 缺失不猜。显示名优先非空别名，`PATCH` 的 `device_alias: null` 清空；按稳定目录设备 ID 关联，不混用管理员登记 ID。
+- 目录在线指最近 180 秒认证轮询，不等于 Link 可达或已允许远控。电脑离线权限只代表上次上报，未知不当作允许；移动设备不显示远控盾牌。控制候选仍须明确在线、允许、兼容且 Link 可达；禁控不等于撤销。桌面复用 `GET /directory/api/enrollment-revocations?revision=…` 分代处理明确撤销；NAS 失联时不能承诺直连端立即断开。改密保留已绑定设备，删除账号只影响该组。
+- 管理台默认 `35731`，仅可信内网直连 HTTP（明文），不反代、不穿透；对外只允许 `35730` 中转端口做原始 TCP 透传，不暴露内部节点。升级前停服完整备份 `/var/apps/jbots-relay/var/state`，不要单独重置证书或用卸载替代升级；升级和默认卸载保留数据，仅显式选择清理才删除。详见[服务器搭建](../SERVER-SETUP.md)。
+
+## H3–H8 构建与验证入口
+
+阶段验证及结论统一见 [P0-06H](../P0-06H.md)，由主文档维护；下表只列飞牛相关入口和检查点，不代表已执行或通过。
+
+| 阶段 | 入口与检查点 |
+|---|---|
+| H3 构建归拢 | Linux x86_64 先跑 `node scripts/jbots/build.mjs check`，再以 fnpack 1.3.4 执行 `FNPACK=/绝对路径/fnpack node scripts/jbots/build.mjs fnos`。本地走双核、7/8 GiB、无交换、Cargo/CMake 单任务限额和跨工作树互斥（抢锁失败返回 75）。核对兼容脚本、CI 引用、`products/jbots/fnos/manifest` 与输出 `dist/jbots/fnos/JBots-Server-2.0.16-x86_64-debug.fpk` 及 `.sha256`。`release collect` 目前收集桌面包，不替代飞牛 FPK 的构建或草稿入口。 |
+| H4–H5 展示与分端 | 共享 NSH 展示见 `src/nsh-ui/src/jbots/shared/components/JBotsDeviceStatus.tsx`，桌面与手机页各在 `src/nsh-ui/src/jbots/{desktop,mobile}/settings/`。与 Vue 按同一协议用例核对四种在线/权限组合、未知权限、移动形态和旧字段回退；管理清单不能用于拨号。 |
+| H6 飞牛服务与管理台 | Rust 从 `cargo test --locked -p openbitfun-relay-service --lib jbots_router::tests` 开始；按归属改用 `jbots_admin::tests`、`jbots::tests`，模块过滤名不随物理路径改变。管理台运行 `npm run build`（在其目录，含类型检查）及 `node --test src/apps/relay-server/jbots-admin/deviceDisplay.test.mjs`（仓库根）。包生命周期用 `bash scripts/jbots/fnos/test-fnos-lifecycle.sh <FPK路径>`，旧入口可用；仅模拟钩子，不操作 NAS。 |
+| H7 客户端后端与契约 | 从组账号判定、目录客户端及桌面/移动桥接回归，核对旧载荷、无能力头回退、同组隔离、禁控与明确撤销；保留现有接口导出，不把桌面运行时拉入飞牛。 |
+| H8 独立回归 | 对新 FPK 单独核对来源、摘要、清单、两个 x86_64 ELF、管理页及许可；模拟生命周期与真机升级保留数据分记。联测旧绑定、混版本和指定 Link 路径；单独记录上游默认行为、回退以及远程场景实际覆盖。P0-09 才做上游同步演练。 |
+
+## 迁移前验证与发布记录
+
+- **本地**：2.0.16 管理台 6 项定向用例、类型、包内容及生命周期检查通过；本地未签名 FPK SHA-256 为 `b8d94f8cf5aef2a09886fb8fb4e7816460d6a54f1771fe60c713619c81b87061`，不是 CI 包摘要，也不是迁移后包的证据。
+- **实机**：用户确认 Ubuntu 桌面 2.0.0 + 飞牛 Server 2.0.16 + 安卓构建 15 五项联测通过；明细见[总交接](../HANDOVER.md)，不把旧版 2.0.13 的十项混入新版证据。2.0.16 管理台常显设备详情，首行图标、名称、状态和移除按钮居中对齐。该联测不代表已覆盖强制中转、远程工作区、独立 Fleet/IM 路由或脱机派发。
+- **CI 与发布**：此前已核实 `06f22d1b4` 飞牛 CI 成功，发行草稿未发布。当前工作流在 `develop` 手动触发或工作流文件更新时构建，校验摘要、清单、ELF、管理页与生命周期后上传 Actions 附件；只有手动触发的草稿任务可向指定既有草稿追加 FPK 和摘要并回读验证，不替换既有附件、不自动发布。构建成功不等于草稿附件已核验，本次未查询 GitHub。
+
+## 同步与回退检查点
+
+1. 按[上游同步规则](../UPSTREAM-SYNC.md)在隔离工作树记录迁移前后及目标上游提交；上游只读，不整文件覆盖共享路由、身份校验、Link/OBP 门禁或 Cargo 特性。飞牛窗口维护专属目录，共享接口负责人协调协议和 CI；先核对默认产品、旧接口导出、许可证及包内路径。
+2. 构建、Rust、Vue 或契约验证失败时停止该步，区分纯移动与行为修改；只回退相应迁移及其调用引用，保留旧脚本、Rust 导出和既有资产，不重置共享工作树。已共享变更走独立回退。历史草稿附件核对见[总交接](../HANDOVER.md)，不用旧工作流覆盖，未经许可不推送、不部署、不发布。
+3. 真机升级前保留已验旧包及停服全量状态备份；若升级失败，保留日志与现状，先核对旧包能否读取现有状态，再决定受控回退。不要为恢复而卸载清理、重置凭据或覆盖唯一数据副本。优先补旧绑定、混版本、指定中转与断网恢复、升级保留数据的证据。
+
+H8 本地重新构建 2.0.16 x86_64 未签名 FPK，管理台、服务定向用例和生命周期脚本通过。未部署到飞牛，详见[本轮检查](../P0-06H.md#本轮检查)。

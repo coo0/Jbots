@@ -2,12 +2,19 @@
 //! HTTPS account API base; administrative operations require local DB access.
 
 mod bootstrap;
+#[path = "jbots/account/enrollment.rs"]
 pub(crate) mod enrollment;
 pub use bootstrap::bootstrap;
 pub use store::{save_binding, set_binding};
 mod http;
+#[path = "jbots/devices/management.rs"]
+mod management;
+pub(crate) use management::management_devices;
+#[path = "jbots/devices/remove.rs"]
 mod remove;
+#[path = "jbots/account/revocations.rs"]
 pub(crate) mod revocations;
+#[path = "jbots/storage/store.rs"]
 mod store;
 pub(crate) use remove::delete_account;
 pub(crate) use store::{reveal_binding, save_protected};

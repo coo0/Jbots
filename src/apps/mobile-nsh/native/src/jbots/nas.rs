@@ -6,7 +6,7 @@ use std::time::Duration;
 
 // Compile the single protocol implementation, including its local fixtures,
 // without pulling the desktop credential vault into the mobile process.
-#[path = "../../../../crates/services/services-integrations/src/account_identity/bootstrap.rs"]
+#[path = "../../../../../crates/services/services-integrations/src/account_identity/bootstrap.rs"]
 mod bootstrap;
 
 mod flow {

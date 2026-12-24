@@ -1,3 +1,4 @@
+import { reportError as reportIdle, lastError as idleBanner, clearError as clearIdle } from "../src/state";
 // The controller shell of a page the OpenBitFun domain serves (`#nsh-params`
 // `{controller}`): sign in with the email code; the device then opens by
 // itself (the handoff's device, else `pickUiSourceDevice`'s choice) over the
@@ -8,9 +9,18 @@
 // fixtures. The device list shows only for the explicit failure states.
 
 import { expect, open, test, type App } from "nsh/test";
-import { isValidGitHubAuthUrl, readGitHubChallenge, type ControllerDevice } from "../src/controller/controllerPort";
+import { backendConnection, installBackendConnection } from "../src/bridge";
+import { deviceStatus } from "../src/controller/ControllerShell";
+import { tr } from "../src/i18n";
+import {
+  ControllerError, controllerPort, installControllerPort, isValidGitHubAuthUrl, readGitHubChallenge, type ControllerDevice,
+} from "../src/controller/controllerPort";
 import { forgetSessionHint, readSessionHint, rememberSessionHint } from "../src/controller/sessionHint";
-import { pickUiSourceDevice } from "../src/controller/controllerStore";
+import {
+  bindControllerNas, connectControllerDevice, controllerAccount, controllerDevice, controllerDevices,
+  controllerFailure, controllerPhase, createIdleConnection, leaveControllerDevice, nasTransitionPending,
+  pickUiSourceDevice, signOutController,
+} from "../src/controller/controllerStore";
 import {
   compareManifestVersions,
   launchStateOf,
@@ -607,6 +617,90 @@ test("pickUiSourceDevice: usable full devices, the newest build first, then the 
   // Backend-ranked `entryCandidates` strictly takes precedence over client-side semver/route sort.
   expect(pickUiSourceDevice(devices, new Set(), ["relayed", "old", "lan"])?.deviceId).toBe("relayed");
   expect(pickUiSourceDevice(devices, new Set(["relayed"]), ["relayed", "old", "lan"])?.deviceId).toBe("old");
+});
+
+test("JBots keeps the group on entry change, closes the old wire and permits explicit sign-out after expiry", async () => {
+  const previousPort = controllerPort();
+  const previousConnection = backendConnection();
+  const previousPhase = controllerPhase();
+  const account = {
+    accountId: "group", deviceId: "phone", identity: null,
+    nasOrigin: "https://nas.example:19730", deviceName: "Test phone",
+  };
+  const first = { ...STUDIO_MAC, model: null, route: "direct_lan" };
+  const next = { ...first, deviceId: "second", route: "relayed_server" };
+  let devices = [first];
+  let expired = false;
+  const actions: string[] = [];
+  const unsupported = async (): Promise<never> => { throw new Error("unexpected sign-in path"); };
+  installControllerPort({
+    kind: "native",
+    bindNas: async () => account,
+    restore: async () => null,
+    requestCode: unsupported,
+    verifyCode: unsupported,
+    signOut: async () => { actions.push("sign-out"); },
+    listDevices: async () => {
+      if (expired) throw new ControllerError("signed_out", "expired");
+      return devices;
+    },
+    connect: async (deviceId, hello) => {
+      expect(hello?.fleet?.cursor).toEqual({});
+      actions.push(`open:${deviceId}`);
+      return {
+        ...createIdleConnection(), deviceId,
+        state: () => "connected",
+        ready: async () => ({ version: null, platform: null, dataDir: null }),
+        close: () => { actions.push(`close:${deviceId}`); },
+      };
+    },
+  });
+  try {
+    await bindControllerNas("localhost", "fixture");
+    expect(controllerDevice()?.deviceId).toBe(first.deviceId);
+    devices = [next];
+    await leaveControllerDevice();
+    expect(controllerDevices()).toEqual([next]);
+    expect(controllerAccount()?.accountId).toBe("group");
+    expect(controllerAccount()?.nasOrigin).toBe(account.nasOrigin);
+    expect(controllerAccount()?.deviceName).toBe(account.deviceName);
+    expect(deviceStatus({ ...first, route: null }).text).toBe(tr("devices.online"));
+    expect(deviceStatus({ ...first, route: "future-route" }).text).toBe(tr("devices.online"));
+    const unrouted = { ...first, connectable: false, route: null, unavailable: { code: "no_route", message: "" } };
+    expect(deviceStatus(unrouted).text).toBe(tr("controller.nasNoRoute"));
+    expect(deviceStatus({ ...unrouted, unavailable: { code: "update_required", message: "" } }).text).toBe(tr("launcher.needsUpdate"));
+    expect(deviceStatus(first).text).toBe(tr("devices.path.sameNetwork"));
+    expect(deviceStatus(next).text).toBe(tr("devices.path.viaServer"));
+    expect(await connectControllerDevice(unrouted)).toBe("failed");
+    clearIdle();
+    const lateIdle = createIdleConnection().invoke().catch(reason => reason);
+    devices = [{ ...next, selectable: false, remoteControlAllowed: false, connectable: false } as typeof next];
+    expect(await connectControllerDevice(next)).toBe("failed");
+    expect(controllerFailure()?.detail).toBe("nas_control_disabled");
+    expect(controllerDevice()).toBe(null);
+    devices = [next];
+    await connectControllerDevice(next);
+    expect(controllerDevice()?.deviceId).toBe(next.deviceId);
+    reportIdle(await lateIdle);
+    expect(idleBanner()).toBe(null);
+    reportIdle(new Error("real server failure"));
+    expect(idleBanner()).toBe("real server failure");
+    clearIdle();
+    expired = true;
+    await leaveControllerDevice();
+    expect(controllerFailure()?.code).toBe("signed_out");
+    expect(controllerPhase()).toBe("devices");
+    expect(controllerDevices()).toBe(null);
+    expect(nasTransitionPending()).toBe(false);
+    await signOutController();
+    expect(controllerPhase()).toBe("email");
+    expect(controllerAccount()).toBe(null);
+    expect(actions).toEqual(["open:desk-1", "close:desk-1", "open:second", "close:second", "sign-out"]);
+  } finally {
+    installControllerPort(previousPort);
+    installBackendConnection(previousConnection);
+    controllerPhase.set(previousPhase);
+  }
 });
 
 test("manifest refusals and page launch states map to explicit states", () => {

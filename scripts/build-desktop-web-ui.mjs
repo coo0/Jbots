@@ -135,6 +135,7 @@ export function computeDesktopWebSourceFingerprint({
   if (product === 'jbots') {
     const inputs = [
       'scripts/build-desktop-web-ui.mjs', 'scripts/jbots/web.mjs', 'scripts/jbots/services.mjs',
+      'scripts/jbots/shared/web.mjs', 'scripts/jbots/shared/services.mjs',
       'scripts/product-customization/resolver.mjs', 'scripts/product-customization/projections.mjs',
       ...collectSourceFiles(path.join(rootDir, 'products/jbots')).map(file => `products/jbots/${file.relative}`),
     ];
