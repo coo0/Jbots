@@ -24,13 +24,13 @@ h3 { font-size: 1rem; }
   padding: clamp(1rem, 5vw, 3rem) clamp(1rem, 4vw, 2rem);
 }
 
-.page-header, .section-header, .brand, .actions, .device-list li {
+.page-header, .section-header, .brand, .actions {
   display: flex;
   align-items: center;
   gap: 0.75rem;
 }
 
-.page-header, .section-header, .device-list li { justify-content: space-between; }
+.page-header, .section-header { justify-content: space-between; }
 .page-header, .section-header, .actions { flex-wrap: wrap; }
 .page-header { margin-bottom: 0.5rem; }
 .login-header { justify-content: center; text-align: center; }
@@ -64,7 +64,7 @@ h3 { font-size: 1rem; }
 .login-panel h2, .login-panel .panel-description { text-align: center; }
 .status { text-align: center; padding: 1.75rem 0; }
 .panel-description { margin-top: 0.35rem; }
-.muted, .hint, .identifier { color: var(--el-text-color-secondary); }
+.muted, .hint { color: var(--el-text-color-secondary); }
 
 .form-stack, .field { display: grid; }
 .form-stack { gap: 1rem; margin-top: 1.3rem; }
@@ -76,12 +76,45 @@ h3 { font-size: 1rem; }
 .login-submit { width: 100%; }
 
 .device-list { list-style: none; padding: 0; margin: 1rem 0 0; }
-.device-list li { padding: 0.85rem 0; border-top: 1px solid var(--el-border-color-lighter); }
+.device-list li {
+  display: block;
+  padding: 1rem 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
 .device-list li:last-child { padding-bottom: 0; }
-.device-details { min-width: 0; overflow-wrap: anywhere; }
-.device-title { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
-.identifier { font-size: 0.8rem; margin-top: 0.12rem; }
+.device-title {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.device-meta {
+  display: block;
+  margin-inline-start: calc(24px + 0.75rem);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.device-title svg { flex: none; color: var(--el-text-color-regular); }
 .device-list .el-button { flex-shrink: 0; }
+
+.device-status {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--el-border-radius-base);
+  background: transparent;
+  color: var(--el-color-info-dark-2);
+}
+.device-status[data-presence="online"][data-control="allowed"],
+.device-status[data-presence="online"] .device-presence { color: var(--el-color-success-dark-2); }
+.device-status[data-presence="online"][data-control="denied"] { color: var(--el-color-warning-dark-2); }
+.device-presence-backdrop { fill: var(--el-bg-color-overlay); }
 
 .empty-state {
   margin-top: 1rem;

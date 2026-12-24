@@ -50,6 +50,18 @@ pub(super) async fn devices(
     } else {
         ("NULL", "")
     };
+    // The admin process can read the directory before the relay migrates it.
+    let has_form_factor: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jbots_enrollments', 'directory')
+                       WHERE name='device_form_factor')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let form_factor = if has_form_factor {
+        "e.device_form_factor"
+    } else {
+        "NULL"
+    };
     type Device = (
         String,
         String,
@@ -58,6 +70,8 @@ pub(super) async fn devices(
         Option<i64>,
         Option<bool>,
         Option<bool>,
+        Option<String>,
+        Option<String>,
     );
     let sql = format!(
         "SELECT a.id, COALESCE(NULLIF(TRIM(d.device_alias), ''), NULLIF(TRIM(d.device_name), ''), a.name, a.id),
@@ -65,7 +79,8 @@ pub(super) async fn devices(
                 d.client_version,
                 CASE WHEN d.last_seen_at IS NULL OR e.last_poll > d.last_seen_at
                      THEN e.last_poll ELSE d.last_seen_at END,
-                e.last_poll BETWEEN unixepoch() - ?1 AND unixepoch(), {permission}
+                e.last_poll BETWEEN unixepoch() - ?1 AND unixepoch(), {permission}, d.device_kind,
+                {form_factor}
          FROM main.devices a
          JOIN directory.jbots_enrollments e ON e.user_id = a.group_id AND e.enrollment_id = a.id
          JOIN directory.devices d ON d.user_id = e.user_id AND d.device_id = e.device_id
@@ -78,11 +93,23 @@ pub(super) async fn devices(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, os, version, last_seen, online, allowed)| {
-            let device = json!({"id": id, "name": name, "online": online,
-            "os": os, "version": version, "lastSeenAt": last_seen, "remoteControlAllowed": allowed});
-            (id, device)
-        })
+        .map(
+            |(id, name, os, version, last_seen, online, allowed, kind, form_factor)| {
+                let host = crate::db::device_kind_is_host(kind.as_deref());
+                let mut device = json!({
+                    "id": id, "name": name, "online": online, "deviceKind": kind,
+                    "os": os, "version": version, "lastSeenAt": last_seen,
+                    "remoteControlAllowed": if host { allowed } else { None },
+                });
+                if let Some(form_factor) = crate::jbots::enrollment::mobile_form_factor(
+                    kind.as_deref(),
+                    form_factor.as_deref(),
+                ) {
+                    device["device_form_factor"] = json!(form_factor);
+                }
+                (id, device)
+            },
+        )
         .collect())
 }
 
@@ -151,7 +178,7 @@ mod tests {
                 list["groups"][index]["devices"][0],
                 json!({
                     "id": ids[index], "name": alias, "online": null, "os": "Linux 6", "version": "2.0", "lastSeenAt": 100,
-                    "remoteControlAllowed": null
+                    "deviceKind": "desktop", "remoteControlAllowed": null
                 })
             );
         }

@@ -2,6 +2,7 @@
 
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,8 @@ pub struct DeviceListEntry {
 #[derive(Debug, Default, Deserialize)]
 struct ListDevicesQuery {
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
     include: Option<String>,
     #[serde(default)]
     remote_control_allowed: Option<bool>,
@@ -145,20 +148,26 @@ impl ListDevicesQuery {
 
 /// `GET /api/devices` — list the account's remote-control targets.
 ///
-/// Phones and watches register device rows too (they need one to hold an auth
-/// token), but they cannot host a session, so they are never listed here.
+/// Phones and watches cannot host sessions. Only an explicit JBots
+/// `view=management` inventory includes these controllers.
 async fn list_devices(
     State(state): State<AppState>,
     headers: HeaderMap,
     verifier: Option<axum::Extension<crate::identity::IdentityVerifier>>,
     axum::extract::Query(query): axum::extract::Query<ListDevicesQuery>,
-) -> Result<Json<Vec<DeviceListEntry>>, StatusCode> {
+) -> Result<Response, StatusCode> {
     let include_cloud_agent = query.includes_cloud_agent();
     let auth = validate_user(&state, &headers).await?;
-    let statuses = if matches!(
-        verifier.as_deref(),
-        Some(crate::identity::IdentityVerifier::Groups(_))
-    ) {
+    let statuses = if let Some(crate::identity::IdentityVerifier::Groups(identity)) =
+        verifier.as_deref()
+    {
+        if query.view.as_deref() == Some("management") {
+            let reports = headers.get_all("x-jbots-device-form-factor");
+            let mut reports = reports.iter();
+            let report = reports.next().and_then(|value| value.to_str().ok());
+            let report = report.filter(|_| reports.next().is_none());
+            return management_devices(identity, &state.db, &auth, report).await;
+        }
         crate::jbots::enrollment::observe(&state.db, &auth, query.remote_control_allowed).await?;
         crate::jbots::enrollment::device_statuses(&state.db, &auth.user_id).await?
     } else {
@@ -274,7 +283,109 @@ async fn list_devices(
         }
     }
 
-    Ok(Json(devices))
+    Ok(Json(devices).into_response())
+}
+
+/// JBots inventory is not a target list. Include only verified, active enrollments,
+/// never online-only rows, delegated keys, pending bindings or cloud agents.
+async fn management_devices(
+    identity: &sqlx::SqlitePool,
+    directory: &sqlx::SqlitePool,
+    auth: &AuthToken,
+    report: Option<&str>,
+) -> Result<Response, StatusCode> {
+    use crate::jbots::enrollment;
+
+    if !auth.is_device_token() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    #[derive(sqlx::FromRow)]
+    struct Registered {
+        #[sqlx(flatten)]
+        device: crate::db::DeviceRow,
+        enrollment_id: String,
+        last_poll: Option<i64>,
+        device_form_factor: Option<String>,
+    }
+    let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
+    let mut rows = sqlx::query_as::<_, Registered>(
+        "SELECT d.*, e.enrollment_id, e.last_poll, e.device_form_factor FROM devices d
+         JOIN jbots_enrollments e USING(user_id,device_id)
+         JOIN auth_tokens a ON a.user_id=d.user_id AND a.token=? AND a.device_id=?
+         WHERE d.user_id=? AND a.expires_at>unixepoch()",
+    )
+    .bind(&auth.token)
+    .bind(&auth.device_id)
+    .bind(&auth.user_id)
+    .fetch_all(directory)
+    .await
+    .map_err(unavailable)?;
+    let active: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT d.id FROM devices d JOIN groups g ON g.id=d.group_id
+         WHERE d.group_id=? AND g.enabled=1 AND d.refresh_expires_at>unixepoch()",
+    )
+    .bind(&auth.user_id)
+    .fetch_all(identity)
+    .await
+    .map_err(unavailable)?
+    .into_iter()
+    .collect();
+    rows.retain(|row| {
+        active.contains(&row.enrollment_id)
+            && row
+                .device
+                .device_kind
+                .as_deref()
+                .is_none_or(crate::db::is_valid_device_kind)
+    });
+    let caller = rows
+        .iter_mut()
+        .find(|row| row.device.device_id == auth.device_id)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let caller_protocol = caller.device.client_protocol_u32();
+    // Inventory reads count as a directory poll, never as a permission change.
+    caller.device_form_factor =
+        enrollment::observe_management(directory, auth, &caller.enrollment_id, report).await?;
+    let statuses = enrollment::device_statuses(directory, &auth.user_id).await?;
+    let mut devices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let device = row.device;
+        let host = crate::db::device_kind_is_host(device.device_kind.as_deref());
+        let protocol = device.client_protocol_u32();
+        let (online, allowed) = statuses.get(&device.device_id).copied().unwrap_or_default();
+        let form_factor = enrollment::mobile_form_factor(
+            device.device_kind.as_deref(),
+            row.device_form_factor.as_deref(),
+        );
+        let mut entry = serde_json::json!({
+            "device_id": device.device_id,
+            "device_name": device.device_name.unwrap_or_default(),
+            "device_alias": device.device_alias,
+            "device_kind": device.device_kind,
+            "device_model": device.device_model,
+            "device_os": device.device_os,
+            "device_os_version": device.device_os_version,
+            "client_version": device.client_version,
+            "client_protocol": protocol,
+            "compatible": host && crate::db::client_builds_compatible(caller_protocol, protocol),
+            "online": online.unwrap_or(false),
+            "directory_online": online,
+            "last_seen_at": row.last_poll.max(device.last_seen_at),
+            "remote_control_allowed": if host { allowed } else { None },
+        });
+        if let Some(form_factor) = form_factor {
+            entry["device_form_factor"] = serde_json::json!(form_factor);
+        }
+        devices.push(entry);
+    }
+    Ok((
+        [
+            ("x-jbots-device-directory", "1"),
+            ("cache-control", "no-store"),
+        ],
+        Json(devices),
+    )
+        .into_response())
 }
 
 // A custom deserializer preserves explicit null rather than collapsing it into omission.

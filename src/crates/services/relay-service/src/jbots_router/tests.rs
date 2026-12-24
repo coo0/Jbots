@@ -442,6 +442,166 @@ mod nas_revocation {
     }
 
     #[tokio::test]
+    async fn nas_management_directory_separates_controllers_from_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("identity.sqlite");
+        let db = Arc::new(
+            db::connect(root.path().join("directory.sqlite").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let app = super::super::build_nas_router(&path, db.clone(), [42; 32], "test", 12345)
+            .await
+            .unwrap();
+        let identity = jbots::open_pool(&path).await.unwrap();
+        for password in ["binding alpha", "binding beta"] {
+            jbots::save_binding(&path, None, None, password.into())
+                .await
+                .unwrap();
+        }
+        let bindings = jbots::binding_materials(&identity).await.unwrap();
+        let mut sessions = Vec::new();
+        for (group_index, id, kind, os) in [
+            (0, "a", "desktop", "Linux"),
+            (0, "b", "desktop", "Windows"),
+            (0, "c", "desktop", "macOS"),
+            (0, "d", "mobile", "Android"),
+            (0, "e", "mobile", "Android"),
+            (1, "d", "mobile", "Android"),
+        ] {
+            let (group, _, material) = &bindings[group_index];
+            let ticket = start(&identity, group, material).await;
+            let tokens = poll(&app, &ticket).await;
+            let login = post(&app, Request::post("/directory/api/auth/login"), json!({
+                "access_token": access(&tokens), "device_id": id, "device_name": "Same name",
+                "device_kind": kind, "device_os": os, "clientProtocol": 7,
+                "public_key": BASE64.encode([9u8; 32]), "request_id": uuid::Uuid::new_v4().to_string(),
+            }), OK).await;
+            sessions.push((login["token"].as_str().unwrap().to_owned(), ticket));
+        }
+        let get = |index: usize, query: &str| {
+            let request = bearer(
+                Request::get(format!("{DEVICES}{query}")),
+                &sessions[index].0,
+            );
+            send(&app, request, Body::empty(), OK)
+        };
+        let legacy = get(0, "?remote_control_allowed=true").await;
+        assert!(legacy.headers().get("x-jbots-device-directory").is_none());
+        assert_eq!(read_json(legacy).await.as_array().unwrap().len(), 3);
+        get(1, "?remote_control_allowed=false").await;
+        get(2, "?remote_control_allowed=true").await;
+        sqlx::query("UPDATE jbots_enrollments SET last_poll=unixepoch()-181 WHERE device_id='c'")
+            .execute(db.as_ref())
+            .await
+            .unwrap();
+        let report = |index: usize, query: &str, value: &str| {
+            let request = bearer(
+                Request::get(format!("{DEVICES}{query}"))
+                    .header("x-jbots-device-form-factor", value),
+                &sessions[index].0,
+            );
+            send(&app, request, Body::empty(), OK)
+        };
+        report(3, "?remote_control_allowed=true", "tablet").await;
+        let view = "?view=management";
+        let response = report(0, view, "phone").await;
+        assert_eq!(response.headers()["x-jbots-device-directory"], "1");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let inventory = read_json(response).await;
+        let rows = inventory.as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert!(rows
+            .iter()
+            .all(|row| row.get("public_key").is_none() && row.get("enrollment_id").is_none()));
+        let row = |id: &str| rows.iter().find(|r| r["device_id"] == id).unwrap();
+        assert_eq!(row("a")["remote_control_allowed"], true);
+        assert_eq!(row("b")["directory_online"], true);
+        assert_eq!(row("b")["remote_control_allowed"], false);
+        assert_eq!(row("c")["directory_online"], false);
+        assert_eq!(row("d")["directory_online"], true);
+        assert_eq!(row("e")["directory_online"], Value::Null);
+        assert!(rows
+            .iter()
+            .all(|row| row.get("device_form_factor").is_none()));
+        for id in ["d", "e"] {
+            assert_eq!(row(id)["device_kind"], "mobile");
+            assert_eq!(row(id)["device_os"], "Android");
+            assert_eq!(row(id)["compatible"], false);
+            assert_eq!(row(id).get("remote_control_allowed"), Some(&Value::Null));
+        }
+        let form_factor = |inventory: &Value, id: &str| {
+            inventory
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["device_id"] == id)
+                .unwrap()
+                .get("device_form_factor")
+                .cloned()
+        };
+        let delegated =
+            db::AuthToken::create_keyed_delegated(db.as_ref(), &bindings[0].0, "d", "test-key")
+                .await
+                .unwrap();
+        send(
+            &app,
+            bearer(
+                Request::get(format!("{DEVICES}{view}"))
+                    .header("x-jbots-device-form-factor", "tablet"),
+                &delegated.token,
+            ),
+            Body::empty(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let phone = read_json(report(3, view, "phone").await).await;
+        assert_eq!(form_factor(&phone, "d"), Some(json!("phone")));
+        assert_eq!(form_factor(&phone, "e"), None);
+        let tablet = read_json(report(4, view, "tablet").await).await;
+        assert_eq!(form_factor(&tablet, "e"), Some(json!("tablet")));
+        assert_eq!(form_factor(&tablet, "d"), Some(json!("phone")));
+        let invalid = read_json(report(3, view, "foldable").await).await;
+        assert_eq!(form_factor(&invalid, "d"), Some(json!("phone")));
+        let reread = read_json(get(3, view).await).await;
+        assert_eq!(form_factor(&reread, "d"), Some(json!("phone")));
+        let other = read_json(get(5, view).await).await;
+        assert_eq!(other.as_array().unwrap().len(), 1);
+        assert_eq!(form_factor(&other, "d"), None);
+        let targets = read_json(get(0, "").await).await;
+        let targets = targets.as_array().unwrap();
+        assert_eq!(targets.len(), 3);
+        assert!(targets
+            .iter()
+            .all(|row| row["device_kind"] == "desktop" && row.get("device_form_factor").is_none()));
+        jbots::revoke_device(
+            &path,
+            &bindings[0].0,
+            sessions[3].1["transactionId"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        send(
+            &app,
+            bearer(
+                Request::get(format!("{DEVICES}{view}"))
+                    .header("x-jbots-device-form-factor", "tablet"),
+                &sessions[3].0,
+            ),
+            Body::empty(),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let remaining = read_json(get(4, view).await).await;
+        assert_eq!(remaining.as_array().unwrap().len(), 4);
+        assert!(!remaining
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["device_id"] == "d"));
+    }
+
+    #[tokio::test]
     async fn nas_relay_scopes_live_sockets_and_tickets_to_verified_enrollments() {
         let root = tempfile::tempdir().unwrap();
         let identity_path = root.path().join("identity.sqlite");

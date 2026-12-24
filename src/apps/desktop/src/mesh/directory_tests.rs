@@ -224,3 +224,38 @@ fn nas_revocation_snapshot_applies_only_changes_and_releases_reenrollment() {
     assert_ne!(restored_dial, old_dial);
     assert_eq!(peers.dial_generation(LOCAL), Some(other_dial));
 }
+
+#[test]
+fn nas_control_targets_require_online_compatible_desktop_and_explicit_consent() {
+    let mut peer: super::DeviceInfo = serde_json::from_value(serde_json::json!({
+        "device_id": PEER, "device_name": "same name", "device_kind": "desktop",
+        "online": false, "directory_online": true, "remote_control_allowed": true,
+        "compatible": true
+    }))
+    .unwrap();
+    assert!(super::nas_control_target(&peer));
+    peer.online = true; // A legacy socket cannot replace NAS presence.
+    for value in [None, Some(false)] {
+        peer.directory_online = value;
+        assert!(!super::nas_control_target(&peer));
+        peer.directory_online = Some(true);
+        peer.remote_control_allowed = value;
+        assert!(!super::nas_control_target(&peer));
+        peer.remote_control_allowed = Some(true);
+    }
+    peer.compatible = Some(false);
+    assert!(!super::nas_control_target(&peer));
+    peer.compatible = Some(true);
+    for kind in [
+        None,
+        Some("mobile"),
+        Some("watch"),
+        Some("cli"),
+        Some("cloud_agent"),
+    ] {
+        peer.device_kind = kind.map(str::to_owned);
+        assert!(!super::nas_control_target(&peer));
+    }
+    peer.device_kind = Some("desktop".into());
+    assert!(super::nas_control_target(&peer));
+}

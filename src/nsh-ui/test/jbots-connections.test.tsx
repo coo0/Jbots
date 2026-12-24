@@ -81,7 +81,13 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
       case "account_identity":
         return { ok: true, value: { provider: "device_group", accountId: "group", displayName: "Example Group", initial: "E" } };
       case "account_list_devices":
-        return { ok: true, value: [{ device_id: "peer", directory_online: true, remote_control_allowed: false }] };
+        return { ok: true, value: [
+          { device_id: "peer", display_name: "Other computer", directory_online: true, remote_control_allowed: false },
+          { device_id: "legacy", display_name: "Legacy computer", directory_online: true },
+          { device_id: "local", display_name: local.name, is_local: true, directory_online: true },
+          { device_id: "phone", device_form_factor: "phone", display_name: "Other computer", device_os: "Android", device_kind: "mobile", controller_only: true, directory_online: true },
+          { device_id: "pad", device_form_factor: "tablet", display_name: "Work tablet", device_os: "Android", device_kind: "mobile", controller_only: true, directory_online: false },
+        ] };
       case "account_update_device_alias":
         if (request?.device_id !== "local" || request.device_alias !== "Desk alias") {
           return { ok: false, error: "unexpected device alias request" };
@@ -104,9 +110,14 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
   await app.press("id:nav-settings-button");
   await app.waitFor("nav-settings-page-devices");
   await app.press("nav-settings-page-devices");
-  await app.waitFor("label:account-device-peer >> label:Remote control blocked");
-  await app.waitFor("label:account-device-peer >> text:Online");
-  await app.waitFor("label:account-device-legacy >> label:Remote control permission unknown");
+  await app.waitFor("label:account-device-peer >> label:Online · Remote control blocked");
+  expect(app.shows("label:account-device-peer >> text:Online")).toBe(false);
+  await app.waitFor("label:account-device-legacy >> label:Online · Remote control permission unknown");
+  await app.waitFor("label:account-device-phone >> label:Android · phone");
+  expect(app.shows("id:device-control-phone")).toBe(false);
+  await app.waitFor("label:account-device-pad >> label:Android · tablet");
+  await app.waitFor("label:account-device-pad >> label:Offline");
+  expect(app.shows("id:device-control-pad")).toBe(false);
   const name = "label:jbots-local-device >> text:Office computer";
   const rename = "id:jbots-local-device-rename";
   await app.waitFor(name);

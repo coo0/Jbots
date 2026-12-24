@@ -311,6 +311,12 @@ struct ErrorBody {
     retry_after_secs: Option<i64>,
 }
 
+enum DirectoryView {
+    Hosts,
+    WithCloudAgent,
+    Management,
+}
+
 /// HTTP client for the relay's account endpoints.
 pub struct AccountClient {
     _private: (),
@@ -690,7 +696,7 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, false, None)
+        self.list_directory_devices(relay_url, session, DirectoryView::Hosts, None)
             .await
     }
 
@@ -744,8 +750,13 @@ impl AccountClient {
         session: &AccountSession,
         remote_control_allowed: Option<bool>,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, false, remote_control_allowed)
-            .await
+        self.list_directory_devices(
+            relay_url,
+            session,
+            DirectoryView::Hosts,
+            remote_control_allowed,
+        )
+        .await
     }
 
     /// [`Self::list_devices`] plus the account's cloud node row (kind
@@ -757,7 +768,17 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, true, None)
+        self.list_directory_devices(relay_url, session, DirectoryView::WithCloudAgent, None)
+            .await
+    }
+
+    /// Display only. Older NAS versions ignore `view` and return just hosts.
+    pub async fn list_managed_devices(
+        &self,
+        relay_url: &str,
+        session: &AccountSession,
+    ) -> Result<Vec<DeviceInfo>> {
+        self.list_directory_devices(relay_url, session, DirectoryView::Management, None)
             .await
     }
 
@@ -765,12 +786,14 @@ impl AccountClient {
         &self,
         relay_url: &str,
         session: &AccountSession,
-        include_cloud_agent: bool,
+        view: DirectoryView,
         remote_control_allowed: Option<bool>,
     ) -> Result<Vec<DeviceInfo>> {
         let mut url = Self::endpoint(relay_url, "/api/devices")?;
-        if include_cloud_agent {
-            url.set_query(Some("include=cloud_agent"));
+        match view {
+            DirectoryView::Hosts => {}
+            DirectoryView::WithCloudAgent => url.set_query(Some("include=cloud_agent")),
+            DirectoryView::Management => url.set_query(Some("view=management")),
         }
         if let Some(allowed) = remote_control_allowed {
             url.query_pairs_mut().append_pair(
@@ -932,6 +955,8 @@ pub struct DeviceInfo {
     /// field: absent stays "unknown", which is not the same as "not a host".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_form_factor: Option<String>,
     #[serde(default)]
     pub device_alias: Option<String>,
     #[serde(default)]
@@ -984,6 +1009,8 @@ struct DeviceListEntry {
     #[serde(default)]
     device_kind: Option<String>,
     #[serde(default)]
+    device_form_factor: Option<String>,
+    #[serde(default)]
     device_alias: Option<String>,
     #[serde(default)]
     device_model: Option<String>,
@@ -1017,6 +1044,7 @@ fn project_device_list_entry(entry: DeviceListEntry) -> DeviceInfo {
         device_id: entry.device_id,
         device_name: entry.device_name,
         device_kind: entry.device_kind,
+        device_form_factor: entry.device_form_factor,
         device_alias: entry.device_alias,
         device_model: entry.device_model,
         device_os: entry.device_os,
@@ -1081,19 +1109,26 @@ mod tests {
         let old = serde_json::json!({"device_id":"id", "device_name":"technical", "online":true, "last_seen_at":null});
         let device: DeviceInfo = serde_json::from_value(old).unwrap();
         assert!(device.device_alias.is_none());
+        assert!(device.device_form_factor.is_none());
         let round_trip: DeviceInfo =
             serde_json::from_value(serde_json::to_value(&device).unwrap()).unwrap();
         assert_eq!(round_trip.device_name, "technical");
         let entry: DeviceListEntry = serde_json::from_value(serde_json::json!({
             "device_id":"id", "device_name":"technical", "device_alias":"alias",
             "device_model":"model", "device_os":"linux", "device_os_version":null,
-            "future_field":true
+            "device_form_factor":"tablet", "future_field":true
         }))
         .unwrap();
         assert_eq!(entry.device_alias.as_deref(), Some("alias"));
         assert_eq!(entry.device_name, "technical");
         assert_eq!(entry.online, None);
         assert_eq!(entry.device_os_version, None);
+        assert_eq!(
+            project_device_list_entry(entry)
+                .device_form_factor
+                .as_deref(),
+            Some("tablet")
+        );
     }
 
     #[test]

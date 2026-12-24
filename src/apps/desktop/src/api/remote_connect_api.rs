@@ -1666,9 +1666,13 @@ pub async fn account_logout(app: HostHandle) -> Result<Option<&'static str>, Str
 /// One device of the account, from the account directory.
 #[derive(Serialize)]
 pub struct AccountDeviceInfo {
+    pub display_name: String,
+    pub controller_only: bool,
     pub device_id: String,
     pub device_name: String,
     pub device_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_form_factor: Option<String>,
     pub device_alias: Option<String>,
     pub device_model: Option<String>,
     pub device_os: Option<String>,
@@ -1698,7 +1702,7 @@ pub async fn account_list_devices() -> Result<Vec<AccountDeviceInfo>, String> {
         // account-scoped retry as Fleet rather than clearing the login.
         super::account_directory::with_directory_session(|session, url| async move {
             AccountClient::new()
-                .list_devices(&url, &session)
+                .list_managed_devices(&url, &session)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -1727,11 +1731,21 @@ pub async fn account_list_devices() -> Result<Vec<AccountDeviceInfo>, String> {
     let devices: Vec<AccountDeviceInfo> = devices
         .into_iter()
         .map(|d| AccountDeviceInfo {
+            display_name: d
+                .device_alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .or_else(|| Some(d.device_name.trim()).filter(|name| !name.is_empty()))
+                .unwrap_or(&d.device_id)
+                .to_owned(),
+            controller_only: matches!(d.device_kind.as_deref(), Some("mobile" | "watch")),
             is_local: local_device_id.as_deref() == Some(d.device_id.as_str()),
             presence: if d.online { "directory" } else { "offline" },
             device_id: d.device_id,
             device_name: d.device_name,
             device_kind: d.device_kind,
+            device_form_factor: d.device_form_factor,
             device_alias: d.device_alias,
             device_model: d.device_model,
             device_os: d.device_os,
@@ -1778,6 +1792,9 @@ pub async fn account_update_device_alias(
     .await?;
     if let Some(mesh) = crate::mesh::global() {
         mesh.invalidate_directory_cache();
+    }
+    if super::account_directory::current_sessions().is_nas_bound() {
+        super::account_directory::wake_heartbeat();
     }
     crate::fleet::refresh_directory_now().await;
     Ok(())

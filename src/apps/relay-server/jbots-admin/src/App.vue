@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ElAlert, ElButton, ElCard, ElInput, ElTag, ElTooltip } from 'element-plus'
+import { ElAlert, ElButton, ElCard, ElInput } from 'element-plus'
 import { HttpError, listGroups, post, revealBinding, type Device, type Group } from './api'
 import './style.css'
 import AdminDialog from './AdminDialog.vue'
+import DeviceStatus from './DeviceStatus.vue'
+import { deviceIcon, deviceLabel, deviceDetails } from './deviceDisplay'
 
-function controlLabel(allowed: Device['remoteControlAllowed']) {
-  return allowed === true ? '允许远程控制' : allowed === false ? '禁止远程控制' : '远程控制权限未知'
+const devicePaths = {
+  android: 'M2 17a10 10 0 0 1 20 0ZM7 8 5 4m12 4 2-4M8 13h.1M16 13h.1',
+  mobile: 'M6 3h12v18H6zM10 17h4',
+  phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2',
+  tablet: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM18 11v2',
+  watch: 'M5 6h14v12H5zM8 6V2h8v4m0 12v4H8v-4',
+  computer: 'M2 3h20v14H2zM8 21h8m-4-4v4',
+  device: 'M4 4h16v16H4zM8 9h8M8 14h4',
 }
 
 const phase = ref<'checking' | 'unavailable' | 'login' | 'ready'>('checking')
@@ -441,30 +449,15 @@ onUnmounted(() => {
           <p class="panel-description muted">已绑定设备（{{ group.devices.length }} 台）</p>
           <ul v-if="group.devices.length" class="device-list">
             <li v-for="device in group.devices" :key="device.id">
-              <div class="device-details">
-                <div class="device-title">
-                  <strong>{{ deviceName(device) }}</strong>
-                  <ElTag size="small" :type="device.online === true ? 'success' : 'info'">
-                    {{ device.online === true ? '在线' : device.online === false ? '离线' : '状态未知' }}
-                  </ElTag>
-                  <ElTooltip :content="controlLabel(device.remoteControlAllowed)">
-                    <span tabindex="0" role="img" :aria-label="controlLabel(device.remoteControlAllowed)" style="display: inline-flex">
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path v-if="device.remoteControlAllowed === false" d="M2 2l20 20M8 6H20a2 2 0 0 1 2 2v8M2 6v10a2 2 0 0 0 2 2h14M8 22h8M12 18v4" />
-                        <template v-else>
-                          <rect x="2" y="3" width="20" height="14" rx="2" />
-                          <path d="M8 21h8m-4-4v4" />
-                          <path v-if="device.remoteControlAllowed === true" d="m9 10 2 2 4-4" />
-                          <path v-else d="M10 8a2 2 0 1 1 2 2v1m0 3h.01" />
-                        </template>
-                      </svg>
-                    </span>
-                  </ElTooltip>
-                </div>
-                <p class="identifier">系统：{{ device.os || '未知' }} · 客户端版本：{{ device.version || '未知' }}</p>
-                <p class="identifier">最后在线：{{ createdTime(device.lastSeenAt) }}</p>
+              <div class="device-title">
+                <svg role="img" :aria-label="deviceLabel(device)" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path :d="devicePaths[deviceIcon(device)]" />
+                </svg>
+                <strong>{{ deviceName(device) }}</strong>
+                <DeviceStatus :device="device" :name="deviceName(device)" />
+                <ElButton size="small" type="danger" plain :disabled="busy || stale" @click="error = ''; removal = { group, device }">移除</ElButton>
               </div>
-              <ElButton size="small" type="danger" text :disabled="busy || stale" @click="error = ''; removal = { group, device }">移除</ElButton>
+              <span class="device-meta muted">{{ deviceDetails(device, createdTime(device.lastSeenAt)) }}</span>
             </li>
           </ul>
           <p v-else class="empty-state muted">还没有绑定设备。</p>

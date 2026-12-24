@@ -68,7 +68,10 @@ pub(crate) async fn associate(
     .await?;
     sqlx::query(
         "INSERT INTO jbots_enrollments(user_id,device_id,enrollment_id) VALUES(?,?,?)
-        ON CONFLICT(user_id,device_id) DO UPDATE SET enrollment_id=excluded.enrollment_id",
+        ON CONFLICT(user_id,device_id) DO UPDATE SET
+            device_form_factor=CASE WHEN jbots_enrollments.enrollment_id=excluded.enrollment_id
+                                    THEN jbots_enrollments.device_form_factor END,
+            enrollment_id=excluded.enrollment_id",
     )
     .bind(group)
     .bind(device)
@@ -81,9 +84,19 @@ pub(crate) async fn associate(
 pub(crate) async fn initialize(directory: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS jbots_enrollments (
         user_id TEXT NOT NULL, device_id TEXT NOT NULL, enrollment_id TEXT NOT NULL, last_poll INTEGER,
+        device_form_factor TEXT,
         PRIMARY KEY(user_id,device_id), UNIQUE(user_id,enrollment_id),
         FOREIGN KEY(user_id,device_id) REFERENCES devices(user_id,device_id) ON DELETE CASCADE)")
         .execute(directory).await?;
+    if let Err(error) =
+        sqlx::query("ALTER TABLE jbots_enrollments ADD COLUMN device_form_factor TEXT")
+            .execute(directory)
+            .await
+    {
+        if !error.to_string().contains("duplicate column name") {
+            return Err(error);
+        }
+    }
     sqlx::query("CREATE TABLE IF NOT EXISTS jbots_control_reports (
         user_id TEXT NOT NULL, device_id TEXT NOT NULL, enrollment_id TEXT NOT NULL,
         allowed INTEGER NOT NULL, reported_at INTEGER NOT NULL,
@@ -115,6 +128,46 @@ pub(crate) async fn device_statuses(
         .into_iter()
         .map(|(id, online, allowed)| (id, (online, allowed)))
         .collect())
+}
+
+pub(crate) fn mobile_form_factor<'a>(
+    kind: Option<&str>,
+    value: Option<&'a str>,
+) -> Option<&'a str> {
+    value.filter(|value| {
+        kind == Some(crate::db::DEVICE_KIND_MOBILE) && matches!(*value, "phone" | "tablet")
+    })
+}
+
+/// A management poll may report the shape of its own mobile device. Recheck
+/// the current token, binding and device kind in the update, since any could
+/// have changed since the inventory was read. Never update host permissions.
+pub(crate) async fn observe_management(
+    directory: &SqlitePool,
+    auth: &crate::db::AuthToken,
+    enrollment_id: &str,
+    report: Option<&str>,
+) -> Result<Option<String>, StatusCode> {
+    sqlx::query_scalar(
+        "UPDATE jbots_enrollments SET last_poll=unixepoch(),
+             device_form_factor=CASE WHEN ?1 IN ('phone', 'tablet') AND EXISTS(
+                 SELECT 1 FROM devices WHERE user_id=?2 AND device_id=?3 AND device_kind='mobile'
+             ) THEN ?1 ELSE device_form_factor END
+         WHERE user_id=?2 AND device_id=?3 AND enrollment_id=?4 AND EXISTS(
+             SELECT 1 FROM auth_tokens WHERE token=?5 AND user_id=?2 AND device_id=?3
+               AND token_kind='device' AND expires_at>unixepoch()
+         )
+         RETURNING device_form_factor",
+    )
+    .bind(report)
+    .bind(&auth.user_id)
+    .bind(&auth.device_id)
+    .bind(enrollment_id)
+    .bind(&auth.token)
+    .fetch_optional(directory)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .ok_or(StatusCode::UNAUTHORIZED)
 }
 
 /// Native Link uses the directory, not the legacy realtime WebSocket. Record

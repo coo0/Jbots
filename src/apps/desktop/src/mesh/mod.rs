@@ -30,6 +30,9 @@ use std::time::{Duration, Instant};
 
 use openbitfun_link::session::{AccountIdentity, AccountSession, BoxFuture, Link, LinkOptions};
 use openbitfun_link::{MeshPath, MeshRoute, MeshState, MeshStatus, NodeRole};
+use openbitfun_services_integrations::remote_connect::account::{
+    AccountClient, DeviceInfo, DEVICE_KIND_DESKTOP,
+};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -372,15 +375,77 @@ pub(crate) fn peer_authorized(device_id: &str) -> bool {
     !nas_retired() && !global().is_some_and(|mesh| mesh.is_revoked(device_id))
 }
 
+/// A NAS heartbeat is independent of the legacy relay socket (`online`).
+/// The local inbound switch is deliberately not part of outbound policy.
+pub(crate) fn nas_control_target(device: &DeviceInfo) -> bool {
+    device.device_kind.as_deref() == Some(DEVICE_KIND_DESKTOP)
+        && device.directory_online == Some(true)
+        && device.remote_control_allowed == Some(true)
+        && device.is_compatible()
+}
+
+/// Never use the mesh name cache as permission to start a new connection.
+async fn nas_targets() -> Result<Option<HashMap<String, String>>, String> {
+    use crate::api::account_directory::{with_directory_session, NasScope};
+    let Some(scope) = NasScope::current() else {
+        return Ok(None);
+    };
+    let devices = with_directory_session(|session, url| async move {
+        AccountClient::new()
+            .list_devices(&url, &session)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await?;
+    if !scope.is_current() || scope.is_retired() {
+        return Err("NAS directory changed during target selection".into());
+    }
+    Ok(Some(
+        devices
+            .into_iter()
+            .filter(nas_control_target)
+            .map(|device| {
+                let name = device
+                    .device_alias
+                    .filter(|alias| !alias.trim().is_empty())
+                    .unwrap_or(device.device_name);
+                (device.device_id, name)
+            })
+            .collect(),
+    ))
+}
+
+async fn check_nas_target(device_id: &str) -> Result<(), String> {
+    if nas_targets()
+        .await?
+        .is_some_and(|targets| !targets.contains_key(device_id))
+    {
+        return Err(format!(
+            "mesh_unreachable: {device_id} is not an available remote control target"
+        ));
+    }
+    Ok(())
+}
+
 impl MeshRuntime {
     /// Non-controller backend device IDs currently visible on OpenBitFun Link.
-    pub fn online_peer_ids(&self) -> Vec<String> {
+    pub async fn online_peer_ids(&self) -> Vec<String> {
+        let targets = match nas_targets().await {
+            Ok(targets) => targets,
+            Err(error) => {
+                log::debug!("NAS targets unavailable: {error}");
+                return Vec::new();
+            }
+        };
         self.link
             .status()
             .peers
             .into_iter()
             .filter(|peer| {
                 !peer.role.is_controller()
+                    && targets
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains_key(&peer.hostname))
                     && !self.is_revoked(&peer.hostname)
                     && openbitfun_link::handshake::valid_device_id(&peer.hostname)
             })
@@ -791,13 +856,20 @@ impl MeshRuntime {
     pub async fn list_devices(&self) -> Result<Vec<MeshDeviceEntry>, String> {
         let dialer = self.dialer().await?;
         let status = self.refresh().await;
-        let names = self.directory_names().await;
+        let targets = nas_targets().await?;
+        let names = if targets.is_some() {
+            None
+        } else {
+            self.directory_names().await
+        };
         let own_ip = status.virtual_ip.clone();
         let probes = status
             .peers
             .iter()
             .filter(|peer| {
-                !self.is_revoked(&peer.hostname)
+                targets.as_ref().is_none_or(|ids| {
+                    !peer.role.is_controller() && ids.contains_key(&peer.hostname)
+                }) && !self.is_revoked(&peer.hostname)
                     && openbitfun_link::handshake::valid_device_id(&peer.hostname)
             })
             .map(|peer| {
@@ -836,6 +908,7 @@ impl MeshRuntime {
         let names = names.filter(|(generation, _)| *generation == cache.generation);
         Ok(results
             .into_iter()
+            .filter(|(_, probe)| targets.is_none() || matches!(probe, Ok(Some(_))))
             .map(|(peer, probe)| {
                 let (reachable, port, info, error) = match probe {
                     Ok(Some((port, info))) => (true, Some(port), Some(info), None),
@@ -846,9 +919,14 @@ impl MeshRuntime {
                     device_id: peer.hostname.clone(),
                     // The account directory's name first; a phone or
                     // browser session it does not list names itself in Link.
-                    name: names
+                    name: targets
                         .as_ref()
-                        .and_then(|(_, names)| names.get(&peer.hostname))
+                        .and_then(|names| names.get(&peer.hostname))
+                        .or_else(|| {
+                            names
+                                .as_ref()
+                                .and_then(|(_, names)| names.get(&peer.hostname))
+                        })
                         .cloned()
                         .or_else(|| peer.display_name.clone()),
                     virtual_ip: peer.virtual_ip.clone(),
@@ -884,6 +962,7 @@ impl MeshRuntime {
         let generation = self
             .dial_generation(device_id)
             .ok_or_else(|| format!("mesh_revoked: NAS revoked device {device_id}"))?;
+        check_nas_target(device_id).await?;
         let dialer = self.dialer().await?;
         // Use the same Link snapshot that wakes the peer pool. The desktop
         // publishes its UI copy after reconciling the listener.
@@ -993,6 +1072,9 @@ impl MeshRuntime {
         &self,
         device_id: &str,
     ) -> Option<Result<Vec<String>, String>> {
+        if let Err(error) = check_nas_target(device_id).await {
+            return Some(Err(error));
+        }
         let dialer = self.dialer().await.ok()?;
         let mut status = self.status();
         if status.peer(device_id).is_none() {

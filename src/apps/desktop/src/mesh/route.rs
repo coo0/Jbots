@@ -184,7 +184,7 @@ impl AccountDeviceMeshRoute for DesktopMeshRoute {
         let Some(runtime) = super::global() else {
             return Vec::new();
         };
-        runtime.online_peer_ids()
+        runtime.online_peer_ids().await
     }
 }
 

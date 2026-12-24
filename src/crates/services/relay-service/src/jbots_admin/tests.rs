@@ -288,7 +288,10 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
         .unwrap();
     let first = "1".repeat(64);
     let second = "2".repeat(64);
-    for (id, machine) in [(&first, "desk"), (&second, "laptop")] {
+    for (id, machine, kind) in [
+        (&first, "desk", db::DEVICE_KIND_DESKTOP),
+        (&second, "phone", db::DEVICE_KIND_MOBILE),
+    ] {
         sqlx::query(
             "INSERT INTO devices(id,group_id,name,access_hash,refresh_hash,access_expires_at,refresh_expires_at)
              VALUES(?,?,'Computer',randomblob(32),randomblob(32),unixepoch()+900,unixepoch()+3600)",
@@ -298,13 +301,23 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
         .execute(&identity)
         .await
         .unwrap();
-        db::DeviceRow::upsert(&directory, machine, &group, "Computer", Some("desktop"), None)
+        db::DeviceRow::upsert(&directory, machine, &group, "Computer", Some(kind), None)
             .await
             .unwrap();
         jbots::enrollment::associate(&directory, &group, machine, id)
             .await
             .unwrap();
     }
+    sqlx::query("UPDATE devices SET device_os='Android',device_os_version='15' WHERE user_id=? AND device_id='phone'")
+        .bind(&group)
+        .execute(&directory)
+        .await
+        .unwrap();
+    // Model an existing mapped directory before the relay adds the new column.
+    sqlx::query("ALTER TABLE jbots_enrollments DROP COLUMN device_form_factor")
+        .execute(&directory)
+        .await
+        .unwrap();
     let app = Router::new().nest("/admin/api", nas_router(nas_admin(), path));
     let cookie = nas_session(&app).await;
     let groups = || Request::get(GROUPS).header(header::COOKIE, cookie.clone());
@@ -312,7 +325,31 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
     let devices = &before["groups"][0]["devices"];
     assert_eq!(devices[0]["id"], first);
     assert_eq!(devices[1]["id"], second);
-    sqlx::query("UPDATE devices SET device_alias='Study' WHERE user_id=? AND device_id='laptop'")
+    assert_eq!(devices[0]["deviceKind"], "desktop");
+    assert_eq!(devices[1]["deviceKind"], "mobile");
+    assert_eq!(devices[1]["os"], "Android 15");
+    assert!(devices[1]["online"].is_null());
+    assert!(devices[1].get("device_form_factor").is_none());
+    jbots::enrollment::initialize(&directory).await.unwrap();
+    let auth = db::AuthToken::create(&directory, &group, "phone")
+        .await
+        .unwrap();
+    // A controller must not expose even a positive, fresh host report.
+    jbots::enrollment::observe(&directory, &auth, Some(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        jbots::enrollment::observe_management(&directory, &auth, &second, Some("phone"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("phone"),
+    );
+    jbots::enrollment::initialize(&directory).await.unwrap();
+    jbots::enrollment::associate(&directory, &group, "phone", &second)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET device_alias='Study' WHERE user_id=? AND device_id='phone'")
         .bind(&group)
         .execute(&directory)
         .await
@@ -321,6 +358,25 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
     let renamed = &after["groups"][0]["devices"];
     assert_eq!(renamed[0], devices[0]);
     assert_eq!(renamed[1]["name"], "Study");
+    assert_eq!(renamed[1]["online"], true);
+    assert_eq!(renamed[1]["device_form_factor"], "phone");
+    assert!(renamed[1]["remoteControlAllowed"].is_null());
+    sqlx::query("UPDATE devices SET device_alias=NULL WHERE user_id=? AND device_id='phone'")
+        .bind(&group)
+        .execute(&directory)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jbots_enrollments SET last_poll=1 WHERE user_id=? AND device_id='phone'")
+        .bind(&group)
+        .execute(&directory)
+        .await
+        .unwrap();
+    let cleared = read_json(send(&app, groups(), Body::empty(), OK).await).await;
+    let phone = &cleared["groups"][0]["devices"][1];
+    assert_eq!(phone["name"], "Computer");
+    assert_eq!(phone["online"], false);
+    assert_eq!(phone["os"], "Android 15");
+    assert_eq!(phone["device_form_factor"], "phone");
     post(
         &app,
         nas_post("/admin/api/revoke").header(header::COOKIE, cookie.clone()),
@@ -330,7 +386,9 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
     .await;
     let final_list = read_json(send(&app, groups(), Body::empty(), OK).await).await;
     assert_eq!(final_list["groups"][0]["devices"], json!([devices[0]]));
-    let rows = db::DeviceRow::list_by_user(&directory, &group).await.unwrap();
+    let rows = db::DeviceRow::list_by_user(&directory, &group)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].device_id, "desk");
 }

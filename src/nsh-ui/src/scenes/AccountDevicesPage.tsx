@@ -9,6 +9,7 @@
 // back cleanly to local status.
 
 import { Canvas, Path2D, cleanup, computed, effect, signal, Text, View } from "nsh";
+import { JBotsDeviceGlyph, JBotsDeviceStatus } from "./JBotsDeviceStatus";
 import { accountDisplay } from "../accountDisplay";
 import { invokeCommand, listenEvent } from "../bridge";
 import { formatCount } from "../format";
@@ -1034,13 +1035,28 @@ function deviceKindWord(kind: string): string {
 }
 
 /** "Computer · OpenBitFun 2.0.1": what the device is, as quiet secondary text. */
-function deviceDetail(device: FleetDevice): string {
-  const parts = [deviceKindWord(device.hostKind)];
+type DeviceRow = Pick<FleetDevice, "deviceId" | "name" | "hostKind" | "isClientDevice" | "version" | "state">;
+
+function deviceDetail(device: DeviceRow, info?: DirectoryDeviceStatus): string {
+  const kind = info?.controller_only ? tr(device.hostKind === "watch" ? "devices.watchKind"
+    : info.device_form_factor === "tablet" ? "devices.tabletKind"
+    : info.device_form_factor === "phone" ? "devices.phoneKind" : "devices.mobileKind")
+    : deviceKindWord(device.hostKind);
+  const parts = [info?.device_os, kind].filter(Boolean);
   if (device.version) parts.push(tr("settings.devicesPage.version", { version: device.version }));
   return parts.join(" · ");
 }
 
 interface DirectoryDeviceStatus {
+  display_name?: string;
+  device_alias?: string;
+  device_name?: string;
+  device_kind?: string;
+  device_form_factor?: string;
+  device_os?: string;
+  device_client_version?: string;
+  controller_only?: boolean;
+  is_local?: boolean;
   device_id: string;
   directory_online?: boolean;
   remote_control_allowed?: boolean;
@@ -1048,19 +1064,25 @@ interface DirectoryDeviceStatus {
 
 function useDirectoryDeviceStatus() {
   const rows = signal(new Map<string, DirectoryDeviceStatus>());
+  const failed = signal(false);
   const account = () => accountDisplay().identity?.accountId;
   let serial = 0;
   async function refresh(id: string) {
     const request = ++serial;
     try {
       const result = await invokeCommand<DirectoryDeviceStatus[]>("account_list_devices");
-      if (request === serial && id === account()) rows.set(new Map(result.map(row => [row.device_id, row])));
+      if (request !== serial || id !== account()) return;
+      failed.set(false);
+      rows.set(new Map(result.map(row => [row.device_id, row])));
     } catch {
-      if (request === serial && id === account()) rows.set(new Map());
+      if (request !== serial || id !== account()) return;
+      failed.set(true);
+      rows.set(new Map());
     }
   }
   effect(() => {
     ++serial;
+    failed.set(false);
     rows.set(new Map());
     const id = account();
     if (id) void refresh(id);
@@ -1070,12 +1092,37 @@ function useDirectoryDeviceStatus() {
     if (id) void refresh(id);
   }));
   cleanup(() => { ++serial; });
-  return (deviceId: string) => rows().get(deviceId);
+  // Management rows must never enter fleetStore or become selectable peers.
+  const devices = computed((): DeviceRow[] => Array.from(rows().values(), row => ({
+    deviceId: row.device_id,
+    name: row.display_name || row.device_alias || row.device_name || row.device_id,
+    hostKind: row.device_kind ?? "desktop",
+    version: row.device_client_version,
+    isClientDevice: row.is_local === true,
+    state: row.directory_online == null ? "unknown" : row.directory_online ? "online" : "offline",
+  })));
+  return { devices, failed, lookup: (deviceId: string) => rows().get(deviceId) };
+}
+
+function permissionLabel(allowed?: boolean, offline = false) {
+  const permission = tr(allowed === true ? "devices.remoteControlPermitted"
+    : allowed === false ? "devices.remoteControlDenied" : "devices.remoteControlUnreported");
+  return offline && allowed != null ? tr("devices.lastPermission", { permission }) : permission;
+}
+
+function DirectoryStatus(props: { device: DeviceRow; info?: DirectoryDeviceStatus }) {
+  const online = () => props.info?.directory_online;
+  const allowed = () => props.device.isClientDevice ? connectorStatus()?.remoteControlAllowed ?? props.info?.remote_control_allowed
+    : props.info?.remote_control_allowed;
+  const label = () => {
+    const state = tr(online() == null ? "common.unknown" : online() ? "settings.devicesPage.online" : "state.offline");
+    return props.info?.controller_only ? state : `${state} · ${permissionLabel(allowed(), online() === false)}`;
+  };
+  return <JBotsDeviceStatus mobile={!!props.info?.controller_only} online={online()} allowed={allowed()} label={label()} />;
 }
 
 function RemoteControlMark(props: { allowed?: boolean; deviceId: string }) {
-  const label = () => tr(props.allowed === true ? "devices.remoteControlPermitted"
-    : props.allowed === false ? "devices.remoteControlDenied" : "devices.remoteControlUnreported");
+  const label = () => permissionLabel(props.allowed);
   const path = () => props.allowed === false
     ? "M2 2l20 20M8 6H20a2 2 0 0 1 2 2v8M2 6v10a2 2 0 0 0 2 2h14M8 22h8M12 18v4"
     : "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8m-4-4v4"
@@ -1102,7 +1149,7 @@ function RemoteControlMark(props: { allowed?: boolean; deviceId: string }) {
 }
 
 /** Pair a status word with a mark so reachability never depends on color. */
-function DeviceStateText(props: { device: FleetDevice; directoryOnline?: boolean }) {
+function DeviceStateText(props: { device: DeviceRow; directoryOnline?: boolean }) {
   const state = () => props.directoryOnline === true ? "online"
     : props.directoryOnline === false ? "offline" : props.device.state;
   const exception = () => deviceException(state());
@@ -1150,7 +1197,7 @@ function AllowControlRow(props: { showChatApps: boolean }) {
 const DEVICE_ROWS_PER_PAGE = 5;
 
 /** Keep the navigator's display order. Only mount the visible page of each disclosure. */
-function DeviceRows(props: { rows: FleetDevice[]; offline: boolean; directoryStatus?: (id: string) => DirectoryDeviceStatus | undefined }) {
+function DeviceRows(props: { rows: DeviceRow[]; offline: boolean; directoryStatus?: (id: string) => DirectoryDeviceStatus | undefined }) {
   const requested = signal(0);
   const pages = () => Math.ceil(props.rows.length / DEVICE_ROWS_PER_PAGE);
   const page = () => Math.max(0, Math.min(requested(), pages() - 1));
@@ -1163,7 +1210,14 @@ function DeviceRows(props: { rows: FleetDevice[]; offline: boolean; directorySta
           <ConfigRow
             accessibilityLabel={`account-device-${device().deviceId}`}
             label={device().name}
-            description={deviceDetail(device())}
+            description={props.directoryStatus ? undefined : deviceDetail(device())}
+            labelLeading={props.directoryStatus ? (
+              <View accessibilityLabel={deviceDetail(device(), props.directoryStatus(device().deviceId))}
+                tooltip={resolveTooltip(deviceDetail(device(), props.directoryStatus(device().deviceId)))}>
+                <JBotsDeviceGlyph mobile={!!props.directoryStatus(device().deviceId)?.controller_only}
+                  formFactor={props.directoryStatus(device().deviceId)?.device_form_factor} />
+              </View>
+            ) : undefined}
             wrap={false}
             padding={space.sm}
             divider={false}
@@ -1178,7 +1232,7 @@ function DeviceRows(props: { rows: FleetDevice[]; offline: boolean; directorySta
                   testID={`account-device-rename-${device().deviceId}`}
                   accessibilityLabel={tr("settings.devicesPage.rename", { name: device().name })}
                   style={compactLayout() ? { width: layout.touchTarget, height: layout.touchTarget } : undefined}
-                  onPress={() => openRenameDevice(device().deviceId, device().name)}
+                  onPress={() => openRenameDevice(device().deviceId, device().name, !!props.directoryStatus)}
                 />
               ) : undefined
             }
@@ -1188,12 +1242,9 @@ function DeviceRows(props: { rows: FleetDevice[]; offline: boolean; directorySta
               <If when={device().isClientDevice}>
                 <Badge label={tr("devices.thisDevice")} size="xs" />
               </If>
-              <If when={props.directoryStatus !== undefined}>
-                <RemoteControlMark deviceId={device().deviceId}
-                  allowed={device().isClientDevice ? connectorStatus()?.remoteControlAllowed
-                    : props.directoryStatus?.(device().deviceId)?.remote_control_allowed} />
+              <If when={props.directoryStatus !== undefined} else={<DeviceStateText device={device()} />}>
+                <DirectoryStatus device={device()} info={props.directoryStatus?.(device().deviceId)} />
               </If>
-              <DeviceStateText device={device()} directoryOnline={props.directoryStatus?.(device().deviceId)?.directory_online} />
             </View>
           </ConfigRow>
         )}
@@ -1220,20 +1271,22 @@ function DeviceRows(props: { rows: FleetDevice[]; offline: boolean; directorySta
 
 function AccountDevicesSection(props: { showChatApps: boolean }) {
   const showOffline = signal(false);
-  const visibleDevices = computed(() => superAgentUi()
-    ? fleetDevices() : fleetDevices().filter(device => device.hostKind.toLowerCase() !== "cloud"));
-  const directoryStatus = props.showChatApps ? undefined : useDirectoryDeviceStatus();
-  const isOffline = (device: FleetDevice) => {
+  const directory = props.showChatApps ? undefined : useDirectoryDeviceStatus();
+  const directoryStatus = directory?.lookup;
+  const visibleDevices = computed(() => directory && accountDisplay().identity?.accountId
+    ? directory.devices() : superAgentUi() ? fleetDevices()
+    : fleetDevices().filter(device => device.hostKind.toLowerCase() !== "cloud"));
+  const isOffline = (device: DeviceRow) => {
     const online = directoryStatus?.(device.deviceId)?.directory_online;
     return typeof online === "boolean" ? !online : deviceException(device.state) === "offline";
   };
-  const active = computed(() => visibleDevices().filter(device => !isOffline(device)));
-  const offline = computed(() => visibleDevices().filter(isOffline));
+  const active = computed(() => directory ? visibleDevices() : visibleDevices().filter(device => !isOffline(device)));
+  const offline = computed(() => directory ? [] : visibleDevices().filter(isOffline));
   return (
     <View accessibilityLabel="account-devices-section" style={{ gap: layout.sectionGap }}>
       <ConfigSection title={tr("settings.devicesPage.devices")} accessibilityLabel="account-devices-list" flush>
         <If when={visibleDevices().length > 0}
-          else={<ConfigRow label={tr("settings.devicesPage.none")} divider={false} />}>
+          else={<ConfigRow label={tr(directory?.failed() ? "common.sceneLoadFailed" : "settings.devicesPage.none")} divider={false} />}>
           <DeviceRows rows={active()} offline={false} directoryStatus={directoryStatus} />
           <If when={offline().length > 0}>
             <ConfigRow label={tr("state.offline")} topDivider={active().length > 0} divider={false}

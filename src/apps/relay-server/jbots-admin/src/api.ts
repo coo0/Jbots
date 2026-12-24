@@ -1,6 +1,9 @@
 export interface Device {
   id: string
   name: string
+  deviceKind?: string | null
+  deviceFormFactor?: string | null
+  device_form_factor?: string | null
   online?: boolean | null
   remoteControlAllowed?: boolean | null
   os?: string | null
