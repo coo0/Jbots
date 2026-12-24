@@ -22,6 +22,7 @@ import type { SessionPage, WorkspaceRecord } from "../api";
 import { EXTERNAL_SESSION_NAMES, externalSessionPreferencesChanged } from "../externalSessionHistory";
 import { isAssistantWorkspace, isRemoteWorkspace } from "../shared/workspaceUtils";
 import { tr } from "../i18n";
+import { controllerPort } from "../controller/controllerPort";
 import {
   activeSessionDevice,
   activeSessionId,
@@ -799,13 +800,14 @@ function devRouteText(node: DeviceTreeNode): string {
   if (!SHOW_DEV_ROUTE_TAG || node.isClient) return "";
   const kind = node.routeKind;
   if (kind === "local") return "";
+  const nas = !!controllerPort()?.bindNas;
   const mode =
     kind === "direct_lan"
-      ? "LAN"
+      ? (nas ? tr("ssh.lan") : "LAN")
       : kind === "direct_ipv4" || kind === "direct_ipv6"
-        ? "P2P"
+        ? (nas ? tr("devices.path.direct") : "P2P")
         : kind === "relayed_server" || kind === "relayed_peer"
-          ? "Relay"
+          ? (nas ? tr("devices.path.relayed") : "Relay")
           : "";
   const latency =
     typeof node.routeLatencyMs === "number" && Number.isFinite(node.routeLatencyMs) && node.routeLatencyMs >= 0
@@ -871,7 +873,7 @@ function DeviceUpdateControl(props: { node: DeviceTreeNode }) {
       <If when={!sending() && (phase() === "available" || phase() === "failed")}>
         <UpdateAction
           accessibilityLabel={tr("tree.peerUpdate.start", { device: props.node.name, version: update()?.version ?? "" })}
-          tooltip={phase() === "failed" ? "Retry update" : undefined}
+          tooltip={phase() === "failed" ? (controllerPort()?.bindNas ? tr("phone.ui.retryUpdate") : "Retry update") : undefined}
           testID={`sidebar-device-update-${props.node.deviceId}`}
           onPress={() => void start()}
         />

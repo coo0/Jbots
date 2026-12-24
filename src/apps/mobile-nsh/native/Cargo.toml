@@ -24,7 +24,12 @@ publish = false
 name = "openbitfun_mobile_native"
 path = "src/lib.rs"
 
+[features]
+jbots = ["dep:ndk-context", "dep:ring", "dep:spake2"]
+
 [dependencies]
+ring = { version = "0.17", optional = true }
+spake2 = { version = "0.4", optional = true }
 nsh-core = { version = "=0.10.0", default-features = false }
 # OpenBitFun Link (the EasyTier fork), joined as a controller node.
 openbitfun-link = { path = "../../../crates/services/link" }
@@ -67,6 +72,7 @@ webpki-roots = "1.0"
 # The record key in the Android Keystore (`keystore_android.rs`): the app's
 # JVM through `JNI_GetCreatedJavaVMs`, the same `jni` NSH's Android platform
 # links; `libc` for `dlopen` and system properties (the device's model).
+ndk-context = { version = "0.1.1", optional = true }
 jni = { version = "0.21", default-features = false }
 libc = "0.2"
 

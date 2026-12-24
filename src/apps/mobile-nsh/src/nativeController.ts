@@ -9,13 +9,16 @@
 // port's types. A device connection is the generic JSON wire the desktop's
 // in-process backend also speaks, so the UI cannot tell the two apart.
 
+import { locale, localeSettings } from "nsh";
 import { Share } from "nsh-extra";
 import { Controller } from "openbitfun/mobile";
 import { readAccountIdentity } from "../../../nsh-ui/src/accountIdentity";
 import { errorMessageOf } from "../../../nsh-ui/src/backendConnection";
 import { installBackendConnection, installWindowShell } from "../../../nsh-ui/src/bridge";
-import { createIdleConnection } from "../../../nsh-ui/src/controller/controllerStore";
+import { createIdleConnection, nasInventory, refreshNasInventory } from "../../../nsh-ui/src/controller/controllerStore";
 import { createJsonWireConnection } from "../../../nsh-ui/src/jsonWireConnection";
+import { installDeviceLanguages, setDesktopProductName, tr } from "../../../nsh-ui/src/i18n";
+import { installProductLinks } from "../../../nsh-ui/src/productLinks";
 import { createMobileShell } from "./mobileShell";
 import {
   ControllerError,
@@ -48,7 +51,9 @@ export function nativePortError(reason: unknown): ControllerError {
   const split = text.indexOf(": ");
   const prefix = split > 0 ? text.slice(0, split) : "";
   if ((PORT_CODES as readonly string[]).includes(prefix)) {
-    return new ControllerError(prefix as ControllerErrorCode, text.slice(split + 2));
+    const message = text.slice(split + 2);
+    const detail = nasMode ? /\(((?:invalid_)?nas_[a-z_]+)\)$/.exec(message)?.[1] : undefined;
+    return new ControllerError(prefix as ControllerErrorCode, message, null, detail ?? null);
   }
   return new ControllerError("unavailable", text);
 }
@@ -60,7 +65,14 @@ async function portCall<T>(call: () => Promise<string>, read: (value: unknown) =
   } catch (reason) {
     throw nativePortError(reason);
   }
-  return read(text === "" ? null : JSON.parse(text));
+  if (!nasMode) return read(text === "" ? null : JSON.parse(text));
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new ControllerError("unavailable", tr("controller.nasRequestError"));
+  }
+  return read(value);
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -80,7 +92,13 @@ export function readAccount(value: unknown): ControllerAccount | null {
   const accountId = text(item.accountId);
   const deviceId = text(item.deviceId);
   if (!accountId || !deviceId) return null;
-  return { accountId, identity: readAccountIdentity(item.identity), deviceId };
+  const account: ControllerAccount = { accountId, identity: readAccountIdentity(item.identity), deviceId };
+  if (nasMode) {
+    account.nasOrigin = text(item.nasOrigin) ?? undefined;
+    account.deviceAlias = text(item.deviceAlias) ?? undefined;
+    account.deviceName = text(item.deviceName) ?? undefined;
+  }
+  return account;
 }
 
 function readChallenge(value: unknown): ControllerCodeChallenge {
@@ -92,6 +110,29 @@ function readChallenge(value: unknown): ControllerCodeChallenge {
     retryAfterSeconds: count(item.retryAfterSeconds) ?? 0,
     expiresAt: count(item.expiresAt),
   };
+}
+
+// Management rows deliberately have no connection or routing fields.
+function readNasInventory(value: unknown) {
+  const data = record(value);
+  if (!Array.isArray(data.devices) || typeof data.full !== "boolean") {
+    throw new ControllerError("unavailable", tr("controller.nasRequestError"));
+  }
+  const devices = data.devices.map((raw: unknown) => {
+    const row = record(raw);
+    const deviceId = text(row.deviceId);
+    if (!deviceId) throw new ControllerError("unavailable", tr("controller.nasRequestError"));
+    return {
+      deviceId,
+      name: text(row.name) ?? deviceId,
+      kind: text(row.kind),
+      os: text(row.os),
+      formFactor: row.formFactor === "tablet" ? "tablet" as const : row.formFactor === "phone" ? "phone" as const : null,
+      online: typeof row.online === "boolean" ? row.online : null,
+      remoteControlAllowed: typeof row.remoteControlAllowed === "boolean" ? row.remoteControlAllowed : null,
+    };
+  });
+  return { full: data.full, account: signedInAccount(data.account), devices };
 }
 
 export function readDevices(value: unknown): ControllerDevice[] {
@@ -110,6 +151,11 @@ export function readDevices(value: unknown): ControllerDevice[] {
       model: text(item.model),
       clientVersion: text(item.clientVersion),
       online: item.online === true,
+      ...(nasMode ? {
+        runtime: item.runtime === true,
+        selectable: item.selectable === true,
+        remoteControlAllowed: typeof item.remoteControlAllowed === "boolean" ? item.remoteControlAllowed : undefined,
+      } : {}),
       lastSeenAt: count(item.lastSeenAt),
       connectable: item.connectable === true,
       unavailable: text(unavailable.code)
@@ -134,7 +180,7 @@ export function readEntryCandidates(value: unknown): string[] {
 
 async function connect(deviceId: string, options?: ControllerConnectOptions): Promise<ControllerConnection> {
   let handle: number;
-  if (options?.signal?.aborted) throw new ControllerError("unreachable", "The connection attempt was cancelled");
+  if (options?.signal?.aborted) throw new ControllerError("unreachable", tr("common.cancelled"));
   try {
     // The fleet entry walker passes its vector cursor; the module sends it in the hello.
     handle = await Controller.connect(deviceId, options?.fleet ? JSON.stringify({ fleet: options.fleet }) : null);
@@ -143,13 +189,13 @@ async function connect(deviceId: string, options?: ControllerConnectOptions): Pr
   }
   if (options?.signal?.aborted) {
     void Controller.disconnect(handle).catch(() => undefined);
-    throw new ControllerError("unreachable", "The connection attempt was cancelled");
+    throw new ControllerError("unreachable", tr("common.cancelled"));
   }
   let closed = false;
   const wire = createJsonWireConnection(
     {
       invoke: (command, argsJson) =>
-        closed ? Promise.reject(new Error("the device connection was closed")) : Controller.invoke(handle, command, argsJson),
+        closed ? Promise.reject(new Error(tr("controller.nasDisconnected"))) : Controller.invoke(handle, command, argsJson),
       nextEvents: afterSeq =>
         closed
           ? Promise.resolve("[]")
@@ -184,23 +230,44 @@ async function connect(deviceId: string, options?: ControllerConnectOptions): Pr
 }
 
 /** The phone app's controller port. */
+function signedInAccount(value: unknown): ControllerAccount {
+  const account = readAccount(value);
+  if (!account) throw new ControllerError("unavailable", tr("controller.nasRequestError"));
+  return account;
+}
+
+const nasMode = Controller.isNasMode();
+if (nasMode) {
+  setDesktopProductName("JBots");
+  installProductLinks("{}");
+}
+
+async function unsupportedSignIn(): Promise<never> {
+  throw new ControllerError("unsupported", tr("error.unsupported"));
+}
+
 export const nativeController: ControllerPort = {
   kind: "native",
-  restore: () => portCall(() => Controller.restore(), readAccount),
-  github: typeof Controller.startGithub === "function" && typeof Controller.pollGithub === "function" ? {
+  restore: () => portCall(() => Controller.restore(), value =>
+    nasMode && value !== null ? signedInAccount(value) : readAccount(value)),
+  ...(nasMode ? { nasInventory: () => portCall(() => Controller.nasInventory(), readNasInventory) } : {}),
+  renameNas: nasMode ? name => portCall(() => Controller.renameNas(name), signedInAccount) : undefined,
+  bindNas: nasMode ? (address, password) => portCall(() => Controller.bindNas(address, password), signedInAccount) : undefined,
+  recoverNasIdentity: nasMode && typeof Controller.recoverNasIdentity === "function" ? async () => {
+    try {
+      await Controller.recoverNasIdentity();
+    } catch (reason) {
+      throw nativePortError(reason);
+    }
+  } : undefined,
+  github: !nasMode && typeof Controller.startGithub === "function" && typeof Controller.pollGithub === "function" ? {
     start: () => portCall(() => Controller.startGithub(), readGitHubChallenge),
     poll: id => portCall(() => Controller.pollGithub(id), value => readGitHubPoll(value, readAccount)),
   } : undefined,
-  requestCode: (email, options) => portCall(() => Controller.requestCode(email, options?.locale ?? null), readChallenge),
-  verifyCode: (challenge, code) =>
-    portCall(
-      () => Controller.verifyCode(challenge.challengeId, code),
-      value => {
-        const account = readAccount(value);
-        if (!account) throw new ControllerError("unavailable", "The sign-in finished without an account.");
-        return account;
-      },
-    ),
+  requestCode: nasMode ? unsupportedSignIn : (email, options) =>
+    portCall(() => Controller.requestCode(email, options?.locale ?? null), readChallenge),
+  verifyCode: nasMode ? unsupportedSignIn : (challenge, code) =>
+    portCall(() => Controller.verifyCode(challenge.challengeId, code), signedInAccount),
   async signOut() {
     try {
       await Controller.signOut();
@@ -208,7 +275,13 @@ export const nativeController: ControllerPort = {
       throw nativePortError(reason);
     }
   },
-  listDevices: () => portCall(() => Controller.listDevices(), readDevices),
+  listDevices: async () => {
+    const devices = await portCall(() => Controller.listDevices(), readDevices);
+    // The management poll reports form factor even for restored bindings that never open Settings.
+    // Its rows and failures stay separate from Link candidate selection.
+    if (nasMode && !nasInventory()) void refreshNasInventory();
+    return devices;
+  },
   connect,
   // The module ranks the account's runtime hosts (`rank_entry_candidates`); an
   // older module has no ranking and the app connects to one device as before.
@@ -217,6 +290,17 @@ export const nativeController: ControllerPort = {
     : {}),
 };
 
-installWindowShell(createMobileShell({ share: Share }));
+installWindowShell(createMobileShell({
+  share: Share,
+  showAlert: nasMode ? async (id, title, body, sound, vibration, foreground) => {
+    const channel = sound ? (vibration ? tr("phone.alert.both") : tr("phone.alert.settings.sound"))
+      : (vibration ? tr("phone.alert.settings.vibration") : tr("phone.alert.silent"));
+    return Controller.showPhoneAlert(id, title, body, sound, vibration, foreground, channel);
+  } : undefined,
+}));
 installBackendConnection(createIdleConnection());
 installControllerPort(nativeController);
+
+if (nasMode) {
+  installDeviceLanguages(() => [...localeSettings().languages, locale()]);
+}

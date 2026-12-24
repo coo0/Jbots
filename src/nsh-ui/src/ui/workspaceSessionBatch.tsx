@@ -7,7 +7,8 @@ import { forgetComposerDraft } from "../composerDraftStore";
 import { refreshLoadedWorkspacePage } from "../deviceTree";
 import { refreshFleetNavigator } from "../fleetStore";
 import { formatRelativeTime } from "../format";
-import { localizeHostError, tr } from "../i18n";
+import { tr } from "../i18n";
+import { phoneUiError } from "./phone/phoneUiError";
 import {
   activeWorkspaceId, applySessionArchive, refreshSessionsSilently, removeSessionFromEvent, sessionKey,
 } from "../state";
@@ -30,7 +31,7 @@ let readTicket = 0;
 const busy = () => loading() || action() !== null;
 const route = (workspace: WorkspaceActionTarget) =>
   fleetActive() && workspace.deviceId ? { target: workspace.deviceId } : undefined;
-const errorText = (error: unknown) => localizeHostError(error instanceof Error ? error.message : String(error));
+const errorText = (error: unknown) => phoneUiError(error instanceof Error ? error.message : String(error));
 
 async function readSessions(workspace: WorkspaceActionTarget): Promise<void> {
   const ticket = ++readTicket;

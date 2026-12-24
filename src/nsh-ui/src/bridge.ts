@@ -779,6 +779,10 @@ export function setTrayUnreadCount(count: number): Promise<void> {
 }
 
 /** An OS notification, where the shell has them. */
+export function phoneAlertShell(): WindowShell["phoneAlerts"] {
+  return shell.phoneAlerts;
+}
+
 export function showSystemNotification(title: string, body: string): Promise<void> {
   return shell.showSystemNotification(title, body);
 }

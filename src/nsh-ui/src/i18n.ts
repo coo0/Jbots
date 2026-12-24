@@ -309,6 +309,27 @@ function storeLocale(locale: AppLocale): Promise<void> {
  * back to the host. Ignores unrecognized or empty values.
  */
 export function syncLocaleFromHost(raw: unknown): void {
+  if (!deviceLanguages) applyLocale(raw);
+}
+
+// A phone controller follows its own OS, never a remote computer's preferences.
+let deviceLanguages: (() => readonly string[]) | undefined;
+export function followsDeviceLanguage(): boolean {
+  return deviceLanguages !== undefined;
+}
+
+export function installDeviceLanguages(read?: () => readonly string[]): void {
+  deviceLanguages = read;
+  refreshDeviceLocale();
+}
+
+export function refreshDeviceLocale(): void {
+  if (!deviceLanguages) return;
+  const preferred = deviceLanguages().map(normalizeLocale).find(Boolean) ?? "zh-CN";
+  if (preferred !== currentLocale()) applyLocale(preferred);
+}
+
+function applyLocale(raw: unknown): void {
   const canonical = normalizeLocale(raw);
   if (!canonical) return;
   localeMutationVersion += 1;
@@ -353,6 +374,10 @@ async function readHostLocale(): Promise<AppLocale | null> {
  * boot always wins.
  */
 export async function loadAppLocale(opts?: { forceHost?: boolean }): Promise<AppLocale> {
+  if (deviceLanguages) {
+    refreshDeviceLocale();
+    return currentLocale();
+  }
   const connection = backendConnection();
   const readVersion = ++localeReadVersion;
   if (localeWriteInFlight) await localeWriteInFlight;
@@ -408,7 +433,7 @@ export async function setAppLocale(
   opts?: { persistHost?: boolean },
 ): Promise<boolean> {
   const canonical = normalizeLocale(locale);
-  if (!canonical || appLocaleSaving()) return false;
+  if (followsDeviceLanguage() || !canonical || appLocaleSaving()) return false;
 
   appLocaleSaving.set(true);
   const work = saveAppLocale(canonical, opts?.persistHost !== false);
@@ -567,6 +592,21 @@ function hasConcreteErrorDetail(text: string, stripGeneric: RegExp): boolean {
 }
 
 const EXACT_STORE_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
+  "whiteboard host changed": "phone.board.hostChanged",
+  "invalid whiteboard document": "phone.board.invalid",
+  "invalid board attachment": "phone.board.invalid",
+  "cannot verify the whiteboard revision": "phone.board.revision",
+  "the backend stopped": "controller.nasDisconnected",
+  "the device connection is not open": "controller.nasDisconnected",
+  "the device connection was closed": "controller.nasDisconnected",
+  "the fleet entry is closed": "controller.nasDisconnected",
+  "no device could be reached": "error.peerOffline",
+  "no device answered": "error.peerOffline",
+  "no device can be the entry now": "error.peerOffline",
+  "the entry closed during its handshake": "controller.nasDisconnected",
+  "the connection attempt was cancelled": "common.cancelled",
+  "pick a device first": "controller.pickDeviceFirst",
+  "the device did not answer in time": "error.timedOut",
   "the saved model binding could not be restored. check its configuration before using this model.": "settings.models.bindingUnavailable",
   "custom request body must be a valid json object": "settings.models.invalidRequestBody",
   "enter a telegram bot token first": "error.connectorTelegramTokenRequired",

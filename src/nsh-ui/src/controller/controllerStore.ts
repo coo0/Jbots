@@ -8,13 +8,16 @@
 // fails. The device list appears only when none can be used (none online,
 // every one too old) or when the user asks for it (Switch device).
 
-import { Clipboard, openUrl, signal } from "nsh";
+import { batch, Clipboard, computed, openUrl, signal } from "nsh";
+import { IdleControllerError } from "./controllerPort";
 import { forgetSessionHint } from "./sessionHint";
 import { installBackendConnection } from "../bridge";
 import {
   EVENTS_DROPPED_EVENT,
   EVENTS_DROPPED_INSTANCE_CHANGED,
+  FLEET_ENTRY_LOST,
   FLEET_PROTOCOL_VERSION,
+  fleetErrorKind,
   type FleetCursor,
 } from "../fleetTypes";
 import { ENTRY_CHANGED_REASON, fleetEntryCandidates, withFleetFailover } from "./fleetEntry";
@@ -26,6 +29,7 @@ import {
   ControllerError,
   isValidGitHubAuthUrl,
   type ControllerAccount,
+  type NasInventory,
   type ControllerCodeChallenge,
   type ControllerGitHubChallenge,
   type ControllerConnection,
@@ -51,7 +55,51 @@ export interface ControllerFailure {
 
 export const controllerPhase = signal<ControllerPhase>("starting");
 export const controllerAccount = signal<ControllerAccount | null>(null);
+// Inventory is never used to populate controllerTargets or fleet routes.
+export const nasInventory = signal<NasInventory | null>(null);
+export const nasInventoryFailed = signal(false);
+let inventoryRead: Promise<void> | null = null;
+export function refreshNasInventory(): Promise<void> {
+  const account = controllerAccount();
+  const read = controllerPort()?.nasInventory;
+  if (!account || !read) return Promise.resolve();
+  if (inventoryRead) return inventoryRead;
+  const pending = read().then(result => {
+    if (inventoryRead !== pending || controllerAccount() !== account) return;
+    const self = result.account;
+    if (account.deviceId !== self.deviceId || account.accountId !== self.accountId || account.nasOrigin !== self.nasOrigin) {
+      throw new Error("Changed binding");
+    }
+    batch(() => {
+      nasInventory.set(result);
+      nasInventoryFailed.set(false);
+      if (self.deviceName !== account.deviceName || self.deviceAlias !== account.deviceAlias) controllerAccount.set(self);
+    });
+  }).catch(() => {
+    if (inventoryRead === pending && controllerAccount() === account) nasInventoryFailed.set(true);
+  }).finally(() => { if (inventoryRead === pending) inventoryRead = null; });
+  inventoryRead = pending;
+  return pending;
+}
+
+export async function renameNasDevice(name: string): Promise<void> {
+  const current = controllerAccount();
+  const rename = controllerPort()?.renameNas;
+  if (!current || !rename || nasTransitionPending()) throw new Error("Unavailable binding");
+  inventoryRead = null;
+  const result = await rename(name);
+  if (controllerAccount() !== current || current.deviceId !== result.deviceId ||
+      current.accountId !== result.accountId || current.nasOrigin !== result.nasOrigin || !result.deviceName) {
+    throw new Error("Changed binding");
+  }
+  inventoryRead = null;
+  controllerAccount.set({ ...current, deviceName: result.deviceName, deviceAlias: result.deviceAlias });
+}
+
 function setControllerAccount(account: ControllerAccount | null): void {
+  inventoryRead = null;
+  nasInventory.set(null);
+  nasInventoryFailed.set(false);
   const previous = controllerAccount()?.accountId;
   if (previous && previous !== account?.accountId) forgetSessionHint(previous);
   controllerAccount.set(account);
@@ -62,6 +110,45 @@ export const controllerGitHub = signal<ControllerGitHubChallenge | null>(null);
 export const controllerGitHubExpired = signal(false);
 export const controllerGitHubNotice = signal("");
 export const controllerDevices = signal<ControllerDevice[] | null>(null);
+export const controllerTargets = computed(() => controllerDevices()?.filter(row => row.selectable !== false) ?? []);
+export function nasAllowsTarget(id: string): boolean {
+  return !controllerPort()?.bindNas || (controllerFailure()?.detail !== "nas_directory" && controllerTargets().some(row => row.deviceId === id));
+}
+let directoryRead: Promise<void> | null = null;
+// One refresh for the whole phone, including reconnect and notification routes.
+export function syncNasDirectory(): Promise<void> {
+  const port = controllerPort();
+  const account = controllerAccount();
+  if (!port?.bindNas || !account || controllerBusy() || controllerConnecting()) return Promise.resolve();
+  if (directoryRead) return directoryRead;
+  directoryRead = port.listDevices().then(rows => {
+    if (controllerAccount() !== account || controllerBusy() || controllerConnecting()) return;
+    const current = controllerDevice();
+    const activeRow = rows.find(row => row.deviceId === current?.deviceId);
+    const denied = current && activeRow?.remoteControlAllowed === false;
+    if (denied) {
+      stopUiUpdateWatch();
+      const old = connection;
+      connection = null;
+      batch(() => {
+        controllerPhase.set("devices");
+        controllerDevice.set(null);
+        controllerDevices.set(rows);
+        controllerFailure.set({ code: "unavailable", message: "", detail: activeRow?.online ? "nas_control_disabled" : "nas_target", retryAfterSeconds: null });
+        installBackendConnection(createIdleConnection());
+      });
+      old?.close();
+    } else {
+      controllerDevices.set(rows);
+      if (controllerFailure()?.detail === "nas_directory") controllerFailure.set(null);
+    }
+  }).catch(() => {
+    if (controllerAccount() !== account || controllerBusy() || controllerConnecting()) return;
+    if (controllerPhase() === "devices") controllerDevices.set(null);
+    controllerFailure.set({ code: "network", message: tr("controller.nasRequestError"), detail: "nas_directory", retryAfterSeconds: null });
+  }).finally(() => { directoryRead = null; });
+  return directoryRead;
+}
 export const controllerBusy = signal(false);
 export const controllerFailure = signal<ControllerFailure | null>(null);
 /** The device being connected now (its row shows progress). */
@@ -143,7 +230,7 @@ export function pickUiSourceDevice(
   tried: ReadonlySet<string> = new Set(),
   rankedIds?: readonly string[] | null,
 ): ControllerDevice | null {
-  const candidates = devices.filter(device => device.connectable && !device.unavailable && !tried.has(device.deviceId));
+  const candidates = devices.filter(device => device.selectable !== false && device.connectable && !device.unavailable && !tried.has(device.deviceId));
   if (rankedIds && rankedIds.length > 0) {
     const byId = new Map(candidates.map(device => [device.deviceId, device]));
     for (const id of rankedIds) {
@@ -160,6 +247,18 @@ export function pickUiSourceDevice(
   return candidates[0] ?? null;
 }
 
+// The native vault keeps expired bindings until an explicit local sign-out.
+// Keep that action reachable rather than offering a bind the vault will refuse.
+function showSignInRequired(): void {
+  if (controllerPort()?.bindNas && controllerAccount()) {
+    controllerDevices.set(null);
+    controllerPhase.set("devices");
+    return;
+  }
+  setControllerAccount(null);
+  controllerPhase.set("email");
+}
+
 async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
   if (controllerBusy()) return undefined;
   controllerBusy.set(true);
@@ -170,8 +269,7 @@ async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
     const reason = failure(error);
     controllerFailure.set(reason);
     if (reason.code === "signed_out" && controllerPhase() !== "email" && controllerPhase() !== "code") {
-      setControllerAccount(null);
-      controllerPhase.set("email");
+      showSignInRequired();
     }
     return undefined;
   } finally {
@@ -214,6 +312,7 @@ async function openUiSourceDevice(): Promise<void> {
   if (!port) return;
   controllerOpening.set(null);
   controllerPhase.set("opening");
+  if (port.bindNas) controllerDevices.set(null);
   const devices = await run(() => port.listDevices());
   if (!devices) {
     controllerPhase.set(controllerAccount() ? "devices" : "email");
@@ -258,7 +357,7 @@ async function openUiSourceDevice(): Promise<void> {
 
 export async function requestControllerCode(email: string): Promise<void> {
   const port = controllerPort();
-  if (!port || !email.trim()) return;
+  if (!port || port.bindNas || !email.trim()) return;
   if (!(await ensureRemoteDisclaimer(() => requestControllerCode(email)))) return;
   const challenge = await run(() => port.requestCode(email.trim(), { locale: currentLocale() }));
   if (challenge) {
@@ -270,8 +369,47 @@ export async function requestControllerCode(email: string): Promise<void> {
 export async function verifyControllerCode(code: string): Promise<void> {
   const port = controllerPort();
   const challenge = controllerChallenge();
-  if (!port || !challenge) return;
-  const account = await run(() => port.verifyCode(challenge, code.replace(/\s+/g, "")));
+  if (!port || port.bindNas || !challenge) return;
+  await completeSignIn(() => port.verifyCode(challenge, code.replace(/\s+/g, "")));
+}
+
+/** Recovery is only offered for a native, unrecoverable old identity on the sign-in screen. */
+export function nasRecoveryFailure(): ControllerFailure | null {
+  const port = controllerPort();
+  if (!port?.bindNas || !port.recoverNasIdentity || controllerAccount() || controllerPhase() !== "email") return null;
+  const reason = controllerFailure();
+  switch (reason?.detail) {
+    case "nas_missing_key":
+    case "nas_bad_tag":
+    case "nas_invalidated": return reason;
+    default: return null;
+  }
+}
+
+/** Confirm only the failure the user reviewed. Never retry a sign-in or revoke the old device. */
+export async function recoverControllerNasIdentity(confirmed: ControllerFailure): Promise<void> {
+  const port = controllerPort();
+  if (!port?.recoverNasIdentity || nasTransitionPending() || !confirmed || confirmed !== nasRecoveryFailure()) return;
+  // Keep the recovery screen mounted (and disabled) until native archival succeeds.
+  controllerBusy.set(true);
+  try {
+    await port.recoverNasIdentity();
+    controllerFailure.set(null);
+  } catch (error) {
+    controllerFailure.set(failure(error));
+  } finally {
+    controllerBusy.set(false);
+  }
+}
+
+export async function bindControllerNas(address: string, password: string): Promise<void> {
+  const bind = controllerPort()?.bindNas;
+  if (!bind || nasRecoveryFailure() || !address.trim() || !password) return;
+  await completeSignIn(() => bind(address.trim(), password));
+}
+
+async function completeSignIn(signIn: () => Promise<ControllerAccount>): Promise<void> {
+  const account = await run(signIn);
   if (account) {
     setControllerAccount(account);
     controllerChallenge.set(null);
@@ -359,7 +497,7 @@ export async function refreshControllerDevices(): Promise<void> {
   const port = controllerPort();
   if (!port) return;
   const devices = await run(() => port.listDevices());
-  if (devices) controllerDevices.set(devices);
+  if (devices || port.bindNas) controllerDevices.set(devices ?? null);
 }
 
 export type ConnectOutcome = "connected" | "away" | "failed";
@@ -430,8 +568,7 @@ export async function applyControllerUiUpdate(): Promise<void> {
     const reason = failure(error);
     controllerFailure.set(reason);
     if (reason.code === "signed_out") {
-      setControllerAccount(null);
-      controllerPhase.set("email");
+      showSignInRequired();
     }
   }
 }
@@ -463,6 +600,7 @@ export async function connectControllerDevice(
 ): Promise<ConnectOutcome> {
   const port = controllerPort();
   if (!port || controllerConnecting()) return "failed";
+  if (port.bindNas && (!controllerAccount() || controllerBusy() || !device.connectable || device.unavailable)) return "failed";
   const fromList = options.fromList !== false;
   controllerConnecting.set(device.deviceId);
   controllerFailure.set(null);
@@ -475,6 +613,19 @@ export async function connectControllerDevice(
   try {
     // A fleet hello with a cursor the entry walker keeps if this device is lost.
     const cursor: FleetCursor = {};
+    if (port.bindNas && fromList) {
+      const account = controllerAccount();
+      const rows = await port.listDevices();
+      if (account !== controllerAccount()) return "failed";
+      controllerDevices.set(rows);
+      const fresh = controllerTargets().find(row => row.deviceId === device.deviceId);
+      if (!fresh?.connectable || fresh.unavailable) {
+        const denied = rows.some(row => row.deviceId === device.deviceId && row.remoteControlAllowed === false);
+        controllerFailure.set({ code: "unavailable", message: "", detail: denied ? "nas_control_disabled" : "nas_target", retryAfterSeconds: null });
+        return "failed";
+      }
+      device = fresh;
+    }
     opened = await port.connect(device.deviceId, { fleet: { protocol: FLEET_PROTOCOL_VERSION, cursor } });
     const placement: ControllerUiPlacement = port.placeUi ? await port.placeUi(opened) : { kind: "here" };
     if (placement.kind === "away") {
@@ -488,23 +639,25 @@ export async function connectControllerDevice(
     }
     stopUiUpdateWatch();
     connection?.close();
-    connection = await withFleetFailover(port, device.deviceId, opened, cursor, options.rankedCandidates);
+    connection = port.bindNas ? opened : await withFleetFailover(port, device.deviceId, opened, cursor, options.rankedCandidates);
     startUiUpdateWatch(connection);
     if (placement.checkInBackground) {
       scheduleControllerUiUpdateCheck(2500);
     }
     controllerConnectMs.set(Date.now() - started);
-    installBackendConnection(connection);
-    controllerDevice.set(device);
-    controllerPhase.set("connected");
+    const active = port.bindNas ? nasDisplayConnection(connection) : connection;
+    batch(() => {
+      controllerDevice.set(device);
+      installBackendConnection(active);
+      controllerPhase.set("connected");
+    });
     return "connected";
   } catch (error) {
     opened?.close();
     const reason = failure(error);
     controllerFailure.set(reason);
     if (reason.code === "signed_out") {
-      setControllerAccount(null);
-      controllerPhase.set("email");
+      showSignInRequired();
     } else if (fromList) {
       controllerPhase.set("devices");
     }
@@ -518,6 +671,7 @@ export async function connectControllerDevice(
 export async function leaveControllerDevice(): Promise<void> {
   const port = controllerPort();
   stopUiUpdateWatch();
+  if (port?.bindNas) controllerPhase.set("opening");
   connection?.close();
   connection = null;
   installBackendConnection(createIdleConnection());
@@ -528,18 +682,31 @@ export async function leaveControllerDevice(): Promise<void> {
     const leaving = await port.leave().catch(() => false);
     if (leaving) return;
   }
+  if (port?.bindNas) controllerDevices.set(null);
   controllerPhase.set("devices");
   await refreshControllerDevices();
 }
 
+// Do not let a second tap sign out only the UI while run() is busy or a
+// phone handshake is still installing the previous account's connection.
+export function nasTransitionPending(): boolean {
+  return !!controllerPort()?.bindNas && (controllerBusy() || !!controllerConnecting() ||
+    controllerPhase() === "starting" || controllerPhase() === "opening");
+}
+
 export async function signOutController(): Promise<void> {
   const port = controllerPort();
-  if (!port) return;
+  if (!port || nasTransitionPending()) return;
   stopUiUpdateWatch();
+  if (port?.bindNas) controllerPhase.set("opening");
   connection?.close();
   connection = null;
   installBackendConnection(createIdleConnection());
   await run(() => port.signOut());
+  const reason = controllerFailure();
+  if (port.bindNas && reason?.code === "network" && reason.message === "NAS remote revocation unconfirmed") {
+    controllerFailure.set({ ...reason, detail: "nas_revocation", message: tr("controller.error.nasRevocationUnconfirmed") });
+  }
   setControllerAccount(null);
   controllerDevices.set(null);
   controllerDevice.set(null);
@@ -552,12 +719,39 @@ export async function signOutController(): Promise<void> {
   controllerPhase.set("email");
 }
 
+/** Keep the live entry's getters and protocol codes, not its raw transport diagnostics. */
+export function nasDisplayConnection(live: ControllerConnection): ControllerConnection {
+  return {
+    ...live,
+    get kind() { return live.kind; },
+    get deviceId() { return live.deviceId; },
+    get coalescesTextChunks() { return live.coalescesTextChunks; },
+    error() {
+      if (live.state() === "failed") return tr("controller.nasDisconnected");
+      if (live.state() === "reconnecting") return tr("shell.backend.reconnecting");
+      return "";
+    },
+    invoke(command, args, options) {
+      const target = command === "fleet_call" ? (args?.request as { target?: string } | undefined)?.target : null;
+      if (typeof target === "string" && target && !nasAllowsTarget(target)) return Promise.reject(new Error(tr("controller.nasTargetUnavailable")));
+      return live.invoke(command, args, options).catch(reason => {
+        if (fleetErrorKind(reason) === FLEET_ENTRY_LOST) {
+          throw new Error(`${FLEET_ENTRY_LOST}: ${tr("controller.nasOutcomeUnknown")}`);
+        }
+        throw reason;
+      });
+    },
+  };
+}
+
 /**
  * The backend connection of a controller that drives no device yet: every
  * command is refused with a sentence instead of reaching fixtures.
  */
 export function createIdleConnection() {
-  const refusal = () => Promise.reject(new Error("Pick a device first"));
+  const refusal = () => Promise.reject(controllerPort()?.bindNas
+    ? new IdleControllerError(tr("controller.pickDeviceFirst"))
+    : new Error(tr("controller.pickDeviceFirst")));
   return {
     kind: "websocket" as const,
     invoke: refusal,

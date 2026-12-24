@@ -39,7 +39,7 @@ const ERROR_CODES = "invalid_request, authentication_failed, permission_denied, 
 
 function protocolMarkdown(): string {
   return [
-    "OpenBitFun Search HTTP Protocol v1",
+    tr("phone.scene.settings.webSearchProtocolName"),
     `### ${tr("settings.webSearch.protocol.request.title")}`,
     tr("settings.webSearch.protocol.request.description"),
     `\`\`\`http\n${REQUEST}\n\`\`\``,

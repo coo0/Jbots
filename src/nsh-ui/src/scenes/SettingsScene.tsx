@@ -212,6 +212,7 @@ import {
   SUPPORTED_LOCALES,
   appLocaleSaving,
   currentLocale,
+  followsDeviceLanguage,
   localeMeta,
   localizeHostError,
   tr,
@@ -5152,7 +5153,9 @@ function providerLabelFor(format: string, host: string): string {
   if (host) {
     const known = KNOWN_PROVIDER_HOST_LABELS[host];
     if (known) return known;
-    if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) return `Local (${host})`;
+    if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) {
+      return tr("phone.scene.models.localProvider", { host });
+    }
     const catalogMatch = modelCatalog().find(provider =>
       provider.endpoints.some(ep => endpointHostOf(ep.baseUrl) === host),
     );
@@ -6830,23 +6833,34 @@ function PoolRow(props: { pool: () => ModelPool; first: boolean }) {
 
 function LanguageRow() {
   return (
-    <SettingsRow label={tr("settings.language.title")} first={true}>
-      <SelectDropdown
-        size="sm"
-        testID="app-language-select"
-        accessibilityLabel={tr("settings.language.title")}
-        accessibilityDescription={tr("settings.language.hint")}
-        value={currentLocale()}
-        disabled={appLocaleSaving()}
-        fullWidth
-        align="end"
-        options={SUPPORTED_LOCALES.map(entry => ({
-          value: entry.id,
-          label: entry.nativeName,
-          accessibilityLabel: `app-language-${entry.id}`,
-        }))}
-        onChange={locale => void writeAppLanguage(locale)}
-      />
+    <SettingsRow
+      label={tr("settings.language.title")}
+      description={followsDeviceLanguage() ? tr("phone.scene.settings.followDeviceLanguage") : undefined}
+      first={true}
+    >
+      <If when={followsDeviceLanguage()}>
+        <Text style={{ ...textStyle("label"), color: palette().textSecondary, textAlign: "right" }}>
+          {localeMeta(currentLocale()).nativeName}
+        </Text>
+      </If>
+      <If when={!followsDeviceLanguage()}>
+        <SelectDropdown
+          size="sm"
+          testID="app-language-select"
+          accessibilityLabel={tr("settings.language.title")}
+          accessibilityDescription={tr("settings.language.hint")}
+          value={currentLocale()}
+          disabled={appLocaleSaving()}
+          fullWidth
+          align="end"
+          options={SUPPORTED_LOCALES.map(entry => ({
+            value: entry.id,
+            label: entry.nativeName,
+            accessibilityLabel: `app-language-${entry.id}`,
+          }))}
+          onChange={locale => void writeAppLanguage(locale)}
+        />
+      </If>
     </SettingsRow>
   );
 }

@@ -30,6 +30,10 @@ export interface ControllerAccount {
   identity: AccountIdentity | null;
   /** This controller's own device id in the account's device directory. */
   deviceId: string;
+  /** Local display fields only; never the certificate or bearer credentials. */
+  nasOrigin?: string;
+  deviceName?: string;
+  deviceAlias?: string;
 }
 
 export interface ControllerGitHubChallenge {
@@ -151,6 +155,22 @@ export interface ControllerCodeChallenge {
   expiresAt: number | null;
 }
 
+export interface NasInventoryDevice {
+  deviceId: string;
+  name: string;
+  kind: string | null;
+  formFactor?: "phone" | "tablet" | null;
+  os: string | null;
+  online: boolean | null;
+  remoteControlAllowed: boolean | null;
+}
+
+export interface NasInventory {
+  full: boolean;
+  account: ControllerAccount;
+  devices: NasInventoryDevice[];
+}
+
 /**
  * One device of the account the controller may drive. Every field is the
  * server's: the shell sorts nothing out and decides nothing about reachability.
@@ -169,6 +189,9 @@ export interface ControllerDevice {
   clientVersion: string | null;
   /** Whether the server sees the device online now. */
   online: boolean;
+  runtime?: boolean;
+  selectable?: boolean;
+  remoteControlAllowed?: boolean;
   /** Last time the server saw it (epoch milliseconds). */
   lastSeenAt: number | null;
   /** Whether `connect` may be tried now. */
@@ -309,9 +332,17 @@ export interface ControllerLaunchState {
   failure: ControllerError | null;
 }
 
+export class IdleControllerError extends Error {}
+
 export interface ControllerPort {
   readonly kind: ControllerKind;
   readonly github?: ControllerGitHubSignIn;
+  /** When present, this is the controller's only sign-in method. */
+  nasInventory?(): Promise<NasInventory>;
+  renameNas?(name: string): Promise<ControllerAccount>;
+  bindNas?(address: string, password: string): Promise<ControllerAccount>;
+  /** Only after confirmation: archive unreadable credentials, never sign in or revoke. */
+  recoverNasIdentity?(): Promise<void>;
   /** The account this controller is still signed in to, or `null`. */
   restore(): Promise<ControllerAccount | null>;
   /** Sends a sign-in code to `email`. `locale` is the email's language (`en-US`, `zh-CN`, ...). */

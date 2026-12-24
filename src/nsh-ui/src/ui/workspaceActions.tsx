@@ -19,7 +19,8 @@ import { formatBytes } from "../format";
 import { isCommandUnavailable } from "../hostCommands";
 import { isTransferCancelled } from "../shared/errorUtils";
 import { isAssistantWorkspace } from "../shared/workspaceUtils";
-import { localizeHostError, tr } from "../i18n";
+import { tr } from "../i18n";
+import { phoneUiError } from "./phone/phoneUiError";
 import {
   closeWorkspaceRecord,
   connectionStatusOf,
@@ -81,7 +82,7 @@ const assistantTarget = signal<(WorkspaceActionTarget & { action: "reset" | "del
 const assistantBusy = signal(false);
 
 function errorText(error: unknown): string {
-  return localizeHostError(error instanceof Error ? error.message : String(error ?? ""));
+  return phoneUiError(error instanceof Error ? error.message : String(error ?? ""));
 }
 
 function isAssistant(target: WorkspaceActionTarget | null): boolean {

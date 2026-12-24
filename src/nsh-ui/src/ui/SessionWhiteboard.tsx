@@ -160,7 +160,7 @@ function BoardPane(props: { owner: BoardOwner }) {
       if (!disposed && ticket === opening) {
         failed.set(true);
         finishRequest(ownRequest());
-        error(String(e));
+        error(localizeHostError(e));
       }
     }
   }
@@ -186,7 +186,7 @@ function BoardPane(props: { owner: BoardOwner }) {
       try {
         if ((await doc.load()) && !disposed) await open(false);
       } catch (e) {
-        error(String(e));
+        error(localizeHostError(e));
       } finally {
         if (!disposed) busy.set(false);
       }
@@ -246,7 +246,7 @@ function BoardPane(props: { owner: BoardOwner }) {
       send(request.action === "apply" ? "applyProposal" : "previewProposal", { review: latest });
     } catch (e) {
       finishRequest(request);
-      error(String(e));
+      error(localizeHostError(e));
     }
   }
   function attach(scope: string) {
@@ -369,7 +369,7 @@ function BoardPane(props: { owner: BoardOwner }) {
         await doc.save();
         if (!disposed) pushToast(tr("board.applied"), "info");
       } catch (e) {
-        error(String(e));
+        error(localizeHostError(e));
       } finally {
         finishRequest(inFlight);
         if (!disposed) busy.set(false);
@@ -399,7 +399,7 @@ function BoardPane(props: { owner: BoardOwner }) {
         await attachBoardSnapshot(doc, m.scope, m.scene, m.png);
         if (!disposed) pushToast(tr("board.attached", { session: props.owner.title }), "info");
       } catch (e) {
-        error(String(e));
+        error(localizeHostError(e));
       } finally {
         if (!disposed) busy.set(false);
       }

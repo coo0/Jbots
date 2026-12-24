@@ -1175,7 +1175,7 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
 
       <If when={!singlePane()}>
         <SplitHandle
-          accessibilityLabel="Resize changed files pane"
+          accessibilityLabel={tr("phone.scene.git.resizeChangedFiles")}
           onReset={() => gitSidebarWidth.set(props.aux ? 268 : 260)}
           onDelta={dx =>
             gitSidebarWidth.update(w =>

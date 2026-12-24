@@ -68,10 +68,10 @@ pub(crate) struct CodeSent {
 }
 
 #[derive(Deserialize)]
-struct PollResponse {
-    status: String,
+pub(crate) struct PollResponse {
+    pub(crate) status: String,
     #[serde(default)]
-    tokens: Option<TokenPair>,
+    pub(crate) tokens: Option<TokenPair>,
 }
 
 /// `/me`: what the phone shows about the signed-in account.
@@ -86,6 +86,9 @@ pub(crate) struct Me {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeUser {
+    #[cfg(feature = "jbots")]
+    #[serde(default)]
+    pub(crate) account_id: String,
     #[serde(default)]
     pub(crate) login: String,
 }
@@ -98,6 +101,9 @@ pub(crate) struct DirectoryDevice {
     pub(crate) device_name: String,
     #[serde(default)]
     pub(crate) device_kind: Option<String>,
+    #[cfg(feature = "jbots")]
+    #[serde(default)]
+    pub(crate) device_form_factor: Option<String>,
     #[serde(default)]
     pub(crate) device_alias: Option<String>,
     #[serde(default)]
@@ -109,6 +115,12 @@ pub(crate) struct DirectoryDevice {
     /// Absent on legacy directories (online list only).
     #[serde(default)]
     pub(crate) online: Option<bool>,
+    #[serde(default, alias = "directoryOnline")]
+    pub(crate) directory_online: Option<bool>,
+    #[serde(default, alias = "remoteControlAllowed")]
+    pub(crate) remote_control_allowed: Option<bool>,
+    #[serde(default)]
+    pub(crate) compatible: Option<bool>,
     #[serde(default)]
     pub(crate) last_seen_at: Option<i64>,
 }
@@ -169,6 +181,10 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
 /// `unsupported`, `unavailable`); the sentence is the service's own.
 async fn refusal(service: &str, response: reqwest::Response) -> String {
     let status = response.status().as_u16();
+    #[cfg(feature = "jbots")]
+    if status == 409 {
+        return "unavailable: NAS registration conflict; check the previous device authorization (HTTP 409) (nas_conflict)".into();
+    }
     let body = response.bytes().await.unwrap_or_default();
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     // Identity service: `{error: {code, message}}`; directory: `{error: "..."}`.
@@ -189,6 +205,23 @@ pub(crate) fn refusal_code(status: u16, service_code: &str) -> &'static str {
 }
 
 fn transport(service: &str, error: reqwest::Error) -> String {
+    #[cfg(feature = "jbots")]
+    {
+        let mut cause: &(dyn std::error::Error + 'static) = &error;
+        loop {
+            let tls = cause.downcast_ref::<rustls::Error>().or_else(|| {
+                cause
+                    .downcast_ref::<std::io::Error>()?
+                    .get_ref()?
+                    .downcast_ref::<rustls::Error>()
+            });
+            if matches!(tls, Some(rustls::Error::InvalidCertificate(_))) {
+                return "unavailable: NAS certificate verification failed; confirm the server and bind again (nas_certificate)".into();
+            }
+            let Some(source) = cause.source() else { break };
+            cause = source;
+        }
+    }
     format!("network: {service} is unreachable: {}", error.without_url())
 }
 
@@ -312,20 +345,28 @@ impl AuthApi {
     }
 
     /// Best effort: ends the token pair on the server.
-    pub(crate) async fn logout(&self, access_token: &str) {
+    pub(crate) async fn logout(&self, access_token: &str) -> bool {
         let result = self
             .http
             .post(self.url("/auth/logout"))
             .bearer_auth(access_token)
             .send()
             .await;
-        if let Err(error) = result {
-            log::warn!(
-                "Sign-out could not reach the sign-in service: {}",
-                error.without_url()
-            );
-        }
+        logout_confirmed("sign-in service", result)
     }
+}
+
+fn logout_confirmed(service: &str, result: reqwest::Result<reqwest::Response>) -> bool {
+    let Ok(response) = result else {
+        log::warn!("Sign-out could not reach the {service}");
+        return false;
+    };
+    let status = response.status();
+    if status.is_success() || status == reqwest::StatusCode::UNAUTHORIZED {
+        return true;
+    }
+    log::warn!("Sign-out failed at the {service}: HTTP {}", status.as_u16());
+    false
 }
 
 /// The account directory (names and public keys of the account's devices).
@@ -333,6 +374,8 @@ impl AuthApi {
 pub(crate) struct Directory {
     base: String,
     http: reqwest::Client,
+    #[cfg(feature = "jbots")]
+    form_factor: Option<&'static str>,
 }
 
 impl Directory {
@@ -340,6 +383,8 @@ impl Directory {
         Self {
             base: base.trim_end_matches('/').to_string(),
             http,
+            #[cfg(feature = "jbots")]
+            form_factor: crate::device::form_factor(),
         }
     }
 
@@ -347,22 +392,35 @@ impl Directory {
         format!("{}{}", self.base, path)
     }
 
+    const SERVICE: &str = "The device directory";
+
+    async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        let response = request
+            .send()
+            .await
+            .map_err(|error| transport(Self::SERVICE, error))?;
+        if !response.status().is_success() {
+            return Err(refusal(Self::SERVICE, response).await);
+        }
+        Ok(response)
+    }
+
+    async fn decode<T: for<'de> Deserialize<'de>>(
+        response: reqwest::Response,
+    ) -> Result<T, String> {
+        response.json().await.map_err(|error| {
+            format!(
+                "unavailable: {} sent an unreadable answer: {error}",
+                Self::SERVICE
+            )
+        })
+    }
+
     async fn json<T: for<'de> Deserialize<'de>>(
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<T, String> {
-        const SERVICE: &str = "The device directory";
-        let response = request
-            .send()
-            .await
-            .map_err(|error| transport(SERVICE, error))?;
-        if !response.status().is_success() {
-            return Err(refusal(SERVICE, response).await);
-        }
-        response
-            .json()
-            .await
-            .map_err(|error| format!("unavailable: {SERVICE} sent an unreadable answer: {error}"))
+        Self::decode(Self::send(request).await?).await
     }
 
     /// Registers this phone (its public key) with the identity token.
@@ -374,26 +432,86 @@ impl Directory {
         public_key: &str,
         request_id: &str,
     ) -> Result<DirectoryLogin, String> {
-        self.json(
-            self.http
-                .post(self.url("/api/auth/login"))
-                .json(&serde_json::json!({
-                    "access_token": access_token,
-                    "device_id": device_id,
-                    "device_name": device_name,
-                    "device_kind": DEVICE_KIND_MOBILE,
-                    "public_key": public_key,
-                    "request_id": request_id,
-                    "clientVersion": env!("CARGO_PKG_VERSION"),
-                    "clientProtocol": CLIENT_PROTOCOL_VERSION,
-                })),
-        )
-        .await
+        #[allow(unused_mut)]
+        let mut body = serde_json::json!({
+            "access_token": access_token,
+            "device_id": device_id,
+            "device_name": device_name,
+            "device_kind": DEVICE_KIND_MOBILE,
+            "public_key": public_key,
+            "request_id": request_id,
+            "clientVersion": env!("CARGO_PKG_VERSION"),
+            "clientProtocol": CLIENT_PROTOCOL_VERSION,
+        });
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            body["device_model"] = crate::device::android_property("ro.product.model").into();
+            body["device_os"] = "Android".into();
+            body["device_os_version"] =
+                crate::device::android_property("ro.build.version.release").into();
+        }
+        self.json(self.http.post(self.url("/api/auth/login")).json(&body))
+            .await
+    }
+
+    #[cfg(feature = "jbots")]
+    pub(crate) async fn rename_self(
+        &self,
+        token: &str,
+        id: &str,
+        alias: Option<&str>,
+    ) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct Info {
+            capabilities: Vec<String>,
+        }
+        let info: Info = self.json(self.http.get(self.url("/api/info"))).await?;
+        if !info.capabilities.iter().any(|c| c == "device_alias_v1") {
+            return Err("unsupported: device alias unavailable".into());
+        }
+        let response = self
+            .http
+            .patch(self.url(&format!("/api/devices/{id}")))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"device_alias": alias}))
+            .send()
+            .await
+            .map_err(|e| transport("The device directory", e))?;
+        if response.status() != reqwest::StatusCode::NO_CONTENT {
+            return Err(refusal("The device directory", response).await);
+        }
+        Ok(())
+    }
+
+    fn devices_request(&self, token: &str, query: &str) -> reqwest::RequestBuilder {
+        let request = self
+            .http
+            .get(format!("{}/api/devices{query}", self.base))
+            .bearer_auth(token);
+        // Re-advertise on authenticated polls so pre-upgrade bindings need no new login.
+        #[cfg(feature = "jbots")]
+        if let Some(factor) = self.form_factor {
+            return request.header("x-jbots-device-form-factor", factor);
+        }
+        request
     }
 
     pub(crate) async fn devices(&self, token: &str) -> Result<Vec<DirectoryDevice>, String> {
-        self.json(self.http.get(self.url("/api/devices")).bearer_auth(token))
-            .await
+        self.json(self.devices_request(token, "")).await
+    }
+
+    /// Management inventory, not a source of dial candidates. Legacy rows are returned unchanged.
+    #[cfg(feature = "jbots")]
+    pub(crate) async fn management_devices(
+        &self,
+        token: &str,
+    ) -> Result<(bool, Vec<DirectoryDevice>), String> {
+        let response = Self::send(self.devices_request(token, "?view=management")).await?;
+        let supported = response
+            .headers()
+            .get("x-jbots-device-directory")
+            .is_some_and(|value| value.as_bytes() == b"1");
+        Ok((supported, Self::decode(response).await?))
     }
 
     /// `device_id`'s public key (base64).
@@ -419,19 +537,14 @@ impl Directory {
     }
 
     /// Best effort: ends the directory token.
-    pub(crate) async fn logout(&self, token: &str) {
-        if let Err(error) = self
+    pub(crate) async fn logout(&self, token: &str) -> bool {
+        let result = self
             .http
             .post(self.url("/api/auth/logout"))
             .bearer_auth(token)
             .send()
-            .await
-        {
-            log::warn!(
-                "Sign-out could not reach the device directory: {}",
-                error.without_url()
-            );
-        }
+            .await;
+        logout_confirmed("device directory", result)
     }
 }
 
@@ -459,6 +572,18 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_me_preserves_group_id_for_directory_verification() {
+        let me: Me = serde_json::from_str(
+            r#"{"user":{"accountId":"jbots-0123456789abcdef0123456789abcdef","githubId":0,"login":"JBots-01234567","avatarUrl":""},"isAdmin":false}"#,
+        )
+        .unwrap();
+        assert_eq!(me.user.account_id, "jbots-0123456789abcdef0123456789abcdef");
+        let missing: Me = serde_json::from_str(r#"{"user":{"login":"JBots-01234567"}}"#).unwrap();
+        assert!(missing.user.account_id.is_empty());
+    }
+
     #[test]
     fn directory_rows_from_legacy_and_current_directories_parse() {
         let legacy: Vec<DirectoryDevice> =
@@ -474,6 +599,86 @@ mod tests {
         assert_eq!(current[0].display_name(), "Work");
         assert_eq!(current[0].device_kind.as_deref(), Some("desktop"));
         assert_eq!(current[0].client_version.as_deref(), Some("1.0.11"));
+    }
+
+    #[cfg(feature = "jbots")]
+    #[tokio::test]
+    async fn nas_management_devices_contract() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        const MOBILE: &str = r#"[{"device_id":"phone","device_kind":"mobile","device_form_factor":"tablet","device_os":"Android","online":false,"directory_online":null,"remote_control_allowed":null,"compatible":false}]"#;
+        const LEGACY: &str = r#"[{"device_id":"pc","device_name":"Desk","compatible":true}]"#;
+        openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let timeout = Duration::from_secs(3);
+        let mut directory = Directory::new(
+            &format!("http://{}/directory", listener.local_addr().unwrap()),
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(timeout)
+                .build()
+                .unwrap(),
+        );
+        let request = directory.devices_request("test-only", "").build().unwrap();
+        assert!(!request.headers().contains_key("x-jbots-device-form-factor"));
+        directory.form_factor = Some("phone");
+        let request = directory.devices_request("test-only", "").build().unwrap();
+        assert_eq!(request.headers()["x-jbots-device-form-factor"], "phone");
+        directory.form_factor = Some("tablet");
+        let server = std::thread::spawn(move || {
+            for (status, capability, body) in [
+                ("200 OK", "x-jbots-device-directory: 1\r\n", MOBILE),
+                ("200 OK", "", LEGACY),
+                ("200 OK", "x-jbots-device-directory: 2\r\n", LEGACY),
+                ("401 Unauthorized", "", r#"{"error":"expired token"}"#),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(timeout)).unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+                }
+                assert!(headers.starts_with("GET /directory/api/devices?view=management "));
+                assert!(headers
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("x-jbots-device-form-factor: tablet")));
+                assert!(headers
+                    .lines()
+                    .any(|line| { line.eq_ignore_ascii_case("authorization: Bearer test-only") }));
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\n{capability}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let (supported, rows) = directory.management_devices("test-only").await.unwrap();
+        assert!(supported);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].device_id, "phone");
+        assert_eq!(rows[0].device_kind.as_deref(), Some("mobile"));
+        assert_eq!(rows[0].device_form_factor.as_deref(), Some("tablet"));
+        assert_eq!(rows[0].online, Some(false));
+        assert_eq!(rows[0].remote_control_allowed, None);
+        assert_eq!(rows[0].compatible, Some(false));
+        for _ in 0..2 {
+            let (supported, rows) = directory.management_devices("test-only").await.unwrap();
+            assert!(!supported);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].device_id, "pc");
+            assert_eq!(rows[0].device_name, "Desk");
+            assert_eq!(rows[0].online, None);
+            assert_eq!(rows[0].compatible, Some(true));
+        }
+        assert_eq!(
+            directory.management_devices("test-only").await.unwrap_err(),
+            "signed_out: expired token (HTTP 401)"
+        );
+        server.join().unwrap();
     }
 
     #[test]
@@ -503,4 +708,75 @@ mod tests {
         let shown = format!("{tokens:?}");
         assert!(!shown.contains("access_token") && !shown.contains("refresh_token"));
     }
+}
+
+#[cfg(all(test, feature = "jbots"))]
+#[tokio::test]
+async fn nas_alias_patch_contract() {
+    openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let directory = Directory::new(
+        &format!("http://{}/directory", listener.local_addr().unwrap()),
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .unwrap(),
+    );
+    let server = std::thread::spawn(move || {
+        for (expected, status) in [
+            (Some("平板"), "204 No Content"),
+            (None, "204 No Content"),
+            (Some("fail"), "403 Forbidden"),
+        ] {
+            for info in [true, false] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+                }
+                if info {
+                    assert!(headers.starts_with("GET /directory/api/info "));
+                    let body = r#"{"capabilities":["device_alias_v1"]}"#;
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                } else {
+                    assert!(headers.starts_with("PATCH /directory/api/devices/self-id "));
+                    assert!(headers
+                        .to_lowercase()
+                        .contains("authorization: bearer test-only"));
+                    let len = headers
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    let mut body = vec![0; len];
+                    reader.read_exact(&mut body).unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                        serde_json::json!({"device_alias":expected})
+                    );
+                    write!(
+                        socket,
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    });
+    for alias in [Some("平板"), None, Some("fail")] {
+        let result = directory.rename_self("test-only", "self-id", alias).await;
+        assert_eq!(result.is_ok(), alias != Some("fail"));
+    }
+    server.join().unwrap();
 }

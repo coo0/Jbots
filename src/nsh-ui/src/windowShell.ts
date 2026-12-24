@@ -112,6 +112,13 @@ export interface WindowShell {
   /** Builds the application menu and the tray around `actions`. Call while rendering. */
   startIntegration(actions: ShellActions): () => void;
   setTrayUnreadCount(count: number): Promise<void>;
+  /** Local phone channels, independent of the remote runtime's preferences. */
+  phoneAlerts?: {
+    permission(request: boolean): Promise<string>;
+    onPress(listener: (id: string) => void): () => void;
+    show(id: string, title: string, body: string, sound: boolean, vibration: boolean, foreground: boolean): Promise<boolean>;
+    close(id: string): Promise<void>;
+  };
   /** Shows an OS notification; resolves without one where the shell has none. */
   showSystemNotification(title: string, body: string): Promise<void>;
 }

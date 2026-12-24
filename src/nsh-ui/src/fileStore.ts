@@ -19,7 +19,7 @@ import { readFileWithEncoding, type EditorFileByteIdentity, type EditorFileEncod
 import { localizeHostError, tr } from "./i18n";
 import { pushToast } from "./ui/overlays";
 import { rendererAssets } from "./documentRenderers";
-import { binaryFileHash, writeWorkspaceBinary } from "./workspaceBinaryFile";
+import { binaryFileHash, localizeWorkspaceUploadError, writeWorkspaceBinary } from "./workspaceBinaryFile";
 import {
   dirnameOfPath,
   fileUrlToPath,
@@ -1132,10 +1132,10 @@ export async function uploadFilesFromPicker(target?: string | null): Promise<voi
       if (failed.length && copied > 0) {
         pushToast(tr("files.importPartial", {
           copied: formatCount(copied), failed: formatCount(failed.length),
-          path: failed[0].path, reason: localizeHostError(failed[0].error),
+          path: failed[0].path, reason: localizeWorkspaceUploadError(failed[0].error),
         }), "warning");
       } else if (failed.length) {
-        pushToast(localizeHostError(failed[0].error), "error");
+        pushToast(localizeWorkspaceUploadError(failed[0].error), "error");
       } else if (copied > 0) {
         pushToast(formatPlural(copied, "files.importOne", "files.importMany"), "success");
       }
@@ -1532,7 +1532,13 @@ export async function downloadWorkspaceFile(path: string): Promise<void> {
     if (isTransferCancelled(error)) {
       pushToast(tr("files.downloadCancelled", { name: fileName }), "info");
     } else {
-      pushToast(localizeHostError(error), "error");
+      const shareError = mode === "share" ? errorMessageOf(error) : "";
+      const message = shareError === "IMAGE_SHARE_TOO_LARGE"
+        ? tr("files.imageShareTooLarge")
+        : shareError === "FILE_SHARE_TOO_LARGE" || shareError === "pdf-too-large"
+          ? tr("phone.file.shareTooLarge")
+          : localizeHostError(error);
+      pushToast(message, "error");
     }
   } finally {
     stopProgress();

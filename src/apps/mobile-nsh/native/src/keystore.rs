@@ -8,7 +8,7 @@
 //! - Android: sealed with an AES-256-GCM key in the Android Keystore into a
 //!   0600 file in the app's private data directory (`keystore_android.rs`);
 //!   the owner-only private file alone where the module cannot reach the
-//!   app's JVM (Android 8 to 11).
+//!   app's JVM (Android 8 to 11). JBots never uses the plaintext fallback.
 //! - Desktop development hosts (macOS, Linux, Windows): a 0600 file in the
 //!   app's private data directory, avoiding OS login keychain prompts.
 
@@ -31,6 +31,11 @@ pub(crate) struct SealedRecord {
 impl SealedRecord {
     const VERSION: u32 = 1;
     const SCHEME: &'static str = "android_keystore_aes256_gcm";
+
+    #[cfg(all(feature = "jbots", target_os = "android"))]
+    pub(crate) fn alias(&self) -> &str {
+        &self.alias
+    }
 
     pub(crate) fn new(alias: &str, iv: &[u8], data: &[u8]) -> Self {
         use base64::Engine as _;
@@ -82,6 +87,12 @@ pub(crate) trait SecretStore: Send + Sync + 'static {
     /// The record, `None` when none was saved.
     fn load(&self) -> Result<Option<Vec<u8>>, String>;
     fn save(&self, bytes: &[u8]) -> Result<(), String>;
+    /// Only on explicit sign-out: invalidate the former credentials before
+    /// writing the signed-out record containing the stable device id.
+    #[cfg(feature = "jbots")]
+    fn save_signed_out(&self, bytes: &[u8]) -> Result<(), String> {
+        self.save(bytes)
+    }
     /// Where it lives, for diagnostics (`keychain`, `private_file`).
     fn kind(&self) -> &'static str;
 }
@@ -270,6 +281,150 @@ impl SecretStore for Keychain {
 pub(crate) trait RecordSealer: Send + Sync + 'static {
     fn seal(&self, plaintext: &[u8]) -> Result<SealedRecord, String>;
     fn open(&self, sealed: &SealedRecord) -> Result<Vec<u8>, String>;
+}
+
+/// JBots has a separate namespace and must never consume an upstream account,
+/// including a plaintext record from a build with no access to the JVM.
+#[cfg(all(feature = "jbots", any(target_os = "android", test)))]
+pub(crate) trait NasSealer: RecordSealer {
+    fn alias(&self) -> &str;
+    fn forget_key(&self) -> Result<(), String>;
+}
+
+#[cfg(all(feature = "jbots", any(target_os = "android", test)))]
+pub(crate) struct NasStore<S> {
+    pub(crate) sealer: Option<S>,
+    pub(crate) path: PathBuf,
+}
+
+#[cfg(all(feature = "jbots", any(target_os = "android", test)))]
+fn nas_write_error(error: std::io::Error, stage: &str) -> String {
+    let code = match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "nas_denied",
+        std::io::ErrorKind::StorageFull => "nas_full",
+        _ => stage,
+    };
+    format!("unavailable: identity storage failed ({code})")
+}
+
+#[cfg(all(feature = "jbots", any(target_os = "android", test)))]
+impl<S: NasSealer> NasStore<S> {
+    fn keystore(&self) -> Result<&S, String> {
+        self.sealer.as_ref().ok_or_else(|| {
+            "unsupported: JBots requires Android Keystore access; plaintext storage is disabled (nas_vm)".into()
+        })
+    }
+
+    fn verified_seal(&self, bytes: &[u8]) -> Result<SealedRecord, String> {
+        let sealer = self.keystore()?;
+        let sealed = sealer.seal(bytes).map_err(|error| match error.as_str() {
+            "nas_key" => "unavailable: Android Keystore key unavailable (nas_key)",
+            _ => "unavailable: Android Keystore could not seal the JBots identity (nas_seal)",
+        })?;
+        if sealer.open(&sealed).as_deref() != Ok(bytes) {
+            return Err(
+                "unavailable: Android Keystore could not verify the new JBots identity (nas_verify)".into(),
+            );
+        }
+        Ok(sealed)
+    }
+
+    // Called only after explicit confirmation, under the controller startup lock.
+    // Android may disallow hard links. Verify an independent encrypted copy. Neither
+    // temporary errors nor a now-readable record authorize a new identity.
+    pub(crate) fn recover(&self, replacement: S, bytes: &[u8]) -> Result<(), String> {
+        match self.load() {
+            Err(e)
+                if ["(nas_missing_key)", "(nas_bad_tag)", "(nas_invalidated)"]
+                    .iter()
+                    .any(|suffix| e.ends_with(suffix)) =>
+            {
+                ()
+            }
+            Err(e) => return Err(e),
+            Ok(_) => return Err("unavailable: identity changed; retry sign-in".into()),
+        }
+        if self.keystore()?.alias() == replacement.alias() {
+            return Err("unavailable: expected a fresh device key (nas_key)".into());
+        }
+        let next = Self {
+            sealer: Some(replacement),
+            path: self.path.clone(),
+        };
+        let sealed = next.verified_seal(bytes)?;
+        let archive = self
+            .path
+            .with_extension(format!("{}.sealed", crate::crypto::new_device_id()));
+        let original = std::fs::read(&self.path).map_err(|e| nas_write_error(e, "nas_archive"))?;
+        write_private(&archive, &original).map_err(|e| nas_write_error(e, "nas_archive"))?;
+        if std::fs::read(&archive).map_err(|e| nas_write_error(e, "nas_archive"))? != original {
+            return Err("unavailable: archive verification failed (nas_archive)".into());
+        }
+        write_private(&self.path, &sealed.to_bytes()).map_err(|e| nas_write_error(e, "nas_replace"))
+    }
+}
+
+#[cfg(all(feature = "jbots", any(target_os = "android", test)))]
+impl<S: NasSealer> SecretStore for NasStore<S> {
+    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        let sealer = self.keystore()?;
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err("unavailable: cannot read the JBots identity file (nas_read)".into())
+            }
+        };
+        let sealed = SealedRecord::parse(&bytes)
+            .map_err(|_| "unavailable: invalid sealed JBots identity (nas_format)")?;
+        if sealed.version != SealedRecord::VERSION || sealed.alias != sealer.alias() {
+            return Err(
+                "unsupported: unrecognized JBots identity format or key (nas_format)".into(),
+            );
+        }
+        sealed
+            .parts()
+            .map_err(|_| "unavailable: malformed sealed identity (nas_format)")?;
+        sealer.open(&sealed).map(Some).map_err(|error| {
+            let code = match error.as_str() {
+                "nas_missing_key" | "nas_bad_tag" | "nas_invalidated" | "nas_key_read"
+                | "nas_decrypt_init" | "nas_decrypt_final" => error.as_str(),
+                _ => "nas_open",
+            };
+            format!("unavailable: cannot open saved JBots identity ({code})")
+        })
+    }
+
+    fn save(&self, bytes: &[u8]) -> Result<(), String> {
+        // A restored backup, missing key or unreadable record is not a fresh install.
+        self.load()?;
+        let sealed = self.verified_seal(bytes)?;
+        write_private(&self.path, &sealed.to_bytes()).map_err(|e| nas_write_error(e, "nas_write"))
+    }
+
+    fn save_signed_out(&self, bytes: &[u8]) -> Result<(), String> {
+        // Revoke even backed-up ciphertext. Attempt both actions even when one fails.
+        let revoked = self.keystore().and_then(NasSealer::forget_key);
+        let removed = std::fs::remove_file(&self.path).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        });
+        if revoked.is_err() || removed.is_err() {
+            return Err("unavailable: local sign-out cleanup incomplete; check Android Keystore and storage (nas_cleanup)".into());
+        }
+        self.save(bytes)
+    }
+
+    fn kind(&self) -> &'static str {
+        if self.sealer.is_some() {
+            "android_keystore"
+        } else {
+            "unavailable"
+        }
+    }
 }
 
 /// A 0600 sealed record file (`identity.sealed`) with one-time migration from
@@ -518,6 +673,151 @@ mod tests {
             let (_iv, data) = sealed.parts()?;
             Ok(data[..data.len() - 16].to_vec())
         }
+    }
+
+    #[cfg(feature = "jbots")]
+    impl NasSealer for StubSealer {
+        fn alias(&self) -> &str {
+            "test-alias"
+        }
+
+        fn forget_key(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_write_reports_only_observed_io_failures() {
+        use std::io::ErrorKind;
+        for (kind, expected) in [
+            (ErrorKind::PermissionDenied, "(nas_denied)"),
+            (ErrorKind::StorageFull, "(nas_full)"),
+            (ErrorKind::Other, "(nas_archive)"),
+        ] {
+            assert!(nas_write_error(kind.into(), "nas_archive").ends_with(expected));
+        }
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_recovery_requires_permanent_failure_and_preserves_original() {
+        struct Key(&'static str, Option<&'static str>);
+        impl NasSealer for Key {
+            fn alias(&self) -> &str {
+                self.0
+            }
+            fn forget_key(&self) -> Result<(), String> {
+                panic!("must not delete keys")
+            }
+        }
+        impl RecordSealer for Key {
+            fn seal(&self, bytes: &[u8]) -> Result<SealedRecord, String> {
+                Ok(SealedRecord::new(
+                    self.0,
+                    &[1; 12],
+                    &[bytes, &[0; 16]].concat(),
+                ))
+            }
+            fn open(&self, record: &SealedRecord) -> Result<Vec<u8>, String> {
+                if let Some(error) = self.1 {
+                    return Err(error.to_owned());
+                }
+                let (_, mut data) = record.parts()?;
+                data.truncate(data.len() - 16);
+                Ok(data)
+            }
+        }
+        let dir = std::env::temp_dir().join(crate::crypto::new_device_id());
+        let path = dir.join("jbots-identity.sealed");
+        let store = |alias, error| NasStore {
+            sealer: Some(Key(alias, error)),
+            path: path.clone(),
+        };
+        store("old", None).save(b"original").unwrap();
+        let original = std::fs::read(&path).unwrap();
+        for error in [
+            None,
+            Some("nas_key_read"),
+            Some("nas_decrypt_init"),
+            Some("private error"),
+        ] {
+            assert!(store("old", error)
+                .recover(Key("new", None), b"fresh")
+                .is_err());
+        }
+        let old = store("old", Some("nas_bad_tag"));
+        assert!(old.recover(Key("new", Some("fail")), b"fresh").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        // A failed atomic replacement must leave the original active.
+        let blocked = path.with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(old
+            .recover(Key("new", None), b"fresh")
+            .unwrap_err()
+            .ends_with("(nas_replace)"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_dir(blocked).unwrap();
+        old.recover(Key("new", None), b"fresh").unwrap();
+        assert_eq!(store("new", None).load().unwrap().unwrap(), b"fresh");
+        assert!(std::fs::read_dir(&dir)
+            .unwrap()
+            .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == original));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_requires_keystore_and_never_migrates_an_upstream_record() {
+        let dir = std::env::temp_dir().join(crate::crypto::new_device_id());
+        let legacy = dir.join("identity.json");
+        write_private(&legacy, b"legacy").unwrap();
+        let mut store = NasStore::<StubSealer> {
+            sealer: None,
+            path: dir.join("jbots-identity.sealed"),
+        };
+        assert_eq!(store.kind(), "unavailable");
+        assert!(store.load().unwrap_err().starts_with("unsupported:"));
+        assert!(store.save(b"account").unwrap_err().ends_with("(nas_vm)"));
+        assert!(!store.path.exists());
+        store.sealer = Some(StubSealer {
+            fail_seal: false.into(),
+        });
+        assert_eq!(store.load().unwrap(), None);
+        write_private(&store.path, b"unreadable").unwrap();
+        assert!(store.load().unwrap_err().ends_with("(nas_format)"));
+        assert!(store
+            .save(b"account")
+            .unwrap_err()
+            .ends_with("(nas_format)"));
+        assert_eq!(std::fs::read(&store.path).unwrap(), b"unreadable");
+        assert_eq!(std::fs::read(legacy).unwrap(), b"legacy");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_restart_and_explicit_logout_do_not_restore_stale_credentials() {
+        let dir = std::env::temp_dir().join(crate::crypto::new_device_id());
+        let store = |fail: bool| NasStore {
+            sealer: Some(StubSealer {
+                fail_seal: fail.into(),
+            }),
+            path: dir.join("jbots-identity.sealed"),
+        };
+        store(false).save(b"account").unwrap();
+        assert_eq!(store(false).load().unwrap().unwrap(), b"account");
+        assert!(store(true)
+            .save(b"rotation")
+            .unwrap_err()
+            .ends_with("(nas_seal)"));
+        assert_eq!(store(false).load().unwrap().unwrap(), b"account");
+        store(false).save_signed_out(b"device").unwrap();
+        assert_eq!(store(false).load().unwrap().unwrap(), b"device");
+        store(false).save(b"account").unwrap();
+        assert!(store(true).save_signed_out(b"device").is_err());
+        assert_eq!(store(false).load().unwrap(), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

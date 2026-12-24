@@ -28,12 +28,23 @@ use crate::account::{self, AuthApi, Directory, LoginStart, TokenPair};
 use crate::crypto;
 use crate::keystore::SecretStore;
 use crate::obp;
+#[cfg(feature = "jbots")]
+use openbitfun_services_core::tls_provider::NasEndpoint;
+#[cfg(feature = "jbots")]
+mod nas_session;
 
 const RECORD_VERSION: u32 = 1;
 /// Digits of the identity service's email codes.
 const EMAIL_CODE_LENGTH: u32 = 8;
 /// How long a verified sign-in may take to hand over its tokens.
 const POLL_ATTEMPTS: u32 = 20;
+
+#[cfg(feature = "jbots")]
+#[derive(Clone, Serialize, Deserialize)]
+struct Registration {
+    secret: String,
+    request_id: String,
+}
 
 /// The keystore record.
 #[derive(Clone, Serialize, Deserialize)]
@@ -45,6 +56,20 @@ pub(crate) struct Record {
     pub(crate) device_id: String,
     #[serde(default)]
     pub(crate) account: Option<AccountRecord>,
+    #[cfg(feature = "jbots")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registration: Option<Registration>,
+}
+
+#[cfg(all(feature = "jbots", target_os = "android"))]
+pub(crate) fn new_nas_identity() -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&Record {
+        version: RECORD_VERSION,
+        device_id: crypto::new_device_id(),
+        account: None,
+        registration: None,
+    })
+    .map_err(|_| "unavailable: cannot encode fresh identity (nas_write)".into())
 }
 
 fn record_version() -> u32 {
@@ -65,13 +90,22 @@ pub(crate) struct AccountRecord {
     pub(crate) tokens: TokenPair,
     /// The directory's token for this device.
     pub(crate) directory_token: String,
+    #[cfg(feature = "jbots")]
+    #[serde(default)]
+    nas: Option<NasEndpoint>,
+    // Controller-only devices are omitted by the directory. Keep the last
+    // confirmed alias inside this binding, not the installation identity.
+    #[cfg(feature = "jbots")]
+    #[serde(default)]
+    device_alias: Option<String>,
 }
 
 /// The signed-in account as the UI's controller port reads it: the identity
 /// projection every surface shows (the email, or the GitHub login), built by
 /// the shared contract, never the account's internal handle.
 fn account_json(device_id: &str, account: &AccountRecord) -> Value {
-    json!({
+    #[allow(unused_mut)]
+    let mut view = json!({
         "accountId": account.user_id,
         "identity": AccountIdentityView::from_parts(
             &account.user_id,
@@ -80,7 +114,17 @@ fn account_json(device_id: &str, account: &AccountRecord) -> Value {
             None,
         ),
         "deviceId": device_id,
-    })
+    });
+    #[cfg(feature = "jbots")]
+    if let Some(endpoint) = &account.nas {
+        view["nasOrigin"] = json!(endpoint.origin);
+        view["deviceAlias"] = json!(account.device_alias);
+        view["deviceName"] = json!(account
+            .device_alias
+            .clone()
+            .unwrap_or_else(crate::device::display_name));
+    }
+    view
 }
 
 /// Where the controller talks to.
@@ -92,6 +136,9 @@ pub(crate) struct Config {
 }
 
 fn env_url(name: &str, default: &str) -> String {
+    if cfg!(feature = "jbots") {
+        return String::new();
+    }
     std::env::var(name)
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
@@ -136,6 +183,8 @@ struct EmailSignIn {
 pub(crate) struct Controller {
     config: Config,
     store: Box<dyn SecretStore>,
+    #[cfg(feature = "jbots")]
+    pin: Mutex<Option<NasEndpoint>>,
     auth: AuthApi,
     directory: Directory,
     record: tokio::sync::Mutex<Record>,
@@ -164,6 +213,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct LinkSession(Weak<Controller>);
 
 impl AccountSession for LinkSession {
+    #[cfg(feature = "jbots")]
+    fn pinned_nas(&self) -> Option<NasEndpoint> {
+        lock(&self.0.upgrade()?.pin).clone()
+    }
+    #[cfg(feature = "jbots")]
+    fn allow_file_cache(&self) -> bool {
+        false
+    }
+
     fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>> {
         Box::pin(async move {
             let controller = self.0.upgrade()?;
@@ -190,15 +248,27 @@ impl Controller {
     /// Loads the record and starts Link (call inside the controller runtime).
     pub(crate) fn start(config: Config, store: Box<dyn SecretStore>) -> Result<Arc<Self>, String> {
         let controller = Self::load(config, store)?;
+        #[cfg(feature = "jbots")]
+        if lock(&controller.pin).is_none() {
+            return Ok(controller);
+        }
+        controller.start_link();
+        Ok(controller)
+    }
+
+    fn start_link(self: &Arc<Self>) {
         if openbitfun_link::session::disabled_by_environment() {
             log::info!("Link is turned off for this process (OPENBITFUN_MESH=off)");
         } else {
             let mut options = LinkOptions::from_environment(
-                controller.config.data_dir.join("mesh"),
+                self.config.data_dir.join("mesh"),
                 env!("CARGO_PKG_VERSION"),
             );
+            if cfg!(feature = "jbots") {
+                options.issuer_url.clear();
+            }
             options.role = NodeRole::Controller;
-            options.display_name = Some(controller.device_name.clone());
+            options.display_name = Some(self.device_name.clone());
             // Diagnostics on Android, where an app gets no environment:
             // `adb shell setprop debug.openbitfun.mesh_disable_p2p 1` is
             // `OPENBITFUN_MESH_DISABLE_P2P=1` (relay only).
@@ -210,15 +280,14 @@ impl Controller {
             }
             log::info!(
                 "Starting Link as a controller node: name={}, tls_roots={:?}, p2p={}",
-                controller.device_name,
+                self.device_name,
                 options.tls_roots,
                 if options.disable_p2p { "off" } else { "on" }
             );
-            let link = Link::start(options, Arc::new(LinkSession(Arc::downgrade(&controller))));
-            track_joins(&link, Arc::clone(&controller.joined_at));
-            *lock(&controller.link) = Some(link);
+            let link = Link::start(options, Arc::new(LinkSession(Arc::downgrade(self))));
+            track_joins(&link, Arc::clone(&self.joined_at));
+            *lock(&self.link) = Some(link);
         }
-        Ok(controller)
     }
 
     fn load(config: Config, store: Box<dyn SecretStore>) -> Result<Arc<Self>, String> {
@@ -235,6 +304,8 @@ impl Controller {
                             version: RECORD_VERSION,
                             device_id: crypto::new_device_id(),
                             account: None,
+                            #[cfg(feature = "jbots")]
+                            registration: None,
                         },
                         Some("the stored sign-in is unreadable; sign in again".to_string()),
                     )
@@ -245,6 +316,8 @@ impl Controller {
                     version: RECORD_VERSION,
                     device_id: crypto::new_device_id(),
                     account: None,
+                    #[cfg(feature = "jbots")]
+                    registration: None,
                 };
                 if let Ok(bytes) = serde_json::to_vec(&record) {
                     if let Err(error) = store.save(&bytes) {
@@ -260,12 +333,18 @@ impl Controller {
                         version: RECORD_VERSION,
                         device_id: crypto::new_device_id(),
                         account: None,
+                        #[cfg(feature = "jbots")]
+                        registration: None,
                     },
                     Some(error),
                 )
             }
         };
+        #[cfg(feature = "jbots")]
+        let pin = Self::restore_pin(&record, unreadable.as_deref())?;
         Ok(Arc::new(Self {
+            #[cfg(feature = "jbots")]
+            pin: Mutex::new(pin),
             auth: AuthApi::new(&config.auth_url, http.clone()),
             directory: Directory::new(&config.directory_url, http),
             config,
@@ -318,6 +397,9 @@ impl Controller {
         email: String,
         locale: String,
     ) -> Result<Value, String> {
+        if cfg!(feature = "jbots") {
+            return Err("unsupported: use NAS binding".into());
+        }
         let email = email.trim().to_string();
         if email.is_empty() || !email.contains('@') {
             return Err("invalid_email: enter your email address".to_string());
@@ -368,6 +450,9 @@ impl Controller {
     }
 
     pub(crate) async fn start_github(&self) -> Result<Value, String> {
+        if cfg!(feature = "jbots") {
+            return Err("unsupported: use NAS binding".into());
+        }
         let mut pending = self.pending.lock().await;
         let start = self.auth.start_github().await?;
         let challenge = start
@@ -385,6 +470,9 @@ impl Controller {
     }
 
     pub(crate) async fn poll_github(&self, id: &str) -> Result<Value, String> {
+        if cfg!(feature = "jbots") {
+            return Err("unsupported: use NAS binding".into());
+        }
         let mut pending = self.pending.lock().await;
         let Some(PendingSignIn::GitHub(flow)) = pending.as_mut() else {
             return Ok(json!({"status": "expired"}));
@@ -437,6 +525,9 @@ impl Controller {
         challenge_id: String,
         code: String,
     ) -> Result<Value, String> {
+        if cfg!(feature = "jbots") {
+            return Err("unsupported: use NAS binding".into());
+        }
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         let mut pending_guard = self.pending.lock().await;
         let pending = match pending_guard.as_ref() {
@@ -506,12 +597,16 @@ impl Controller {
         let mut record = self.record.lock().await;
         let previous = record.account.take();
         record.account = Some(AccountRecord {
+            #[cfg(feature = "jbots")]
+            device_alias: None,
             user_id: login.user_id,
             email: me.email.or(email),
             login: Some(me.user.login).filter(|login| !login.is_empty()),
             device_secret: crypto::encode_secret(secret),
             tokens,
             directory_token: login.token,
+            #[cfg(feature = "jbots")]
+            nas: None,
         });
         if let Err(error) = self.save(&record).await {
             record.account = previous;
@@ -530,6 +625,7 @@ impl Controller {
 
     /// Signs out: leaves the network, closes every device connection and
     /// forgets the account (the device id stays).
+    #[cfg(not(feature = "jbots"))]
     pub(crate) async fn sign_out(&self) -> Result<(), String> {
         *self.pending.lock().await = None;
         let mut record = self.record.lock().await;
@@ -562,12 +658,19 @@ impl Controller {
         if account.tokens.refresh_expired(now) {
             return Err("signed_out: the sign-in expired; sign in again".to_string());
         }
-        let fresh = self.auth.refresh(&account.tokens.refresh_token).await?;
+        #[cfg(feature = "jbots")]
+        let auth = Self::nas_clients(account)?.0;
+        #[cfg(not(feature = "jbots"))]
+        let auth = &self.auth;
+        let fresh = auth.refresh(&account.tokens.refresh_token).await?;
         let token = fresh.access_token.clone();
         if let Some(account) = record.account.as_mut() {
             account.tokens = fresh;
         }
         if let Err(error) = self.save(&record).await {
+            if cfg!(feature = "jbots") {
+                return Err(error);
+            }
             log::warn!("Refreshed tokens could not be kept: {}", error);
         }
         Ok(Some(token))
@@ -589,16 +692,31 @@ impl Controller {
         F: Fn(Directory, String) -> Fut,
         Fut: std::future::Future<Output = Result<T, String>>,
     {
+        // Keep directory renewal and binding transitions in one generation.
+        #[cfg(feature = "jbots")]
+        let _session = self.pending.lock().await;
+        self.directory_request(request).await
+    }
+
+    // JBots callers hold pending across renewal and any local commit.
+    async fn directory_request<T, F, Fut>(&self, request: F) -> Result<T, String>
+    where
+        F: Fn(Directory, String) -> Fut,
+        Fut: std::future::Future<Output = Result<T, String>>,
+    {
         let (device_id, account) = self.signed_in().await?;
-        match request(self.directory.clone(), account.directory_token.clone()).await {
+        #[cfg(feature = "jbots")]
+        let directory = Self::nas_clients(&account)?.1;
+        #[cfg(not(feature = "jbots"))]
+        let directory = self.directory.clone();
+        match request(directory.clone(), account.directory_token.clone()).await {
             Err(error) if error.contains("HTTP 401") => {
                 let access = self
                     .access_token()
                     .await?
                     .ok_or_else(|| "signed_out: sign in to reach your devices".to_string())?;
                 let secret = crypto::decode_secret(&account.device_secret)?;
-                let login = self
-                    .directory
+                let login = directory
                     .login(
                         &access,
                         &device_id,
@@ -618,10 +736,13 @@ impl Controller {
                         stored.directory_token = login.token.clone();
                     }
                     if let Err(error) = self.save(&record).await {
+                        if cfg!(feature = "jbots") {
+                            return Err(error);
+                        }
                         log::warn!("The directory token could not be kept: {}", error);
                     }
                 }
-                request(self.directory.clone(), login.token).await
+                request(directory, login.token).await
             }
             other => other,
         }
@@ -648,11 +769,38 @@ impl Controller {
     }
 
     /// The account's devices from the directory, with their Link route.
-    pub(crate) async fn list_devices(&self) -> Result<Value, String> {
-        let (device_id, _) = self.signed_in().await?;
-        let devices = self
+    async fn directory_rows(
+        &self,
+        discovery: &Arc<DeviceDiscovery>,
+    ) -> Result<Vec<account::DirectoryDevice>, String> {
+        let mut devices = self
             .with_directory(|directory, token| async move { directory.devices(&token).await })
             .await?;
+        self.ensure_current(discovery)?;
+        if cfg!(feature = "jbots") {
+            let mut denied = lock(&discovery.denied);
+            for row in &mut devices {
+                match row.remote_control_allowed {
+                    Some(false) => {
+                        denied.insert(row.device_id.clone(), ());
+                    }
+                    Some(true) => {
+                        denied.remove(&row.device_id);
+                    }
+                    None if denied.contains_key(&row.device_id) => {
+                        row.remote_control_allowed = Some(false)
+                    }
+                    None => {}
+                }
+            }
+        }
+        Ok(devices)
+    }
+
+    pub(crate) async fn list_devices(&self) -> Result<Value, String> {
+        let discovery = lock(&self.discovery).clone();
+        let (device_id, _) = self.signed_in().await?;
+        let devices = self.directory_rows(&discovery).await?;
         let status = match self.link() {
             Some(link) => {
                 let observed = wait_until_joined(&link).await;
@@ -671,7 +819,15 @@ impl Controller {
             }
             None => MeshStatus::new(MeshState::Disabled, None),
         };
+        self.ensure_current(&discovery)?;
         Ok(Value::Array(device_rows(&device_id, &devices, &status)))
+    }
+
+    fn ensure_current(&self, discovery: &Arc<DeviceDiscovery>) -> Result<(), String> {
+        if !Arc::ptr_eq(&lock(&self.discovery), discovery) {
+            return Err("signed_out: the account changed during device discovery".into());
+        }
+        Ok(())
     }
 
     fn close_all(&self) {
@@ -754,6 +910,15 @@ impl Controller {
     async fn dial(&self, device_id: &str, resume: obp::Resume) -> Result<obp::Connection, String> {
         let discovery = lock(&self.discovery).clone();
         let (local_device_id, account) = self.signed_in().await?;
+        #[cfg(feature = "jbots")]
+        if !self
+            .directory_rows(&discovery)
+            .await?
+            .iter()
+            .any(|row| row.device_id == device_id && control_target(&local_device_id, row))
+        {
+            return Err("unavailable: NAS control target unavailable".into());
+        }
         let link = self
             .link()
             .ok_or_else(|| "mesh_unavailable: the device network is turned off".to_string())?;
@@ -764,6 +929,7 @@ impl Controller {
             })
             .await
             .map_err(|error| format!("the device's key could not be read: {error}"))?;
+        self.ensure_current(&discovery)?;
         let secret = crypto::decode_secret(&account.device_secret)?;
         let pair_key = crypto::derive_pair_key(&secret, &crypto::parse_public_key(&public)?)?;
         let error = match self
@@ -894,6 +1060,7 @@ impl Controller {
 
 #[derive(Default)]
 struct DeviceDiscovery {
+    denied: Mutex<HashMap<String, ()>>,
     /// Known OBP ports per device (`(virtual ip, port)`).
     ports: Mutex<HashMap<String, (Ipv4Addr, u16)>>,
     /// What each device's `/obp/mesh/info` said lately (entry ranking).
@@ -977,9 +1144,7 @@ impl Controller {
     pub(crate) async fn entry_candidates(&self) -> Result<Value, String> {
         let discovery = lock(&self.discovery).clone();
         let (own_device_id, _) = self.signed_in().await?;
-        let devices = self
-            .with_directory(|directory, token| async move { directory.devices(&token).await })
-            .await?;
+        let devices = self.directory_rows(&discovery).await?;
         let Some(link) = self.link() else {
             return Ok(entry_answer(Vec::new()));
         };
@@ -1009,9 +1174,7 @@ impl Controller {
                 None => candidate,
             })
             .collect::<Vec<_>>();
-        if !Arc::ptr_eq(&lock(&self.discovery), &discovery) {
-            return Err("signed_out: the account changed during entry discovery".into());
-        }
+        self.ensure_current(&discovery)?;
         Ok(entry_answer(rank_entry_candidates(&candidates)))
     }
 }
@@ -1079,9 +1242,12 @@ fn entry_rows(
     devices: &[account::DirectoryDevice],
     status: &MeshStatus,
 ) -> Vec<FleetEntryCandidate> {
+    if cfg!(feature = "jbots") && status.state != MeshState::Running {
+        return Vec::new();
+    }
     devices
         .iter()
-        .filter(|device| is_link_runtime_device(own_device_id, device))
+        .filter(|device| control_target(own_device_id, device))
         .filter_map(|device| {
             let peer = status.peer(&device.device_id)?;
             if peer.role.is_controller() {
@@ -1268,6 +1434,21 @@ fn is_link_runtime_device(own_device_id: &str, device: &account::DirectoryDevice
     device.device_id != own_device_id && !is_controller_kind(device) && !is_cloud_agent_kind(device)
 }
 
+// JBots directory presence is independent of both the old relay socket and Link.
+fn control_target(own: &str, row: &account::DirectoryDevice) -> bool {
+    if !is_link_runtime_device(own, row) {
+        return false;
+    }
+    if !cfg!(feature = "jbots") {
+        return true;
+    }
+    !row.device_id.trim().is_empty()
+        && row.device_kind.as_deref() == Some("desktop")
+        && row.directory_online == Some(true)
+        && row.remote_control_allowed == Some(true)
+        && row.compatible == Some(true)
+}
+
 /// Directory devices that may appear in Link's route table.
 fn expected_route_devices<'a>(
     own_device_id: &str,
@@ -1275,7 +1456,7 @@ fn expected_route_devices<'a>(
 ) -> Vec<&'a str> {
     devices
         .iter()
-        .filter(|device| is_link_runtime_device(own_device_id, device))
+        .filter(|device| control_target(own_device_id, device))
         .map(|device| device.device_id.as_str())
         .collect()
 }
@@ -1312,14 +1493,13 @@ fn device_rows(
         .collect();
     devices
         .iter()
-        .filter(|device| is_link_runtime_device(own_device_id, device))
         .filter_map(|device| {
             let peer = status.peer(&device.device_id);
-            if peer.is_some_and(|peer| peer.role.is_controller()) {
-                return None;
-            }
-            // Legacy directories list online devices only.
-            let online = device.online.unwrap_or(true);
+            let runtime = is_link_runtime_device(own_device_id, device) && !peer.is_some_and(|p| p.role.is_controller());
+            if !cfg!(feature = "jbots") && !runtime { return None; }
+            let online = if cfg!(feature = "jbots") { device.directory_online.or(device.online).unwrap_or(false) } else { device.online.unwrap_or(true) || peer.is_some() };
+            let selectable = runtime && control_target(own_device_id, device)
+                && (!cfg!(feature = "jbots") || (status.state == MeshState::Running && peer.is_some()));
             let unavailable = match (peer, online, status.state) {
                 (Some(_), _, _) => None,
                 (None, _, state) if state != MeshState::Running => Some(json!({
@@ -1330,6 +1510,11 @@ fn device_rows(
                         }
                         _ => "This phone is not on the device network yet.".to_string(),
                     },
+                })),
+                // A recent authenticated directory request is not proof of a Link route.
+                (None, true, _) if cfg!(feature = "jbots") => Some(json!({
+                    "code": "no_route",
+                    "message": "No Link route to this device yet. Refresh the device list.",
                 })),
                 (None, true, _) => Some(json!({
                     "code": "update_required",
@@ -1347,11 +1532,14 @@ fn device_rows(
                 "os": device.device_os,
                 "model": device.device_model,
                 "clientVersion": device.client_version,
-                "online": online || peer.is_some(),
+                "online": online,
+                "runtime": runtime,
+                "selectable": selectable,
+                "remoteControlAllowed": device.remote_control_allowed,
                 "lastSeenAt": peer
                     .and_then(|peer| peer.last_seen_ms)
                     .or_else(|| device.last_seen_at.map(|secs| (secs.max(0) as u64).saturating_mul(1000))),
-                "connectable": unavailable.is_none(),
+                "connectable": selectable && unavailable.is_none(),
                 "unavailable": unavailable,
                 "route": peer.and_then(|peer| peer.route),
                 "relayVia": peer.and_then(|peer| peer.relay_via.as_deref()),
@@ -1672,7 +1860,7 @@ fn fresh_events(
     (fresh, plain_reset)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "jbots")))]
 mod github_tests;
 
 #[cfg(test)]
@@ -1745,7 +1933,14 @@ mod tests {
             rows[1]["lastSeenAt"], 1_700_000_000_000u64,
             "the directory's sighting, in ms"
         );
-        assert_eq!(rows[2]["unavailable"]["code"], "update_required");
+        assert_eq!(
+            rows[2]["unavailable"]["code"],
+            if cfg!(feature = "jbots") {
+                "no_route"
+            } else {
+                "update_required"
+            }
+        );
         assert_eq!(rows[2]["connectable"], false);
         assert_eq!(rows[3]["unavailable"]["code"], "offline");
         assert_eq!(rows[3]["online"], false);
@@ -1755,6 +1950,87 @@ mod tests {
         assert!(rows
             .iter()
             .all(|row| row["unavailable"]["code"] == "network_down"));
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_directory_keeps_every_row_but_filters_targets() {
+        let devices = serde_json::from_value::<Vec<account::DirectoryDevice>>(json!([
+            {"device_id":"a","device_kind":"desktop","compatible":true,"directory_online":true,"remote_control_allowed":true,"online":false},
+            {"device_id":"b","directory_online":true,"remote_control_allowed":false},
+            {"device_id":"c","directory_online":false,"remote_control_allowed":true,"online":true},
+            {"device_id":"old","directory_online":true,"remote_control_allowed":null},
+            {"device_id":"phone","device_kind":"mobile","online":true}
+        ]))
+        .unwrap();
+        let mut status = MeshStatus::new(MeshState::Running, None);
+        status.peers = ["a", "b", "c"]
+            .iter()
+            .map(|id| peer(id, NodeRole::Device, MeshRoute::DirectLan, None))
+            .collect();
+        let rows = device_rows("phone", &devices, &status);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[1]["online"], true);
+        assert_eq!(rows[2]["online"], false);
+        assert_eq!(rows[3]["remoteControlAllowed"], Value::Null);
+        assert_eq!(rows[4]["runtime"], false);
+        assert_eq!(rows.iter().filter(|r| r["selectable"] == true).count(), 1);
+        assert_eq!(entry_rows("phone", &devices, &status).len(), 1);
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn nas_selection_requires_explicit_grants_and_a_route() {
+        let allowed = json!({"device_id":"pc", "device_kind":"desktop", "compatible":true,
+            "online":true, "directory_online":true, "remote_control_allowed":true, "client_version":"1.9"});
+        for (field, value) in [
+            ("device_kind", json!("cli")),
+            ("device_kind", json!("mobile")),
+            ("device_kind", Value::Null),
+            ("directory_online", Value::Null),
+            ("directory_online", json!(false)),
+            ("remote_control_allowed", Value::Null),
+            ("remote_control_allowed", json!(false)),
+            ("compatible", Value::Null),
+            ("compatible", json!(false)),
+        ] {
+            let mut row = allowed.clone();
+            row[field] = value;
+            assert!(!control_target(
+                "self",
+                &serde_json::from_value(row).unwrap()
+            ));
+        }
+        let row = serde_json::from_value(allowed).unwrap();
+        assert!(control_target("self", &row));
+        let status = MeshStatus::new(MeshState::Running, None);
+        assert_eq!(device_rows("self", &[row], &status)[0]["selectable"], false);
+    }
+
+    #[test]
+    fn nas_routes_require_directory_membership_and_follow_relay_changes() {
+        let devices = serde_json::from_value::<Vec<account::DirectoryDevice>>(json!([
+            {"device_id":"pc", "device_kind":"desktop", "compatible":true, "online":false,"directory_online":true,"remote_control_allowed":true},
+            {"device_id":"phone", "device_kind":"mobile"}
+        ]))
+        .unwrap();
+        let mut status = MeshStatus::new(MeshState::Running, None);
+        for (route, label) in [
+            (MeshRoute::DirectLan, "direct_lan"),
+            (MeshRoute::RelayedServer, "relayed_server"),
+        ] {
+            status.peers = vec![
+                peer("pc", NodeRole::Device, route, None),
+                peer("outside", NodeRole::Device, route, None),
+            ];
+            let rows = device_rows("phone", &devices, &status);
+            assert_eq!(rows.len(), if cfg!(feature = "jbots") { 2 } else { 1 });
+            assert_eq!(rows[0]["route"], label);
+            assert_eq!(rows[0]["connectable"], true);
+            let candidates = entry_rows("phone", &devices, &status);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].device_id, "pc");
+        }
     }
 
     #[test]

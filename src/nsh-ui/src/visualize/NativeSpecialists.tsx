@@ -4,6 +4,8 @@
 import { Canvas, computed, Path2D, Scroll, signal, Text, View } from "nsh";
 import type { Signal } from "nsh";
 import { Input, Slider } from "nsh/base";
+import { formatCount } from "../format";
+import { tr } from "../i18n";
 import { canvasFont, compactLayout, controlHeight, fontMono, inputFontSans, layout, palette, radii, space, textLineHeight, textSize, typeScale, uiFontWeight } from "../theme";
 import { Button, SegmentedTabs } from "../ui/primitives";
 import { formatAxisTick, niceAxisScale } from "./chartScale";
@@ -82,7 +84,7 @@ function SearchBox(props: { value: () => string; onChange: (next: string) => voi
   return (
     <Input
       value={props.value()}
-      placeholder={props.placeholder ?? "Search"}
+      placeholder={props.placeholder ?? tr("common.search")}
       style={{
         width: 160,
         maxWidth: "100%",
@@ -309,25 +311,25 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
 
       {/* Toolbar */}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-        <SearchBox value={query} onChange={v => query.set(v)} placeholder="Search spans" />
+        <SearchBox value={query} onChange={v => query.set(v)} placeholder={tr("phone.chart.searchSpans")} />
         <SegmentedTabs
           value={sort()}
           options={[
-            { value: "start", label: "Start" },
-            { value: "duration", label: "Total" },
-            { value: "self", label: "Direct" },
+            { value: "start", label: tr("phone.chart.start") },
+            { value: "duration", label: tr("phone.chart.total") },
+            { value: "self", label: tr("phone.chart.direct") },
           ]}
           onChange={v => sort.set(v)}
         />
         <Button
-          label="Direct"
+          label={tr("phone.chart.direct")}
           size="xs"
           variant={directOnly() === "1" ? "primary" : "ghost"}
           onPress={() => directOnly.set(directOnly() === "1" ? "0" : "1")}
         />
         {criticalSet.size > 0 ? (
           <Button
-            label={normalized.criticalPath ? "Critical" : "Est. path"}
+            label={tr(normalized.criticalPath ? "phone.chart.critical" : "phone.chart.estimatedPath")}
             size="xs"
             variant={criticalOnly() === "1" ? "primary" : "ghost"}
             onPress={() => criticalOnly.set(criticalOnly() === "1" ? "0" : "1")}
@@ -465,7 +467,10 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
             {`${detail()!.name}${detail()!.service ? ` · ${detail()!.service}` : ""}${detail()!.status ? ` · ${detail()!.status}` : ""}`}
           </Text>
           <Text style={{ color: palette().textSecondary, fontSize: textSize(12), fontFamily: fontMono() }}>
-            {`Start ${fmtMs(detail()!.startMs)} · End ${fmtMs(detail()!.end)} · Total ${fmtMs(detail()!.durationMs)} · Direct ${fmtMs(detail()!.direct)}`}
+            {tr("phone.chart.spanTiming", {
+              start: fmtMs(detail()!.startMs), end: fmtMs(detail()!.end),
+              total: fmtMs(detail()!.durationMs), direct: fmtMs(detail()!.direct),
+            })}
           </Text>
           {detail()!.attributes && Object.keys(detail()!.attributes!).length > 0 ? (
             <Text style={{ color: palette().textMuted, fontSize: textSize(11), fontFamily: fontMono() }}>
@@ -625,11 +630,13 @@ export function NativeFlameChart(props: { stateKey: string; spec: Record<string,
       />
 
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-        <SearchBox value={query} onChange={v => query.set(v)} placeholder="Filter frames" />
+        <SearchBox value={query} onChange={v => query.set(v)} placeholder={tr("phone.chart.filterFrames")} />
         <Button label="+" size="xs" variant="ghost" disabled={zoom() >= 128} onPress={() => setRange(zoom() * 2, windowStart() + windowWidth() / 4)} />
         <Button label="−" size="xs" variant="ghost" disabled={zoom() <= 1} onPress={() => setRange(zoom() / 2, windowStart() - windowWidth() / 2)} />
         <Button
-          label={showTable() === "1" ? "Hide functions" : `Functions (${model.functions.length})`}
+          label={showTable() === "1"
+            ? tr("phone.chart.hideFunctions")
+            : tr("phone.chart.functionsWithCount", { count: formatCount(model.functions.length) })}
           size="xs"
           variant="ghost"
           onPress={() => showTable.set(showTable() === "1" ? "0" : "1")}
@@ -710,7 +717,9 @@ export function NativeFlameChart(props: { stateKey: string; spec: Record<string,
             {`${detail()!.name}${detail()!.category ? ` · ${detail()!.category}` : ""}`}
           </Text>
           <Text style={{ color: palette().textSecondary, fontSize: textSize(12), fontFamily: fontMono() }}>
-            {`Start ${fmtMs(detail()!.start)} · Total ${fmtMs(detail()!.duration)} · Self ${fmtMs(detail()!.self)}`}
+            {tr("phone.chart.frameTiming", {
+              start: fmtMs(detail()!.start), total: fmtMs(detail()!.duration), self: fmtMs(detail()!.self),
+            })}
           </Text>
         </View>
       ) : null}
@@ -718,9 +727,9 @@ export function NativeFlameChart(props: { stateKey: string; spec: Record<string,
       {showTable() === "1" && model.functions.length > 0 ? (
         <View style={{ borderWidth: 1, borderColor: palette().borderSubtle, borderRadius: radii.md, overflow: "hidden" }}>
           <View style={{ flexDirection: "row", backgroundColor: palette().surfaceSubtle, paddingHorizontal: space.md, paddingVertical: space.xs }}>
-            <Text style={{ flex: 2, color: palette().textSecondary, fontSize: textSize(12), fontWeight: uiFontWeight("600") }}>Function</Text>
-            <Text style={{ flex: 1, textAlign: "right", color: palette().textSecondary, fontSize: textSize(12), fontWeight: uiFontWeight("600") }}>Total</Text>
-            <Text style={{ flex: 1, textAlign: "right", color: palette().textSecondary, fontSize: textSize(12), fontWeight: uiFontWeight("600") }}>Self</Text>
+            <Text style={{ flex: 2, color: palette().textSecondary, fontSize: textSize(12), fontWeight: uiFontWeight("600") }}>{tr("phone.chart.function")}</Text>
+            <Text style={{ flex: 1, textAlign: "right", color: palette().textSecondary, fontSize: textSize(12), fontWeight: uiFontWeight("600") }}>{tr("phone.chart.total")}</Text>
+            <Text style={{ flex: 1, textAlign: "right", color: palette().textSecondary, fontSize: textSize(12), fontWeight: uiFontWeight("600") }}>{tr("phone.chart.self")}</Text>
           </View>
           {model.functions
             .filter(f => !query().trim() || f.name.toLowerCase().includes(query().trim().toLowerCase()))
@@ -890,7 +899,7 @@ export function NativeStackTrace(props: { stateKey: string; spec: Record<string,
                       <View style={{ borderTopWidth: 1, borderTopColor: palette().borderSubtle }}>
                         {frame.async ? (
                           <View style={{ paddingHorizontal: space.md, paddingTop: 4 }}>
-                            <Text style={{ color: palette().textMuted, fontSize: textSize(10), fontFamily: fontMono() }}>async boundary</Text>
+                            <Text style={{ color: palette().textMuted, fontSize: textSize(10), fontFamily: fontMono() }}>{tr("phone.chart.asyncBoundary")}</Text>
                           </View>
                         ) : null}
                         <View
@@ -980,7 +989,7 @@ export function NativeStackTrace(props: { stateKey: string; spec: Record<string,
                 <View style={{ borderTopWidth: 1, borderTopColor: palette().borderSubtle }}>
                   <View style={{ paddingHorizontal: space.md, paddingVertical: space.xs }}>
                     <Button
-                      label={`${expanded() === "1" ? "▾" : "▸"} Runtime frames (${group.frames.length})`}
+                      label={`${expanded() === "1" ? "▾" : "▸"} ${tr("phone.chart.runtimeFramesWithCount", { count: formatCount(group.frames.length) })}`}
                       size="xs"
                       variant="ghost"
                       onPress={() => expanded.set(expanded() === "1" ? "0" : "1")}

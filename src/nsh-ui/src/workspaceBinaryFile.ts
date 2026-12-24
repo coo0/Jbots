@@ -1,10 +1,25 @@
 import { readFileContent } from "./api";
 import { invokeCommand } from "./bridge";
 import type { WorkspaceKey } from "./fleetTypes";
+import { localizeHostError, tr } from "./i18n";
+import { errorMessageOf } from "./shared/errorUtils";
 
 // Each base64 slice represents 768 KiB, below the host's 3 MiB chunk limit.
 const CHUNK_BASE64 = 1024 * 1024;
 type UploadStatus = { transferId: string; totalBytes: number; nextOffset: number; completed: boolean };
+
+/** Translate at the notice boundary, leaving errors used for retries and diagnostics intact. */
+export function localizeWorkspaceUploadError(error: unknown): string {
+  switch (errorMessageOf(error)) {
+    case "Connection changed": return tr("phone.file.uploadConnectionChanged");
+    case "Workspace changed during upload": return tr("phone.file.uploadWorkspaceChanged");
+    case "Invalid upload cursor from the workspace": return tr("phone.file.invalidUploadCursor");
+    case "Invalid binary upload boundary": return tr("phone.file.invalidUploadBoundary");
+    case "Workspace upload made no progress": return tr("phone.file.uploadNoProgress");
+    case "Workspace upload is incomplete": return tr("phone.file.uploadIncomplete");
+    default: return localizeHostError(error);
+  }
+}
 
 export function isWorkspaceFileMissing(error: unknown): boolean {
   return /no such file|\bos error 2\b(?!\d)|\benoent\b|\b(?:file|path) (?:not found|does not exist)\b/i.test(String(error));

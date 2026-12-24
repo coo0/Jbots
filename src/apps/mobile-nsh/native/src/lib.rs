@@ -13,6 +13,8 @@
 //! needs one) and resolves on the engine thread.
 
 mod account;
+#[cfg(all(feature = "jbots", target_os = "android"))]
+mod android_alert;
 mod controller;
 mod crypto;
 mod device;
@@ -20,6 +22,10 @@ mod keystore;
 #[cfg(target_os = "android")]
 mod keystore_android;
 mod logging;
+#[cfg(feature = "jbots")]
+mod nas;
+#[cfg(all(test, feature = "jbots"))]
+use nas as account_identity;
 mod obp;
 
 use std::future::Future;
@@ -57,22 +63,38 @@ where
         .map_err(|_| "the controller stopped during the call".to_string())?
 }
 
+#[cfg(not(feature = "jbots"))]
 static CONTROLLER: OnceLock<Result<Arc<Inner>, String>> = OnceLock::new();
 
-/// The controller, started on first use with the app's data directory.
+#[cfg(not(feature = "jbots"))]
 fn controller() -> Result<Arc<Inner>, String> {
-    CONTROLLER
-        .get_or_init(|| {
-            logging::init();
-            let data_dir = data_dir().ok_or_else(|| {
-                "unsupported: this host keeps no app data (the browser connects through the gateway)"
-                    .to_string()
-            })?;
-            let store = keystore::platform_store(&data_dir);
-            let _entered = runtime().enter();
-            Inner::start(Config::from_environment(data_dir), store)
-        })
-        .clone()
+    CONTROLLER.get_or_init(start_controller).clone()
+}
+
+// A locked keystore is temporary. Serialize startup, but cache only success.
+#[cfg(feature = "jbots")]
+static CONTROLLER: std::sync::Mutex<Option<Arc<Inner>>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "jbots")]
+fn controller() -> Result<Arc<Inner>, String> {
+    let mut slot = CONTROLLER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(controller) = slot.as_ref() {
+        return Ok(controller.clone());
+    }
+    let controller = start_controller()?;
+    *slot = Some(controller.clone());
+    Ok(controller)
+}
+
+fn start_controller() -> Result<Arc<Inner>, String> {
+    logging::init();
+    let data_dir = data_dir().ok_or_else(|| {
+        "unsupported: this host keeps no app data (the browser connects through the gateway)"
+            .to_string()
+    })?;
+    let store = keystore::platform_store(&data_dir);
+    let _entered = runtime().enter();
+    Inner::start(Config::from_environment(data_dir), store)
 }
 
 /// The codes the UI's controller port rejects with.
@@ -114,6 +136,104 @@ pub struct Controller;
 
 #[module]
 impl Controller {
+    /// Whether the app uses only the private NAS binding flow.
+    pub fn is_nas_mode() -> bool {
+        cfg!(feature = "jbots")
+    }
+
+    /// Asks Android to post a local notification using the user's channel settings.
+    pub async fn show_phone_alert(
+        id: String,
+        title: String,
+        body: String,
+        sound: bool,
+        vibration: bool,
+        foreground: bool,
+        channel: String,
+    ) -> bool {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            runtime()
+                .spawn_blocking(move || {
+                    android_alert::show(&id, &title, &body, sound, vibration, foreground, &channel)
+                })
+                .await
+                .unwrap_or(false)
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        {
+            let _ = (id, title, body, sound, vibration, foreground, channel);
+            false
+        }
+    }
+
+    /// Explicit, local-only recovery for a permanently unreadable identity.
+    pub async fn recover_nas_identity() -> Result<(), String> {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            let dir = data_dir().ok_or("unsupported: missing app directory")?;
+            run(async move {
+                let slot = CONTROLLER.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_some() {
+                    return Err("unavailable: controller already started".into());
+                }
+                keystore_android::recover(&dir)
+            })
+            .await
+            .map_err(port_error)
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        Err("unsupported: Android recovery is not available".into())
+    }
+
+    pub async fn nas_inventory() -> Result<String, String> {
+        #[cfg(feature = "jbots")]
+        {
+            let inner = controller().map_err(port_error)?;
+            run(async move { inner.nas_inventory().await.map(|v| v.to_string()) })
+                .await
+                .map_err(port_error)
+        }
+        #[cfg(not(feature = "jbots"))]
+        Err("unsupported: NAS only".into())
+    }
+
+    pub async fn rename_nas(name: String) -> Result<String, String> {
+        #[cfg(feature = "jbots")]
+        {
+            let inner = controller().map_err(port_error)?;
+            run(async move { inner.rename_nas(&name).await.map(|v| v.to_string()) })
+                .await
+                .map_err(port_error)
+        }
+        #[cfg(not(feature = "jbots"))]
+        {
+            let _ = name;
+            Err("unsupported: NAS only".into())
+        }
+    }
+
+    /// Bind this phone and return the public account view, never its credentials.
+    pub async fn bind_nas(address: String, password: String) -> Result<String, String> {
+        #[cfg(feature = "jbots")]
+        {
+            let inner = controller().map_err(port_error)?;
+            run(async move {
+                inner
+                    .bind_nas(&address, &password)
+                    .await
+                    .map(|value| value.to_string())
+            })
+            .await
+            .map_err(port_error)
+        }
+        #[cfg(not(feature = "jbots"))]
+        {
+            let _ = (address, password);
+            Err("unsupported: NAS sign-in is not available".into())
+        }
+    }
+
     /// The account this phone is signed in to (JSON `{ accountId, identity, deviceId }`, `identity` the shared projection `{ provider, accountId, displayName, initial }`), or `null`.
     pub async fn restore() -> Result<String, String> {
         let inner = controller().map_err(port_error)?;

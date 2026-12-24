@@ -12,6 +12,8 @@ import { Scroll, Text, View, cleanup, safeArea, signal, type JSX, type ViewRef, 
 import { Dialog } from "nsh/base";
 import { fleetDeviceById, fleetPromptList, fleetSessionRow, refreshFleetNavigator } from "../fleetStore";
 import { tr, type MessageKey } from "../i18n";
+import { controllerPort } from "../controller/controllerPort";
+import { phoneUiError } from "./phone/phoneUiError";
 import { activeScene, navigateScene, showDevice, selectSession } from "../state";
 import {
   conversationGroups,
@@ -1347,7 +1349,8 @@ export function conversationMenuItems(id: string, title: string) {
       confirmAccessibilityLabel: `sa-delete-confirm-${id}`,
       onSelect: () => {
         void deleteConversation(id).catch(error => {
-          pushToast(error instanceof Error ? error.message : String(error), "error");
+          const raw = error instanceof Error ? error.message : String(error);
+          pushToast(controllerPort()?.bindNas ? phoneUiError(raw, "phone.ui.deleteFailed") : raw, "error");
         });
       },
     },
@@ -1373,7 +1376,8 @@ export function ConversationDialogs() {
       await task();
       close();
     } catch (error) {
-      conversationDialogError.set(error instanceof Error ? error.message : String(error));
+      const raw = error instanceof Error ? error.message : String(error);
+      conversationDialogError.set(controllerPort()?.bindNas ? phoneUiError(raw, "phone.ui.renameFailed") : raw);
     } finally {
       conversationDialogBusy.set(false);
     }

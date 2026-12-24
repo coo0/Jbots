@@ -160,6 +160,7 @@ pub(crate) mod tests {
     struct Device {
         addr: std::net::SocketAddr,
         acks: mpsc::UnboundedReceiver<u64>,
+        fleet_calls: mpsc::UnboundedReceiver<Value>,
         fingerprint: String,
     }
 
@@ -182,6 +183,7 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (ack_sender, acks) = mpsc::unbounded_channel();
+        let (call_sender, fleet_calls) = mpsc::unbounded_channel();
         let bound_fingerprint = fingerprint.clone();
         tokio::spawn(async move {
             loop {
@@ -189,6 +191,7 @@ pub(crate) mod tests {
                 let tls = acceptor.accept(tcp).await.unwrap();
                 let fingerprint = bound_fingerprint.clone();
                 let acks = ack_sender.clone();
+                let calls = call_sender.clone();
                 tokio::spawn(async move {
                     let hs_key = handshake::handshake_key(&pair_key);
                     let callback = |request: &Request,
@@ -278,6 +281,11 @@ pub(crate) mod tests {
                                     "echo" => {
                                         json!({"jsonrpc": "2.0", "id": id, "result": frame["params"]["args"]})
                                     }
+                                    // The entry accepted the request but lost the response.
+                                    "fleet_call" => {
+                                        let _ = calls.send(frame["params"]["args"].clone());
+                                        break;
+                                    }
                                     "new_feature" => json!({
                                         "jsonrpc": "2.0", "id": id, "error": {
                                             "code": -32003, "message": "diagnostic from the host",
@@ -300,6 +308,7 @@ pub(crate) mod tests {
         Device {
             addr,
             acks,
+            fleet_calls,
             fingerprint,
         }
     }
@@ -516,6 +525,32 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(fleet.hello()["fleet"]["cursorState"]["desk-1"], "resumed");
+    }
+
+    #[tokio::test]
+    async fn fleet_redial_resumes_the_origin_without_resending_an_unanswered_call() {
+        let key = [8u8; 32];
+        let mut entry = device(key, "phone-1", "desk-1").await;
+        let resume = Resume {
+            fleet: Some(
+                json!({"protocol": 1, "cursor": {"desk-2": {"instanceId": "i2", "seq": 9}}}),
+            ),
+            ..Resume::default()
+        };
+        let first = dial_with(entry.addr, key, resume.clone()).await.unwrap();
+        let args = json!({"request": {
+            "target": "desk-2", "command": "cancel_dialog_turn",
+            "args": {"request": {"session_id": "session-1", "turn_id": "turn-1"}}
+        }});
+        let error = first.call("fleet_call", args.clone()).await.unwrap_err();
+        assert!(error.is_transport());
+        assert_eq!(entry.fleet_calls.try_recv().unwrap(), args);
+
+        let next = dial_with(entry.addr, key, resume).await.unwrap();
+        assert_eq!(next.hello()["fleet"]["cursorState"]["desk-2"], "resumed");
+        // Wait for a response on the new stream before inspecting received calls.
+        next.call("echo", json!({})).await.unwrap();
+        assert!(entry.fleet_calls.is_empty());
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ import { compactLayout, controlHeight, palette, radii, space, textStyle, uiFontW
 import { Spinner } from "./motion";
 import { ModalDialog, pushToast } from "./overlays";
 import { Button, IconButton, SkeletonBlock, StatusDot } from "./primitives";
+import { controllerPort } from "../controller/controllerPort";
 import { desktopArtwork } from "../productArtwork";
 import { OpenBitFunLogoMark } from "./studio";
 
@@ -375,7 +376,7 @@ export function AboutDialog(props: AboutDialogProps) {
               ...textStyle("micro", { color: palette().textSecondary, uppercase: true }),
               textAlign: compactLayout() ? "left" : "center",
             }}>
-              {tr(desktopArtwork() ? "about.desktopEdition" : "about.brandStatement")}
+              {tr(controllerPort()?.bindNas ? "about.androidEdition" : desktopArtwork() ? "about.desktopEdition" : "about.brandStatement")}
             </Text>
           </View>
           <View style={{ flex: compactLayout() ? undefined : 1, minWidth: 0 }}>
@@ -383,7 +384,7 @@ export function AboutDialog(props: AboutDialogProps) {
               {tr("product.name")}
             </Text>
             <Text style={{ ...textStyle("smallBody", { color: palette().textSecondary }), marginTop: space.xs }}>
-              {tr(desktopArtwork() ? "about.desktopTagline" : "about.tagline")}
+              {tr(desktopArtwork() && !controllerPort()?.bindNas ? "about.desktopTagline" : "about.tagline")}
             </Text>
             <AboutFactsPanel update={props.update} />
           </View>

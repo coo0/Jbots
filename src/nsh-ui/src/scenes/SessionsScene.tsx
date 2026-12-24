@@ -4566,7 +4566,7 @@ function LatestPill(props: { visible: () => boolean; onPress?: () => void; acces
   return (
     <If when={mounted()}>
       <NativeButton
-        accessibilityLabel={props.accessibilityLabel ?? "Latest"}
+        accessibilityLabel={props.accessibilityLabel ?? tr("sessions.latest")}
         tooltip={resolveTooltip(tr("sessions.latest"))}
         hitSlop={compactLayout() ? touchSlop(36) : undefined}
         onPress={props.onPress ?? jumpToTranscriptEndSmooth}
@@ -8080,7 +8080,7 @@ function composerPlusItems(compact: boolean): DropdownMenuItem[] {
       id: "reference",
       icon: "at",
       label: tr("sessions.referenceFile"),
-      accessibilityLabel: "Reference",
+      accessibilityLabel: tr("phone.scene.session.reference"),
       onSelect: fromPlus(() => openMention()),
     },
     {
@@ -8091,7 +8091,7 @@ function composerPlusItems(compact: boolean): DropdownMenuItem[] {
       id: "actions",
       icon: "bolt",
       label: tr("sessions.quickActions"),
-      accessibilityLabel: "Actions",
+      accessibilityLabel: tr("common.actions"),
       onSelect: fromPlus(() => {
         quickActionsAnchor.set(composerPlusAnchor());
         closePickers("actions");
@@ -8181,7 +8181,7 @@ function fileExtensionBadge(name: string): { label: string; tone: "doc" | "code"
       return { label, tone: "neutral" };
     }
   }
-  return { label: "FILE", tone: "neutral" };
+  return { label: tr("phone.scene.session.attachmentFile"), tone: "neutral" };
 }
 
 function fileChipDisplayName(entry: FileAttachment): string {
@@ -8542,7 +8542,7 @@ function ComposerSubmitAction(props: {
   const submitSize = () => props.embedded ? COMPOSER_INNER_CONTROL_SIZE : COMPOSER_CAPSULE_HEIGHT;
   const submitIconSize = () => props.embedded ? 14 : COMPOSER_CONTROL_ICON_SIZE;
   const icon = () => showStop() ? "stop" : "arrow-up";
-  const label = () => showStop() ? props.stopLabel ?? "Stop" : props.sendLabel ?? "Send";
+  const label = () => showStop() ? props.stopLabel ?? tr("common.stop") : props.sendLabel ?? tr("common.send");
   const tooltipKey = () => showStop()
     ? "sessions.stopTurn"
     : props.willQueue?.()

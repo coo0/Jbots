@@ -12,6 +12,8 @@
 import { computed, signal } from "nsh";
 import { invokeCommand, listenEvent, fleetActive } from "./bridge";
 import { primaryAssistantId } from "./assistantStore";
+import { controllerPort } from "./controller/controllerPort";
+import { tr } from "./i18n";
 import {
   activeScene,
   activeSessionDevice,
@@ -288,7 +290,7 @@ export async function ensureNormalSessionForMiniApp(options?: {
     }
   }
 
-  const createdId = await createSessionInWorkspace("New Chat");
+  const createdId = await createSessionInWorkspace(controllerPort()?.bindNas ? tr("nav.newSession") : "New Chat");
   const finalSessionId = createdId || activeSessionId();
   if (!finalSessionId) return null;
   return {

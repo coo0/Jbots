@@ -6,6 +6,7 @@
 import { Canvas, cleanup, computed, Path2D, Scroll, signal, Text, View } from "nsh";
 import type { Signal } from "nsh";
 import { readFigureReaderState } from "../figureReaderStore";
+import { tr } from "../i18n";
 import { FigureWidgetView } from "../ui/FigureWidgetView";
 import { widgetSchema, type Widget } from "./figureSchema";
 import { DatePicker } from "nsh/base";
@@ -586,7 +587,7 @@ function NativeChart(props: {
 }
 
 function EmptyFigure() {
-  return <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>No observations</Text>;
+  return <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>{tr("phone.chart.noObservations")}</Text>;
 }
 
 // --- Table --------------------------------------------------------------------
@@ -1179,7 +1180,7 @@ function NativeCalendar(props: { stateKey: string; spec: Record<string, unknown>
         </DesignSystemProvider>
       ) : (
         <Text style={{ color: palette().textMuted, fontSize: textSize(12) }}>
-          {text(props.spec.emptyLabel) || "No observations"}
+          {text(props.spec.emptyLabel) || tr("phone.chart.noObservations")}
         </Text>
       )}
       <FollowUpButton spec={props.spec} onFollowUp={props.onFollowUp} />

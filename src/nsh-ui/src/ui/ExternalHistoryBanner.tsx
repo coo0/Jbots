@@ -4,9 +4,16 @@ import { forkSession, type ExternalTranscriptHistory } from "../api";
 import { backendConnection, fleetActive, invokeCommand } from "../bridge";
 import { EXTERNAL_SESSION_NAMES, notifyExternalSessionPreferencesChanged } from "../externalSessionHistory";
 import { tr } from "../i18n";
+import { controllerPort } from "../controller/controllerPort";
+import { phoneUiError } from "./phone/phoneUiError";
 import { activeSessionDevice, deviceContext } from "../state";
 import { space } from "../theme";
 import { Button, InlineBanner } from "./primitives";
+
+function branchError(error: unknown): string {
+  const raw = String(error instanceof Error ? error.message : error);
+  return controllerPort()?.bindNas ? phoneUiError(raw, "phone.ui.forkFailed") : raw;
+}
 
 export function ExternalHistoryBanner(props: {
   history: ExternalTranscriptHistory;
@@ -59,7 +66,7 @@ export function ExternalHistoryBanner(props: {
       if (current()) props.onOpen(branch.sessionId, deviceId, workspaceId);
     } catch (error) {
       if (current()) {
-        feedback.set({ key: sessionKey, message: String(error instanceof Error ? error.message : error) });
+        feedback.set({ key: sessionKey, message: branchError(error) });
       }
     } finally {
       if (ticket === version) busy.set(null);
@@ -108,7 +115,7 @@ export function ExternalHistoryBanner(props: {
         message: tr(canRestore ? "sessions.externalHistoryRemoved" : "sessions.externalHistoryMissing") });
     } catch (error) {
       if (current()) feedback.set({ key: sessionKey, removed: restore,
-        message: history.kind === "branch" ? tr("sessions.externalHistoryOpenFailed") : String(error instanceof Error ? error.message : error) });
+        message: history.kind === "branch" ? tr("sessions.externalHistoryOpenFailed") : branchError(error) });
     } finally {
       if (ticket === version) busy.set(null);
     }

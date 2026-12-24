@@ -6,7 +6,7 @@ import { transferComposerDraft } from "./composerDraftStore";
 // the loaders below; a change re-runs only the bindings that read that signal.
 
 import { batch, computed, effect, signal, Storage, untracked, type Signal } from "nsh";
-import { controllerAccount, controllerDevices } from "./controller/controllerStore";
+import { controllerAccount, controllerDevices, nasAllowsTarget } from "./controller/controllerStore";
 import { readSessionHint, rememberSessionHint, type SessionHint } from "./controller/sessionHint";
 import { markInitialHydrationReady, runAfterInitialHydration } from "./startupScheduler";
 import { contextUsage, restoreContextUsage } from "./composerStatusStore";
@@ -886,6 +886,7 @@ export const turnsLoading = primaryTranscriptWindow.loading;
 /** True while an explicit upward history page read is in flight for Pane 0. */
 export const loadingEarlierTurns = primaryTranscriptWindow.loadingEarlier;
 export const busy = signal(false);
+import { IdleControllerError } from "./controller/controllerPort";
 export const lastError = signal<string | null>(null);
 
 export const activeWorkspace = computed(
@@ -899,6 +900,9 @@ export const activeSession = computed(
 );
 
 function reportError(error: unknown): void {
+  // No studio exists on the device picker. A rejected idle request must
+  // never populate the next device's persistent ErrorBanner.
+  if (error instanceof IdleControllerError) return;
   lastError.set(error instanceof Error ? error.message : String(error));
 }
 
@@ -2168,6 +2172,7 @@ async function prefetchLastSessionTranscript(): Promise<void> {
   const connection = backendConnection();
   const hint = await readSessionHint(accountId);
   if (!hint || activeSessionId() || backendConnection() !== connection || controllerAccount()?.accountId !== accountId) return;
+  if (!nasAllowsTarget(hint.deviceId)) return;
   if (hint.deviceId !== entryDeviceId() && !controllerDevices()?.some(d => d.deviceId === hint.deviceId && d.online)) return;
   if (matchingTranscript(hint.deviceId, hint.workspaceId, hint.sessionId)) return;
   const promise = getSessionTranscriptView(

@@ -83,12 +83,17 @@ import { controllerPort } from "./src/controller/controllerPort";
 import { SessionActionDialogs } from "./src/ui/sessionActions";
 import { WorkspaceActionDialogs, workspaceGlyphIcon } from "./src/ui/workspaceActions";
 import {
+  controllerAccount,
   applyControllerUiUpdate,
   controllerUiUpdate,
   controllerUiUpdating,
   dismissControllerUiUpdate,
   signOutController,
 } from "./src/controller/controllerStore";
+import { PhoneAlertBanner } from "./src/ui/phone/PhoneAlertViews";
+import { startPhoneAlerts } from "./src/ui/phone/phoneAlerts";
+import { Image as PhoneBrandImage } from "nsh";
+import { desktopArtwork as phoneArtwork } from "./src/productArtwork";
 import { ControllerShell } from "./src/controller/ControllerShell";
 import { loadLocalDeviceId, localDeviceId } from "./src/devicePrefsStore";
 import { basename, formatPercent } from "./src/format";
@@ -936,6 +941,7 @@ function showLocalDeviceIdentity(): boolean {
 }
 
 function accountLabel(): string {
+  if (controllerPort()?.bindNas) return controllerAccount()?.deviceName || tr("devices.thisDevice");
   if (showLocalDeviceIdentity()) {
     return jbotsLocalName();
   }
@@ -945,6 +951,8 @@ function accountLabel(): string {
 }
 
 function AccountAvatar(props: { size: number; testID?: string }) {
+  const logo = controllerPort()?.bindNas ? phoneArtwork()?.icon : undefined;
+  if (logo) return <PhoneBrandImage src={logo} style={{ width: props.size, height: props.size }} />;
   const onChrome = () => SurfaceContext() === "chrome";
   return (
     <View
@@ -1087,10 +1095,10 @@ function AccountRow() {
             </If>
             <If when={updatePhase() === "ready"}>
               <SidebarCapsule
-                label="Restart"
+                label={tr("common.restart")}
                 testID="account-update-restart"
                 accessibilityLabel={tr("shell.restartToUpdate")}
-                tooltip="Restart to update"
+                tooltip={tr("shell.restartToUpdate")}
                 onPress={openAppUpdatePrompt} />
             </If>
           </>}>
@@ -3761,7 +3769,7 @@ function StudioApp() {
   // `fleet_navigator` or the active session's `get_session_transcript_view`.
   void startPermissionPrompts();
   void startQuestionPrompts();
-  cleanup(startNotifications());
+  if (!controllerPort()?.bindNas) cleanup(startNotifications());
   startAttentionStore();
   startSuperagentStore();
   cleanup(runAfterInitialHydration(() => {
@@ -4236,6 +4244,8 @@ function StudioApp() {
  * once a device is connected.
  */
 function App() {
+  const nasPhone = !!controllerPort()?.bindNas;
+  if (nasPhone) cleanup(startPhoneAlerts());
   const toastBottomOffset = computed(() => {
     if (!compactShell()) return 0;
     if (auxPaneOpen() && auxFillsScene()) return 0;
@@ -4249,8 +4259,13 @@ function App() {
       <If when={hasWindowsTitleBar()}>
         <WindowsTitleBar />
       </If>
-      {controllerPort() ? <ControllerShell>{() => <StudioApp />}</ControllerShell> : <StudioApp />}
+      {controllerPort() ? <ControllerShell>{() => nasPhone ? (
+        <View style={{ flex: 1, minHeight: 0, paddingTop: compactShell() ? 0 : safeArea().top }}>
+          <StudioApp />
+        </View>
+      ) : <StudioApp />}</ControllerShell> : <StudioApp />}
       <ToastHost bottomOffset={toastBottomOffset()} />
+      {nasPhone ? <PhoneAlertBanner /> : null}
     </View>
   );
 }

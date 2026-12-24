@@ -1504,12 +1504,12 @@ export async function buildSshConnectionConfig(
   if (target === "wsl") {
     const wsl = wslDistributions();
     if (!editOnly && !wsl?.supported) {
-      sshError.set(wslError() || "WSL is not supported on this host.");
+      sshError.set(wslError() || tr("phone.ssh.wslUnsupported"));
       return null;
     }
     const distribution = form.wslDistribution.trim();
     if (!distribution || (!editOnly && wsl && !wsl.distributions.includes(distribution))) {
-      sshError.set("Select a WSL distribution.");
+      sshError.set(tr("phone.ssh.wsl"));
       return null;
     }
     const user = form.wslUser.trim();
@@ -1529,11 +1529,11 @@ export async function buildSshConnectionConfig(
   if (target === "remoteDocker") {
     const parentHost = sshContainerHost();
     if (!parentHost) {
-      sshError.set("Select an SSH host for the remote Docker container.");
+      sshError.set(tr("phone.ssh.docker"));
       return null;
     }
     if (requireContainer && !form.containerName.trim()) {
-      sshError.set("Container name is required.");
+      sshError.set(tr("phone.ssh.container"));
       return null;
     }
     const containerName = form.containerName.trim() || "discovery";
@@ -1560,25 +1560,25 @@ export async function buildSshConnectionConfig(
   const isLocalDocker = target === "localDocker";
   const usesContainer = target !== "ssh";
   if (!isLocalDocker && !form.host.trim()) {
-    sshError.set("Host address is required.");
+    sshError.set(tr("phone.ssh.host"));
     return null;
   }
   if (!isLocalDocker && !form.username.trim()) {
-    sshError.set("Username is required.");
+    sshError.set(tr("phone.ssh.user"));
     return null;
   }
   const portText = isLocalDocker ? "22" : form.port.trim();
   const port = Number(portText);
   if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
-    sshError.set("Port must be a number between 1 and 65535.");
+    sshError.set(tr("phone.ssh.port"));
     return null;
   }
   if (!isLocalDocker && form.authType === "password" && !form.password && !editing) {
-    sshError.set("Password is required.");
+    sshError.set(tr("phone.ssh.password"));
     return null;
   }
   if (!isLocalDocker && form.authType === "privateKey" && !form.keyPath.trim()) {
-    sshError.set("Private key path is required.");
+    sshError.set(tr("phone.ssh.key"));
     return null;
   }
   if (
@@ -1588,7 +1588,7 @@ export async function buildSshConnectionConfig(
     !form.password &&
     !form.verificationCode
   ) {
-    sshError.set("Challenge password or verification code is required.");
+    sshError.set(tr("phone.ssh.challenge"));
     return null;
   }
   if (
@@ -1597,7 +1597,7 @@ export async function buildSshConnectionConfig(
     requireContainer &&
     !form.containerName.trim()
   ) {
-    sshError.set("Container name is required.");
+    sshError.set(tr("phone.ssh.container"));
     return null;
   }
 
@@ -1618,7 +1618,7 @@ export async function buildSshConnectionConfig(
     connectAttempts > 5
   ) {
     sshShowAdvanced.set(true);
-    sshError.set("Invalid connection timeouts or attempt limits.");
+    sshError.set(tr("phone.ssh.timeout"));
     return null;
   }
 
@@ -1745,7 +1745,7 @@ export async function connectWithConfig(
   try {
     const result = await invokeRawCommand<SSHConnectionResult>("ssh_connect", { config }, deviceRoute(deviceId));
     if (!result?.success) {
-      const msg = result?.error || "SSH connection failed";
+      const msg = result?.error || tr("phone.ssh.failed");
       throw new Error(msg);
     }
 
@@ -1831,7 +1831,7 @@ export async function saveSshConnectionForm(): Promise<boolean> {
       sshEditingProfile.set(null);
       sshSelectedConnectionId.set(config.id);
       sshConnectionView.set("saved");
-      sshNotice.set("Connection profile saved.");
+      sshNotice.set(tr("phone.ssh.saved"));
     }
     return true;
   } catch (error) {
@@ -1936,19 +1936,19 @@ export async function submitAuthPrompt(): Promise<void> {
   const method = authPromptMethod();
   const username = authPromptUsername().trim();
   if (!username) {
-    authPromptError.set("Username is required.");
+    authPromptError.set(tr("phone.ssh.user"));
     return;
   }
   let auth: SSHAuthMethod;
   if (method === "password") {
     if (!authPromptPassword()) {
-      authPromptError.set("Password is required.");
+      authPromptError.set(tr("phone.ssh.password"));
       return;
     }
     auth = { type: "Password", password: authPromptPassword() };
   } else if (method === "privateKey") {
     if (!authPromptKeyPath().trim()) {
-      authPromptError.set("Private key path is required.");
+      authPromptError.set(tr("phone.ssh.key"));
       return;
     }
     auth = {
@@ -1962,7 +1962,7 @@ export async function submitAuthPrompt(): Promise<void> {
   } else {
     const responses = [authPromptPassword(), authPromptVerificationCode()].filter(Boolean);
     if (responses.length === 0) {
-      authPromptError.set("Verification code or password is required.");
+      authPromptError.set(tr("phone.ssh.verify"));
       return;
     }
     auth = { type: "KeyboardInteractive", responses };
@@ -2596,14 +2596,14 @@ export async function submitPortForwardForm(): Promise<boolean> {
     remotePort < 1 ||
     remotePort > 65535
   ) {
-    portForwardError.set("Remote port must be between 1 and 65535.");
+    portForwardError.set(tr("phone.ssh.remotePort"));
     return false;
   }
   let localPort: number | undefined;
   if (localPortText) {
     const parsedLocal = Number(localPortText);
     if (!/^\d+$/.test(localPortText) || !Number.isInteger(parsedLocal) || parsedLocal < 1 || parsedLocal > 65535) {
-      portForwardError.set("Local port must be between 1 and 65535.");
+      portForwardError.set(tr("phone.ssh.localPort"));
       return false;
     }
     localPort = parsedLocal;
@@ -2920,7 +2920,7 @@ async function connectSourceOptionForNewWorkspace(
         newWorkspaceConnectedRemote.set(remote);
         return remote;
       }
-      throw new Error(res?.error || "SSH connection failed");
+      throw new Error(res?.error || tr("phone.ssh.failed"));
     } catch (error) {
       if (
         option.connection.wsl ||
@@ -3111,11 +3111,11 @@ export async function confirmNewWorkspace(): Promise<boolean> {
 
   const typedLocalPath = source === "host" ? newWorkspaceLocalPathInput().trim() : "";
   if (folders.length === 0 && !typedLocalPath && !name) {
-    newWorkspaceError.set("Workspace name is required.");
+    newWorkspaceError.set(tr("phone.ssh.workspace"));
     return false;
   }
   if (folders.length === 0 && !typedLocalPath && (/[\\/]/.test(name) || name === "." || name === "..")) {
-    newWorkspaceError.set("Workspace name must be a single folder name.");
+    newWorkspaceError.set(tr("phone.ssh.folder"));
     return false;
   }
 

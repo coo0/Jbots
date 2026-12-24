@@ -257,6 +257,7 @@ export async function openSessionFileLink(options: OpenSessionFileLinkOptions): 
     ...(preference ? { preference } : {}),
   };
 
+  const emptyDecisionMessage = "Empty file-open decision from host";
   let decision: FileOpenDecision;
   try {
     const reply = await invokeCommand<FileOpenDecision | null>(
@@ -265,7 +266,7 @@ export async function openSessionFileLink(options: OpenSessionFileLinkOptions): 
       route,
     );
     if (!reply || !reply.action) {
-      throw new Error("Empty file-open decision from host");
+      throw new Error(emptyDecisionMessage);
     }
     decision = reply;
   } catch (error) {
@@ -275,10 +276,13 @@ export async function openSessionFileLink(options: OpenSessionFileLinkOptions): 
       previewSessionFile(options);
       return;
     }
+    const message = errorMessageOf(error);
     pushToast(
       tr("files.openLinkFailed", {
         name: displayNameOf(options.path),
-        error: localizeHostError(errorMessageOf(error)),
+        error: message === emptyDecisionMessage
+          ? tr("phone.file.emptyOpenDecision")
+          : localizeHostError(message),
       }),
       "error",
     );

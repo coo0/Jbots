@@ -793,21 +793,21 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
       id: "new-file",
       label: tr("files.newFile"),
       icon: "plus",
-      accessibilityLabel: "New file",
+      accessibilityLabel: tr("files.newFile"),
       onSelect: () => createIn("file"),
     },
     {
       id: "new-folder",
       label: tr("files.newFolder"),
       icon: "folder-plus",
-      accessibilityLabel: "New folder",
+      accessibilityLabel: tr("files.newFolder"),
       onSelect: () => createIn("directory"),
     },
     {
       id: "upload-files",
       label: tr("files.uploadFiles"),
       icon: "upload",
-      accessibilityLabel: "Upload files",
+      accessibilityLabel: tr("phone.scene.files.uploadFiles"),
       onSelect: () => void uploadFilesFromPicker(target),
     },
     ...(canImportNativeFiles()
@@ -815,7 +815,7 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
           id: "paste",
           label: tr("common.paste"),
           icon: "clipboard-paste" as IconName,
-          accessibilityLabel: "Paste",
+          accessibilityLabel: tr("common.paste"),
           onSelect: () => void pasteFromClipboard(target),
         }]
       : []),
@@ -875,7 +875,7 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
       label: tr("common.rename"),
       icon: "edit",
       disabled: !hasSelection,
-      accessibilityLabel: "Rename",
+      accessibilityLabel: tr("common.rename"),
       onSelect: () => {
         if (target) selectedPath.set(target);
         startRename();
@@ -886,7 +886,7 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
       label: tr("files.reviewDiff"),
       icon: "git-branch",
       disabled: !hasSelection || !gitChanges()[selected],
-      accessibilityLabel: "Review diff",
+      accessibilityLabel: tr("files.reviewDiff"),
       onSelect: () => {
         if (selected) void openDiffReview(selected);
       },
@@ -899,7 +899,7 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
       confirmDelete: true,
       confirmAccessibilityLabel: "file-delete-confirm",
       disabled: !hasSelection,
-      accessibilityLabel: "Delete",
+      accessibilityLabel: tr("common.delete"),
       onSelect: () => {
         if (target) selectedPath.set(target);
         void removeSelected(target ?? selectedPath() ?? undefined);
@@ -1731,7 +1731,7 @@ function FileTree(props: {
               size={compactLayout() ? "md" : "xs"}
               iconSize={compactLayout() ? undefined : 12}
               tooltip={tr("files.refreshExplorer")}
-              accessibilityLabel="Refresh"
+              accessibilityLabel={tr("common.refresh")}
               onPress={() => void refreshDirectory(activeWorkspaceRoot())}
             />
             <View ref={el => fileActionsAnchor.set(el)} style={{ flexShrink: 0 }}>
@@ -3248,7 +3248,7 @@ function PreviewBody(props: { compact?: boolean; onDiffStats: (stats: DiffStats)
                 <SourceEditorPane file={file()} compact={props.compact} />
               </View>
               <SplitHandle
-                accessibilityLabel="Resize markdown split"
+                accessibilityLabel={tr("phone.scene.files.resizeMarkdownSplit")}
                 onReset={() => markdownSplitRatio.set(0.5)}
                 onDelta={dx => {
                   const width = Math.max(480, previewPaneWidth());
@@ -4227,7 +4227,7 @@ export function FilesScene(props: { compact?: boolean } = {}) {
             </If>
             <If when={explorerOpen()}>
               <SplitHandle
-                accessibilityLabel="Resize explorer pane"
+                accessibilityLabel={tr("phone.scene.files.resizeExplorer")}
                 onReset={() => explorerWidth.set(props.compact ? 236 : 260)}
                 onDelta={dx =>
                   explorerWidth.update(w =>

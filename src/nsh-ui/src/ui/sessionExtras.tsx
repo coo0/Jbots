@@ -51,6 +51,8 @@ import {
   type SessionGoal,
 } from "../goalStore";
 import { localizeHostError, tr, type MessageKey } from "../i18n";
+import { controllerPort } from "../controller/controllerPort";
+import { phoneUiError } from "./phone/phoneUiError";
 import {
   closeMcpApp,
   deliverScript,
@@ -105,7 +107,7 @@ import { Button, IconButton, TextField, focusRingStyle } from "./primitives";
 import { Icon } from "./icons";
 
 function errorText(error: unknown): string {
-  return localizeHostError(error instanceof Error ? error.message : String(error ?? ""));
+  return phoneUiError(error instanceof Error ? error.message : String(error ?? ""));
 }
 
 function goalTarget(): GoalTarget | null {
@@ -744,7 +746,7 @@ function BackgroundCommandsDialog(): JSX.Element {
               />
             </If>
             <If when={backgroundOutputNotice()}>
-              <FloatingNotice tone="info" message={errorText(backgroundOutputNotice())} />
+              <FloatingNotice tone="info" message={localizeHostError(backgroundOutputNotice())} />
             </If>
           </View>
         )}
@@ -925,7 +927,9 @@ function McpAppPanel(): JSX.Element {
         <If when={mcpAppError()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
             <Text accessibilityLabel="mcp-app-error" style={{ ...textStyle("label", { color: palette().textSecondary }), flex: 1, minWidth: 0 }}>
-              {mcpAppError() === "empty" ? tr("mcpApp.empty") : tr("mcpApp.failed", { error: errorText(mcpAppError()) })}
+              {mcpAppError() === "empty" ? tr("mcpApp.empty")
+                : mcpAppError() === "error" && controllerPort()?.bindNas ? tr("phone.ui.appLoadFailed")
+                : tr("mcpApp.failed", { error: errorText(mcpAppError()) })}
             </Text>
             <If when={mcpAppOpen()}>
               {current => (

@@ -56,6 +56,14 @@ pub struct AccountIdentity {
 
 /// The host's account session.
 pub trait AccountSession: Send + Sync + 'static {
+    /// An embedded controller may own its pin instead of using the desktop profile.
+    fn pinned_nas(&self) -> Option<openbitfun_services_core::tls_provider::NasEndpoint> {
+        None
+    }
+    /// Secure-store-only hosts must not persist a second, plaintext ticket cache.
+    fn allow_file_cache(&self) -> bool {
+        true
+    }
     /// The signed-in account; `None` while signed out.
     fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>>;
     /// A current OpenBitFun identity access token (`None`: signed out).
@@ -454,8 +462,15 @@ impl Link {
         self.stop_running(MeshState::Stopped).await;
     }
 
+    fn current_issuer(&self) -> Issuer {
+        self.session
+            .pinned_nas()
+            .map(Issuer::Nas)
+            .unwrap_or_else(|| Issuer::current(&self.options.issuer_url))
+    }
+
     async fn reconcile(self: &Arc<Self>) {
-        let issuer = Issuer::current(&self.options.issuer_url);
+        let issuer = self.current_issuer();
         if option_env!("JBOTS_SERVICES") == Some("1") && issuer.base().is_empty() {
             let reason = Some("No Link issuer is configured".into());
             if self.node().is_some() {
@@ -467,7 +482,7 @@ impl Link {
             return;
         }
         let account = self.session.identity().await;
-        if Issuer::current(&self.options.issuer_url) != issuer {
+        if self.current_issuer() != issuer {
             self.wake();
             return;
         }
@@ -609,6 +624,9 @@ impl Link {
     }
 
     fn load_cached(&self, account: &AccountIdentity, issuer: &Issuer) -> Option<CachedCredentials> {
+        if !self.session.allow_file_cache() {
+            return None;
+        }
         std::fs::read(self.options.data_dir.join(credentials_file(issuer)))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CachedCredentials>(&bytes).ok())
@@ -735,7 +753,7 @@ impl Link {
             })?;
         // Account token resolution may have crossed a NAS rebind. Do not
         // forward the new endpoint's token to the previous one.
-        if *issuer != Issuer::current(&self.options.issuer_url) {
+        if *issuer != self.current_issuer() {
             return Err(FetchError::Refused(
                 "The Link issuer changed; retrying".into(),
             ));
@@ -749,10 +767,13 @@ impl Link {
             self.options.tls_roots,
         )
         .await?;
-        if *issuer != Issuer::current(&self.options.issuer_url) {
+        if *issuer != self.current_issuer() {
             return Err(FetchError::Refused(
                 "The Link issuer changed; retrying".into(),
             ));
+        }
+        if !self.session.allow_file_cache() {
+            return Ok(credentials);
         }
         let cached = CachedCredentials {
             user_id: account.user_id.clone(),
@@ -816,7 +837,7 @@ impl Link {
             None => None,
         };
         let (credentials, from_cache) = self.credentials(&account, &issuer, tls.as_deref()).await?;
-        if issuer != Issuer::current(&self.options.issuer_url) {
+        if issuer != self.current_issuer() {
             return Err((
                 MeshState::Starting,
                 "The Link issuer changed; retrying".into(),

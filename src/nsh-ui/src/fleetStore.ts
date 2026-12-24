@@ -51,7 +51,12 @@ export const fleetPrompts = signal<FleetPromptsResponse | null>(null);
 export const fleetStoreError = signal("");
 
 /** The devices in the backend's order. */
-export const fleetDevices = computed<FleetDevice[]>(() => fleetNavigator()?.devices ?? []);
+import { nasAllowsTarget } from "./controller/controllerStore";
+import { controllerPort } from "./controller/controllerPort";
+export const fleetDevices = computed<FleetDevice[]>(() => {
+  const rows = fleetNavigator()?.devices ?? [];
+  return controllerPort()?.bindNas ? rows.filter(row => row.state === "online" && nasAllowsTarget(row.deviceId)) : rows;
+});
 /** The fleet-wide totals as the backend counted them. */
 export const fleetTotals = computed<FleetTotals | null>(() => fleetNavigator()?.totals ?? null);
 /** The pending prompts in the backend's order. */

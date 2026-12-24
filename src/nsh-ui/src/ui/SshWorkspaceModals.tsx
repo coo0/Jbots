@@ -26,6 +26,7 @@ import { loadAccountRecords, sshSecretNote } from "../accountRecordsStore";
 import { fleetActive } from "../bridge";
 import { fleetDeviceById } from "../fleetStore";
 import { localizeHostError, tr } from "../i18n";
+import { phoneUiError } from "./phone/phoneUiError";
 import {
   addLocalFolderToNewWorkspace,
   authPromptDescription,
@@ -273,7 +274,8 @@ function ModalAlertBanner(props: {
       {msg => (
         <FloatingNotice
           tone={props.tone ?? "danger"}
-          message={localizeHostError(msg(), "ssh")}
+          message={props.tone === "info" || props.tone === "warning"
+            ? localizeHostError(msg(), "ssh") : phoneUiError(msg(), "phone.ui.operationFailed", "ssh")}
           onDismiss={props.onDismiss}
         />
       )}
@@ -1208,7 +1210,7 @@ function SshConnectionModal() {
         <ModalAlertBanner message={sshError()} onDismiss={() => sshError.set("")} />
       }>
         <If when={sshError()}>
-          {error => <InlineBanner tone="danger" message={localizeHostError(error(), "ssh")} />}
+          {error => <InlineBanner tone="danger" message={phoneUiError(error(), "phone.ui.operationFailed", "ssh")} />}
         </If>
       </If>
       <ModalAlertBanner

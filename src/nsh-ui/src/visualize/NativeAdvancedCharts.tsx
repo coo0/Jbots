@@ -5,6 +5,8 @@
 
 import { Canvas, computed, Path2D, Scroll, signal, Text, View } from "nsh";
 import type { Signal } from "nsh";
+import { formatCount } from "../format";
+import { tr } from "../i18n";
 import { canvasFont, fontMono, palette, radii, space, textLineHeight, textSize, typeScale, uiFontWeight } from "../theme";
 import { Button } from "../ui/primitives";
 import { formatAxisTick, niceAxisScale } from "./chartScale";
@@ -341,7 +343,9 @@ function NativeRanking(props: {
       {sorted.length > limit ? (
         <View style={{ alignSelf: "flex-start" }}>
           <Button
-            label={expanded() === "1" ? "Show fewer" : `Show all (${sorted.length})`}
+            label={expanded() === "1"
+              ? tr("phone.chart.showFewer")
+              : tr("phone.chart.showAllWithCount", { count: formatCount(sorted.length) })}
             size="xs"
             variant="ghost"
             onPress={() => expanded.set(expanded() === "1" ? "0" : "1")}
@@ -1260,7 +1264,7 @@ export function NativeAdvancedChart(props: {
       ) : null}
 
       {prepared().rows.length === 0 ? (
-        <Text style={{ color: palette().textMuted, fontSize: textSize(12) }}>No observations</Text>
+        <Text style={{ color: palette().textMuted, fontSize: textSize(12) }}>{tr("phone.chart.noObservations")}</Text>
       ) : kind === "sparkline" ? (
         <NativeSparkline rows={prepared().rows} xKey={xKey} yKey={prepared().series[0] ?? activeColumns[1] ?? ""} />
       ) : kind === "ranking" || kind === "leaderboard" || kind === "rankedList" ? (

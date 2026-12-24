@@ -17,7 +17,8 @@ import { forgetComposerDraft } from "../composerDraftStore";
 import { controllerPort } from "../controller/controllerPort";
 import { refreshLoadedWorkspacePage } from "../deviceTree";
 import { fleetDeviceById, refreshFleetNavigator } from "../fleetStore";
-import { localizeHostError, tr } from "../i18n";
+import { tr } from "../i18n";
+import { phoneUiError } from "./phone/phoneUiError";
 import {
   activeWorkspaceId,
   activeWorkspaceKey,
@@ -53,7 +54,7 @@ const renameBusy = signal(false);
 const renameError = signal("");
 
 function errorText(error: unknown): string {
-  return localizeHostError(error instanceof Error ? error.message : String(error ?? ""));
+  return phoneUiError(error instanceof Error ? error.message : String(error ?? ""));
 }
 
 /** Whether the session is a row of the open workspace's catalogue (the session view's own list). */

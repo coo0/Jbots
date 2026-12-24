@@ -16,7 +16,7 @@ import { mergeSessionReferences, messageWithSessionReferences, sessionReferenceK
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
 import { isDesktopLocalShell, isDeviceOnThisMachine } from "./shared/deviceScope";
 import { resolveOpenBitFunFileUri } from "./ui/markdown";
-import { binaryFileHash, writeWorkspaceBinary } from "./workspaceBinaryFile";
+import { binaryFileHash, localizeWorkspaceUploadError, writeWorkspaceBinary } from "./workspaceBinaryFile";
 import { Clipboard, Picker, signal, untracked } from "nsh";
 
 /**
@@ -531,7 +531,7 @@ export async function stageFileBytesToTarget(
       // Only old hosts may need a text write. Never retry a refused transfer as a write.
       if (!isCommandUnavailable(error, "workspace_file_upload") ||
           bytes.byteLength > REMOTE_DROP_TEXT_FALLBACK_MAX_BYTES || bytes.includes(0)) {
-        reportTargetNotice(target, error instanceof Error ? error.message : String(error), "error");
+        reportTargetNotice(target, localizeWorkspaceUploadError(error), "error");
         return false;
       }
     }

@@ -1,5 +1,6 @@
 import { signal } from "nsh";
 import { fleetDeviceContext, invokeCommand, type InvokeCommandOptions } from "./bridge";
+import { localizeHostError, tr } from "./i18n";
 import { runStep } from "./state";
 
 /**
@@ -122,7 +123,7 @@ export async function loadMcpResources(): Promise<void> {
         if (!current()) return;
         mcpResourcesRows.set([]);
         mcpResourcesLoaded.set(true);
-        mcpResourcesNotice.set(error instanceof Error ? error.message : String(error));
+        mcpResourcesNotice.set(localizeHostError(error, "mcp"));
       }
     });
   } finally {
@@ -150,7 +151,10 @@ export async function openMcpResource(row: McpResourceRow): Promise<void> {
         const answer = await readMcpResource(serverId, row.uri, { target });
         if (current()) mcpResourceContent.set(renderContents(answer?.contents));
       } catch (error) {
-        if (current()) mcpResourceContent.set(`Could not read this resource: ${error instanceof Error ? error.message : String(error)}`);
+        if (current()) {
+          const detail = error instanceof Error ? error.message : String(error);
+          mcpResourceContent.set(tr("phone.file.mcpReadFailed", { detail: localizeHostError(detail, "mcp") }));
+        }
       }
     });
   } finally {

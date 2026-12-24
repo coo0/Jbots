@@ -3,6 +3,7 @@ import { readFileContent } from "./api";
 import { invokeCommand } from "./bridge";
 import type { WorkspaceKey } from "./fleetTypes";
 import { contentHash } from "./fileStore";
+import { tr } from "./i18n";
 import { emptyPdfReview, parsePdfReview, pdfReviewSidecar, type PdfReviewAnnotation, type PdfReviewData } from "./pdfReviewData";
 import { isWorkspaceFileMissing } from "./workspaceBinaryFile";
 
@@ -26,7 +27,7 @@ interface PdfReviewSnapshot {
 
 async function checkedHash(text: string): Promise<string> {
   const hash = await contentHash(text);
-  if (!hash) throw new Error("The review file hash is unavailable");
+  if (!hash) throw new Error(tr("phone.chat.reviewHashUnavailable"));
   return hash;
 }
 
@@ -71,7 +72,7 @@ export class PdfReviewSession {
       if (isWorkspaceFileMissing(error)) return { hash: "" };
       throw error;
     }
-    if (typeof text !== "string") throw new Error("The workspace returned an invalid review file");
+    if (typeof text !== "string") throw new Error(tr("phone.chat.invalidReviewFile"));
     return { text, hash: await checkedHash(text) };
   }
 

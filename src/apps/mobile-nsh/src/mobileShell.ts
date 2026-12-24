@@ -8,6 +8,7 @@
 
 import { lstat, mkdir, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { lifecycle, Notifications, platform } from "nsh";
+import { tr } from "../../../nsh-ui/src/i18n";
 import type { WindowShell } from "../../../nsh-ui/src/windowShell";
 import { MAX_REVIEW_PDF } from "../../../nsh-ui/src/pdfReviewData";
 
@@ -18,6 +19,7 @@ export interface MobileSharePort {
 
 export interface MobileShellDeps {
   share?: MobileSharePort;
+  showAlert?: NonNullable<WindowShell["phoneAlerts"]>["show"];
 }
 
 const exportDirectory = "${dataDir}/markdown-exports";
@@ -61,8 +63,8 @@ async function discardExpiredBinaryShares(root: string): Promise<void> {
   }
 }
 
-function unsupported(what: string): Promise<never> {
-  return Promise.reject(new Error(`${what} is not available on mobile`));
+function unsupported(): Promise<never> {
+  return Promise.reject(new Error(tr("error.unsupported")));
 }
 
 export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
@@ -74,6 +76,12 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
 
   return {
     id: "mobile",
+    phoneAlerts: deps.showAlert ? {
+      permission: ask => ask ? Notifications.requestPermission() : Notifications.permission(),
+      onPress: listen => Notifications.on("press", ({ id }) => listen(id)),
+      show: deps.showAlert,
+      close: id => Notifications.close(id),
+    } : undefined,
     nativeDragRegions: false,
     // Updates are distributed by the mobile store, never the remote desktop's updater.
     inAppUpdates: false,
@@ -90,20 +98,20 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
     minimize() {},
     close() {},
     toggleFullscreen() {
-      return unsupported("Fullscreen");
+      return unsupported();
     },
     async isFocused() {
       return lifecycle() === "active";
     },
     pickDirectory() {
-      return unsupported("Choosing a local folder");
+      return unsupported();
     },
     textFileExport: {
       kind: "share",
       async run({ title, fileName, text }) {
-        if (!share || !await share.available()) return unsupported("Sharing files");
+        if (!share || !await share.available()) return unsupported();
         if (!validExportName(fileName) || !textExportFileName.test(fileName)) {
-          throw new Error("Invalid text export filename");
+          throw new Error(tr("controller.invalidExport"));
         }
         await discardExpiredExports();
         await mkdir(exportDirectory, { recursive: true });
@@ -126,21 +134,21 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
     binaryFileExport: {
       kind: "share",
       async run({ title, fileName, base64, mimeType }) {
-        if (!share || !await share.available()) return unsupported("Sharing files");
+        if (!share || !await share.available()) return unsupported();
         const pdf = mimeType === "application/pdf" && /\.pdf$/i.test(fileName);
         const image = mimeType.startsWith("image/");
         const deckOrArchive =
           (mimeType === "application/vnd.openxmlformats-officedocument.presentationml.presentation" && /\.pptx$/i.test(fileName))
           || (mimeType === "application/zip" && /\.zip$/i.test(fileName));
         if ((!pdf && !image && !deckOrArchive) || !validExportName(fileName)) {
-          throw new Error(pdf ? "Invalid PDF export" : image ? "Invalid image export" : "Invalid file export");
+          throw new Error(tr("controller.invalidExport"));
         }
         const maxBytes = pdf ? MAX_REVIEW_PDF : deckOrArchive ? maxSharedDocumentBytes : maxSharedImageBytes;
         const tooLarge = pdf ? "pdf-too-large" : deckOrArchive ? "FILE_SHARE_TOO_LARGE" : "IMAGE_SHARE_TOO_LARGE";
         if (base64.length > Math.ceil(maxBytes / 3) * 4) throw new Error(tooLarge);
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
         if (bytes.length > maxBytes) throw new Error(tooLarge);
-        if (bytes.length === 0) throw new Error(pdf ? "PDF data is empty" : "File data is empty");
+        if (bytes.length === 0) throw new Error(tr("controller.emptyExport"));
         const root = pdf ? pdfExports : deckOrArchive ? miniAppExports : imageExports;
         await discardExpiredBinaryShares(root);
         const directory = root + "/" + crypto.randomUUID();
@@ -167,13 +175,13 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
       return () => undefined;
     },
     hideAfterCloseRequest() {
-      return unsupported("Hiding the window");
+      return unsupported();
     },
     minimizeToTray() {
-      return unsupported("The tray");
+      return unsupported();
     },
     quit() {
-      return unsupported("Quitting the remote backend");
+      return unsupported();
     },
     startIntegration() {
       return () => undefined;
