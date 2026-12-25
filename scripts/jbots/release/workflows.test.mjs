@@ -32,10 +32,20 @@ test('总入口复用三个独立工作流，自动发布预览，所有构建�
     if (name !== 'release') assert.equal(job.needs, 'check');
   }
   assert.deepEqual(all.jobs.release.needs, [...producers, 'sign']);
-  assert.equal(all.on.workflow_dispatch.inputs.draft, undefined);
+  assert.equal(all.on.workflow_dispatch, null);
   assert.equal(all.jobs.release.with, undefined);
   assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
   assert.equal(all.permissions.contents, 'read');
+});
+
+test('总入口仅把已验证归档编号交给预览目录工作流，不传密钥', () => {
+  assert.deepEqual(all.jobs.catalog, {
+    needs: 'release',
+    permissions: { contents: 'write', actions: 'read' },
+    uses: './.github/workflows/jbots-preview.yml',
+    with: { bundle: '${{ needs.release.outputs.bundle }}' },
+  });
+  assert.equal(release.on.workflow_call.outputs.bundle.value, '${{ jobs.verify.outputs.bundle }}');
 });
 
 test('汇总不重新编译，唯一写作业只能读取本次已验证的归档', () => {

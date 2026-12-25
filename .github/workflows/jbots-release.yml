@@ -4,6 +4,10 @@ on:
     branches: [develop]
     paths: ['products/jbots/release-sources.json']
   workflow_call:
+    outputs:
+      bundle:
+        description: Artifact ID of the verified release bundle
+        value: ${{ jobs.verify.outputs.bundle }}
   workflow_dispatch:
     inputs:
       sources:

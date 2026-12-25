@@ -17,32 +17,20 @@ function assertOptIn(trigger) {
   assert.equal(flag.default, false);
 }
 
-test('总构建推送预览要求受信入口、精确提交标记和推送前后标记文件变化', () => {
+test('总构建在受信 develop 固定开启三端预览，不提供选择开关', () => {
   assert.equal(all.name, 'JBots Build All');
   assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
+  assert.equal(all.on.workflow_dispatch, null);
   const { check } = all.jobs;
-  const [trust, checkout, verify] = check.steps;
+  const [trust] = check.steps;
   assert.match(trust.run, /test "\$GITHUB_REPOSITORY" = coo0\/Jbots && test "\$GITHUB_REF" = refs\/heads\/develop \|\| exit 1/);
-  assert.equal(checkout.if, "github.event_name == 'push' && github.workflow == 'JBots Build All' && !github.event.created && !github.event.deleted && contains(github.event.head_commit.message, '[jbots-preview]')");
-  assert.deepEqual(checkout.with, { 'fetch-depth': 0, 'persist-credentials': false });
-  assert.equal(verify.if, `steps.${checkout.id}.outcome == 'success'`);
-  assert.deepEqual(verify.env, {
-    PUSH_BEFORE: '${{ github.event.before }}',
-    HEAD_MESSAGE: '${{ github.event.head_commit.message }}',
-  });
-  assert.match(verify.run, /if \[\[ "\$HEAD_MESSAGE" == \*'\[jbots-preview\]'\* \]\]; then\s+changed=\$\(git diff --name-only "\$PUSH_BEFORE" "\$GITHUB_SHA" -- products\/jbots\/build-all\.txt\)\s+if \[\[ -n "\$changed" \]\]; then\s+echo 'enabled=true' >> "\$GITHUB_OUTPUT"/);
-  assert.equal(check.outputs.preview_push, '${{ steps.' + verify.id + '.outputs.enabled }}');
-});
-
-test('统一构建只转发明确选择的预览开关，不传给签名或发布作业', () => {
-  assertOptIn(all.on.workflow_dispatch);
+  assert.equal(check.steps.length, 1);
+  assert.equal(check.outputs, undefined);
   for (const name of Object.keys(builds)) {
     assert.equal(all.jobs[name].needs, 'check');
-    assert.equal(all.jobs[name].with.preview_updates, "${{ (github.event_name == 'workflow_dispatch' && inputs.preview_updates == true) || needs.check.outputs.preview_push == 'true' }}");
+    assert.equal(all.jobs[name].with.preview_updates, true);
   }
-  assert.equal(all.on.workflow_dispatch.inputs.draft_id, undefined);
-  assert.equal(all.jobs.release.with, undefined);
-  assert.doesNotMatch(JSON.stringify([all.jobs.sign, all.jobs.release]), /preview_updates|preview_push|JBOTS_PREVIEW_BUILD/);
+  assert.doesNotMatch(JSON.stringify([all.jobs.sign, all.jobs.release, all.jobs.catalog]), /preview_updates|preview_push|JBOTS_PREVIEW_BUILD/);
 });
 
 test('三端默认关闭预览，仅接受 develop 手动或受信总构建推送的显式开关', () => {

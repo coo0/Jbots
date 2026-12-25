@@ -4,58 +4,24 @@ on:
     branches: [develop]
     paths: ['products/jbots/build-all.txt']
   workflow_dispatch:
-    inputs:
-      preview_updates:
-        description: Enable the JBots preview update channel in all packages
-        type: boolean
-        default: false
 permissions:
   contents: read
 jobs:
   check:
     runs-on: ubuntu-24.04
-    outputs:
-      preview_push: ${{ steps.preview_push.outputs.enabled }}
     steps:
       - name: Require trusted develop branch
         run: test "$GITHUB_REPOSITORY" = coo0/Jbots && test "$GITHUB_REF" = refs/heads/develop || exit 1
-      - uses: actions/checkout@v5
-        id: preview_checkout
-        if: >-
-          github.event_name == 'push' && github.workflow == 'JBots Build All' &&
-          !github.event.created && !github.event.deleted &&
-          contains(github.event.head_commit.message, '[jbots-preview]')
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify preview push opt-in
-        id: preview_push
-        if: steps.preview_checkout.outcome == 'success'
-        env:
-          PUSH_BEFORE: ${{ github.event.before }}
-          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          # GitHub's contains() ignores case, and path filters can be bypassed on large pushes.
-          if [[ "$HEAD_MESSAGE" == *'[jbots-preview]'* ]]; then
-            changed=$(git diff --name-only "$PUSH_BEFORE" "$GITHUB_SHA" -- products/jbots/build-all.txt)
-            if [[ -n "$changed" ]]; then
-              echo 'enabled=true' >> "$GITHUB_OUTPUT"
-            fi
-          fi
   desktop:
     needs: check
     uses: ./.github/workflows/jbots-desktop.yml
     with:
-      preview_updates: >-
-        ${{ (github.event_name == 'workflow_dispatch' && inputs.preview_updates == true) ||
-        needs.check.outputs.preview_push == 'true' }}
+      preview_updates: true
   android:
     needs: check
     uses: ./.github/workflows/jbots-android.yml
     with:
-      preview_updates: >-
-        ${{ (github.event_name == 'workflow_dispatch' && inputs.preview_updates == true) ||
-        needs.check.outputs.preview_push == 'true' }}
+      preview_updates: true
       candidate_only: true
   # Bind environment secrets directly on the caller. Contract-tested against standalone signing.
   sign:
@@ -135,12 +101,18 @@ jobs:
     needs: check
     uses: ./.github/workflows/jbots-fnos.yml
     with:
-      preview_updates: >-
-        ${{ (github.event_name == 'workflow_dispatch' && inputs.preview_updates == true) ||
-        needs.check.outputs.preview_push == 'true' }}
+      preview_updates: true
   release:
     needs: [desktop, android, fnos, sign]
     permissions:
       actions: read
       contents: write
     uses: ./.github/workflows/jbots-release.yml
+  catalog:
+    needs: release
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/jbots-preview.yml
+    with:
+      bundle: ${{ needs.release.outputs.bundle }}
