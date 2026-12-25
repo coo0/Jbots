@@ -22,7 +22,7 @@ test('更新演练固定来源、独立验包且无发布能力', () => {
   assert.equal(rehearsal.steps.at(-1).with.path.trim(), 'rehearsal/preview.json\nrehearsal/test.pub');
 });
 
-test('总入口复用三个独立工作流，默认仅归集，所有构建成功后才能汇总', () => {
+test('总入口复用三个独立工作流，自动发布预览，所有构建成功后才能汇总', () => {
   const producers = ['desktop', 'android', 'fnos'];
   for (const name of [...producers, 'release']) {
     const job = all.jobs[name];
@@ -32,8 +32,8 @@ test('总入口复用三个独立工作流，默认仅归集，所有构建成�
     if (name !== 'release') assert.equal(job.needs, 'check');
   }
   assert.deepEqual(all.jobs.release.needs, [...producers, 'sign']);
-  assert.equal(all.on.workflow_dispatch.inputs.draft.default, false);
-  assert.equal(all.jobs.release.with.draft, "${{ github.event_name == 'workflow_dispatch' && inputs.draft == true }}");
+  assert.equal(all.on.workflow_dispatch.inputs.draft, undefined);
+  assert.equal(all.jobs.release.with, undefined);
   assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
   assert.equal(all.permissions.contents, 'read');
 });
@@ -41,14 +41,15 @@ test('总入口复用三个独立工作流，默认仅归集，所有构建成�
 test('汇总不重新编译，唯一写作业只能读取本次已验证的归档', () => {
   const { verify, preview } = release.jobs;
   assert.equal(release.permissions.contents, 'read');
-  for (const entry of [release.on.workflow_call, release.on.workflow_dispatch]) assert.equal(entry.inputs.draft.default, false);
+  assert.equal(release.on.workflow_dispatch.inputs.draft.default, false);
+  assert.equal(preview.steps.at(-1).env.PUBLISH_PREVIEW, "${{ github.workflow == 'JBots Build All' }}");
   assert.equal(verify.permissions, undefined);
   assert.equal(preview.permissions.contents, 'write');
   assert.equal(preview.needs, 'verify');
   assert.deepEqual(release.on.push, { branches: ['develop'], paths: ['products/jbots/release-sources.json'] });
   const reuse = `github.event_name == 'push' && github.workflow == '${release.name}'`;
   assert.equal(verify.steps.find(s => s.env?.REUSE).env.REUSE, '${{ ' + reuse + ' }}');
-  assert.equal(preview.if.trim(), `github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (inputs.draft == true || (${reuse} && startsWith(github.event.head_commit.message, '[jbots-draft] ')))`);
+  assert.equal(preview.if.trim(), `github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (github.workflow == 'JBots Build All' || inputs.draft == true || (${reuse} && startsWith(github.event.head_commit.message, '[jbots-draft] ')))`);
   assert.equal(preview.concurrency, 'jbots-unified-draft');
   assert.equal(verify.outputs.bundle, '${{ steps.archive.outputs.artifact-id }}');
   const download = preview.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));

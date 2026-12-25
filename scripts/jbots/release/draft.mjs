@@ -21,6 +21,12 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
   assert.equal(release.channel, 'preview');
   assert(GH_TOKEN && /^[a-f0-9]{40}$/.test(GITHUB_SHA), 'Missing token or invalid commit');
   assert(!DRAFT_ID || (/^[1-9]\d*$/.test(DRAFT_ID) && Number.isSafeInteger(Number(DRAFT_ID))), 'Invalid DRAFT_ID');
+  const publish = env.PUBLISH_PREVIEW === 'true';
+  if (publish) {
+    assert.equal(env.GITHUB_REF, 'refs/heads/develop');
+    assert.equal(env.GITHUB_WORKFLOW, 'JBots Build All');
+    assert(!DRAFT_ID, 'Cannot replace an existing draft during automatic publication');
+  }
   const dir = join(cwd, 'jbots-release');
   const names = [...packages, manifest];
   assert(lstatSync(dir).isDirectory());
@@ -190,9 +196,15 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
   }
   const final = await verify();
   assert(same(final.r) && final.r.body === metadata.body && final.assets.size === names.length, 'Incomplete draft');
+  if (publish) {
+    assert.equal(await api(`git/ref/tags/${tag}`), null, 'Tag already exists');
+    const published = await api(path, 'PATCH', { draft: false, prerelease: true, make_latest: 'false' });
+    assert(published.id === id && published.tag_name === tag && published.draft === false &&
+      published.prerelease === true, 'Unexpected publication state');
+  }
   return id;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(`Verified unpublished JBots draft: ${await writeDraft()}`);
+  console.log(`Verified JBots preview: ${await writeDraft()}`);
 }

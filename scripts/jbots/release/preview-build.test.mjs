@@ -34,14 +34,14 @@ test('总构建推送预览要求受信入口、精确提交标记和推送前�
   assert.equal(check.outputs.preview_push, '${{ steps.' + verify.id + '.outputs.enabled }}');
 });
 
-test('统一构建只转发明确选择的预览开关，不传给签名或草稿作业', () => {
+test('统一构建只转发明确选择的预览开关，不传给签名或发布作业', () => {
   assertOptIn(all.on.workflow_dispatch);
   for (const name of Object.keys(builds)) {
     assert.equal(all.jobs[name].needs, 'check');
     assert.equal(all.jobs[name].with.preview_updates, "${{ (github.event_name == 'workflow_dispatch' && inputs.preview_updates == true) || needs.check.outputs.preview_push == 'true' }}");
   }
-  assert.equal(all.on.workflow_dispatch.inputs.draft.default, false);
-  assert.equal(all.jobs.release.with.draft, "${{ github.event_name == 'workflow_dispatch' && inputs.draft == true }}");
+  assert.equal(all.on.workflow_dispatch.inputs.draft_id, undefined);
+  assert.equal(all.jobs.release.with, undefined);
   assert.doesNotMatch(JSON.stringify([all.jobs.sign, all.jobs.release]), /preview_updates|preview_push|JBOTS_PREVIEW_BUILD/);
 });
 

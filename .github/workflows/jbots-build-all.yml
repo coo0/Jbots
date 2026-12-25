@@ -9,14 +9,6 @@ on:
         description: Enable the JBots preview update channel in all packages
         type: boolean
         default: false
-      draft:
-        description: Create an unpublished preview draft after verification
-        type: boolean
-        default: false
-      draft_id:
-        description: Existing managed draft ID (only when updating)
-        type: string
-        required: false
 permissions:
   contents: read
 jobs:
@@ -26,11 +18,7 @@ jobs:
       preview_push: ${{ steps.preview_push.outputs.enabled }}
     steps:
       - name: Require trusted develop branch
-        env:
-          DRAFT_ID: ${{ inputs.draft_id }}
-        run: |
-          test "$GITHUB_REPOSITORY" = coo0/Jbots && test "$GITHUB_REF" = refs/heads/develop || exit 1
-          [[ -z "$DRAFT_ID" || ( '${{ inputs.draft }}' == true && "$DRAFT_ID" =~ ^[1-9][0-9]*$ ) ]]
+        run: test "$GITHUB_REPOSITORY" = coo0/Jbots && test "$GITHUB_REF" = refs/heads/develop || exit 1
       - uses: actions/checkout@v5
         id: preview_checkout
         if: >-
@@ -156,6 +144,3 @@ jobs:
       actions: read
       contents: write
     uses: ./.github/workflows/jbots-release.yml
-    with:
-      draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft == true }}
-      draft_id: ${{ inputs.draft_id || '' }}

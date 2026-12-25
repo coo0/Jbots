@@ -40,7 +40,11 @@ async function fixture(t) {
       assert.equal(method, 'PATCH');
       if (mock.failMetadata) return response(null, 500);
       Object.assign(record, JSON.parse(options.body));
-      assert(record.draft && record.prerelease);
+      assert(record.prerelease);
+      if (!record.draft) {
+        assert.equal(record.assets.length, 8);
+        assert.equal(record.make_latest, 'false');
+      }
       return response(record);
     }
     if (path === `releases/${record.id}/assets`) {
@@ -190,3 +194,23 @@ for (const kind of ['corrupt', 'failRename', 'failMetadata']) {
     assert(!mock.live().some(asset => asset.id === old[0].id));
   });
 }
+
+
+test('Build All publishes only verified previews on develop', async t => {
+  const mock = await fixture(t);
+  Object.assign(mock.env, { PUBLISH_PREVIEW: 'true', GITHUB_WORKFLOW: 'JBots Build All', GITHUB_REF: 'refs/heads/main' });
+  await assert.rejects(mock.run());
+  assert.equal(mock.writes.length, 0);
+  mock.env.GITHUB_REF = 'refs/heads/develop';
+  await mock.run();
+  assert.equal(mock.record.draft, false);
+  assert.equal(mock.record.prerelease, true);
+});
+
+test('corrupt uploads never become public', async t => {
+  const mock = await fixture(t);
+  Object.assign(mock.env, { PUBLISH_PREVIEW: 'true', GITHUB_WORKFLOW: 'JBots Build All', GITHUB_REF: 'refs/heads/develop' });
+  mock.corrupt = true;
+  await assert.rejects(mock.run());
+  assert.equal(mock.record.draft, true);
+});

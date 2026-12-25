@@ -4,13 +4,6 @@ on:
     branches: [develop]
     paths: ['products/jbots/release-sources.json']
   workflow_call:
-    inputs:
-      draft:
-        type: boolean
-        default: false
-      draft_id:
-        type: string
-        required: false
   workflow_dispatch:
     inputs:
       sources:
@@ -77,7 +70,7 @@ jobs:
     needs: verify
     if: >-
       github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' &&
-      (inputs.draft == true || (github.event_name == 'push' && github.workflow == 'JBots Unified Release' &&
+      (github.workflow == 'JBots Build All' || inputs.draft == true || (github.event_name == 'push' && github.workflow == 'JBots Unified Release' &&
       startsWith(github.event.head_commit.message, '[jbots-draft] ')))
     permissions:
       contents: write
@@ -98,9 +91,10 @@ jobs:
           artifact-ids: ${{ needs.verify.outputs.bundle }}
           merge-multiple: true
           path: verified
-      - name: Create or update unpublished preview only
+      - name: Publish verified Build All preview or stage standalone draft
         working-directory: verified
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ inputs.draft_id }}
+          PUBLISH_PREVIEW: ${{ github.workflow == 'JBots Build All' }}
         run: node ../scripts/jbots/release/draft.mjs
