@@ -1,5 +1,8 @@
 name: JBots Unified Release
 on:
+  push:
+    branches: [develop]
+    paths: ['products/jbots/release-sources.json']
   workflow_call:
     inputs:
       draft:
@@ -45,12 +48,20 @@ jobs:
         env:
           SOURCES: ${{ inputs.sources }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/jbots/release/sources.py
+          REUSE: ${{ github.event_name == 'push' && github.workflow == 'JBots Unified Release' }}
+        run: |
+          if [[ "$REUSE" == true ]]; then
+            SOURCES=$(cat products/jbots/release-sources.json)
+            test -n "$SOURCES"
+          fi
+          python3 -I scripts/jbots/release/sources.py
       - run: node scripts/jbots/release/bundle.mjs
       - name: Recheck Android identity, certificate and alignment without signing secrets
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
           bash scripts/jbots/release/verify-apk.sh jbots-release/*.apk
+          (cd jbots-release && sha256sum -c SHA256SUMS)
+          sed 's/^/    /' jbots-release/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         id: archive
         with:
@@ -64,7 +75,10 @@ jobs:
           retention-days: 14
   preview:
     needs: verify
-    if: inputs.draft && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    if: >-
+      github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' &&
+      (inputs.draft == true || (github.event_name == 'push' && github.workflow == 'JBots Unified Release' &&
+      startsWith(github.event.head_commit.message, '[jbots-draft] ')))
     permissions:
       contents: write
       actions: read
