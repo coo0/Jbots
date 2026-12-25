@@ -60,6 +60,9 @@ def resolve(key, run, sha, data, versions, current):
     if not combined and kind != 'desktop':
         labels.add('sign' if kind == 'android' else 'package')
     matches = [j for j in jobs if j['name'].split(' / ')[-1] in labels]
+    # Build All signs at the top level; its candidate-only child skips signing.
+    if combined and key == 'android' and any(j['name'] == name for j in matches):
+        matches = [j for j in matches if not (j['name'] == 'android / Sign Android' and j['conclusion'] == 'skipped')]
     require(len(matches) == 1 and matches[0]['conclusion'] == 'success', f'No successful job for {key}')
     job = matches[0]
     expected = {'android': f"JBots-Android-ARM64-signed-{versions['build']}-{job['run_attempt']}",

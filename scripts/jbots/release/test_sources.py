@@ -44,6 +44,16 @@ class Sources(unittest.TestCase):
         self.job.update(name='Sign Android')
         self.assertEqual(self.get(43)['id'], 77)
 
+    def test_build_all_top_level_signing(self):
+        top = dict(self.job, name='Sign Android')
+        self.job['conclusion'] = 'skipped'
+        data = self.info, [top, self.job], [self.item]
+        self.assertEqual(resolve('android', 42, SHA, data, VERSIONS, 42)['id'], 77)
+        for parent, child in [('success', 'success'), ('success', 'failure'), ('failure', 'skipped')]:
+            top['conclusion'], self.job['conclusion'] = parent, child
+            with self.assertRaises(ValueError):
+                resolve('android', 42, SHA, data, VERSIONS, 42)
+
     def test_legacy_runs_and_pinned_tags(self):
         self.info.update(path='.github/workflows/jbots-android.yml', status='completed', conclusion='success')
         self.job['name'] = 'sign'
