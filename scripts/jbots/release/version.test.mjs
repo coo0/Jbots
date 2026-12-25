@@ -17,34 +17,39 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, 'products/jbots');
   for (const name of ['mobile', 'fnos']) mkdirSync(join(dir, name), { recursive: true });
-  const config = { ...release, version: '3.5.1', desktop: '3.4.9', android: '3.4.2', build: 900, fnos: '3.4.3' };
+  const config = { version: '2.0.18', channel: 'preview', notes: 'test' };
   const save = overrides => writeFileSync(join(dir, 'release.jsonc'), '// preview\n' + JSON.stringify({ ...config, ...overrides }));
   save();
-  writeFileSync(join(dir, 'mobile/android.json'), JSON.stringify({ id: 'com.jbots.mobile', version: config.android, build: config.build }));
-  writeFileSync(join(dir, 'fnos/manifest'), `appname=jbots-relay\r\nplatform=x86\r\nversion=${config.fnos}\r\n`);
+  writeFileSync(join(dir, 'mobile/android.json'), JSON.stringify({ id: 'com.jbots.mobile' }));
+  writeFileSync(join(dir, 'fnos/manifest'), `appname=jbots-relay\r\nplatform=x86\r\nversion=@JBOTS_VERSION@\r\n`);
   return { root, config, save };
 }
 
-test('发行号和三端独立版本分别校验，拒绝混版与输出注入', t => {
+test('三端统一版本，安卓跨小版本和主版本递增，拒绝手动覆盖', t => {
   const { root, config, save } = fixture(t);
-  assert.deepEqual(readRelease(root), config);
-  for (const bad of [{ channel: 'stable' }, { desktop: '01.0.0' }, { version: '1.0.0\nbuild=99' }, { fnos: '1.0.0' },
+  for (const [version, build] of [['2.0.18', 18], ['2.0.19', 19], ['2.0.999', 999], ['2.1.0', 1000],
+    ['2.999.999', 999999], ['3.0.0', 1000000]]) {
+    save({ version });
+    assert.deepEqual(readRelease(root), { ...config, version, desktop: version, android: version, fnos: version, build });
+  }
+  for (const bad of [{ version: '2.0.17' }, { version: '2.1.1000' }, { version: '2.1000.0' },
+    { version: '2.01.0' }, { version: '2102.0.1' }, { channel: 'stable' }, { desktop: '01.0.0' }, { version: '1.0.0\nbuild=99' }, { fnos: '1.0.0' },
     { android: '1.0.0' }, { build: 15 }, { build: 901 }, { build: 1.2 }, { notes: '' }, { unexpected: true }]) {
     save(bad);
     assert.throws(() => readRelease(root), /release.jsonc/);
   }
 });
 
-test('JBots 包内 NSH 使用独立桌面版本，不使用发行号或旧 app.json 版本', t => {
+test('JBots 包内 NSH 使用统一发行版本，不使用旧 app.json 版本', t => {
   const { root, config } = fixture(t);
   const identity = desktopPackageIdentity({ rootDir: root, assembly: { productId: 'jbots', member: 'desktop', fallbackLocale: 'en' }, productNames: { en: 'JBots' } });
-  assert.equal(identity.version, config.desktop);
+  assert.equal(identity.version, config.version);
   const source = join(root, 'input');
   mkdirSync(source);
   writeFileSync(join(source, 'app.json'), '{"version":"0.0.1"}');
   for (const platform of ['linux', 'win32', 'darwin']) {
     copyUiBundle(source, join(root, platform), identity, platform);
-    assert.equal(JSON.parse(readFileSync(join(root, platform, 'app.json'))).version, config.desktop);
+    assert.equal(JSON.parse(readFileSync(join(root, platform, 'app.json'))).version, config.version);
   }
 });
 

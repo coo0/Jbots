@@ -1,10 +1,6 @@
 {
   // JBots release metadata is separate from OpenBitFun's workspace version.
-  "version": "2.0.17",
+  "version": "2.0.18",
   "channel": "preview",
-  "desktop": "2.0.1",
-  "android": "2.0.1",
-  "build": 17,
-  "fnos": "2.0.17",
   "notes": "JBots 三端独立构建与统一发行；仅用于预览验证。"
 }

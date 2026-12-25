@@ -5,7 +5,7 @@ fnpack=$(realpath "$(command -v "${FNPACK:-fnpack}")")
 CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 root=$PWD
 [[ -x $fnpack ]] || { echo '需要 fnpack 1.3.4' >&2; exit 1; }
-version=$(sed -n 's/^version=//p' products/jbots/fnos/manifest)
+version=$(node scripts/jbots/release/version.mjs | sed -n 's/^fnos=//p')
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '飞牛套件版本无效' >&2; exit 1; }
 node scripts/jbots/build.mjs check >/dev/null
 # Both validated values are single tokens or empty; do not evaluate shell code.
@@ -23,6 +23,8 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 pkg=$work/jbots-relay
 cp -R products/jbots/fnos "$pkg"
+sed -i "s/^version=@JBOTS_VERSION@$/version=$version/" "$pkg/manifest"
+grep -Fxq "version=$version" "$pkg/manifest"
 mkdir -p "$pkg/app/bin" "$pkg/app/ui/images" "$pkg/app/licenses"
 cp LICENSE "$pkg/"
 cp THIRD_PARTY_NOTICES.md "$pkg/app/licenses/"

@@ -8,6 +8,7 @@ import { mobilePackageCommand } from '../../package-mobile-nsh.mjs';
 import { syncVendorAssets } from '../../sync-nsh-vendor-assets.mjs';
 import { signDebug } from './android-sign.mjs';
 import { plan } from '../build.mjs';
+import { release } from '../release/version.mjs';
 import { verifyScope } from '../limits.mjs';
 import { readCatalogEnvironment } from '../shared/services.mjs';
 
@@ -17,9 +18,9 @@ const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
 export function androidManifest(product, config = readJson(join(root, 'products/jbots/mobile/android.json')),
   installer = Boolean(readCatalogEnvironment(root).JBOTS_CATALOG_URL)) {
-  const { id, version, build } = config;
-  if (id !== 'com.jbots.mobile' || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) ||
-      !Number.isInteger(build) || build < 1 || build > 2100000000 || product.displayName !== 'JBots') {
+  const { id } = config;
+  const { android: version, build } = release;
+  if (id !== 'com.jbots.mobile' || 'version' in config || 'build' in config || product.displayName !== 'JBots') {
     throw new Error('Invalid JBots Android identity or version');
   }
   const base = readJson(join(source, 'nsh.json'));
