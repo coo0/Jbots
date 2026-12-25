@@ -1,5 +1,13 @@
 name: JBots Preview Catalog
 on:
+  push:
+    branches: [develop]
+    paths: ['products/jbots/preview-channel.txt']
+  workflow_call:
+    inputs:
+      bundle:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       sources:
@@ -24,26 +32,26 @@ on:
         type: boolean
         default: false
       publish:
-        description: Request separate approval to update jbots-updates/v1/preview.json
+        description: Update jbots-updates/v1/preview.json
         type: boolean
         default: false
 permissions:
   contents: read
   actions: read
 env:
-  PUBLIC_RELEASE_ID: ${{ inputs.release_id }}
-  PREVIEW_SEQUENCE: ${{ inputs.sequence }}
-  PREVIEW_ROLLOUT: ${{ inputs.rollout }}
-  PREVIEW_PAUSED: ${{ inputs.paused }}
+  PUBLIC_RELEASE_ID: ${{ inputs.release_id || 'by-tag' }}
+  PREVIEW_SEQUENCE: ${{ inputs.sequence || github.run_id }}
+  PREVIEW_ROLLOUT: ${{ inputs.rollout || '100' }}
+  PREVIEW_PAUSED: ${{ inputs.paused == true }}
 jobs:
   candidate:
-    if: &trusted github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    if: (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '补签更新目录：')) && !inputs.bundle && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
     uses: ./.github/workflows/jbots-update-check.yml
     with:
       sources: ${{ inputs.sources }}
       candidate_only: true
   sign:
-    if: *trusted
+    if: always() && !cancelled() && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (needs.candidate.result == 'success' || (needs.candidate.result == 'skipped' && inputs.bundle != '' && github.workflow == 'JBots Build All'))
     needs: candidate
     environment: jbots-preview-signing
     runs-on: ubuntu-24.04
@@ -63,7 +71,7 @@ jobs:
       - &candidate
         uses: actions/download-artifact@v7
         with:
-          artifact-ids: ${{ needs.candidate.outputs.bundle }}
+          artifact-ids: ${{ inputs.bundle || needs.candidate.outputs.bundle }}
           merge-multiple: true
           path: verified
       - &tools
@@ -84,7 +92,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   verify:
-    if: *trusted
+    if: always() && !cancelled() && needs.sign.result == 'success'
     needs: [candidate, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -103,7 +111,7 @@ jobs:
         name: Recheck signatures and anonymous public downloads without the private key
         run: node scripts/jbots/release/preview-catalog.mjs verify verified output
   channel:
-    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && inputs.publish == true
+    if: always() && !cancelled() && needs.verify.result == 'success' && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (inputs.publish == true || inputs.bundle != '' || github.event_name == 'push')
     needs: [candidate, sign, verify]
     environment: jbots-preview-channel
     permissions:
@@ -118,7 +126,7 @@ jobs:
       - *candidate
       - *catalog
       - *tools
-      # Approval may have been pending while the public assets changed.
+      # Recheck public bytes immediately before advancing the channel.
       - *verify
       - name: Advance the preview catalog only
         env:

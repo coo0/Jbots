@@ -58,6 +58,14 @@ async function main([action, root, out, ...extra]) {
   const secret = takeSecret(action, process.env);
   try {
     assert(['sign', 'verify'].includes(action) && root && out && !extra.length, 'Expected sign|verify <bundle> <output-directory>');
+    if (process.env.PUBLIC_RELEASE_ID === 'by-tag') {
+      const { release } = await import('./version.mjs');
+      const response = await fetch(`https://api.github.com/repos/coo0/Jbots/releases/tags/jbots-v${release.version}`, {
+        redirect: 'error', signal: AbortSignal.timeout(30000),
+      });
+      assert(response.ok, `Cannot resolve public preview: ${response.status}`);
+      process.env.PUBLIC_RELEASE_ID = String((await response.json()).id);
+    }
     const settings = previewSettings(process.env);
     const publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url)));
     const file = join(out, 'preview.json');

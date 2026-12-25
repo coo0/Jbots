@@ -93,7 +93,8 @@ export async function publishPreview(text, key, api) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const token = process.env.GH_TOKEN;
   delete process.env.GH_TOKEN;
-  assert(token && process.env.GITHUB_REPOSITORY === repo && process.env.GITHUB_REF === 'refs/heads/develop' && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch');
+  assert(token && process.env.GITHUB_REPOSITORY === repo && process.env.GITHUB_REF === 'refs/heads/develop' && ['workflow_dispatch', 'push'].includes(process.env.GITHUB_EVENT_NAME) &&
+    ['JBots Build All', 'JBots Preview Catalog'].includes(process.env.GITHUB_WORKFLOW));
   const key = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url)));
   const text = readFileSync(process.argv[2], 'utf8');
   await publishPreview(text, key, async (resource, method = 'GET', body, optional = false) => {

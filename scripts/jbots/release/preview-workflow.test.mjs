@@ -9,8 +9,10 @@ const { candidate, sign, verify, channel } = preview.jobs;
 const trusted = "github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'";
 const verification = 'node scripts/jbots/release/preview-catalog.mjs verify verified output';
 
-test('预览仅手动触发，复用只读七包来源验证，不新建或修改发行版', () => {
-  assert.deepEqual(Object.keys(preview.on), ['workflow_dispatch']);
+test('预览支持总构建、显式补签和手动触发，复用只读七包来源验证，不新建或修改发行版', () => {
+  assert.deepEqual(preview.on.push, { branches: ['develop'], paths: ['products/jbots/preview-channel.txt'] });
+  assert.equal(preview.on.workflow_call.inputs.bundle.required, true);
+  assert.match(candidate.if, /补签更新目录：/);
   const { inputs } = preview.on.workflow_dispatch;
   assert.equal(inputs.release_id.required, true);
   assert.equal(inputs.sequence.required, true);
@@ -18,8 +20,8 @@ test('预览仅手动触发，复用只读七包来源验证，不新建或修�
   assert.equal(inputs.publish.default, false);
   assert.deepEqual(preview.permissions, { contents: 'read', actions: 'read' });
   assert.deepEqual(preview.env, {
-    PUBLIC_RELEASE_ID: '${{ inputs.release_id }}', PREVIEW_SEQUENCE: '${{ inputs.sequence }}',
-    PREVIEW_ROLLOUT: '${{ inputs.rollout }}', PREVIEW_PAUSED: '${{ inputs.paused }}',
+    PUBLIC_RELEASE_ID: "${{ inputs.release_id || 'by-tag' }}", PREVIEW_SEQUENCE: '${{ inputs.sequence || github.run_id }}',
+    PREVIEW_ROLLOUT: "${{ inputs.rollout || '100' }}", PREVIEW_PAUSED: '${{ inputs.paused == true }}',
   });
   assert.equal(candidate.uses, './.github/workflows/jbots-update-check.yml');
   assert.deepEqual(candidate.with, { sources: '${{ inputs.sources }}', candidate_only: true });
@@ -33,7 +35,8 @@ test('预览仅手动触发，复用只读七包来源验证，不新建或修�
 
 test('签名密钥仅在保护环境的单个步骤可用，只归档签名目录', () => {
   for (const job of [candidate, sign, verify]) {
-    assert.equal(job.if, trusted);
+    if (job !== verify) assert(job.if.includes(trusted));
+    else assert.match(job.if, /needs.sign.result == 'success'/);
     assert.equal(job.permissions, undefined);
   }
   assert.equal(sign.needs, 'candidate');
@@ -50,16 +53,18 @@ test('签名密钥仅在保护环境的单个步骤可用，只归档签名目�
   assert.equal(verify.steps.at(-1).run, verification);
 });
 
-test('按不可变归档编号复验，只有二次批准的渠道作业可以写入', () => {
+test('按不可变归档编号复验，只有复验成功后的渠道作业可以写入', () => {
   assert.deepEqual(Object.keys(preview.jobs).filter(key => preview.jobs[key].permissions?.contents === 'write'), ['channel']);
-  assert.equal(channel.if, `${trusted} && inputs.publish == true`);
+  assert(channel.if.includes(trusted));
+  assert.match(channel.if, /needs.verify.result == 'success'/);
+  assert.match(channel.if, /inputs.publish == true/);
   assert.equal(channel.environment, 'jbots-preview-channel');
   assert.equal(channel.concurrency, 'jbots-preview-channel');
   assert.deepEqual(channel.needs, ['candidate', 'sign', 'verify']);
   for (const job of [sign, verify, channel]) {
     assert.equal(job.steps.find(s => s.uses?.startsWith('actions/checkout')).with['persist-credentials'], false);
     const ids = job.steps.filter(s => s.uses?.startsWith('actions/download-artifact')).map(s => [s.with.path, s.with['artifact-ids']]);
-    const expected = [['verified', '${{ needs.candidate.outputs.bundle }}']];
+    const expected = [['verified', '${{ inputs.bundle || needs.candidate.outputs.bundle }}']];
     if (job !== sign) expected.push(['output', '${{ needs.sign.outputs.catalog }}']);
     assert.deepEqual(ids, expected);
   }
