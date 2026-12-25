@@ -1,0 +1,21 @@
+name: JBots Renew Preview
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/jbots-renew.yml']
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch on the only branch allowed to sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run jbots-renew.yml --repo coo0/Jbots --ref develop
