@@ -88,7 +88,11 @@ export async function verifyInput(root) {
 // Only GET exact public release URLs after matching all metadata. No GitHub token follows redirects.
 export async function recheckPublicBytes(info, record, id, request = fetch) {
   verifyPublicRelease(info, record, id);
-  for (const asset of info.assets) {
+  await checkDownloads(info.assets, request);
+}
+
+export async function checkDownloads(assets, request = fetch, onChunk = () => {}) {
+  for (const asset of assets) {
     let url = asset.browser_download_url;
     const signal = AbortSignal.timeout(300000);
     for (let redirects = 0; ; redirects++) {
@@ -110,6 +114,7 @@ export async function recheckPublicBytes(info, record, id, request = fetch) {
         length += chunk.byteLength;
         assert(length <= asset.size, 'Oversized public asset');
         hash.update(chunk);
+        onChunk(asset, chunk);
       }
       assert(length === asset.size && `sha256:${hash.digest('hex')}` === asset.digest, `Public bytes differ: ${asset.name}`);
       break;

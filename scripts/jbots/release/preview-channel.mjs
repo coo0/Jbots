@@ -13,7 +13,7 @@ const ref = 'heads/jbots-updates';
 const path = 'v1/preview.json';
 const raw = `https://raw.githubusercontent.com/${repo}/jbots-updates/${path}`;
 
-function verified(text, key) {
+export function verified(text, key) {
   assert(Buffer.byteLength(text) <= 65536);
   const envelope = JSON.parse(text);
   assert.equal(text, JSON.stringify(envelope));
@@ -67,7 +67,7 @@ export function validateTransition(text, key, previous, now = Math.floor(Date.no
   return next;
 }
 
-export async function publishPreview(text, key, api) {
+export async function publishPreview(text, key, api, expected) {
   const head = await api(`ref/${ref}`, 'GET', undefined, true);
   let previous;
   if (head) {
@@ -81,6 +81,7 @@ export async function publishPreview(text, key, api) {
     assert.equal(blob.encoding, 'base64');
     previous = Buffer.from(blob.content, 'base64').toString('utf8');
   }
+  if (expected !== undefined) assert.equal(previous, expected, 'Preview changed during renewal');
   const next = validateTransition(text, key, previous);
   if (previous === text) return;
   const tree = await api('trees', 'POST', { tree: [{ path, type: 'blob', mode: '100644', content: text }] });
@@ -93,8 +94,15 @@ export async function publishPreview(text, key, api) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const token = process.env.GH_TOKEN;
   delete process.env.GH_TOKEN;
-  assert(token && process.env.GITHUB_REPOSITORY === repo && process.env.GITHUB_REF === 'refs/heads/develop' && ['workflow_dispatch', 'push'].includes(process.env.GITHUB_EVENT_NAME) &&
-    ['JBots Build All', 'JBots Preview Catalog'].includes(process.env.GITHUB_WORKFLOW));
+  const renewal = process.env.GITHUB_WORKFLOW === 'JBots Renew Preview';
+  assert(token && process.env.GITHUB_REPOSITORY === repo && process.env.GITHUB_REF === 'refs/heads/develop');
+  if (renewal) {
+    assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch');
+    assert(process.argv[3], 'Missing original preview');
+  } else {
+    assert(['workflow_dispatch', 'push'].includes(process.env.GITHUB_EVENT_NAME) &&
+      ['JBots Build All', 'JBots Preview Catalog'].includes(process.env.GITHUB_WORKFLOW));
+  }
   const key = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url)));
   const text = readFileSync(process.argv[2], 'utf8');
   await publishPreview(text, key, async (resource, method = 'GET', body, optional = false) => {
@@ -105,7 +113,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (optional && response.status === 404) return null;
     assert(response.ok, `Git reference operation failed: ${response.status}`);
     return response.json();
-  });
+  }, renewal ? readFileSync(process.argv[3], 'utf8') : undefined);
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(raw, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     if (response.ok && await response.text() === text) break;

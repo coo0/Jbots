@@ -67,6 +67,7 @@ test('only a standalone single-file preview branch is writable, with non-force a
   }
   const start = sign(1), next = sign(2);
   await publishPreview(start, key, api);
+  await assert.rejects(publishPreview(next, key, api, next), /changed during renewal/);
   await publishPreview(next, key, api);
   await publishPreview(next, key, api);
   await assert.rejects(publishPreview(start, key, api), /sequence/);

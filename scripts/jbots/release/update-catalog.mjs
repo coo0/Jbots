@@ -34,6 +34,10 @@ function payload(record, { sequence, issuedAt, paused, rollout }, signature, int
 // Sign exact bytes, not a parsed/reserialized object. The caller owns the key and scratch directory.
 export function signCatalog(root, record, { sequence, issuedAt = now(), paused, rollout, interactive = [] }, dir, secret, publicKey) {
   const content = payload(record, { sequence, issuedAt, paused, rollout }, name => signFile(packagePath(root, name), secret, publicKey), interactive);
+  return signPayload(content, dir, secret, publicKey);
+}
+
+export function signPayload(content, dir, secret, publicKey) {
   const bytes = Buffer.from(JSON.stringify(content));
   const path = join(dir, 'payload');
   writeFileSync(path, bytes, { flag: 'wx' });

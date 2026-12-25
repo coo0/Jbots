@@ -1,0 +1,97 @@
+name: JBots Renew Preview
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    if: github.repository == 'coo0/Jbots' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch on the only branch allowed to sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run jbots-renew.yml --repo coo0/Jbots --ref develop
+  check:
+    if: github.repository == 'coo0/Jbots' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    outputs:
+      due: ${{ steps.check.outputs.due }}
+      source: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - &tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - name: Read current channel without CDN caching
+        run: |
+          curl -fsS --max-time 30 --max-filesize 65536 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/coo0/Jbots/contents/v1/preview.json?ref=jbots-updates' -o original.json
+      - id: check
+        run: node scripts/jbots/release/renew-preview.mjs check
+      - id: archive
+        if: steps.check.outputs.due == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: original-${{ github.run_attempt }}
+          path: original.json
+          retention-days: 2
+          if-no-files-found: error
+  sign:
+    needs: check
+    if: needs.check.outputs.due == 'true'
+    runs-on: ubuntu-24.04
+    environment: jbots-preview-signing
+    timeout-minutes: 15
+    outputs:
+      signed: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - *node
+      - *tools
+      - &source
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.check.outputs.source }}
+          merge-multiple: true
+      - run: node scripts/jbots/release/renew-preview.mjs sign
+        env:
+          JBOTS_PREVIEW_SECRET_B64: ${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}
+      - id: archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: renewed-${{ github.run_attempt }}
+          path: renewed.json
+          retention-days: 2
+          if-no-files-found: error
+  publish:
+    needs: [check, sign]
+    environment: jbots-preview-channel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *node
+      - *tools
+      - *source
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed }}
+          merge-multiple: true
+      - run: node scripts/jbots/release/renew-preview.mjs verify
+      - run: node scripts/jbots/release/preview-channel.mjs renewed.json original.json
+        env:
+          GH_TOKEN: ${{ github.token }}
