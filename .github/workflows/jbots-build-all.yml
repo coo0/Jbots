@@ -31,11 +31,87 @@ jobs:
   android:
     needs: check
     uses: ./.github/workflows/jbots-android.yml
+    with:
+      candidate_only: true
+  # Bind environment secrets directly on the caller. Contract-tested against standalone signing.
+  sign:
+    name: Sign Android
+    needs: android
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: jbots-android-signing
+    env:
+      VERSION: ${{ needs.android.outputs.version }}
+      BUILD: ${{ needs.android.outputs.build }}
+      CERT: cd07487d0450be79bf9498e091faa0eb61511e8c348502cee791784436a0bdcb
+    steps:
+      # Fresh runner: no checkout, dependency installation scripts or build caches.
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.android.outputs.candidate }}
+          path: incoming
+      - name: Prepare verification tools and check candidate
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          echo "$tools" >> "$GITHUB_PATH"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD" =~ ^[0-9]+$ && "$BUILD" -ge 16 ]]
+          "$tools/aapt" dump badging incoming/candidate.apk > candidate.txt
+          grep -F "package: name='com.jbots.mobile' versionCode='$BUILD' versionName='$VERSION'" candidate.txt
+          grep -Fx "application-label:'JBots'" candidate.txt
+          grep -Fx "native-code: 'arm64-v8a'" candidate.txt
+          "$tools/zipalign" -c -P 16 4 incoming/candidate.apk
+          mkdir output
+      - name: Sign only with the existing JBots certificate
+        env:
+          STORE_B64: ${{ secrets.JBOTS_ANDROID_P12_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.JBOTS_ANDROID_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${STORE_B64:?Missing PKCS12}" "${STORE_PASSWORD:?Missing password}"
+          keys=$(mktemp -d "$RUNNER_TEMP/jbots.XXXXXXXX")
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s' "$STORE_B64" | base64 --decode > "$keys/store.p12"
+          printf '%s\n' "$STORE_PASSWORD" > "$keys/pass"
+          unset STORE_B64 STORE_PASSWORD
+          digest=$(keytool -exportcert -keystore "$keys/store.p12" -storetype PKCS12 -alias jbots-debug -storepass:file "$keys/pass" | sha256sum)
+          [[ "${digest%% *}" == "$CERT" ]] || { echo 'Wrong JBots certificate'; exit 1; }
+          apksigner sign --ks "$keys/store.p12" --ks-key-alias jbots-debug --ks-pass "file:$keys/pass" \
+            --v4-signing-enabled false --out "output/JBots-$VERSION-$BUILD-android-arm64-v8a-debug.apk" --in incoming/candidate.apk
+      - name: Verify final APK and publish checksum in job summary
+        run: |
+          cd output
+          apk="JBots-$VERSION-$BUILD-android-arm64-v8a-debug.apk"
+          apksigner verify --verbose --print-certs "$apk" > ../signers.txt
+          grep -Fx 'Number of signers: 1' ../signers.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $CERT" ../signers.txt
+          grep -E '^Verified using v2 scheme .*: true$' ../signers.txt
+          grep -E '^Verified using v3 scheme .*: true$' ../signers.txt
+          aapt dump badging "$apk" > ../final.txt
+          cmp ../candidate.txt ../final.txt
+          zipalign -c -P 16 4 "$apk"
+          unzip -tq "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          sha256sum -c "$apk.sha256"
+          cat "$apk.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: JBots-Android-ARM64-signed-${{ needs.android.outputs.build }}-${{ github.run_attempt }}
+          path: |
+            output/*.apk
+            output/*.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
   fnos:
     needs: check
     uses: ./.github/workflows/jbots-fnos.yml
   release:
-    needs: [desktop, android, fnos]
+    needs: [desktop, android, fnos, sign]
     permissions:
       actions: read
       contents: write

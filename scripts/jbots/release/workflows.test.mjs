@@ -17,7 +17,7 @@ test('总入口复用三个独立工作流，默认仅归集，所有构建成�
     assert.equal(job.secrets, undefined);
     if (name !== 'release') assert.equal(job.needs, 'check');
   }
-  assert.deepEqual(all.jobs.release.needs, producers);
+  assert.deepEqual(all.jobs.release.needs, [...producers, 'sign']);
   assert.equal(all.on.workflow_dispatch.inputs.draft.default, false);
   assert.equal(all.jobs.release.with.draft, "${{ github.event_name == 'workflow_dispatch' && inputs.draft == true }}");
   assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
@@ -40,4 +40,17 @@ test('汇总不重新编译，唯一写作业只能读取本次已验证的归�
   assert.doesNotMatch(JSON.stringify(release), /cargo build|package-desktop|android\.mjs|package-fnos|secrets\./);
   const pin = workflow('android').jobs.sign.env.CERT;
   assert.ok(read('verify-apk.sh').includes(`cert=${pin}\n`));
+});
+
+test('总入口只复用无密钥候选构建，顶层独立签名与单端完全一致', () => {
+  const android = workflow('android');
+  assert.equal(all.jobs.android.with.candidate_only, true);
+  assert.equal(android.on.workflow_call.inputs.candidate_only.default, false);
+  assert.equal(android.jobs.sign.if, 'inputs.candidate_only != true');
+  for (const key of ['version', 'build', 'candidate']) {
+    assert.equal(android.on.workflow_call.outputs[key].value, '${{ jobs.package.outputs.' + key + ' }}');
+  }
+  const { if: condition, ...sign } = android.jobs.sign;
+  const expected = JSON.parse(JSON.stringify(sign).replaceAll('needs.package.', 'needs.android.'));
+  assert.deepEqual(all.jobs.sign, { ...expected, needs: 'android', defaults: android.defaults });
 });

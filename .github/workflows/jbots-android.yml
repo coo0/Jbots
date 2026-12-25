@@ -2,6 +2,17 @@ name: JBots Android ARM64
 
 on:
   workflow_call:
+    inputs:
+      candidate_only:
+        type: boolean
+        default: false
+    outputs:
+      candidate:
+        value: ${{ jobs.package.outputs.candidate }}
+      version:
+        value: ${{ jobs.package.outputs.version }}
+      build:
+        value: ${{ jobs.package.outputs.build }}
   workflow_dispatch:
   push:
     branches: [develop]
@@ -74,6 +85,7 @@ jobs:
           compression-level: 0
 
   sign:
+    if: inputs.candidate_only != true
     name: Sign Android
     needs: package
     runs-on: ubuntu-24.04
