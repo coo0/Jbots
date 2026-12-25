@@ -52,13 +52,14 @@ async function request(action: string, options?: RequestInit): Promise<Response>
   return response
 }
 
-export async function listGroups(signal?: AbortSignal): Promise<Group[]> {
-  const data = await (await request('groups', { signal })).json() as { groups?: Group[] } | null
+export async function listGroups(signal?: AbortSignal): Promise<{ groups: Group[]; fnosVersion: string | null }> {
+  const response = await request('groups', { signal })
+  const data = await response.json() as { groups?: Group[] } | null
   if (!Array.isArray(data?.groups) || !data.groups.every(group =>
     typeof group?.id === 'string' && typeof group.name === 'string' && Array.isArray(group.devices) &&
     group.devices.every((device: Device) => typeof device?.id === 'string' && typeof device.name === 'string')
   )) throw new Error('设备列表响应无效')
-  return data.groups
+  return { groups: data.groups, fnosVersion: response.headers.get('x-jbots-fnos-version') }
 }
 
 function postRequest(action: string, body: object, signal?: AbortSignal) {
@@ -78,4 +79,46 @@ export async function revealBinding(group: string, signal: AbortSignal): Promise
   const data = await (await postRequest('reveal', { group }, signal)).json() as { password?: unknown } | null
   if (typeof data?.password !== 'string') throw new Error('绑定密码响应无效')
   return data.password
+}
+
+const updateStatuses = ['disabled', 'current', 'manual', 'paused', 'outsideRollout', 'failed', 'busy'] as const
+
+export interface UpdateReport {
+  status: typeof updateStatuses[number]
+  checkedAt: number | null
+  version: string | null
+  build: number | null
+  notes: string | null
+  url: string | null
+  error: string | null
+}
+
+export async function downloadFnosUpdate(url: string, signal: AbortSignal): Promise<string> {
+  const response = await postRequest('updates/download', { url }, signal)
+  const digest = response.headers.get('x-jbots-sha256')
+  const filename = url.slice(url.lastIndexOf('/') + 1)
+  if (!digest || !/^[0-9a-f]{64}$/.test(digest) ||
+      response.headers.get('content-type') !== 'application/octet-stream' ||
+      response.headers.get('content-disposition') !== `attachment; filename="${filename}"`) {
+    throw new Error('更新包响应无效')
+  }
+  const blob = await response.blob()
+  if (!blob.size || blob.size !== Number(response.headers.get('content-length'))) throw new Error('更新包不完整')
+  signal.throwIfAborted()
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = filename
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+  return digest
+}
+
+export async function checkFnosUpdate(): Promise<UpdateReport> {
+  const data = await (await postRequest('updates/check', {})).json() as UpdateReport | null
+  if (!data || !updateStatuses.includes(data.status) ||
+      ![data.version, data.notes, data.url, data.error].every(value => value === null || typeof value === 'string') ||
+      ![data.checkedAt, data.build].every(value => value === null || Number.isSafeInteger(value))) {
+    throw new Error('更新检查响应无效')
+  }
+  return data
 }

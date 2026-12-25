@@ -1,3 +1,4 @@
 #!/bin/bash
-# State is owned by fnOS; never reset it during this phase.
-exit 0
+# Older releases did not create snapshots. Do not invent one after replacement.
+[[ -n ${TRIM_PKGVAR:-} && -e $TRIM_PKGVAR/state/.jbots-upgrades/latest ]] || exit 0
+exec "${0%/*}/main" verify-upgrade

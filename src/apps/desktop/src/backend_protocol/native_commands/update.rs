@@ -14,7 +14,8 @@
 //! serve a signed macOS bundle, Windows installer or portable ZIP, and Linux
 //! portable tarball under their respective native platform keys.
 
-use crate::jbots::{configured_feed, enabled as independent_updates};
+use crate::jbots::updates::Report as JBotsUpdateReport;
+use crate::jbots::{enabled as jbots_build, updates as jbots_updates};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -49,17 +50,19 @@ fn package_kind() -> Result<&'static str, String> {
     })
 }
 
-fn local_update_supported() -> bool {
-    let enabled = if independent_updates() {
-        configured_feed().is_some()
-    } else {
-        is_upstream_product()
-    };
-    enabled && cfg!(any(target_os = "macos", windows, target_os = "linux"))
+fn in_place_update_supported() -> bool {
+    !jbots_build()
+        && is_upstream_product()
+        && cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }
 
 pub(crate) fn start_automatic_updates(host: &Arc<NativeHost>) {
-    if !local_update_supported() || release_pubkey().is_none() {
+    let enabled = if jbots_build() {
+        jbots_updates::configured()
+    } else {
+        in_place_update_supported() && release_pubkey().is_some()
+    };
+    if !enabled {
         return;
     }
     let host = Arc::downgrade(host);
@@ -92,6 +95,18 @@ async fn check_automatic_update(host: &NativeHost) -> Result<bool, String> {
     if !enabled {
         return Ok(false);
     }
+    if jbots_build() {
+        let report = jbots_updates::check(false).await;
+        if report.status == "busy" {
+            return Ok(false);
+        }
+        // Only the local status command can read the report; the event carries no data.
+        let _ = host.emit("update://availability", Value::Null);
+        if report.status == "failed" {
+            return Err("JBots update discovery failed".into());
+        }
+        return Ok(true);
+    }
     discover_controller_update().await?;
     let _ = host.emit("update://availability", Value::Null);
     Ok(true)
@@ -100,8 +115,8 @@ async fn check_automatic_update(host: &NativeHost) -> Result<bool, String> {
 /// The release key the build was signed for. Packaging passes the public key
 /// the Tauri build injects into its updater config (`TAURI_UPDATER_PUBKEY`).
 fn release_pubkey() -> Option<&'static str> {
-    if independent_updates() {
-        return configured_feed().map(|(_, _, key)| key);
+    if jbots_build() {
+        return None;
     }
     option_env!("OPENBITFUN_NATIVE_UPDATER_PUBKEY")
         .or(option_env!("TAURI_UPDATER_PUBKEY"))
@@ -110,8 +125,8 @@ fn release_pubkey() -> Option<&'static str> {
 }
 
 fn unavailable_message() -> String {
-    if independent_updates() {
-        return "In-app updates are not configured for this build".to_string();
+    if jbots_build() {
+        return UNSUPPORTED_IN_PLACE_UPDATE.into();
     }
     NO_RELEASE_KEY.into()
 }
@@ -130,14 +145,8 @@ fn platform_key() -> String {
 /// Manifest URLs in the order they are tried. Development builds may point at
 /// a local manifest with `OPENBITFUN_NATIVE_UPDATER_ENDPOINT`.
 fn endpoints() -> Vec<String> {
-    if independent_updates() {
-        let Some((primary, fallback, _)) = configured_feed() else {
-            return Vec::new();
-        };
-        return std::iter::once(primary)
-            .chain(fallback)
-            .map(str::to_owned)
-            .collect();
+    if jbots_build() {
+        return Vec::new();
     }
     if cfg!(any(debug_assertions, feature = "devtools")) {
         if let Ok(endpoint) = std::env::var("OPENBITFUN_NATIVE_UPDATER_ENDPOINT") {
@@ -298,6 +307,8 @@ struct CheckResponse {
     latest_version: Option<String>,
     release_notes: Option<String>,
     release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jbots_update: Option<JBotsUpdateReport>,
     #[serde(skip)]
     package_unavailable: bool,
 }
@@ -310,6 +321,7 @@ fn check_response(release: Option<&Release>) -> CheckResponse {
             latest_version: Some(release.version.to_string()),
             release_notes: release.notes.clone(),
             release_date: release.date.clone(),
+            jbots_update: None,
             package_unavailable: false,
         },
         _ => CheckResponse {
@@ -318,9 +330,19 @@ fn check_response(release: Option<&Release>) -> CheckResponse {
             latest_version: None,
             release_notes: None,
             release_date: None,
+            jbots_update: None,
             package_unavailable: release.is_some(),
         },
     }
+}
+
+fn jbots_check_response(report: JBotsUpdateReport) -> Result<Value, String> {
+    // Legacy clients must never treat a manual offer as an in-app update.
+    let response = CheckResponse {
+        jbots_update: Some(report),
+        ..check_response(None)
+    };
+    serde_json::to_value(response).map_err(|error| error.to_string())
 }
 
 static AVAILABLE_UPDATE: std::sync::Mutex<Option<CheckResponse>> = std::sync::Mutex::new(None);
@@ -328,7 +350,7 @@ static CONTROLLER_CHECKED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn refresh_peers_after_local_check(host: &Arc<openbitfun_obp::fleet::host::FleetHost>) {
-    if CONTROLLER_CHECKED.load(std::sync::atomic::Ordering::Relaxed) {
+    if !jbots_build() && CONTROLLER_CHECKED.load(std::sync::atomic::Ordering::Relaxed) {
         host.refresh_peer_updates();
     }
 }
@@ -345,7 +367,7 @@ async fn discover_controller_update() -> Result<CheckResponse, String> {
 pub(crate) async fn check_peer_update(
     host: &NativeHost,
 ) -> Result<FleetPeerUpdateCheckResponse, String> {
-    if !local_update_supported() {
+    if !in_place_update_supported() {
         return Err(UNSUPPORTED_IN_PLACE_UPDATE.to_string());
     }
     if release_pubkey().is_none() {
@@ -363,6 +385,9 @@ pub(crate) async fn check_peer_update(
 }
 
 pub(crate) async fn publish_peer_update(digest: &FleetDigestProducer) {
+    if jbots_build() {
+        return;
+    }
     let version = AVAILABLE_UPDATE
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -372,7 +397,7 @@ pub(crate) async fn publish_peer_update(digest: &FleetDigestProducer) {
 }
 
 async fn discover_update() -> Result<CheckResponse, String> {
-    if !is_upstream_product() {
+    if jbots_build() || !is_upstream_product() {
         return Err("No in-app update channel is configured for this product".into());
     }
     static CHECK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -406,7 +431,7 @@ pub(crate) async fn start_peer_update(
     digest: Arc<FleetDigestProducer>,
     version: String,
 ) -> Result<(), String> {
-    if !local_update_supported() || release_pubkey().is_none() {
+    if !in_place_update_supported() || release_pubkey().is_none() {
         return Err(UNSUPPORTED_IN_PLACE_UPDATE.to_string());
     }
     if !host.shell().offers(update_shell_operation()) {
@@ -486,11 +511,25 @@ pub(in crate::backend_protocol) fn check_for_updates(
 ) -> DispatchFuture<'_> {
     let _ = (host, args);
     Box::pin(async move {
+        if jbots_build() {
+            return jbots_check_response(jbots_updates::check(true).await);
+        }
         if release_pubkey().is_none() {
             return Err(unavailable_message());
         }
         serde_json::to_value(discover_controller_update().await?).map_err(|error| error.to_string())
     })
+}
+
+fn jbots_status_response(include_download: bool) -> Value {
+    if !include_download {
+        return Value::Null;
+    }
+    let mut status = json!({ "pending": null, "download": null, "available": null });
+    if let Some(report) = jbots_updates::last_report() {
+        status["jbotsUpdate"] = json!(report);
+    }
+    status
 }
 
 pub(in crate::backend_protocol) fn get_pending_update(
@@ -506,12 +545,8 @@ pub(in crate::backend_protocol) fn get_pending_update(
             include_download: bool,
         }
         let request: StatusRequest = arg_or_default(&args, "request", "get_pending_update")?;
-        if independent_updates() && configured_feed().is_none() {
-            return Ok(if request.include_download {
-                json!({ "pending": null, "download": null, "available": null })
-            } else {
-                Value::Null
-            });
+        if jbots_build() {
+            return Ok(jbots_status_response(request.include_download));
         }
         if request.include_download {
             let active = download_progress().clone();
@@ -603,7 +638,7 @@ async fn download(
     request: update_api::DownloadUpdateRequest,
 ) -> Result<update_api::PendingUpdateResponse, String> {
     let current = current_version()?;
-    if !local_update_supported() {
+    if !in_place_update_supported() {
         return Err(UNSUPPORTED_IN_PLACE_UPDATE.to_string());
     }
     let pubkey = release_pubkey().ok_or_else(unavailable_message)?;
@@ -860,11 +895,125 @@ fn validate_native_archive_reader<R: std::io::Read>(reader: R) -> Result<(), Str
     Ok(())
 }
 
+fn jbots_confirmation(report: Option<&JBotsUpdateReport>, url: &str, install: bool) -> bool {
+    report.is_some_and(|offer| {
+        !url.is_empty()
+            && offer.url.as_deref() == Some(url)
+            && offer.version.is_some()
+            && if install {
+                offer.status == "ready" && offer.interactive
+            } else {
+                offer.status == "manual"
+            }
+    })
+}
+
+async fn jbots_transfer(
+    host: &NativeHost,
+    url: &str,
+    install: bool,
+) -> Result<JBotsUpdateReport, &'static str> {
+    use crate::update_maintenance::jbots as maintenance;
+    let _operation = UPDATE
+        .get_or_init(Default::default)
+        .try_lock()
+        .map_err(|_| "busy")?;
+    if !jbots_confirmation(jbots_updates::last_report().as_ref(), url, install) {
+        return Err("changed");
+    }
+    let mut package = if install {
+        match jbots_updates::prepare(url, true).await {
+            Ok(package) => package,
+            Err(code @ ("package" | "storage" | "manual" | "changed")) => {
+                // Do not keep offering a missing, damaged or withdrawn package.
+                return Ok(jbots_updates::remember(JBotsUpdateReport::failed(code)));
+            }
+            Err(code) => return Err(code),
+        }
+    } else {
+        let (sender, cancelled) = tokio::sync::oneshot::channel();
+        *CANCEL_DOWNLOAD
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "busy")? = Some(sender);
+        let _cancellation = DownloadCancellation;
+        tokio::select! {
+            result = jbots_updates::prepare(url, false) => result?,
+            _ = cancelled => return Err("cancelled"),
+        }
+    };
+    let supported = package.interactive && maintenance::supported();
+    package.report.status = if install {
+        if !supported {
+            return Err("manual");
+        }
+        jbots_updates::ensure_idle(host).await?;
+        let operation = update_shell_operation();
+        if !host.shell().offers(operation) {
+            return Err("shell");
+        }
+        let version = package.report.version.as_deref().ok_or("changed")?;
+        maintenance::install(&package.path, version, &package.sha256)
+            .await
+            .map_err(|_| "install")?;
+        host.shell_request(
+            operation,
+            Value::Null,
+            crate::host::shell::SHELL_REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|_| "restart")?;
+        "submitted"
+    } else if supported {
+        "ready"
+    } else {
+        // Reveal the exact verified file. Never run an installer or resolve a
+        // path relative to the active (possibly remote) workspace.
+        let path = package.path.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::api::commands::reveal_local_path_in_explorer(&path, &path.to_string_lossy())
+        })
+        .await
+        .map_err(|_| "reveal")?
+        .map_err(|_| "reveal")?;
+        "saved"
+    };
+    Ok(jbots_updates::remember(package.report))
+}
+
+async fn jbots_action(host: &NativeHost, args: &Value, install: bool) -> Result<Value, String> {
+    let command = if install {
+        "install_pending_update"
+    } else {
+        "download_update"
+    };
+    let url = args["request"]["jbotsUrl"]
+        .as_str()
+        .ok_or_else(|| UNSUPPORTED_IN_PLACE_UPDATE.to_string())?;
+    if !crate::backend_protocol::ffi::local_shell_command(command) || !host.shell().attached() {
+        return Err("JBots updates require the local desktop shell".into());
+    }
+    let report = if !jbots_updates::configured() {
+        JBotsUpdateReport::disabled()
+    } else {
+        jbots_transfer(host, url, install)
+            .await
+            .unwrap_or_else(JBotsUpdateReport::failed)
+    };
+    if matches!(report.status, "ready" | "saved" | "submitted") {
+        let _ = host.emit("update://availability", Value::Null);
+    }
+    Ok(json!({"jbotsUpdate": report}))
+}
+
 pub(in crate::backend_protocol) fn download_update(
     host: &Arc<NativeHost>,
     args: Value,
 ) -> DispatchFuture<'_> {
     Box::pin(async move {
+        if jbots_build() {
+            return jbots_action(host, &args, false).await;
+        }
         let request: update_api::DownloadUpdateRequest =
             arg_or_default(&args, "request", "download_update")?;
         let response = download(host, request).await?;
@@ -882,7 +1031,7 @@ fn update_shell_operation() -> &'static str {
 
 async fn install(host: &NativeHost, version: String) -> Result<(), String> {
     let current = current_version()?;
-    if !local_update_supported() {
+    if !in_place_update_supported() {
         return Err(UNSUPPORTED_IN_PLACE_UPDATE.to_string());
     }
     let operation = update_shell_operation();
@@ -952,6 +1101,9 @@ pub(in crate::backend_protocol) fn install_pending_update(
     args: Value,
 ) -> DispatchFuture<'_> {
     Box::pin(async move {
+        if jbots_build() {
+            return jbots_action(host, &args, true).await;
+        }
         let request: InstallPendingUpdateRequest =
             super::arg(&args, "request", "install_pending_update")?;
         install(host, request.version).await?;
@@ -964,27 +1116,171 @@ mod tests {
     use super::*;
 
     #[test]
-    fn independent_update_sources_require_a_complete_feed() {
-        if !independent_updates() {
+    fn jbots_check_is_not_an_in_place_update_offer() {
+        let report = JBotsUpdateReport {
+            status: "manual",
+            checked_at: Some(42),
+            version: Some("3.0.0".into()),
+            notes: Some("Release notes".into()),
+            url: Some("https://example.test/package".into()),
+            ..Default::default()
+        };
+        let result = jbots_check_response(report).unwrap();
+        assert_eq!(
+            result["jbotsUpdate"],
+            json!({
+                "status": "manual", "checkedAt": 42, "version": "3.0.0",
+                "build": null, "notes": "Release notes", "url": "https://example.test/package",
+                "error": null,
+            })
+        );
+        assert_eq!(result["currentVersion"], crate::VERSION);
+        assert_eq!(result["updateAvailable"], false);
+        assert!(result["latestVersion"].is_null());
+        assert!(serde_json::to_value(check_response(None))
+            .unwrap()
+            .get("jbotsUpdate")
+            .is_none());
+    }
+
+    #[test]
+    fn jbots_confirmation_is_bound_to_the_offer_and_action() {
+        let url = "https://example.test/package";
+        let mut offer = JBotsUpdateReport {
+            status: "manual",
+            version: Some("3.0.0".into()),
+            url: Some(url.into()),
+            ..Default::default()
+        };
+        assert!(!jbots_confirmation(None, url, false));
+        assert!(jbots_confirmation(Some(&offer), url, false));
+        assert!(!jbots_confirmation(Some(&offer), url, true));
+        offer.status = "ready";
+        assert!(!jbots_confirmation(Some(&offer), url, true));
+        offer.interactive = true;
+        assert!(jbots_confirmation(Some(&offer), url, true));
+        assert!(!jbots_confirmation(
+            Some(&offer),
+            "https://example.test/other",
+            true
+        ));
+        assert!(!jbots_confirmation(Some(&offer), url, false));
+        for status in ["saved", "submitted", "failed", "disabled"] {
+            offer.status = status;
+            assert!(!jbots_confirmation(Some(&offer), url, true));
+        }
+    }
+
+    #[tokio::test]
+    async fn jbots_actions_require_the_exact_local_shell_command() {
+        use crate::backend_protocol::ffi::SHELL_COMMAND;
+        let host = NativeHost::new(
+            crate::backend_protocol::EventHub::new(16),
+            crate::host::NativeHostInfo {
+                version: crate::VERSION.into(),
+                platform: std::env::consts::OS.into(),
+                data_dir: String::new(),
+            },
+        );
+        let args = json!({"request":{"jbotsUrl":"https://example.test/package"}});
+        let denied = "JBots updates require the local desktop shell";
+        assert_eq!(
+            SHELL_COMMAND
+                .scope("download_update".into(), jbots_action(&host, &args, false))
+                .await
+                .unwrap_err(),
+            denied
+        );
+        host.shell().attach(["app.quit".into()]);
+        for install in [false, true] {
+            assert_eq!(
+                jbots_action(&host, &args, install).await.unwrap_err(),
+                denied
+            );
+        }
+        assert_eq!(
+            SHELL_COMMAND
+                .scope("download_update".into(), jbots_action(&host, &args, true))
+                .await
+                .unwrap_err(),
+            denied
+        );
+        if !jbots_updates::configured() {
+            let result = SHELL_COMMAND
+                .scope("download_update".into(), jbots_action(&host, &args, false))
+                .await
+                .unwrap();
+            assert_eq!(result["jbotsUpdate"]["status"], "disabled");
+        }
+        assert_eq!(jbots_updates::ensure_idle(&host).await, Err("activity"));
+    }
+
+    #[tokio::test]
+    async fn jbots_build_keeps_the_legacy_updater_disabled() {
+        use crate::fleet::fleet_api::{fleet_check_peer_update, fleet_update_peer};
+        use openbitfun_product_domains::fleet::{
+            FleetPeerUpdateCheckRequest, FleetPeerUpdateRequest,
+        };
+
+        if !jbots_build() {
             return;
         }
-        let primary = option_env!("JBOTS_UPDATE_URL").unwrap_or_default().trim();
-        let key = option_env!("JBOTS_UPDATE_PUBKEY")
-            .unwrap_or_default()
-            .trim();
-        let fallback = option_env!("JBOTS_UPDATE_FALLBACK")
-            .unwrap_or_default()
-            .trim();
-        if primary.is_empty() || key.is_empty() {
-            assert_eq!(release_pubkey(), None);
-            assert!(endpoints().is_empty());
-        } else {
-            assert_eq!(release_pubkey(), Some(key));
-            let mut expected = vec![primary];
-            if !fallback.is_empty() && fallback != primary {
-                expected.push(fallback);
-            }
-            assert_eq!(endpoints(), expected);
+        assert!(!in_place_update_supported());
+        assert_eq!(release_pubkey(), None);
+        assert!(endpoints().is_empty());
+        assert!(discover_update().await.is_err());
+        let host = NativeHost::new(
+            crate::backend_protocol::EventHub::new(16),
+            crate::host::NativeHostInfo {
+                version: crate::VERSION.into(),
+                platform: std::env::consts::OS.into(),
+                data_dir: String::new(),
+            },
+        );
+        let empty = json!({ "request": {} });
+        assert_eq!(
+            download_update(&host, empty.clone()).await.unwrap_err(),
+            UNSUPPORTED_IN_PLACE_UPDATE
+        );
+        let install = json!({ "request": { "version": "3.0.0" } });
+        assert_eq!(
+            install_pending_update(&host, install).await.unwrap_err(),
+            UNSUPPORTED_IN_PLACE_UPDATE
+        );
+        assert_eq!(
+            check_peer_update(&host).await.err().as_deref(),
+            Some(UNSUPPORTED_IN_PLACE_UPDATE)
+        );
+        let peer = FleetPeerUpdateCheckRequest {
+            device_id: "another-device".into(),
+        };
+        assert_eq!(
+            fleet_check_peer_update(peer).await.unwrap_err(),
+            "JBots update discovery runs on this device only"
+        );
+        let peer = FleetPeerUpdateRequest {
+            device_id: "another-device".into(),
+            version: "3.0.0".into(),
+        };
+        assert_eq!(
+            fleet_update_peer(peer).await.unwrap_err(),
+            "JBots update discovery runs on this device only"
+        );
+        assert!(get_pending_update(&host, empty.clone())
+            .await
+            .unwrap()
+            .is_null());
+        let snapshot = get_pending_update(&host, json!({ "request": { "includeDownload": true } }))
+            .await
+            .unwrap();
+        for key in ["pending", "download", "available"] {
+            assert_eq!(snapshot.get(key), Some(&Value::Null));
+        }
+        if !jbots_updates::configured() {
+            let response = check_for_updates(&host, empty).await.unwrap();
+            assert_eq!(response["jbotsUpdate"]["status"], "disabled");
+            assert!(response["jbotsUpdate"]["checkedAt"].is_null());
+            assert_eq!(snapshot["jbotsUpdate"], response["jbotsUpdate"]);
         }
     }
 

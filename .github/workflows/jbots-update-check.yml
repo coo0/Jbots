@@ -1,0 +1,106 @@
+name: JBots Update Dry Run
+on:
+  workflow_call:
+    inputs:
+      sources:
+        type: string
+        required: false
+      candidate_only:
+        type: boolean
+        default: false
+    outputs:
+      bundle:
+        description: Verified seven-package candidate artifact ID
+        value: ${{ jobs.candidate.outputs.bundle }}
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: 'Verified runID@SHA mapping; empty uses products/jbots/release-sources.json'
+        type: string
+        required: false
+      release_id:
+        description: 'Optionally require a matching already-public preview (not a draft)'
+        type: string
+        required: false
+  push:
+    branches: [develop]
+    paths: ['products/jbots/update-check.txt']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      bundle: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Rebuild evidence from pinned Actions archives without compiling
+        env:
+          SOURCES: ${{ inputs.sources }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -z "$SOURCES" ]]; then SOURCES=$(cat products/jbots/release-sources.json); fi
+          test -n "$SOURCES"
+          python3 -I scripts/jbots/release/sources.py
+      - run: |
+          node scripts/jbots/release/bundle.mjs
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          bash scripts/jbots/release/verify-apk.sh jbots-release/*.apk
+          (cd jbots-release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v6
+        id: archive
+        with:
+          name: update-candidate-${{ github.run_attempt }}
+          path: |
+            jbots-release/
+            release-notes.md
+            release-manifest.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  rehearsal:
+    if: inputs.candidate_only != true
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.bundle }}
+          merge-multiple: true
+          path: verified
+      - name: Sign with a disposable test identity and recheck without the private key
+        env:
+          PUBLIC_RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          mkdir rehearsal
+          node scripts/jbots/release/update-catalog.mjs dry-run verified rehearsal
+          node scripts/jbots/release/update-catalog.mjs verify verified rehearsal
+      - uses: actions/upload-artifact@v6
+        with:
+          name: test-only-update-catalog-${{ github.run_attempt }}
+          path: |
+            rehearsal/preview.json
+            rehearsal/test.pub
+          if-no-files-found: error
+          retention-days: 1

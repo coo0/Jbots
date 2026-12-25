@@ -6701,10 +6701,12 @@ dependencies = [
 name = "openbitfun-product-domains"
 version = "2.0.0"
 dependencies = [
+ "base64 0.22.1",
  "dirs 6.0.0",
  "hex",
  "hmac",
  "log",
+ "minisign-verify",
  "openbitfun-core-types",
  "openbitfun-permission-contracts",
  "semver",
@@ -6728,6 +6730,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "openbitfun-relay-service",
+ "openbitfun-services-core",
  "rcgen",
  "rpassword",
  "serde_json",
@@ -6899,9 +6902,11 @@ dependencies = [
  "obf-agent-runtime",
  "openbitfun-core-types",
  "openbitfun-events",
+ "openbitfun-product-domains",
  "openbitfun-runtime-ports",
  "rand 0.8.8",
  "regex",
+ "reqwest",
  "rusqlite",
  "rustls",
  "serde",

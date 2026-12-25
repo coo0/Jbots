@@ -20,7 +20,64 @@ pub(super) fn handoff(
     version: &str,
     receipt: &Path,
 ) -> io::Result<PortableHandoff> {
-    let (stage, lock, target, _) = portable::stage(archive, Format::Zip, version)?;
+    handoff_zip(archive, version, receipt, None)
+}
+
+/// The caller holds the catalog lock and exits only after the helper is ready.
+pub(super) async fn jbots_install(path: &Path, version: &str, sha256: &str) -> Result<(), String> {
+    if !crate::jbots::enabled() || !cfg!(target_arch = "x86_64") {
+        return Err("JBots portable update is unavailable".into());
+    }
+    let (path, version, sha256) = (path.to_owned(), version.to_owned(), sha256.to_owned());
+    tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        use std::sync::Mutex;
+        // Keep the installation lock until process exit. A helper which timed
+        // out waiting for a cancelled exit must not prevent a later retry.
+        static HANDOFF: Mutex<Option<PortableHandoff>> = Mutex::new(None);
+        let mut active = HANDOFF
+            .try_lock()
+            .map_err(|_| io::Error::other("Update busy"))?;
+        if let Some(previous) = active.as_mut() {
+            if previous.child.try_wait()?.is_none() {
+                return Err(io::Error::other("JBots update already pending"));
+            }
+            *active = None;
+        }
+        // Deny writes/deletion while hashing and unpacking, until the helper has
+        // opened its own read handle. Do not trust a previous check by filename.
+        let mut archive = OpenOptions::new().read(true).share_mode(1).open(&path)?;
+        let mut hash = Sha256::new();
+        io::copy(&mut archive, &mut hash)?;
+        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&sha256) {
+            return Err(io::Error::other("JBots portable archive digest mismatch"));
+        }
+        let receipt = path.with_file_name("jbots-windows-receipt.json");
+        *active = Some(handoff_zip(&path, &version, &receipt, Some(&sha256))?);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+enum Payload<'a> {
+    Portable,
+    Setup(&'a Path),
+    JBots(&'a Path, &'a str),
+}
+
+fn handoff_zip(
+    archive: &Path,
+    version: &str,
+    receipt: &Path,
+    jbots_digest: Option<&str>,
+) -> io::Result<PortableHandoff> {
+    let (format, payload) = match jbots_digest {
+        Some(digest) => (Format::JBotsZip, Payload::JBots(archive, digest)),
+        None => (Format::Zip, Payload::Portable),
+    };
+    let (stage, lock, target, _) = portable::stage(archive, format, version)?;
     let install_parent = target
         .parent()
         .ok_or_else(|| io::Error::other("Missing install parent"))?;
@@ -28,7 +85,7 @@ pub(super) fn handoff(
         .file_name()
         .ok_or_else(|| io::Error::other("Missing install name"))?;
     let lock_path = install_parent.join(format!(".{}.update.lock", name.to_string_lossy()));
-    start_helper(stage, lock, &lock_path, &target, version, receipt, None)
+    start_helper(stage, lock, &lock_path, &target, version, receipt, payload)
 }
 
 pub(super) fn validate_setup(path: &Path) -> io::Result<()> {
@@ -84,7 +141,7 @@ pub(super) fn handoff_setup(
         target,
         &record.version,
         receipt,
-        Some(&installer),
+        Payload::Setup(&installer),
     )
     .map_err(|error| error.to_string())
 }
@@ -96,9 +153,15 @@ fn start_helper(
     target: &Path,
     version: &str,
     receipt: &Path,
-    installer: Option<&Path>,
+    payload: Payload<'_>,
 ) -> io::Result<PortableHandoff> {
     use base64::Engine;
+    let empty = Path::new("");
+    let (installer, archive, digest) = match payload {
+        Payload::Portable => (empty, empty, ""),
+        Payload::Setup(installer) => (installer, empty, ""),
+        Payload::JBots(archive, digest) => (empty, archive, digest),
+    };
     let ready = stage.path().join("ready");
     let system_root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -125,10 +188,9 @@ fn start_helper(
         .env("OBF_UPDATE_STAGE", stage.path())
         .env("OBF_UPDATE_TARGET", target)
         .env("OBF_UPDATE_LOCK", lock_path)
-        .env(
-            "OBF_UPDATE_INSTALLER",
-            installer.unwrap_or_else(|| Path::new("")),
-        )
+        .env("OBF_UPDATE_INSTALLER", installer)
+        .env("JBOTS_UPDATE_ARCHIVE", archive)
+        .env("JBOTS_UPDATE_SHA256", digest)
         .env("OBF_UPDATE_RECEIPT", receipt)
         .env("OBF_UPDATE_VERSION", version)
         .env("OBF_UPDATE_CURRENT", crate::VERSION)
@@ -172,4 +234,86 @@ fn quote_argument(argument: &str) -> String {
     quoted.extend(std::iter::repeat_n('\\', slashes * 2));
     quoted.push('"');
     quoted
+}
+
+#[test]
+fn jbots_early_exit_restores_the_previous_directory() {
+    use base64::Engine;
+    use openbitfun_services_core::process_manager::create_command;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old = root.join("installed");
+    let stage = root.join("stage");
+    let archive = root.join("update.zip");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("jbots-desktop.exe"), b"previous").unwrap();
+    fs::write(old.join("openbitfun-package.json"), br#"{"bundleId":"com.jbots.desktop","version":"2.0.0","productId":"jbots","dataNamespace":"jbots","executable":"jbots-desktop.exe"}"#).unwrap();
+    let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+    for name in [
+        "jbots-desktop.exe",
+        "openbitfun_desktop_lib.dll",
+        "nsh/app.json",
+        "nsh/bundle.nshc",
+        "openbitfun-package.json",
+    ] {
+        zip.start_file(
+            format!("JBots/{name}"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"candidate").unwrap();
+    }
+    zip.finish().unwrap();
+    portable::verify_layout(&archive, Format::JBotsZip, Some(&stage)).unwrap();
+    let sha = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    // Only the process boundary is simulated; run the actual archive, swap,
+    // restore and receipt code against an isolated temporary directory.
+    let script = concat!(
+        r#"
+function Get-Process {
+    $p = [pscustomobject]@{Handle=1; HasExited=$true; ExitCode=0}
+    $p | Add-Member ScriptMethod WaitForExit { return $true }
+    return $p
+}
+function Start-Process { return Get-Process }
+"#,
+        include_str!("windows_update.ps1")
+    );
+    let script: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let receipt = root.join("result.json");
+    let result = create_command(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+        .arg(base64::engine::general_purpose::STANDARD.encode(script))
+        .env("OBF_UPDATE_PARENT", "1")
+        .env("OBF_UPDATE_TARGET", &old)
+        .env("OBF_UPDATE_STAGE", &stage)
+        .env("OBF_UPDATE_LOCK", root.join("lock"))
+        .env("OBF_UPDATE_RECEIPT", &receipt)
+        .env("OBF_UPDATE_CURRENT", "2.0.0")
+        .env("OBF_UPDATE_VERSION", "2.0.1")
+        .env_remove("OBF_UPDATE_INSTALLER")
+        .env("JBOTS_UPDATE_ARCHIVE", archive)
+        .env("JBOTS_UPDATE_SHA256", sha)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+    assert_eq!(report["success"], false);
+    assert_eq!(
+        report["error"],
+        "The updated application exited with code 0."
+    );
+    assert_eq!(
+        fs::read(old.join("jbots-desktop.exe")).unwrap(),
+        b"previous"
+    );
 }

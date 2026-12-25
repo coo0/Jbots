@@ -9,6 +9,7 @@
 // NSH window with `nsh/desktop`.
 
 import { host } from "nsh";
+import type { JbotsUpdateReport } from "./jbots/shared/product/localUpdates";
 
 /** What the shell reports about the window it draws in. */
 export interface WindowChromeState {
@@ -84,6 +85,13 @@ export interface WindowShell {
   readonly nativeDragRegions: boolean;
   /** The app's own updater commands answer here. */
   readonly inAppUpdates: boolean;
+  /** Optional native Android updater; never delegates to the connected runtime. */
+  readonly jbotsUpdates?: {
+    check(force: boolean): Promise<JbotsUpdateReport>;
+    prepare?(url: string, install: boolean): Promise<JbotsUpdateReport>;
+    getAutoCheck?(): Promise<boolean>;
+    setAutoCheck?(enabled: boolean): Promise<void>;
+  };
   /** Shell shortcuts its application menu carries, which the page must not bind again. */
   readonly menuShortcutIds: ReadonlySet<string>;
   /** Reads the window's facts once and keeps them current. Call while rendering. */

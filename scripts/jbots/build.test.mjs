@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plan } from './build.mjs';
 import { buildEnvironment, scopeArgs, stepCommand, verifyScope } from './limits.mjs';
-import { parseArgs, resolvePackageProduct } from '../desktop-nsh-package-common.mjs';
+import { backendEnv, parseArgs, resolvePackageProduct } from '../desktop-nsh-package-common.mjs';
 import { selectedCliPlan } from '../cli-product.mjs';
 import { projectNshAppJson } from '../product-customization/projections.mjs';
 
@@ -65,11 +65,18 @@ test('三端构建可独立调用或复用，不能直接写入发行草稿', ()
     assert.match(source, /^  contents: read$/m);
     assert.doesNotMatch(source, /contents: write|gh release|uploads\.github\.com|github\.run_number/);
     if (name !== 'android') assert.match(source, /overwrite: true/);
-    if (name === 'desktop') assert.ok(source.includes('name: Package (${{ matrix.platform.name }})'));
-    if (name === 'fnos') assert.match(source, /name: Package fnOS$/m);
+    if (name === 'desktop') {
+      assert.ok(source.includes('name: Package (${{ matrix.platform.name }})'));
+      assert.match(source, /node scripts\/jbots\/ci-desktop\.mjs package/);
+    }
+    if (name === 'fnos') {
+      assert.match(source, /name: Package fnOS$/m);
+      assert.match(source, /bash scripts\/jbots\/package-fnos\.sh/);
+    }
     if (name === 'android') {
       const [build, sign] = source.split('\n  sign:\n');
       assert.match(sign, /name: Sign Android$/m);
+      assert.match(build, /node scripts\/jbots\/android\.mjs --stage-ci/);
       assert.doesNotMatch(build, /secrets\.|jbots-android-signing/);
       assert.match(sign, /environment: jbots-android-signing/);
       assert.doesNotMatch(sign, /actions\/checkout/);
@@ -127,7 +134,44 @@ test('原生启动器和后端使用同一份品牌，默认构建不注入覆�
   assert.deepEqual(resolvePackageProduct().productEnv, {});
 });
 
-import { serviceEnvironment } from './services.mjs';
+import { readServiceEnvironment, serviceEnvironment } from './services.mjs';
+
+const injectedCatalog = {
+  JBOTS_CATALOG_URL: 'https://injected.invalid/preview.json', JBOTS_CATALOG_PUBKEY: 'injected',
+};
+
+test('桌面后端 Cargo 使用产品投影覆盖调用者目录配置', () => {
+  const options = parseArgs(plan(['desktop']).steps[0].slice(1));
+  const { productEnv } = resolvePackageProduct(options);
+  const expected = readServiceEnvironment(root);
+  const env = backendEnv(productEnv, injectedCatalog);
+  for (const key of Object.keys(injectedCatalog)) {
+    assert.equal(env[key], expected[key]);
+    assert.notEqual(env[key], injectedCatalog[key]);
+  }
+});
+
+test('飞牛独立打包向 Cargo 传入目录配置与 jbots-updates', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'jbots-fnos-cargo-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'fnpack'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'cargo'), `#!/bin/sh
+printf 'url=%s\npubkey=%s\n' "\${JBOTS_CATALOG_URL-unset}" "\${JBOTS_CATALOG_PUBKEY-unset}"
+printf '%s\n' "$@"
+exit 73
+`, { mode: 0o755 });
+  const result = spawnSync('bash', ['scripts/jbots/package-fnos.sh'], {
+    cwd: root, encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, ...injectedCatalog, PATH: `${dir}:${process.env.PATH}`, FNPACK: join(dir, 'fnpack') },
+  });
+  assert.equal(result.status, 73, result.stderr);
+  const expected = readServiceEnvironment(root);
+  assert.deepEqual(result.stdout.trimEnd().split('\n'), [
+    `url=${expected.JBOTS_CATALOG_URL}`, `pubkey=${expected.JBOTS_CATALOG_PUBKEY}`,
+    'build', '--locked', '-j', '1', '--features', 'jbots-updates',
+    '-p', 'openbitfun-link-node', '--bin', 'openbitfun-link-node', '-p', 'openbitfun-relay-server', '--bin', 'jbots-relay',
+  ]);
+});
 
 const empty = { services: {}, links: {}, updates: {} };
 test('桌面与 CLI 共用独立策略，缺省不注入任何外部地址或上游公钥', () => {

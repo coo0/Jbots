@@ -27,6 +27,7 @@ import type { FleetOwnerEntity } from "./generated/peerSurface";
 import { createHostPageConnection } from "./hostPageConnection";
 import { commandUnknownToHostVersion, HostCommandUnavailableError } from "./hostCommands";
 import { fleetRouteFor } from "./peerRouting";
+import { hasProductPolicy } from "./productLinks";
 import { createTextChunkCoalescer, TEXT_CHUNK_EVENT, type TextChunkCoalescer } from "./textChunkCoalescer";
 import {
   createHostPageShell,
@@ -680,7 +681,20 @@ export function shellMenuShortcutIds(): ReadonlySet<string> {
 
 /** The app's own updater answers in this window. */
 export function inAppUpdatesAvailable(): boolean {
-  return nativeWindow() && shell.inAppUpdates;
+  return nativeWindow() && shell.inAppUpdates && !jbotsDesktopUpdater();
+}
+
+export function jbotsDesktopUpdater(): boolean {
+  return shell.id === "nsh-desktop" && hasProductPolicy();
+}
+
+export function mobileJbotsUpdates(): WindowShell["jbotsUpdates"] {
+  return shell.id === "mobile" ? shell.jbotsUpdates : undefined;
+}
+
+/** The shell's own version, without consulting any connected runtime. */
+export function shellAppVersion(): Promise<string | null> {
+  return shell.appVersion();
 }
 
 /** Minimizes the native window. No-op off a native window. */

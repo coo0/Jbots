@@ -8,8 +8,16 @@ root=$PWD
 version=$(sed -n 's/^version=//p' products/jbots/fnos/manifest)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '飞牛套件版本无效' >&2; exit 1; }
 node scripts/jbots/build.mjs check >/dev/null
+# Both validated values are single tokens or empty; do not evaluate shell code.
+catalog=$(node --input-type=module -e '
+  import { readCatalogEnvironment } from "./scripts/jbots/shared/services.mjs";
+  const { JBOTS_CATALOG_URL, JBOTS_CATALOG_PUBKEY } = readCatalogEnvironment(process.cwd());
+  console.log(`${JBOTS_CATALOG_URL} ${JBOTS_CATALOG_PUBKEY}`);
+')
+IFS=' ' read -r catalog_url catalog_pubkey <<< "$catalog"
 export CARGO_PROFILE_DEV_DEBUG=0
-JBOTS_FNOS_VERSION="$version" cargo build --locked -j 1 -p openbitfun-link-node --bin openbitfun-link-node -p openbitfun-relay-server --bin jbots-relay
+JBOTS_CATALOG_URL="$catalog_url" JBOTS_CATALOG_PUBKEY="$catalog_pubkey" JBOTS_FNOS_VERSION="$version" \
+  cargo build --locked -j 1 --features jbots-updates -p openbitfun-link-node --bin openbitfun-link-node -p openbitfun-relay-server --bin jbots-relay
 (cd src/apps/relay-server/jbots-admin && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

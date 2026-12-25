@@ -1,5 +1,9 @@
 # JBots Android 交接 · P0-06H
 
+[P0-08D](../P0-08.md)｜仅受信任测试渠道显式授权时才走 PackageInstaller。须验证原签名、用户取消、未知来源权限和进程终止后的同签覆盖。 本地定向验证，未在真实设备升级。
+
+[P0-08C](../P0-08.md)｜关于页通过本机原生桥检查，不要求登录。ARM64 编译、桥接注册及界面模拟通过，未打包或真机验证。目录默认关闭，不执行安装。
+
 ## 基线与现状
 
 **[P0-06I](../P0-06I.md)**：安卓独立工作流保留，另可由总入口调用。改 `products/jbots/mobile/android.json` 时同步 `products/jbots/release.jsonc` 的 `android` 和 `build`，正式升级递增构建号，`android-build.txt` 仅触发。签名环境 `jbots-android-signing` 不变，统一归集仅取签名整包，再校验证书、版本与对齐。未改安卓业务或重签。

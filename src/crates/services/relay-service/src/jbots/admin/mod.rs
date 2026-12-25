@@ -431,15 +431,46 @@ fn binding_error(err: anyhow::Error) -> StatusCode {
 }
 
 pub fn router(admin: Admin, db: PathBuf, origin: String) -> Router {
-    admin_routes(Arc::new(Service::new(admin, db, Some(origin))))
+    admin_routes(Arc::new(Service::new(admin, db, Some(origin))), None)
 }
 
 /// Private LAN HTTP listener only, never the tunnel listener.
 pub fn nas_router(admin: Admin, db: PathBuf) -> Router {
-    admin_routes(Arc::new(Service::new(admin, db, None)))
+    admin_routes(Arc::new(Service::new(admin, db, None)), None)
 }
 
-fn admin_routes(app: App) -> Router {
+/// Mount the host's update handlers behind the same NAS session and POST origin guard.
+pub fn nas_router_with_updates(admin: Admin, db: PathBuf, updates: Router) -> Router {
+    admin_routes(Arc::new(Service::new(admin, db, None)), Some(updates))
+}
+
+/// Keep the host's verified-file lease until completion or client disconnect.
+pub async fn stream_verified_package(
+    path: &std::path::Path,
+    lease: impl Send + 'static,
+) -> Result<Response, StatusCode> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let size = file
+        .metadata()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .len();
+    let stream = futures_util::stream::try_unfold((file, lease), |(mut file, lease)| async move {
+        let mut chunk = Vec::with_capacity(64 * 1024);
+        let n = file.read_buf(&mut chunk).await?;
+        Ok::<_, std::io::Error>((n > 0).then_some((chunk, (file, lease))))
+    });
+    Ok((
+        [(header::CONTENT_LENGTH, size.to_string())],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
+}
+
+fn admin_routes(app: App, updates: Option<Router>) -> Router {
     let routes = Router::new()
         .route("/login", post(login))
         .route("/logout", post(logout))
@@ -458,8 +489,12 @@ fn admin_routes(app: App) -> Router {
             .route("/delete", post(delete_account))
             .route("/reveal", post(reveal))
     };
+    let routes = routes.with_state(app.clone());
+    let routes = match updates {
+        Some(updates) => routes.nest("/updates", updates),
+        None => routes,
+    };
     routes
         .layer(DefaultBodyLimit::max(2048))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app)
+        .layer(middleware::from_fn_with_state(app, guard))
 }

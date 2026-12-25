@@ -1,12 +1,17 @@
 import { openUrl, signal, Text, View } from "nsh";
-import { controllerAppVersion, invokeCommand } from "../bridge";
+import { controllerAppVersion, invokeCommand, jbotsDesktopUpdater, mobileJbotsUpdates, shellAppVersion } from "../bridge";
 import { productLink } from "../productLinks";
-import { formatPercent } from "../format";
+import { formatCount, formatPercent, formatTimestamp } from "../format";
+import {
+  checkJbotsUpdate, hasJbotsAutoCheck, jbotsAutoCheck, jbotsAutoCheckBusy, jbotsAutoCheckError,
+  canPrepareJbotsUpdate, jbotsAwaitingInstall, jbotsManualUpdateUrl, jbotsUpdateAction, jbotsUpdateChecking,
+  jbotsUpdateReport, prepareJbotsUpdate, setJbotsAutoCheck,
+} from "../jbots/shared/product/localUpdates";
 import { localizeHostError, tr } from "../i18n";
 import { compactLayout, controlHeight, palette, radii, space, textStyle, uiFontWeight } from "../theme";
 import { Spinner } from "./motion";
 import { ModalDialog, pushToast } from "./overlays";
-import { Button, IconButton, SkeletonBlock, StatusDot } from "./primitives";
+import { Button, IconButton, SkeletonBlock, StatusDot, ToggleSwitch } from "./primitives";
 import { controllerPort } from "../controller/controllerPort";
 import { desktopArtwork } from "../productArtwork";
 import { OpenBitFunLogoMark } from "./studio";
@@ -78,14 +83,20 @@ async function loadAboutFacts(): Promise<void> {
   aboutError.set("");
   aboutLoading.set(true);
   try {
+    if (mobileJbotsUpdates()) {
+      aboutFacts.set({ version: (await shellAppVersion()) ?? "", platform: "Android" });
+      return;
+    }
+    const local = jbotsDesktopUpdater() ? { localDesktopOnly: true } : undefined;
     const [nativeVersion, system] = await Promise.all([
-      controllerAppVersion(),
+      local ? shellAppVersion() : controllerAppVersion(),
       invokeCommand<{ platform?: string; arch?: string }>(
         "get_system_info",
         {},
+        local,
       ).catch(() => null),
     ]);
-    const version = nativeVersion ?? (await invokeCommand<string>("get_app_version", {}));
+    const version = nativeVersion ?? (await invokeCommand<string>("get_app_version", {}, local));
     aboutFacts.set({
       version: typeof version === "string" ? version : "",
       platform: [formatPlatformName(system?.platform), system?.arch].filter(Boolean).join(" · "),
@@ -272,6 +283,96 @@ function AboutUpdatePanel(props: AboutDialogProps) {
   );
 }
 
+function JbotsUpdatePanel() {
+  const checkedAt = () => {
+    const seconds = jbotsUpdateReport()?.checkedAt;
+    return seconds == null ? "" : formatTimestamp(seconds * 1000);
+  };
+  const build = () => {
+    const value = jbotsUpdateReport()?.build;
+    return value == null ? "" : tr("about.jbotsUpdate.build", { build: formatCount(value) });
+  };
+  const busy = () => jbotsUpdateChecking() || jbotsUpdateAction() !== null;
+  const status = () => {
+    if (jbotsUpdateAction() === "download") return tr("about.jbotsUpdate.downloading");
+    if (jbotsUpdateAction() === "install") return tr("shell.updates.installing");
+    if (jbotsUpdateChecking()) return tr("about.updateChecking");
+    switch (jbotsUpdateReport()?.status) {
+      case "disabled": return tr("about.jbotsUpdate.disabled");
+      case "current": return tr("about.updateUpToDate");
+      case "manual": return canPrepareJbotsUpdate() ? tr("about.updateAvailable") : tr("about.jbotsUpdate.manual");
+      case "ready": return tr("about.updateReady");
+      case "permission": return tr("about.jbotsUpdate.permission");
+      case "submitted": return tr("about.jbotsUpdate.submitted");
+      case "saved": return tr("about.jbotsUpdate.saved");
+      case "paused": return tr("about.jbotsUpdate.paused");
+      case "outsideRollout": return tr("about.jbotsUpdate.outsideRollout");
+      case "failed": return tr("about.jbotsUpdate.failed");
+      case "busy": return tr("about.updateChecking");
+      default: return tr("about.jbotsUpdate.noReport");
+    }
+  };
+  const manualUrl = () => busy() ? "" : jbotsManualUpdateUrl(jbotsUpdateReport());
+  const canPrepare = () => Boolean(manualUrl() && jbotsUpdateReport()?.version && canPrepareJbotsUpdate());
+  return (
+    <View testID="about-jbots-update" style={{ marginTop: space.lg, paddingTop: space.lg, borderTopWidth: 1,
+      borderColor: palette().borderSubtle, gap: space.sm }}>
+      <Text testID="about-jbots-update-status" style={textStyle("label")}>{status()}</Text>
+      <If when={jbotsUpdateReport()?.version || build()}>
+        <Text testID="about-jbots-update-version" style={textStyle("caption", { tabular: true })}>
+          {[jbotsUpdateReport()?.version, build()].filter(Boolean).join(" · ")}
+        </Text>
+      </If>
+      <If when={checkedAt()}>
+        <Text testID="about-jbots-update-time" style={textStyle("caption", { color: palette().textSecondary })}>
+          {tr("about.jbotsUpdate.checkedAt", { time: checkedAt() })}
+        </Text>
+      </If>
+      <If when={jbotsUpdateReport()?.notes}>
+        <Text testID="about-jbots-update-notes" style={{ ...textStyle("smallBody"), userSelect: "text" }}>
+          {jbotsUpdateReport()?.notes}
+        </Text>
+      </If>
+      <If when={!jbotsUpdateChecking() && jbotsUpdateReport()?.status === "failed" && jbotsUpdateReport()?.error}>
+        <Text style={textStyle("caption", { color: palette().textSecondary })}>
+          {localizeHostError(jbotsUpdateReport()?.error ?? "")}
+        </Text>
+      </If>
+      <If when={hasJbotsAutoCheck()}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Text style={{ ...textStyle("caption"), flex: 1 }}>{tr("about.jbotsUpdate.autoCheck")}</Text>
+          <ToggleSwitch testID="about-jbots-update-auto" accessibilityLabel={tr("about.jbotsUpdate.autoCheck")}
+            value={jbotsAutoCheck() === true} disabled={jbotsAutoCheckBusy()} onChange={setJbotsAutoCheck} />
+        </View>
+        <If when={jbotsAutoCheckError()}>
+          <Text style={textStyle("caption")}>{tr("about.jbotsUpdate.autoCheckFailed")}</Text>
+        </If>
+      </If>
+      <If when={canPrepare() && jbotsAwaitingInstall()}>
+        <Text style={textStyle("caption")}>{tr("about.jbotsUpdate.warning")}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+          <Button testID="about-jbots-update-later" label={tr("shell.updates.later")} variant="secondary" size="sm"
+            onPress={() => aboutOpen.set(false)} />
+          <Button testID="about-jbots-update-install" label={tr("about.jbotsUpdate.confirm")} variant="primary" size="sm"
+            onPress={() => void prepareJbotsUpdate(true)} />
+        </View>
+      </If>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+        <Button testID="about-jbots-update-check" label={jbotsUpdateReport()?.status === "failed" ? tr("common.retry") : tr("shell.updates.check")}
+          variant="secondary" size="sm" disabled={busy()} onPress={() => void checkJbotsUpdate(true)} />
+        <If when={canPrepare() && jbotsUpdateReport()?.status === "manual"}>
+          <Button testID="about-jbots-update-download" label={tr("about.updateDownloadAction")} variant="primary" size="sm"
+            onPress={() => void prepareJbotsUpdate(false)} />
+        </If>
+        <If when={manualUrl()}>
+          <Button testID="about-jbots-update-link" label={tr("about.jbotsUpdate.openDownload")} variant="ghost" size="sm"
+            trailingIcon="external-link" onPress={() => { const url = manualUrl(); if (url) openLink(url); }} />
+        </If>
+      </View>
+    </View>
+  );
+}
+
 function AboutFactsPanel(props: AboutDialogProps) {
   const state = () => props.update;
   const phase = () => state()?.phase ?? "idle";
@@ -323,7 +424,8 @@ function AboutFactsPanel(props: AboutDialogProps) {
           {aboutFacts()?.platform || tr("shell.about.notAvailable")}
         </Text>
       </View>
-      <AboutUpdatePanel update={props.update} />
+      {jbotsDesktopUpdater() || mobileJbotsUpdates()
+        ? <JbotsUpdatePanel /> : <AboutUpdatePanel update={props.update} />}
       <If when={aboutError()}>
         {message => (
           <Text style={{ ...textStyle("caption", { color: palette().danger }), marginTop: space.sm }}>

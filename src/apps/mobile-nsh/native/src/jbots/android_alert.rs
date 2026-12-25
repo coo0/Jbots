@@ -1,8 +1,9 @@
 //! JBots local alerts via Android notification channels (API 26+).
 
+use super::android_context::with_context;
 use jni::errors::{Error, Result};
 use jni::objects::{JObject, JValue};
-use jni::{JNIEnv, JavaVM};
+use jni::JNIEnv;
 
 const EXTRA: &str = "com.longbridge.nsh.NOTIFICATION";
 const NOTIFICATION_ID: i32 = 1; // NSH Notifications.close(id) cancels (id, 1).
@@ -26,37 +27,10 @@ pub(crate) fn show(
     if id.is_empty() || (foreground && !sound && !vibration) {
         return false;
     }
-    let Ok(android) = std::panic::catch_unwind(ndk_context::android_context) else {
-        return false;
-    };
-    if android.context().is_null() {
-        return false;
-    }
-    // SAFETY: NSH registers the process JVM and a process-lifetime global Context.
-    let Ok(vm) = (unsafe { JavaVM::from_raw(android.vm().cast()) }) else {
-        return false;
-    };
-    // Runs on a controller blocking worker, not the NSH engine or Android UI thread.
-    let Ok(mut env) = vm.attach_current_thread() else {
-        return false;
-    };
-    let result = env.with_local_frame(64, |env| {
-        // SAFETY: copy NSH's live global reference to a local owned by this frame.
-        let raw = unsafe {
-            let jni = env.get_native_interface();
-            ((**jni).NewLocalRef.expect("JNI NewLocalRef"))(jni, android.context().cast())
-        };
-        if raw.is_null() {
-            return Ok(false);
-        }
-        // SAFETY: NewLocalRef returned a fresh reference on this thread.
-        let context = unsafe { JObject::from_raw(raw) };
-        if !env.is_instance_of(&context, "android/content/Context")? {
-            return Ok(false);
-        }
+    match with_context(|env, context| {
         post(
             env,
-            &context,
+            context,
             id,
             title,
             body,
@@ -65,14 +39,7 @@ pub(crate) fn show(
             foreground,
             channel_name,
         )
-    });
-    // Check even if a JNI call appeared to succeed or PushLocalFrame failed.
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-        log::warn!("Android phone alert: Java exception");
-        return false;
-    }
-    match result {
+    }) {
         Ok(shown) => shown,
         Err(err) => {
             log::warn!("Android phone alert: {err}");

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ElAlert, ElButton, ElInput } from 'element-plus'
-import { HttpError, listGroups, post, revealBinding, type Device, type Group } from './api'
+import { ElAlert, ElButton, ElCard, ElInput } from 'element-plus'
+import { checkFnosUpdate, downloadFnosUpdate, HttpError, listGroups, post, revealBinding, type Device, type Group, type UpdateReport } from './api'
 import './styles/style.css'
 import AdminDialog from './components/AdminDialog.vue'
 import AccountsView from './views/AccountsView.vue'
 import LoginView from './views/LoginView.vue'
-import { deviceName, groupName, groupRemark } from './utils/display'
+import { createdTime, deviceName, groupName, groupRemark } from './utils/display'
 
 const phase = ref<'checking' | 'unavailable' | 'login' | 'ready'>('checking')
 const busy = ref(false)
@@ -14,6 +14,41 @@ const stale = ref(false)
 const error = ref('')
 const notice = ref('')
 const groups = shallowRef<Group[]>([])
+const fnosVersion = ref<string | null>(null)
+const updateReport = shallowRef<UpdateReport>()
+const checkingUpdate = ref(false)
+const downloading = shallowRef<AbortController>()
+const verifiedDigest = ref('')
+const updateLabels: Record<UpdateReport['status'], string> = {
+  disabled: '未配置可信更新源',
+  current: '已是最新版本',
+  manual: '发现新版，仅支持手动升级',
+  paused: '此更新已暂停',
+  outsideRollout: '此设备暂未纳入发布范围',
+  failed: '无法确认是否有新版',
+  busy: '已有检查正在进行，请稍后重试',
+}
+const updateErrors: Record<string, string> = {
+  configuration: '可信更新源与公钥配置不正确。',
+  network: '飞牛无法访问可信更新源，请检查网络后重试。',
+  time: '更新目录尚未生效或已过期，请核对飞牛系统时间。',
+  signature: '无法通过更新目录的签名验证。',
+  rollback: '更新目录版本不可信，已拒绝使用。',
+  installed: '无法确认本机安装包版本。',
+  catalog: '更新目录无效或不含适用的安装包。',
+  storage: '无法读取或保存本机更新状态，请检查服务端存储。',
+}
+const updateError = computed(() => {
+  const code = updateReport.value?.error
+  return code ? (Object.hasOwn(updateErrors, code) ? updateErrors[code] : code) : ''
+})
+const updateUrl = computed(() => {
+  const report = updateReport.value
+  const url = report?.status === 'manual' ? report.url : null
+  // The backend supplies a signed-catalog URL; only render official HTTPS FPK links.
+  return url && /^https:\/\/github\.com\/coo0\/Jbots\/releases\/download\/jbots-v[A-Za-z0-9.+-]+\/JBots-Server-[A-Za-z0-9.+-]+-x86_64-debug\.fpk$/.test(url)
+    ? url : null
+})
 const username = ref('')
 const password = ref('')
 type BindingTarget = { mode: 'create' } | { mode: 'existing' | 'remark'; group: Group }
@@ -122,6 +157,9 @@ function endSession() {
   closeReveal()
   closeBinding()
   groups.value = []
+  fnosVersion.value = null
+  verifiedDigest.value = ''
+  updateReport.value = undefined
   stale.value = false
   username.value = ''
   notice.value = ''
@@ -177,7 +215,8 @@ watch(() => visible.value && phase.value === 'ready' && !busy.value && !stale.va
     try {
       const next = await listGroups(request.signal)
       if (!pending) return
-      groups.value = next
+      groups.value = next.groups
+      fnosVersion.value = next.fnosVersion
       pollFailed.value = false
     } catch (cause) {
       if (!pending) return
@@ -203,7 +242,9 @@ async function loadGroups() {
   closeReveal()
   pollFailed.value = false
   stale.value = true
-  groups.value = await listGroups()
+  const next = await listGroups()
+  groups.value = next.groups
+  fnosVersion.value = next.fnosVersion
   stale.value = false
   phase.value = 'ready'
 }
@@ -255,6 +296,41 @@ function logout() {
 
 function refresh() {
   return run('无法刷新账号列表', loadGroups)
+}
+
+function downloadUpdate() {
+  const url = updateUrl.value
+  if (phase.value !== 'ready' || !url) return
+  return run('无法下载更新', async () => {
+    const task = new AbortController()
+    downloading.value = task
+    verifiedDigest.value = ''
+    try {
+      verifiedDigest.value = await downloadFnosUpdate(url, task.signal)
+    } catch (cause) {
+      if (task.signal.aborted) notice.value = '已取消下载，当前服务未变更。'
+      else if (cause instanceof HttpError && cause.status === 412) {
+        updateReport.value = undefined
+        error.value = '无法安全下载或验证 FPK，请检查网络和存储空间，重新检查版本后再试。'
+      } else throw cause
+    } finally {
+      downloading.value = undefined
+    }
+  })
+}
+
+function checkUpdate() {
+  if (phase.value !== 'ready' || !fnosVersion.value) return
+  return run('无法检查更新', async () => {
+    verifiedDigest.value = ''
+    updateReport.value = undefined
+    checkingUpdate.value = true
+    try {
+      updateReport.value = await checkFnosUpdate()
+    } finally {
+      checkingUpdate.value = false
+    }
+  })
 }
 
 async function reloadAfterMutation() {
@@ -318,6 +394,7 @@ function changeLegacyPassword(group: Group) {
 }
 
 function onPageHide() {
+  downloading.value?.abort()
   closeReveal()
   clearPasswords()
 }
@@ -368,6 +445,36 @@ onUnmounted(() => {
     />
 
     <template v-else>
+      <ElCard v-if="fnosVersion !== null" class="panel" shadow="never">
+        <section aria-labelledby="fnos-update-title" :aria-busy="checkingUpdate">
+          <div class="section-header">
+            <h2 id="fnos-update-title">飞牛版本更新</h2>
+            <ElButton plain :loading="checkingUpdate" :disabled="busy || !fnosVersion" @click="checkUpdate">检查更新</ElButton>
+          </div>
+          <div class="device-details">
+            <p>本机版本：{{ fnosVersion || '未知' }}</p>
+            <p>可用版本：{{ updateReport?.version ?? '—' }}</p>
+            <p>检查时间：{{ updateReport?.checkedAt != null ? createdTime(updateReport.checkedAt) : '—' }}</p>
+            <p class="muted" role="status">{{ checkingUpdate ? '正在检查更新…' : updateReport ? updateLabels[updateReport.status] : fnosVersion ? '尚未检查（仅手动）' : '无法确认本机版本，已停用更新检查。' }}</p>
+          </div>
+          <ElAlert v-if="updateError" :title="updateError" type="error" :closable="false" show-icon />
+          <p v-if="updateReport?.error === 'network'" class="hint">可在联网电脑打开 <a href="https://github.com/coo0/Jbots/releases" target="_blank" rel="noopener noreferrer">官方发行页</a>，下载 FPK 并独立验签后在应用中心手动升级。飞牛未验证该文件。</p>
+          <p v-if="updateReport?.notes" class="panel-description update-notes">版本说明：{{ updateReport.notes }}</p>
+          <template v-if="updateUrl">
+            <div class="actions">
+              <ElButton type="primary" :disabled="busy" :loading="Boolean(downloading)" @click="downloadUpdate">由飞牛验证并下载 FPK</ElButton>
+              <ElButton v-if="downloading" plain @click="downloading.abort()">取消下载</ElButton>
+              <a :href="updateUrl" target="_blank" rel="noopener noreferrer">从 GitHub 直接下载（未经飞牛验证）</a>
+            </div>
+            <p v-if="verifiedDigest" class="panel-description update-notes" role="status">飞牛已验签，已交给浏览器保存。服务端 SHA256：{{ verifiedDigest }}</p>
+            <p class="hint">管理台使用 HTTP，安装前请用独立可信的公钥和签名目录复验本地 FPK。升级会中断连接，请安排维护窗口，保留旧 FPK，停服并备份私有状态和权限。</p>
+            <p class="hint">在飞牛应用中心选择手动安装同一应用（jbots-relay）的更高版本，不要卸载。升级后确认服务已启动，检查管理登录、端口、设备重连和分组隔离。</p>
+            <p class="hint">升级失败时停止服务，保留当前状态和升级前快照。请先在隔离目录恢复验证，勿直接降级、覆盖数据库或重置证书。</p>
+          </template>
+          <ElAlert v-else-if="updateReport?.status === 'manual'" title="未收到安全的 FPK 链接，无法提供下载入口。" type="warning" :closable="false" show-icon />
+        </section>
+      </ElCard>
+
       <AccountsView
         :groups="groups" :busy="busy" :stale="stale" :poll-failed="pollFailed"
         @refresh="refresh" @binding="openBinding" @reveal="openReveal" @remove="requestRemoval"

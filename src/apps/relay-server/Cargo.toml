@@ -22,7 +22,11 @@ path = "src/bin/relay_admin.rs"
 name = "openbitfun-mesh-issuer"
 path = "src/bin/mesh_issuer.rs"
 
+[features]
+jbots-updates = ["dep:openbitfun-services-core"]
+
 [dependencies]
+openbitfun-services-core = { path = "../../crates/services/services-core", features = ["jbots-updates"], optional = true }
 # Dependencies stay explicit so this application and relay-service can be
 # built from their reduced standalone Docker context.
 openbitfun-relay-service = { path = "../../crates/services/relay-service" }

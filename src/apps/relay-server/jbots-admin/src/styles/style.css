@@ -64,6 +64,7 @@ h3 { font-size: 1rem; }
 .login-panel h2, .login-panel .panel-description { text-align: center; }
 .status { text-align: center; padding: 1.75rem 0; }
 .panel-description { margin-top: 0.35rem; }
+.update-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .muted, .hint { color: var(--el-text-color-secondary); }
 
 .form-stack, .field { display: grid; }

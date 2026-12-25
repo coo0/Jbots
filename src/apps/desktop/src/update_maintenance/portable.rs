@@ -10,13 +10,23 @@ const MAX_UNPACKED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 #[derive(Clone, Copy)]
 pub(super) enum Format {
     Zip,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    JBotsZip,
     TarGz,
 }
 
 impl Format {
+    fn root(self) -> &'static str {
+        match self {
+            Self::JBotsZip => "JBots",
+            _ => ROOT,
+        }
+    }
+
     fn required(self) -> [&'static str; 5] {
         let (runner, backend) = match self {
             Self::Zip => ("openbitfun-desktop.exe", "openbitfun_desktop_lib.dll"),
+            Self::JBotsZip => ("jbots-desktop.exe", "openbitfun_desktop_lib.dll"),
             Self::TarGz => ("openbitfun-nsh", "libopenbitfun_desktop_lib.so"),
         };
         [
@@ -29,17 +39,20 @@ impl Format {
     }
 }
 
-fn package_path(path: &Path) -> io::Result<PathBuf> {
+fn package_path(path: &Path, format: Format) -> io::Result<PathBuf> {
     let mut parts = path.components();
-    if parts.next() != Some(Component::Normal(OsStr::new(ROOT))) {
-        return Err(invalid("Expected one OpenBitFun package directory"));
+    if parts.next() != Some(Component::Normal(OsStr::new(format.root()))) {
+        return Err(invalid("Unexpected native update package directory"));
     }
     let mut relative = PathBuf::new();
     for component in parts {
         let Component::Normal(name) = component else {
             return Err(invalid("Invalid path in native update package"));
         };
-        if name.to_string_lossy().contains([':', '\\']) {
+        let text = name.to_string_lossy();
+        if text.contains([':', '\\'])
+            || (matches!(format, Format::JBotsZip) && text.ends_with([' ', '.']))
+        {
             return Err(invalid("Invalid path in native update package"));
         }
         relative.push(name);
@@ -59,7 +72,7 @@ pub(super) fn verify_layout(
     let mut size = 0u64;
     let mut files = std::collections::HashSet::new();
     let mut inspect = |path: &Path, is_file: bool, entry_size: u64| -> io::Result<()> {
-        let relative = package_path(path)?;
+        let relative = package_path(path, format)?;
         if is_file && (relative.as_os_str().is_empty() || !files.insert(relative)) {
             return Err(invalid(
                 "Duplicate or invalid file in native update package",
@@ -73,7 +86,7 @@ pub(super) fn verify_layout(
     };
 
     match format {
-        Format::Zip => {
+        Format::Zip | Format::JBotsZip => {
             let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
             for index in 0..zip.len() {
                 let mut entry = zip.by_index(index)?;
@@ -147,9 +160,7 @@ pub(super) fn stage(
             .iter()
             .any(|name| !target.join(name).is_file())
     {
-        return Err(invalid(
-            "This installation is not an OpenBitFun portable bundle",
-        ));
+        return Err(invalid("This installation is not a native portable bundle"));
     }
     #[cfg(windows)]
     if is_setup_managed(target)? {
@@ -177,15 +188,32 @@ pub(super) fn stage(
     lock.try_lock()
         .map_err(|_| io::Error::other("Another application update is running"))?;
     let stage = tempfile::Builder::new()
-        .prefix(".openbitfun-update-")
+        .prefix(match format {
+            Format::JBotsZip => ".jbots-update-",
+            _ => ".openbitfun-update-",
+        })
         .tempdir_in(parent)?;
     verify_layout(archive, format, Some(stage.path()))?;
-    let staged = stage.path().join(ROOT);
+    let staged = stage.path().join(format.root());
+    verify_identity(target, &staged, format, version)?;
+    Ok((stage, lock, target.into(), staged))
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn verify_identity(target: &Path, staged: &Path, format: Format, version: &str) -> io::Result<()> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct PackageInfo {
         bundle_id: String,
         version: String,
+        #[serde(default)]
+        product_id: Option<String>,
+        #[serde(default)]
+        data_namespace: Option<String>,
+        #[serde(default)]
+        executable: Option<String>,
+        #[serde(default)]
+        target: Option<String>,
     }
     let read_info = |root: &Path| -> io::Result<PackageInfo> {
         Ok(serde_json::from_slice(&fs::read(
@@ -193,7 +221,22 @@ pub(super) fn stage(
         )?)?)
     };
     let installed = read_info(target)?;
-    let update = read_info(&staged)?;
+    let update = read_info(staged)?;
+    if matches!(format, Format::JBotsZip) {
+        let is_jbots = |info: &PackageInfo| {
+            info.bundle_id == "com.jbots.desktop"
+                && info.product_id.as_deref() == Some("jbots")
+                && info.data_namespace.as_deref() == Some("jbots")
+                && info.executable.as_deref() == Some(format.required()[0])
+                && matches!(
+                    info.target.as_deref(),
+                    None | Some("x86_64-pc-windows-msvc")
+                )
+        };
+        if !is_jbots(&installed) || !is_jbots(&update) || is_setup_managed(staged)? {
+            return Err(invalid("Expected a JBots Windows x64 portable application"));
+        }
+    }
     if installed.bundle_id.is_empty() || installed.bundle_id != update.bundle_id {
         return Err(invalid("Update package belongs to a different application"));
     }
@@ -202,10 +245,10 @@ pub(super) fn stage(
             "Native package version does not match the update request",
         ));
     }
-    Ok((stage, lock, target.into(), staged))
+    Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub(super) fn is_setup_managed(target: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(target)? {
         let entry = entry?;
@@ -236,12 +279,87 @@ mod tests {
     #[test]
     fn portable_paths_are_confined_to_one_product_tree() {
         assert_eq!(
-            package_path(Path::new("OpenBitFun/nsh/bundle.nshc")).unwrap(),
+            package_path(Path::new("OpenBitFun/nsh/bundle.nshc"), Format::Zip).unwrap(),
             Path::new("nsh/bundle.nshc")
         );
         for path in ["elsewhere/x", "OpenBitFun/../x", "OpenBitFun/file:stream"] {
-            assert!(package_path(Path::new(path)).is_err(), "{path}");
+            assert!(
+                package_path(Path::new(path), Format::Zip).is_err(),
+                "{path}"
+            );
         }
+    }
+
+    #[test]
+    fn jbots_zip_rejects_other_roots_and_windows_aliases() {
+        for path in [
+            "OpenBitFun/nsh/app.json",
+            "JBots/../escape",
+            "JBots/nsh./app.json",
+            "JBots/nsh /bundle.nshc",
+            "JBots/jbots-desktop.exe:stream",
+        ] {
+            assert!(
+                package_path(Path::new(path), Format::JBotsZip).is_err(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn jbots_zip_and_upstream_zip_are_not_interchangeable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jbots.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for name in Format::JBotsZip.required() {
+            zip.start_file(
+                format!("JBots/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        }
+        zip.finish().unwrap();
+        verify_layout(&path, Format::JBotsZip, Some(dir.path())).unwrap();
+        assert!(dir.path().join("JBots/jbots-desktop.exe").is_file());
+        assert!(verify_layout(&path, Format::Zip, None).is_err());
+    }
+
+    #[test]
+    fn jbots_verifies_both_identities_version_and_portable_scope() {
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let manifest = |version: &str| {
+            serde_json::json!({
+                "version": version, "bundleId": "com.jbots.desktop", "productId": "jbots",
+                "dataNamespace": "jbots", "executable": "jbots-desktop.exe", "target": null
+            })
+        };
+        let save = |root: &Path, info: serde_json::Value| {
+            fs::write(root.join("openbitfun-package.json"), info.to_string()).unwrap();
+        };
+        let check = || verify_identity(old.path(), new.path(), Format::JBotsZip, "2.0.1");
+        save(old.path(), manifest(crate::VERSION));
+        save(new.path(), manifest("2.0.1"));
+        check().unwrap();
+        for field in [
+            "bundleId",
+            "productId",
+            "dataNamespace",
+            "executable",
+            "target",
+            "version",
+        ] {
+            let mut bad = manifest("2.0.1");
+            bad[field] = "wrong".into();
+            save(new.path(), bad);
+            assert!(check().is_err(), "{field}");
+        }
+        save(new.path(), manifest("2.0.1"));
+        save(old.path(), manifest("wrong"));
+        assert!(check().is_err());
+        save(old.path(), manifest(crate::VERSION));
+        fs::write(new.path().join("unins000.dat"), b"").unwrap();
+        assert!(check().is_err());
     }
 
     #[test]

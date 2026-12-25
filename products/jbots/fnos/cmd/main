@@ -297,11 +297,66 @@ require_stopped() {
     local exe process
     for exe in /proc/[0-9]*/exe; do
         process=$(readlink -- "$exe" 2>/dev/null) || continue
+        if [[ $exe -ef $relay || $exe -ef $link ]]; then
+            fail '检测到仍在运行的 JBots 进程，请先停服；不会删除数据。'
+        fi
         case $process in
             "$relay"|"$link"|"$relay (deleted)"|"$link (deleted)")
                 fail '检测到仍在运行的 JBots 进程，请停止后重试；不会删除数据。' ;;
         esac
     done
+}
+
+# Keep snapshots under the private state root, so explicit uninstall-and-purge
+# also removes their secrets. Never include previous snapshots in the next copy.
+state_digest() (
+    set -o pipefail
+    cd -P -- "$1" || exit 1
+    find . -path './.jbots-upgrades' -prune -o -printf '%m %U:%G %y %P\0' |
+        sort -z | sha256sum || exit 1
+    find . -path './.jbots-upgrades' -prune -o -type f -print0 |
+        sort -z | xargs -0 -r sha256sum -z -- | sha256sum
+)
+
+upgrade_state() {
+    local store=.jbots-upgrades snapshot digest copy marker name pkgvar state
+    pkgvar=$(realpath -e -- "$TRIM_PKGVAR") || fail '无法定位私有数据目录。'
+    state=$pkgvar/state
+    if [[ $1 == upgrade-backup ]]; then
+        stop_service || fail '无法安全停止 JBots，已中止升级。'
+    fi
+    require_stopped
+    cd -P -- "$state" && [[ . -ef /proc/$$/fd/9 ]] || fail '无法定位升级状态目录。'
+    check_uninstall_tree
+    if [[ $1 == upgrade-backup ]]; then
+        [[ -s admin.json && -s issuer.key && -s fnos-settings ]] || fail '私有状态不完整，已中止升级。'
+        load_settings
+        [[ -d $store ]] || mkdir -m 700 -- "$store" || fail '无法创建升级备份目录。'
+    fi
+    [[ -d $store && ! -L $store && -O $store && $(stat -c '%a' -- "$store") == 700 ]] ||
+        fail '缺少安全的升级备份目录，请保留原数据并检查备份。'
+    if [[ $1 == upgrade-backup ]]; then
+        snapshot=$(mktemp -d -- "$store/before.XXXXXXXX") && mkdir -m 700 -- "$snapshot/state" &&
+            digest=$(state_digest .) &&
+            find . -mindepth 1 -maxdepth 1 ! -name "$store" -exec cp -a -t "$snapshot/state" -- {} + &&
+            copy=$(state_digest "$snapshot/state") && [[ $digest == "$copy" ]] &&
+            printf '%s\n' "$digest" > "$snapshot/digest" &&
+            marker=$(mktemp -- "$store/.latest.XXXXXXXX") && printf '%s\n' "${snapshot##*/}" > "$marker" &&
+            sync -f "$snapshot" && mv -fT -- "$marker" "$store/latest" && sync -f "$store" ||
+            fail '升级备份未通过校验，已中止升级。请检查磁盘空间，保留原数据，确认旧版后再启动。'
+        return
+    fi
+    read -r name < "$store/latest" && [[ $name =~ ^before\.[a-zA-Z0-9]{8}$ ]] || fail '无法识别升级前快照。'
+    snapshot=$store/$name
+    digest=$(state_digest "$snapshot/state") && [[ $digest == "$(cat -- "$snapshot/digest")" ]] ||
+        fail '升级前快照校验失败，请保留现场，勿降级或覆盖数据库。'
+    if [[ $1 == recover-copy ]]; then
+        # Explicit, offline recovery only. Never replace a potentially migrated DB.
+        copy=$(mktemp -d -- "$store/recovery.XXXXXXXX") && cp -a -- "$snapshot/state" "$copy/" &&
+            marker=$(state_digest "$copy/state") && [[ $marker == "$digest" ]] && sync -f "$copy" ||
+            fail '无法生成已校验的恢复副本，当前状态与原快照均保留。'
+        printf '已生成隔离恢复副本：%s/state；未覆盖当前状态。\n' "$copy"
+    fi
 }
 
 uninstall_state() {
@@ -338,7 +393,7 @@ case ${1:-} in
         ;;
     stop) [[ -d $state ]] || exit 0 ;;
     status) [[ -d $state ]] || exit 3 ;;
-    start|configure) [[ -d $state ]] || fail '缺少 JBots 私有状态目录。' ;;
+    start|configure|upgrade-backup|verify-upgrade|recover-copy) [[ -d $state ]] || fail '缺少 JBots 私有状态目录。' ;;
     *) exit 1 ;;
 esac
 
@@ -369,6 +424,7 @@ case $1 in
         fi
         ;;
     start) load_settings; start_service ;;
+    upgrade-backup|verify-upgrade|recover-copy) upgrade_state "$1" ;;
     uninstall) uninstall_state ;;
     stop) stop_service || fail 'JBots 未在限定时间内停止，请稍后重试。' ;;
     status)

@@ -39,11 +39,13 @@ export const optionalDependencyFeatureOwnerRules = [
     crateName: 'services-core',
     // Offline recovery composes only existing storage/identity contracts.
     // NAS profile composes product identity and TLS with atomic public-pin persistence.
-    reviewedAggregateFeatures: ['workspace-persistence', 'session-recovery', 'offline-renderer', 'nas-profile'],
+    reviewedAggregateFeatures: ['workspace-persistence', 'session-recovery', 'offline-renderer', 'nas-profile', 'jbots-updates'],
     reason:
       'services-core optional implementation dependencies must stay behind their exact owner capability',
     dependencies: [
-      { depName: 'tempfile', ownerFeatures: ['offline-renderer', 'nas-profile'] },
+      { depName: 'openbitfun-product-domains', ownerFeatures: ['jbots-updates'] },
+      { depName: 'reqwest', ownerFeatures: ['jbots-updates'] },
+      { depName: 'tempfile', ownerFeatures: ['offline-renderer', 'nas-profile', 'jbots-updates'] },
       { depName: 'dirs', ownerFeatures: ['nas-profile'] },
       { depName: 'image', ownerFeatures: ['pet-packages', 'workspace-icons'] },
       { depName: 'zip', ownerFeatures: ['pet-packages'] },
@@ -68,7 +70,7 @@ export const optionalDependencyFeatureOwnerRules = [
       { depName: 'ignore', ownerFeatures: ['filesystem'] },
       { depName: 'cap-std', ownerFeatures: ['workspace-reader'] },
       { depName: 'libc', ownerFeatures: ['credential-vault', 'local-storage', 'process-runtime', 'workspace-reader'] },
-      { depName: 'rand', ownerFeatures: ['credential-vault'] },
+      { depName: 'rand', ownerFeatures: ['credential-vault', 'jbots-updates'] },
       {
         depName: 'regex',
         ownerFeatures: [
@@ -106,6 +108,7 @@ export const optionalDependencyFeatureOwnerRules = [
         depName: 'tokio',
         ownerFeatures: [
           'diff',
+          'jbots-updates',
           'credential-vault',
           'filesystem',
           'json-io',
@@ -378,8 +381,10 @@ export const optionalDependencyFeatureOwnerRules = [
     dependencies: [
       { depName: 'dirs', ownerFeatures: ['miniapp'] },
       { depName: 'log', ownerFeatures: ['function-agents'] },
-      { depName: 'hex', ownerFeatures: ['external-sources', 'miniapp', 'plugin-source'] },
-      { depName: 'sha2', ownerFeatures: ['external-sources', 'miniapp', 'plugin-source'] },
+      { depName: 'base64', ownerFeatures: ['jbots-updates'] },
+      { depName: 'hex', ownerFeatures: ['external-sources', 'jbots-updates', 'miniapp', 'plugin-source'] },
+      { depName: 'minisign-verify', ownerFeatures: ['jbots-updates'] },
+      { depName: 'sha2', ownerFeatures: ['external-sources', 'jbots-updates', 'miniapp', 'plugin-source'] },
       { depName: 'which', ownerFeatures: ['miniapp'] },
     ],
   },

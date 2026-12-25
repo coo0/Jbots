@@ -4,6 +4,7 @@
 //! discovery, download and minisign verification; this module publishes the
 //! verified native bundle on the local installation.
 
+pub(crate) mod jbots;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "linux", windows, test))]

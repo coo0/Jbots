@@ -1,5 +1,5 @@
 appname=jbots-relay
-version=2.0.16
+version=2.0.17
 display_name=JBots Server
 desc=JBots Server 自建中转服务，内置 Link 节点。只穿透中转端口；管理台仅在可信内网通过 HTTP 使用（明文）。
 source=thirdparty

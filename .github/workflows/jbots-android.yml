@@ -3,6 +3,9 @@ name: JBots Android ARM64
 on:
   workflow_call:
     inputs:
+      preview_updates:
+        type: boolean
+        default: false
       candidate_only:
         type: boolean
         default: false
@@ -14,6 +17,11 @@ on:
       build:
         value: ${{ jobs.package.outputs.build }}
   workflow_dispatch:
+    inputs:
+      preview_updates:
+        description: Enable the JBots preview update channel (develop only)
+        type: boolean
+        default: false
   push:
     branches: [develop]
     paths: ['products/jbots/mobile/android-build.txt']
@@ -69,11 +77,16 @@ jobs:
           pnpm run nsh:install
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
       - name: Package under verified resource limits, without signing secrets
+        env:
+          JBOTS_PREVIEW_BUILD: >-
+            ${{ inputs.preview_updates == true && github.ref == 'refs/heads/develop' &&
+            (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' &&
+            github.workflow_ref == 'coo0/Jbots/.github/workflows/jbots-build-all.yml@refs/heads/develop')) && '1' || '0' }}
         run: |
           log="$RUNNER_TEMP/android-build.log"
           sudo systemd-run --scope --expand-environment=no -p CPUQuota=200% -p MemoryHigh=7G -p MemoryMax=8G -p MemorySwapMax=0 \
             sudo -u "$(id -un)" -H env "PATH=$PATH" "JAVA_HOME=$JAVA_HOME" "ANDROID_HOME=$ANDROID_HOME" \
-            "RUNNER_TEMP=$RUNNER_TEMP" GITHUB_ACTIONS=true CMAKE_BUILD_PARALLEL_LEVEL=1 \
+            "RUNNER_TEMP=$RUNNER_TEMP" "JBOTS_PREVIEW_BUILD=$JBOTS_PREVIEW_BUILD" GITHUB_ACTIONS=true CMAKE_BUILD_PARALLEL_LEVEL=1 \
             node scripts/jbots/android.mjs --stage-ci 2>&1 | tee "$log"
           if grep -Ei 'error TS[0-9]+|warn type errors' "$log"; then exit 1; fi
       - uses: actions/upload-artifact@v6

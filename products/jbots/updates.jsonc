@@ -9,5 +9,11 @@
     "url": "",
     "fallback": "",
     "pubkey": ""
+  },
+  // 共享预览目录；不能与旧 desktop 同时启用，首版备源必须留空。
+  "catalog": {
+    "url": "",
+    "fallback": "",
+    "pubkey": ""
   }
 }

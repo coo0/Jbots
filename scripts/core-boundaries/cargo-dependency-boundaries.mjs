@@ -207,6 +207,7 @@ const SERVICES_CORE_TOKIO_FEATURES = new Map([
   ['workspace-instructions', ['fs', 'io-util', 'rt']],
   ['workspace-reader', ['fs', 'rt']],
   ['workspace-text-runtime', ['rt']],
+  ['jbots-updates', ['rt']], // Verify package bytes off the async executor.
   ['workspace-runtime', ['fs', 'io-util', 'process', 'rt', 'sync', 'time']],
   ['workspace-transfer', ['fs', 'io-util', 'rt', 'sync']],
 ]);
@@ -343,6 +344,7 @@ function reqwestDependencyFeatureReferences(references) {
 }
 
 const REQWEST_PACKAGE_PROFILES = new Map([
+  ['openbitfun-services-core', { dependencyFeatures: ['rustls-no-provider'], optional: true }],
   ['openbitfun-core', { dependencyFeatures: [], optional: true }],
   ['openbitfun-services-integrations', {
     dependencyFeatures: ['http2'],

@@ -8,6 +8,20 @@ const workflow = name => parse(read(`../../../.github/workflows/jbots-${name}.ym
 const all = workflow('build-all');
 const release = workflow('release');
 
+test('更新演练固定来源、独立验包且无发布能力', () => {
+  const check = workflow('update-check');
+  assert.deepEqual(check.permissions, { contents: 'read', actions: 'read' });
+  assert.deepEqual(check.on.push, { branches: ['develop'], paths: ['products/jbots/update-check.txt'] });
+  const { candidate, rehearsal } = check.jobs;
+  assert.match(candidate.if, /coo0\/Jbots.*refs\/heads\/develop/);
+  assert.equal(rehearsal.needs, 'candidate');
+  assert.equal(rehearsal.steps.find(s => s.uses?.startsWith('actions/download-artifact')).with['artifact-ids'], '${{ needs.candidate.outputs.bundle }}');
+  assert.match(JSON.stringify(candidate), /sources\.py.*bundle\.mjs.*verify-apk\.sh/);
+  assert.match(JSON.stringify(rehearsal), /update-catalog\.mjs dry-run.*update-catalog\.mjs verify/);
+  assert.doesNotMatch(JSON.stringify(check), /secrets\.|: *"write"|draft\.mjs|git push|gh release|cargo build/);
+  assert.equal(rehearsal.steps.at(-1).with.path.trim(), 'rehearsal/preview.json\nrehearsal/test.pub');
+});
+
 test('总入口复用三个独立工作流，默认仅归集，所有构建成功后才能汇总', () => {
   const producers = ['desktop', 'android', 'fnos'];
   for (const name of [...producers, 'release']) {

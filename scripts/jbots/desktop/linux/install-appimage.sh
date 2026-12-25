@@ -3,6 +3,15 @@
 # streamed through stdin; no path in the download or AppDir is opened by root.
 set -euo pipefail
 export PATH=/usr/bin:/bin
+# Only the running AppDir's helper is executed. The replacement image stays
+# non-executable download data until the root-owned stage passes verification.
+expected=-
+if [[ $# == 3 && $1 == --update ]]; then
+  [[ ${APPIMAGE:-} == /opt/JBots/JBots.AppImage && $2 == /* && ! -L $2 && -f $2 && $3 =~ ^[0-9a-f]{64}$ ]] || exit 2
+  APPIMAGE=$2
+  expected=$3
+  shift 3
+fi
 if [[ $# != 0 || $EUID == 0 ]]; then
   echo 'Run JBots.AppImage --install as a regular desktop user.' >&2
   exit 2
@@ -122,6 +131,10 @@ if exists "$root"; then
 fi
 
 # Frame the input so a truncated producer can never publish a partial image.
+IFS= read -r -n 65 expected || fail 'missing digest'
+if [[ $expected != - ]]; then
+  [[ $expected =~ ^[0-9a-f]{64}$ && $had_image == 1 ]] || fail 'invalid update request'
+fi
 IFS= read -r -n 8 icon_size || fail 'missing icon size'
 IFS= read -r -n 11 image_size || fail 'missing image size'
 [[ $icon_size =~ ^[1-9][0-9]{0,6}$ && $image_size =~ ^[1-9][0-9]{0,9}$ ]] || fail 'invalid payload sizes'
@@ -179,6 +192,11 @@ dd bs=1 count=1 status=none of="$stage/trailing"
 [[ ! -s $stage/trailing ]] || fail 'unexpected trailing payload'
 [[ $(od -An -tx1 -N8 -- "$stage/jbots.png") == ' 89 50 4e 47 0d 0a 1a 0a' ]] || fail 'invalid icon'
 image_header "$stage/JBots.AppImage" || fail 'invalid Type 2 AppImage'
+if [[ $expected != - ]]; then
+  actual=$(sha256sum -- "$stage/JBots.AppImage")
+  [[ ${actual%% *} == "$expected" ]] || fail 'staged AppImage digest mismatch'
+fi
+sync -d -- "$stage/JBots.AppImage" "$stage/jbots.png" || fail 'could not flush payload'
 chmod 644 "$stage/jbots.png"
 chmod 755 "$stage/JBots.AppImage"
 
@@ -220,7 +238,7 @@ if [[ -n $backup ]]; then printf 'Previous version: %s\n' "$backup"; fi
 TRANSACTION
 
 {
-  printf '%s\n' "$icon_size" "$image_size"
+  printf '%s\n' "$expected" "$icon_size" "$image_size"
   cat <&3
   cat <&4
 } | /usr/bin/pkexec /bin/bash -p -c "$transaction" 3<&- 4<&-

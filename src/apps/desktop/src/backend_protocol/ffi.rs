@@ -22,6 +22,18 @@ use tokio::sync::watch;
 
 use super::{BackendEvent, BackendService};
 
+tokio::task_local! {
+    // Only the in-process shell can establish this provenance. An OBP caller
+    // cannot supply it in JSON, even when a shell is attached to the same host.
+    pub(super) static SHELL_COMMAND: String;
+}
+
+pub(crate) fn local_shell_command(command: &str) -> bool {
+    SHELL_COMMAND
+        .try_with(|name| name == command)
+        .unwrap_or(false)
+}
+
 /// Version of this ABI; a host refuses a library with another version.
 pub const BACKEND_ABI_VERSION: u32 = 1;
 
@@ -331,6 +343,16 @@ impl FfiBackend {
                             .await
                             .map_err(|error| error.into_native_error())
                     })
+                } else if crate::jbots::enabled()
+                    && matches!(
+                        command.as_str(),
+                        "download_update" | "install_pending_update" | "cancel_app_update_download"
+                    )
+                {
+                    tokio::spawn(SHELL_COMMAND.scope(
+                        command.clone(),
+                        service.dispatch_owned(command.clone(), args),
+                    ))
                 } else {
                     tokio::spawn(service.dispatch_owned(command.clone(), args))
                 }

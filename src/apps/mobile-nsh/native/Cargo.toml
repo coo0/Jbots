@@ -25,7 +25,7 @@ name = "openbitfun_mobile_native"
 path = "src/lib.rs"
 
 [features]
-jbots = ["dep:ndk-context", "dep:ring", "dep:spake2"]
+jbots = ["openbitfun-services-core/jbots-updates", "dep:ndk-context", "dep:ring", "dep:spake2"]
 
 [dependencies]
 ring = { version = "0.17", optional = true }

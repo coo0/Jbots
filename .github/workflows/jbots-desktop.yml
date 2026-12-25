@@ -3,11 +3,19 @@ name: JBots Desktop Package
 on:
   workflow_call:
     inputs:
+      preview_updates:
+        description: Enable the JBots preview update channel (develop only)
+        type: boolean
+        default: false
       platform:
         type: string
         default: all
   workflow_dispatch:
     inputs:
+      preview_updates:
+        description: Enable the JBots preview update channel (develop only)
+        type: boolean
+        default: false
       platform:
         description: Desktop platform to build
         type: choice
@@ -137,6 +145,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          JBOTS_PREVIEW_BUILD: >-
+            ${{ inputs.preview_updates == true && github.ref == 'refs/heads/develop' &&
+            (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' &&
+            github.workflow_ref == 'coo0/Jbots/.github/workflows/jbots-build-all.yml@refs/heads/develop')) && '1' || '0' }}
           JBOTS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
           JBOTS_PLATFORM: ${{ matrix.platform.name }}
@@ -144,6 +156,10 @@ jobs:
       - name: Build, verify and stage JBots packages
         if: runner.os != 'Windows'
         env:
+          JBOTS_PREVIEW_BUILD: >-
+            ${{ inputs.preview_updates == true && github.ref == 'refs/heads/develop' &&
+            (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' &&
+            github.workflow_ref == 'coo0/Jbots/.github/workflows/jbots-build-all.yml@refs/heads/develop')) && '1' || '0' }}
           JBOTS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           JBOTS_VERSION: ${{ needs.prepare.outputs.version }}
           JBOTS_PLATFORM: ${{ matrix.platform.name }}

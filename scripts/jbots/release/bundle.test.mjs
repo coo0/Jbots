@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dryRun, verifyCatalog } from './update-catalog.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -60,7 +61,8 @@ async function fixture(t) {
   for (const [i, p] of Object.keys(files).entries()) {
     const artifact = p === 'android' ? `JBots-Android-ARM64-signed-${release.build}-2` :
       p === 'fnos' ? `jbots-fnos-${release.fnos}-x86_64` : `jbots-desktop-${release.desktop}-${p}`;
-    sources[p] = { run: p === 'android' ? 201 : 200, sha: (p === 'android' ? 'a' : 'b').repeat(40), id: i + 1, artifact };
+    sources[p] = { run: p === 'android' ? 201 : 200, sha: (p === 'android' ? 'a' : 'b').repeat(40), id: i + 1, artifact,
+      digest: `sha256:${String(i + 1).repeat(64)}` };
     mkdirSync(dir(p), { recursive: true });
   }
   const all = Object.entries(files).flatMap(([p, names]) => names.map(name => join(dir(p), name)));
@@ -88,6 +90,48 @@ test('归集不同已验证来源的七包，草稿文件与归档元数据分�
   const notes = readFileSync(join(cwd, 'release-notes.md'), 'utf8');
   for (const name of [...names, '35731', '35730', '调试证书', '未签名']) assert(notes.includes(name));
   assert.match(run().stderr, /already exists/);
+});
+
+test('更新演练为七包和目录签名，拒绝乱序、错钥、篡改与无效策略', async t => {
+  if (spawnSync('minisign', ['-v'], { windowsHide: true }).error?.code === 'ENOENT') return t.skip('requires minisign');
+  const { cwd, run, file, sign } = await fixture(t);
+  if (process.env.JBOTS_TEST_APK) {
+    copyFileSync(process.env.JBOTS_TEST_APK, file('android'));
+    await sign('android');
+  }
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const record = JSON.parse(readFileSync(join(cwd, 'release-manifest.json')));
+  const { catalog, publicKey } = dryRun(cwd, record);
+  const verify = () => verifyCatalog(cwd, record, catalog, publicKey);
+  const data = verify();
+  assert.equal(data.assets.length, 7);
+  assert.equal(data.assets.find(a => a.platform === 'android').build, release.build);
+  assert(data.assets.every(a => a.mode === 'manual' && a.signature));
+  const interactive = [data.assets.find(a => a.kind === 'appimage').name];
+  const preview = dryRun(cwd, record, { interactive });
+  assert.throws(() => verifyCatalog(cwd, record, preview.catalog, preview.publicKey));
+  const opted = verifyCatalog(cwd, record, preview.catalog, preview.publicKey, interactive);
+  assert.deepEqual(opted.assets.filter(a => a.mode === 'interactive').map(a => a.name), interactive);
+  assert.throws(() => dryRun(cwd, record, { interactive: [data.assets.find(a => a.kind === 'fpk').name] }), /Unsupported/);
+  assert.throws(() => dryRun(cwd, record, { sequence: 0 }), /sequence/);
+  assert.throws(() => dryRun(cwd, record, { rollout: 101 }), /rollout/);
+  assert.throws(() => verifyCatalog(cwd, record, catalog, 'wrong'), /key/);
+  const envelope = JSON.parse(catalog);
+  envelope.payloadBase64 = Buffer.from('{}').toString('base64');
+  assert.throws(() => verifyCatalog(cwd, record, JSON.stringify(envelope), publicKey), /verification/);
+  record.files.reverse();
+  assert.throws(verify);
+  record.files.reverse();
+  // Optional bridge to the standalone Rust consumer and the full APK verification pass.
+  if (process.env.JBOTS_TEST_EXPORT) {
+    const output = process.env.JBOTS_TEST_EXPORT;
+    mkdirSync(output);
+    for (const name of ['jbots-release', 'release-manifest.json', 'release-notes.md']) renameSync(join(cwd, name), join(output, name));
+  } else {
+    writeFileSync(join(cwd, 'jbots-release', record.files[0].name), 'corrupt');
+    assert.throws(verify, /verification/);
+  }
 });
 
 for (const [scenario, mutate, reason] of [

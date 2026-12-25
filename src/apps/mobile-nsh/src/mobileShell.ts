@@ -20,6 +20,8 @@ export interface MobileSharePort {
 export interface MobileShellDeps {
   share?: MobileSharePort;
   showAlert?: NonNullable<WindowShell["phoneAlerts"]>["show"];
+  jbotsUpdates?: WindowShell["jbotsUpdates"];
+  appVersion?: WindowShell["appVersion"];
 }
 
 const exportDirectory = "${dataDir}/markdown-exports";
@@ -83,8 +85,9 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
       close: id => Notifications.close(id),
     } : undefined,
     nativeDragRegions: false,
-    // Updates are distributed by the mobile store, never the remote desktop's updater.
+    // Mobile discovery is local and separate from the desktop updater and installer.
     inAppUpdates: false,
+    jbotsUpdates: deps.jbotsUpdates,
     menuShortcutIds: new Set<string>(),
     async probe(sink) {
       sink.setNative(false);
@@ -168,9 +171,7 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
         }
       },
     },
-    async appVersion() {
-      return null;
-    },
+    appVersion: deps.appVersion ?? (async () => null),
     onCloseRequest() {
       return () => undefined;
     },

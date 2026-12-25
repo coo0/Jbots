@@ -2,6 +2,9 @@
 //! NAS mode separates the encrypted relay from the trusted-LAN HTTP console.
 #[path = "jbots_relay/nas_tls.rs"]
 mod nas_tls;
+#[cfg(feature = "jbots-updates")]
+#[path = "jbots_relay/updates.rs"]
+mod updates;
 use anyhow::{ensure, Context};
 use clap::{Parser, Subcommand};
 use openbitfun_relay_server::issuer_key::read_key;
@@ -182,12 +185,13 @@ async fn main() -> anyhow::Result<()> {
                 .context("Bind relay listener")?;
             let directory = Arc::new(db::connect(filename).await?);
             let version = env!("CARGO_PKG_VERSION");
+            let fnos_version = option_env!("JBOTS_FNOS_VERSION");
             let mut app = if nas_web_port.is_some() {
                 openbitfun_relay_service::build_nas_router(
                     &identity,
                     directory.clone(),
                     key,
-                    option_env!("JBOTS_FNOS_VERSION").unwrap_or(version),
+                    fnos_version.unwrap_or(version),
                     local_link_port.context("Missing Link port")?,
                 )
                 .await?
@@ -228,9 +232,19 @@ async fn main() -> anyhow::Result<()> {
                         identity.clone(),
                         origin,
                     ),
-                    None => {
-                        openbitfun_relay_service::jbots_admin::nas_router(admin, identity.clone())
-                    }
+                    None => match nas_web_port {
+                        #[cfg(feature = "jbots-updates")]
+                        Some(_) => updates::with_routes(
+                            admin,
+                            identity.clone(),
+                            root.clone(),
+                            fnos_version,
+                        ),
+                        _ => openbitfun_relay_service::jbots_admin::nas_router(
+                            admin,
+                            identity.clone(),
+                        ),
+                    },
                 };
                 use tower_http::services::{ServeDir, ServeFile};
                 let console = axum::Router::new()

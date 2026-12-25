@@ -27,6 +27,11 @@ impl Drop for DownloadCancellation {
 // @backend-command
 pub async fn cancel_app_update_download(request: PendingUpdateRequest) -> Result<(), String> {
     let _ = request;
+    if crate::jbots::enabled()
+        && !crate::backend_protocol::ffi::local_shell_command("cancel_app_update_download")
+    {
+        return Err("JBots updates require the local desktop shell".into());
+    }
     let sender = CANCEL_DOWNLOAD
         .get_or_init(Default::default)
         .lock()

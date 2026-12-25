@@ -16,6 +16,12 @@ mod account;
 #[cfg(all(feature = "jbots", target_os = "android"))]
 #[path = "jbots/android_alert.rs"]
 mod android_alert;
+#[cfg(all(feature = "jbots", target_os = "android"))]
+#[path = "jbots/android_context.rs"]
+mod android_context;
+#[cfg(all(feature = "jbots", target_os = "android"))]
+#[path = "jbots/android_update.rs"]
+mod android_update;
 mod controller;
 mod crypto;
 mod device;
@@ -129,6 +135,34 @@ fn port_error(error: String) -> String {
     format!("{code}: {rest}")
 }
 
+// Mirror UpdateInstaller.prepare. A download may never report an install handoff.
+#[cfg(all(feature = "jbots", any(test, target_os = "android")))]
+fn android_update_status(install: bool, status: i32) -> Result<&'static str, &'static str> {
+    match (install, status) {
+        (false, 0) => Ok("ready"),
+        (true, 1) => Ok("permission"),
+        (true, 2) => Ok("submitted"),
+        (_, -1) => Err("package"),
+        (_, -2) => Err("signature"),
+        (_, -3) => Err("cancelled"),
+        (_, -4) => Err("storage"),
+        _ => Err("installer"),
+    }
+}
+
+fn local_update_report(error: Option<String>) -> String {
+    serde_json::json!({
+        "status": if error.is_some() { "failed" } else { "disabled" },
+        "checkedAt": null,
+        "version": null,
+        "build": null,
+        "notes": null,
+        "url": null,
+        "error": error,
+    })
+    .to_string()
+}
+
 /// The phone's controller: sign-in, the account's devices, connections.
 /// Port-level calls reject with `<code>: <sentence>` (`invalid_email`,
 /// `invalid_code`, `rate_limited`, `signed_out`, `unreachable`,
@@ -141,6 +175,69 @@ impl Controller {
     /// Whether the app uses only the private NAS binding flow.
     pub fn is_nas_mode() -> bool {
         cfg!(feature = "jbots")
+    }
+
+    /// Returns this app's Android package metadata as JSON, or `null` on unsupported hosts.
+    pub async fn get_j_bots_installed_app() -> Result<String, String> {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            run(android_update::installed_app()).await
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        Ok("null".into())
+    }
+
+    /// Discovers updates for this Android app only. Returns the report as JSON.
+    pub async fn check_j_bots_update(force: bool) -> String {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            run(android_update::check_update(force))
+                .await
+                .unwrap_or_else(|error| local_update_report(Some(error)))
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        {
+            let _ = force;
+            local_update_report(None)
+        }
+    }
+
+    /// Explicit local download or installation. Only the signed catalog supplies the URL.
+    pub async fn prepare_j_bots_update(url: String, install: bool) -> String {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            run(android_update::prepare_update(url, install))
+                .await
+                .unwrap_or_else(|error| local_update_report(Some(error)))
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        {
+            let _ = (url, install);
+            local_update_report(None)
+        }
+    }
+
+    /// Returns the phone's own automatic update preference.
+    pub async fn get_j_bots_auto_check() -> Result<bool, String> {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            run(android_update::auto_check()).await
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        Ok(false)
+    }
+
+    /// Persists the phone's own automatic update preference.
+    pub async fn set_j_bots_auto_check(enabled: bool) -> Result<(), String> {
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        {
+            run(android_update::set_auto_check(enabled)).await
+        }
+        #[cfg(not(all(feature = "jbots", target_os = "android")))]
+        {
+            let _ = enabled;
+            Err("unsupported: Android update preference is not available".into())
+        }
     }
 
     /// Asks Android to post a local notification using the user's channel settings.
@@ -402,11 +499,65 @@ mod tests {
     #[test]
     fn module_is_registered() {
         let set = registry();
-        assert!(
-            set.module_specs()
+        let specs = set.module_specs();
+        let controller = specs
+            .iter()
+            .find(|spec| spec.name == "Controller")
+            .expect("Controller module missing");
+        assert!(controller.functions.iter().any(|function| {
+            function.name == "checkJBotsUpdate"
+                && function.params.len() == 1
+                && function.params[0].0 == "force"
+                && !function.params[0].2
+        }));
+        assert!(controller.functions.iter().any(|function| {
+            function.name == "prepareJBotsUpdate"
+                && function.params.len() == 2
+                && function.params[0].0 == "url"
+                && function.params[1].0 == "install"
+        }));
+        for name in ["getJBotsInstalledApp", "getJBotsAutoCheck"] {
+            assert!(controller
+                .functions
                 .iter()
-                .any(|spec| spec.name == "Controller"),
-            "Controller module missing"
+                .any(|function| function.name == name && function.params.is_empty()));
+        }
+        assert!(controller.functions.iter().any(|function| {
+            function.name == "setJBotsAutoCheck"
+                && function.params.len() == 1
+                && function.params[0].0 == "enabled"
+        }));
+    }
+
+    #[cfg(feature = "jbots")]
+    #[test]
+    fn android_update_status_requires_explicit_install_and_propagates_failures() {
+        assert_eq!(android_update_status(false, 0), Ok("ready"));
+        assert_eq!(android_update_status(false, 1), Err("installer"));
+        assert_eq!(android_update_status(false, 2), Err("installer"));
+        assert_eq!(android_update_status(true, 0), Err("installer"));
+        assert_eq!(android_update_status(true, 1), Ok("permission"));
+        assert_eq!(android_update_status(true, 2), Ok("submitted"));
+        assert_eq!(android_update_status(true, -1), Err("package"));
+        assert_eq!(android_update_status(true, -2), Err("signature"));
+        assert_eq!(android_update_status(true, -3), Err("cancelled"));
+        assert_eq!(android_update_status(true, -4), Err("storage"));
+        assert_eq!(android_update_status(true, -5), Err("installer"));
+    }
+
+    #[test]
+    fn local_update_report_matches_the_shared_wire_shape() {
+        let disabled: serde_json::Value = serde_json::from_str(&local_update_report(None)).unwrap();
+        assert_eq!(
+            disabled,
+            serde_json::json!({
+                "status": "disabled", "checkedAt": null, "version": null,
+                "build": null, "notes": null, "url": null, "error": null,
+            })
         );
+        let failed: serde_json::Value =
+            serde_json::from_str(&local_update_report(Some("lookup failed".into()))).unwrap();
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["error"], "lookup failed");
     }
 }

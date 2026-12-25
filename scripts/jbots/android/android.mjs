@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +9,14 @@ import { syncVendorAssets } from '../../sync-nsh-vendor-assets.mjs';
 import { signDebug } from './android-sign.mjs';
 import { plan } from '../build.mjs';
 import { verifyScope } from '../limits.mjs';
+import { readCatalogEnvironment } from '../shared/services.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const source = join(root, 'src/apps/mobile-nsh');
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
-export function androidManifest(product, config = readJson(join(root, 'products/jbots/mobile/android.json'))) {
+export function androidManifest(product, config = readJson(join(root, 'products/jbots/mobile/android.json')),
+  installer = Boolean(readCatalogEnvironment(root).JBOTS_CATALOG_URL)) {
   const { id, version, build } = config;
   if (id !== 'com.jbots.mobile' || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) ||
       !Number.isInteger(build) || build < 1 || build > 2100000000 || product.displayName !== 'JBots') {
@@ -22,7 +24,29 @@ export function androidManifest(product, config = readJson(join(root, 'products/
   }
   const base = readJson(join(source, 'nsh.json'));
   const android = { ...base.android, permissions: [...new Set([...(base.android?.permissions ?? []), 'VIBRATE'])] };
+  if (installer) android.permissions.push('REQUEST_INSTALL_PACKAGES');
   return { ...base, android, id, version, build, name: product.displayName, icon: './icon.png' };
+}
+
+// NSH supplies classes.dex. Include only the JBots callback in a second DEX before
+// either signing path, without changing the shared runtime or adding a Gradle project.
+export function addAndroidInstaller(input, work, sdk, java) {
+  const tools = join(sdk, 'build-tools/35.0.0');
+  const platform = join(sdk, 'platforms/android-35/android.jar');
+  const run = (command, args) => execFileSync(command, args, { cwd: work, windowsHide: true });
+  const classes = join(work, 'com/jbots/mobile');
+  run(join(java, 'bin/javac'), ['--release', '8', '-classpath', platform, '-d', work,
+    join(source, 'native/android/UpdateInstaller.java')]);
+  run(join(tools, 'd8'), ['--min-api', '26', '--thread-count', '1', '--lib', platform, '--output', work,
+    ...readdirSync(classes).filter(file => file.endsWith('.class')).map(file => join(classes, file))]);
+  renameSync(join(work, 'classes.dex'), join(work, 'classes2.dex'));
+  const copy = join(work, 'installer.apk');
+  copyFileSync(input, copy);
+  run(join(tools, 'aapt'), ['add', copy, 'classes2.dex']);
+  const aligned = join(work, 'aligned.apk');
+  run(join(tools, 'zipalign'), ['-P', '16', '4', copy, aligned]);
+  run(join(tools, 'zipalign'), ['-c', '-P', '16', '4', aligned]);
+  return aligned;
 }
 
 export function androidEnvironment(home, base) {
@@ -51,6 +75,11 @@ export function runnerEnvironment(base) {
     CARGO_PROFILE_RUNNER_LTO: defaults.CARGO_PROFILE_RUNNER_LTO,
     CARGO_PROFILE_RUNNER_CODEGEN_UNITS: defaults.CARGO_PROFILE_RUNNER_CODEGEN_UNITS,
     CARGO_PROFILE_RUNNER_OPT_LEVEL: defaults.CARGO_PROFILE_RUNNER_OPT_LEVEL };
+}
+
+export function androidPackageCommand(app, base = process.env) {
+  return mobilePackageCommand(['android', '--abi', 'arm64-v8a', '-o', join(app, '.nsh', 'apk')],
+    { ...base, ...readCatalogEnvironment(root) }, app);
 }
 
 export function build() {
@@ -87,10 +116,17 @@ setDesktopArtwork({ mark: icon.url, icon: icon.url });
     const entry = join(app, 'App.tsx');
     writeFileSync(entry, `import "./src/productArtwork";\n${readFileSync(entry, 'utf8')}`);
     writeFileSync(join(app, 'nsh.json'), JSON.stringify(manifest));
-    const { command, args, out } = mobilePackageCommand(['android', '--abi', 'arm64-v8a', '-o', join(app, '.nsh', 'apk')], process.env, app);
-    execFileSync(command, args, { cwd: root, stdio: 'inherit', windowsHide: true });
-    const input = join(out, `${manifest.name}.apk`);
+    const { command, args, env, out } = androidPackageCommand(app);
+    execFileSync(command, args, { cwd: root, env, stdio: 'inherit', windowsHide: true });
+    const baseApk = join(out, `${manifest.name}.apk`);
+    const installer = manifest.android.permissions.includes('REQUEST_INSTALL_PACKAGES');
+    const input = installer ? addAndroidInstaller(baseApk, mkdtempSync(join(app, '.installer-')),
+      process.env.ANDROID_HOME, process.env.JAVA_HOME) : baseApk;
     const badging = execFileSync(join(tools, 'aapt'), ['dump', 'badging', input], { encoding: 'utf8', windowsHide: true });
+    if (installer !== badging.includes("name='android.permission.REQUEST_INSTALL_PACKAGES'") ||
+        (installer && !badging.includes(`uses-permission: name='${manifest.id}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'`))) {
+      throw new Error('Unexpected JBots Android installer permissions');
+    }
     if (!badging.includes(`package: name='${manifest.id}' versionCode='${manifest.build}' versionName='${manifest.version}'`) ||
         !badging.includes(`application-label:'${manifest.name}'`) || !/^native-code: 'arm64-v8a'$/m.test(badging)) {
       throw new Error('Unexpected JBots APK identity or ABI');

@@ -7,7 +7,8 @@
 // connected and why not are the server's.
 
 import { Scroll, cleanup, effect, lifecycle, keyboardFrame, platform, safeArea, signal, Text, untracked, View, type JSX } from "nsh";
-import { connectionState } from "../bridge";
+import { connectionState, mobileJbotsUpdates } from "../bridge";
+import { openAboutDialog } from "../ui/AboutDialog";
 import { fleetDevices } from "../fleetStore";
 import { formatRelativeTime } from "../format";
 import { refreshDeviceLocale, tr } from "../i18n";
@@ -446,6 +447,10 @@ function Launcher() {
         <If when={controllerPhase() === "devices"}>{() => <NoneStep />}</If>
       </View>
       <View style={{ flexGrow: 100 - topShare(), flexShrink: 1, minHeight: space.x3l }} />
+      {mobileJbotsUpdates() && <Button
+        label={tr("shell.about.title")} variant="ghost" size="sm" leadingIcon="info"
+        style={{ alignSelf: "center" }} testID="controller-local-about" onPress={openAboutDialog}
+      />}
       <Footer />
     </Scroll>
   );

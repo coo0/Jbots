@@ -39,6 +39,8 @@ pub mod filesystem;
 pub mod instruction_scope;
 #[cfg(feature = "local-storage")]
 pub use obf_agent_runtime::host::storage::json_store;
+#[cfg(feature = "jbots-updates")]
+pub mod jbots_updates;
 #[cfg(all(not(feature = "local-storage"), feature = "json-io"))]
 #[path = "../../../../../third_party/agent-sdk/src/crates/runtime/src/local/json_store.rs"]
 pub mod json_store;

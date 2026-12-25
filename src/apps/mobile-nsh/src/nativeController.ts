@@ -9,7 +9,7 @@
 // port's types. A device connection is the generic JSON wire the desktop's
 // in-process backend also speaks, so the UI cannot tell the two apart.
 
-import { locale, localeSettings } from "nsh";
+import { locale, localeSettings, platform } from "nsh";
 import { Share } from "nsh-extra";
 import { Controller } from "openbitfun/mobile";
 import { readAccountIdentity } from "../../../nsh-ui/src/accountIdentity";
@@ -17,6 +17,7 @@ import { errorMessageOf } from "../../../nsh-ui/src/backendConnection";
 import { installBackendConnection, installWindowShell } from "../../../nsh-ui/src/bridge";
 import { createIdleConnection, nasInventory, refreshNasInventory } from "../../../nsh-ui/src/controller/controllerStore";
 import { createJsonWireConnection } from "../../../nsh-ui/src/jsonWireConnection";
+import type { JbotsUpdateReport } from "../../../nsh-ui/src/jbots/shared/product/localUpdates";
 import { installDeviceLanguages, setDesktopProductName, tr } from "../../../nsh-ui/src/i18n";
 import { installProductLinks } from "../../../nsh-ui/src/productLinks";
 import { createMobileShell } from "./mobileShell";
@@ -290,8 +291,26 @@ export const nativeController: ControllerPort = {
     : {}),
 };
 
+const androidJbotsUpdates = nasMode && platform.os === "android"
+  && typeof Controller.checkJBotsUpdate === "function";
+const jbotsUpdates = androidJbotsUpdates ? {
+  check: async (force: boolean): Promise<JbotsUpdateReport> => JSON.parse(await Controller.checkJBotsUpdate(force)),
+  prepare: typeof Controller.prepareJBotsUpdate === "function"
+    ? async (url: string, install: boolean): Promise<JbotsUpdateReport> => JSON.parse(await Controller.prepareJBotsUpdate(url, install))
+    : undefined,
+  getAutoCheck: typeof Controller.getJBotsAutoCheck === "function"
+    ? () => Controller.getJBotsAutoCheck() : undefined,
+  setAutoCheck: typeof Controller.setJBotsAutoCheck === "function"
+    ? (enabled: boolean) => Controller.setJBotsAutoCheck(enabled) : undefined,
+} : undefined;
+
 installWindowShell(createMobileShell({
   share: Share,
+  jbotsUpdates,
+  appVersion: androidJbotsUpdates ? async () => {
+    const info = record(JSON.parse(await Controller.getJBotsInstalledApp()));
+    return text(info.versionName);
+  } : undefined,
   showAlert: nasMode ? async (id, title, body, sound, vibration, foreground) => {
     const channel = sound ? (vibration ? tr("phone.alert.both") : tr("phone.alert.settings.sound"))
       : (vibration ? tr("phone.alert.settings.vibration") : tr("phone.alert.silent"));

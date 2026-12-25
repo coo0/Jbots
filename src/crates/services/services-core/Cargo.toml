@@ -12,6 +12,8 @@ name = "openbitfun_services_core"
 crate-type = ["rlib"]
 
 [dependencies]
+openbitfun-product-domains = { path = "../../contracts/product-domains", features = ["jbots-updates"], optional = true }
+reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
 dirs = { workspace = true, optional = true }
 obf-agent-runtime = { workspace = true, optional = true }
 obf-agent-core = { workspace = true, optional = true }
@@ -59,6 +61,7 @@ windows = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [features]
+jbots-updates = ["tls-provider", "tls-webpki-roots", "dep:openbitfun-product-domains", "dep:reqwest", "dep:tempfile", "dep:rand", "dep:tokio", "tokio/rt"]
 workspace-reader = ["dep:cap-std", "dep:libc", "tokio/fs", "tokio/rt"]
 asar = []
 installed-apps = ["dep:windows", "windows/Win32_Foundation", "windows/Win32_System_Registry"]

@@ -40,7 +40,9 @@ import {
   inAppUpdatesAvailable,
   initWindowChrome,
   invokeCommand,
+  jbotsDesktopUpdater,
   listenEvent,
+  mobileJbotsUpdates,
   minimizeMainWindowToTray,
   minimizeWindow,
   nativeWindow,
@@ -339,6 +341,7 @@ import {
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
 import { AboutDialog, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
+import { startJbotsForegroundChecks } from "./src/jbots/shared/product/localUpdates";
 import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
   clearNotifications,
@@ -4223,7 +4226,7 @@ function StudioApp() {
       <If when={sshModalsEverOpened()}>
         <LazySshWorkspaceModals />
       </If>
-      <AboutDialog update={inAppUpdatesAvailable() ? aboutUpdateState() : undefined} />
+      {!mobileJbotsUpdates() && <AboutDialog update={inAppUpdatesAvailable() ? aboutUpdateState() : undefined} />}
       <AppUpdateRestartPrompt />
       <LanWebUiDialog />
       <CloseAskDialog />
@@ -4245,6 +4248,8 @@ function StudioApp() {
  */
 function App() {
   const nasPhone = !!controllerPort()?.bindNas;
+  const mobileUpdates = mobileJbotsUpdates();
+  if (jbotsDesktopUpdater() || mobileUpdates) startJbotsForegroundChecks();
   if (nasPhone) cleanup(startPhoneAlerts());
   const toastBottomOffset = computed(() => {
     if (!compactShell()) return 0;
@@ -4264,6 +4269,7 @@ function App() {
           <StudioApp />
         </View>
       ) : <StudioApp />}</ControllerShell> : <StudioApp />}
+      {mobileUpdates && <AboutDialog />}
       <ToastHost bottomOffset={toastBottomOffset()} />
       {nasPhone ? <PhoneAlertBanner /> : null}
     </View>

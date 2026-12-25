@@ -1,0 +1,126 @@
+name: JBots Preview Catalog
+on:
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: 'Verified runID@SHA mapping; empty uses products/jbots/release-sources.json'
+        type: string
+        required: false
+      release_id:
+        description: 'Already-public JBots prerelease ID (never a draft)'
+        type: string
+        required: true
+      sequence:
+        description: 'Positive catalog sequence, higher than the current preview'
+        type: string
+        required: true
+      rollout:
+        description: 'Preview rollout percentage (0–100)'
+        type: string
+        default: '0'
+        required: true
+      paused:
+        description: Pause preview updates
+        type: boolean
+        default: false
+      publish:
+        description: Request separate approval to update jbots-updates/v1/preview.json
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+env:
+  PUBLIC_RELEASE_ID: ${{ inputs.release_id }}
+  PREVIEW_SEQUENCE: ${{ inputs.sequence }}
+  PREVIEW_ROLLOUT: ${{ inputs.rollout }}
+  PREVIEW_PAUSED: ${{ inputs.paused }}
+jobs:
+  candidate:
+    if: &trusted github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/jbots-update-check.yml
+    with:
+      sources: ${{ inputs.sources }}
+      candidate_only: true
+  sign:
+    if: *trusted
+    needs: candidate
+    environment: jbots-preview-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      catalog: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - &candidate
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.bundle }}
+          merge-multiple: true
+          path: verified
+      - &tools
+        name: Prepare verification tools without signing credentials
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+      - name: Sign the verified public preview with the dedicated update key
+        env:
+          JBOTS_PREVIEW_SECRET_B64: ${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}
+        run: node scripts/jbots/release/preview-catalog.mjs sign verified output
+      - uses: actions/upload-artifact@v6
+        id: archive
+        with:
+          name: jbots-signed-preview-${{ github.run_attempt }}
+          path: output/preview.json
+          if-no-files-found: error
+          retention-days: 14
+  verify:
+    if: *trusted
+    needs: [candidate, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *node
+      - *candidate
+      - &catalog
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.sign.outputs.catalog }}
+          merge-multiple: true
+          path: output
+      - *tools
+      - &verify
+        name: Recheck signatures and anonymous public downloads without the private key
+        run: node scripts/jbots/release/preview-catalog.mjs verify verified output
+  channel:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && inputs.publish == true
+    needs: [candidate, sign, verify]
+    environment: jbots-preview-channel
+    permissions:
+      contents: write
+      actions: read
+    concurrency: jbots-preview-channel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *node
+      - *candidate
+      - *catalog
+      - *tools
+      # Approval may have been pending while the public assets changed.
+      - *verify
+      - name: Advance the preview catalog only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/jbots/release/preview-channel.mjs output/preview.json

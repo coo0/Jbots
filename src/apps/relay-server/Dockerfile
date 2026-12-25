@@ -83,7 +83,8 @@ COPY src/crates/services/page-function-runtime/Cargo.toml ../../crates/services/
 RUN --mount=type=cache,id=openbitfun-relay-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=openbitfun-relay-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=openbitfun-relay-target,target=/build/src/apps/relay-server/target,sharing=locked \
-    mkdir -p src/bin \
+    sed -i '/^openbitfun-services-core = /d; s/^jbots-updates = .*/jbots-updates = []/' Cargo.toml \
+    && mkdir -p src/bin \
         ../../crates/services/relay-service/src \
         ../../crates/services/page-function-runtime/src \
     && printf 'fn main() {}\n' > src/main.rs \

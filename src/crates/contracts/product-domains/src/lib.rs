@@ -11,6 +11,8 @@ pub mod file_open_policy;
 pub mod fleet;
 pub mod fleet_control;
 pub mod html_preview;
+#[cfg(feature = "jbots-updates")]
+pub mod jbots_updates;
 pub mod mcp;
 pub mod native_hooks;
 pub mod product_capability_ops;

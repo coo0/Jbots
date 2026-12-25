@@ -25,6 +25,7 @@ sed -e 's/ || \$EUID == 0//' \
   -e "s|/usr/bin/pkexec|$work/bin/pkexec|g" \
   -e "s|/usr/sbin/apparmor_parser|$work/bin/apparmor_parser|g" \
   -e "s|^root=/opt/JBots|root=$root|" \
+  -e "s|== /opt/JBots/JBots.AppImage |== $root/JBots.AppImage |" \
   -e "s|^entry=/usr|entry=$system/usr|" \
   -e "s|^policy=/etc|policy=$system/etc|" \
   -e "s|^restriction=.*|restriction=$work/restricted|" \
@@ -166,9 +167,28 @@ chmod g-w "$root"
 ) 9< "$system/opt"
 clean_staging
 
+# Explicit update: no downloaded code runs; even a well-formed AppImage with
+# the wrong bytes must fail verification in the privileged staging directory.
+cp "$root/JBots.AppImage" before-update
+fixture fourth
+update() { APPIMAGE="$root/JBots.AppImage" ./app/install-appimage.sh --update "$APPIMAGE" "$1"; }
+expected=$(sha256sum < "$APPIMAGE")
+expected=${expected%% *}
+mock_mode=deny reject '' update "$expected"
+reject 'staged AppImage digest mismatch' update "$(printf '%064d' 0)"
+cmp before-update "$root/JBots.AppImage"
+[[ $(find "$root" -maxdepth 1 -name 'previous.*' | wc -l) == 2 ]]
+clean_staging
+update "$expected"
+cmp "$APPIMAGE" "$root/JBots.AppImage"
+[[ $(find "$root" -maxdepth 1 -name 'previous.*' | wc -l) == 3 ]]
+clean_staging
+
 rm -r "$root"
 rm "$entry" "$profile"
 : > "$profiles"
+reject 'invalid update request' update "$expected"
+[[ ! -e $root && ! -e $entry && ! -e $profile ]]
 run_install
 cmp manual-policy "$profile"
 grep -Fxq 'jbots-appimage (unconfined)' "$profiles"
