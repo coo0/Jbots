@@ -60,6 +60,7 @@ impl AccountClient {
             session,
             DirectoryView::Hosts,
             remote_control_allowed,
+            Some(self.client_version),
         )
         .await
     }
@@ -70,7 +71,7 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, DirectoryView::Management, None)
+        self.list_directory_devices(relay_url, session, DirectoryView::Management, None, None)
             .await
     }
 

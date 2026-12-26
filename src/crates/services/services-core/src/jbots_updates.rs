@@ -289,6 +289,52 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires signed successor and repack fixtures from the release scripts"]
+    async fn retired_checkpoint_rejects_repack_and_accepts_signed_successor() {
+        let historical = include_str!("../../../../../scripts/jbots/release/preview-2.0.17.json");
+        let old_key = include_str!("../../../../../products/jbots/preview.pub").trim();
+        let issued = 1_798_212_226;
+        let old = Catalog::verify(historical.as_bytes(), &[old_key], issued, None).unwrap();
+        let state = State {
+            seed: [42; 32],
+            checkpoint: old.checkpoint().clone(),
+            checked_at: issued,
+            envelope: historical.to_owned(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jbots-preview.json");
+        let before = serde_json::to_vec(&state).unwrap();
+        fs::write(&path, &before).unwrap();
+        let key = std::env::var("JBOTS_TEST_PUBKEY").unwrap();
+        let run = |target, local, fixture| {
+            let envelope = fs::read_to_string(std::env::var(fixture).unwrap()).unwrap();
+            discover(dir.path(), target, local, true, &key, async {
+                Ok(envelope)
+            })
+        };
+        assert_eq!(
+            run(LinuxX64, Semver("2.0.1"), "JBOTS_TEST_REPACK")
+                .await
+                .unwrap_err(),
+            "rollback"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        for (target, local) in [
+            (LinuxX64, Semver("2.0.1")),
+            (AndroidArm64, AndroidBuild(17)),
+        ] {
+            let report = run(target, local, "JBOTS_TEST_SUCCESSOR").await.unwrap();
+            assert_eq!(report.status, "manual");
+            assert_eq!(report.version.as_deref(), Some("2.0.2"));
+            assert_eq!(report.build, (target == AndroidArm64).then_some(18));
+            assert!(report.url.unwrap().contains("/jbots-v2.0.2/"));
+        }
+        let after: State = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_ne!(after.checkpoint, state.checkpoint);
+        assert_eq!(after.seed, state.seed);
+    }
+
+    #[tokio::test]
     #[ignore = "requires the signed seven-package Node dry-run fixture"]
     async fn signed_three_platform_discovery() {
         let key = std::env::var("JBOTS_TEST_PUBKEY").unwrap();

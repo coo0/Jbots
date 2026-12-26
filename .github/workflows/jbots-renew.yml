@@ -78,6 +78,7 @@ jobs:
   publish:
     needs: [check, sign]
     environment: jbots-preview-channel
+    concurrency: jbots-preview-channel
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

@@ -304,7 +304,7 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
         db::DeviceRow::upsert(&directory, machine, &group, "Computer", Some(kind), None)
             .await
             .unwrap();
-        jbots::enrollment::associate(&directory, &group, machine, id)
+        jbots::enrollment::associate(&directory, &group, machine, id, None, None, None)
             .await
             .unwrap();
     }
@@ -315,6 +315,10 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
         .unwrap();
     // Model an existing mapped directory before the relay adds the new column.
     sqlx::query("ALTER TABLE jbots_enrollments DROP COLUMN device_form_factor")
+        .execute(&directory)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE jbots_enrollments DROP COLUMN client_version_code")
         .execute(&directory)
         .await
         .unwrap();
@@ -330,23 +334,40 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
     assert_eq!(devices[1]["os"], "Android 15");
     assert!(devices[1]["online"].is_null());
     assert!(devices[1].get("device_form_factor").is_none());
+    assert!(devices[1].get("versionCode").is_none());
     jbots::enrollment::initialize(&directory).await.unwrap();
     let auth = db::AuthToken::create(&directory, &group, "phone")
         .await
         .unwrap();
     // A controller must not expose even a positive, fresh host report.
-    jbots::enrollment::observe(&directory, &auth, Some(true))
+    jbots::enrollment::observe(
+        &identity,
+        &directory,
+        &auth,
+        Some(true),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    let headers = axum::http::HeaderMap::from_iter([
+        (
+            header::HeaderName::from_static("x-jbots-device-form-factor"),
+            "phone".parse().unwrap(),
+        ),
+        (
+            header::HeaderName::from_static("x-jbots-client-version"),
+            "2.0.7".parse().unwrap(),
+        ),
+        (
+            header::HeaderName::from_static("x-jbots-client-version-code"),
+            "9007199254740993".parse().unwrap(),
+        ),
+    ]);
+    jbots::enrollment::observe_management(&directory, &auth, &second, &headers)
         .await
         .unwrap();
-    assert_eq!(
-        jbots::enrollment::observe_management(&directory, &auth, &second, Some("phone"))
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("phone"),
-    );
     jbots::enrollment::initialize(&directory).await.unwrap();
-    jbots::enrollment::associate(&directory, &group, "phone", &second)
+    jbots::enrollment::associate(&directory, &group, "phone", &second, None, None, None)
         .await
         .unwrap();
     sqlx::query("UPDATE devices SET device_alias='Study' WHERE user_id=? AND device_id='phone'")
@@ -377,6 +398,8 @@ async fn nas_groups_keep_same_named_devices_distinct_after_rename_and_removal() 
     assert_eq!(phone["online"], false);
     assert_eq!(phone["os"], "Android 15");
     assert_eq!(phone["device_form_factor"], "phone");
+    assert_eq!(phone["version"], "2.0.7");
+    assert_eq!(phone["versionCode"], "9007199254740993");
     post(
         &app,
         nas_post("/admin/api/revoke").header(header::COOKIE, cookie.clone()),

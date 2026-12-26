@@ -28,7 +28,8 @@ export function deviceLabel(device: Device) {
 
 export function deviceDetails(device: Device, lastSeen: string) {
   return [deviceKindLabel(device), device.os?.trim() || '系统未知',
-    `客户端 ${device.version?.trim() || '未知'}`, `最后在线 ${lastSeen}`].join(' · ')
+    `客户端 ${device.version?.trim() || '未知'}`,
+    device.versionCode && `构建号 ${device.versionCode}`, `最后在线 ${lastSeen}`].filter(Boolean).join(' · ')
 }
 
 export function controlLabel(device: Device) {

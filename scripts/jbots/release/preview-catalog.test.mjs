@@ -65,6 +65,11 @@ test('隔离演练身份签署的目录仅支持手动安装，独立复验绑�
   writeFileSync(file, 'stub');
   const record = { release, files: [{ name, platform: 'linux-x64', version: release.desktop, signing: 'not-certified',
     size: 4, sha256: createHash('sha256').update('stub').digest('hex') }] };
+  const wrongKey = Buffer.from(publicKey, 'base64');
+  wrongKey[2] ^= 1;
+  const malformed = Buffer.from(secret);
+  assert.throws(() => signPreview(root, record, settings, malformed, wrongKey.toString('base64')), /Minisign .* failed/);
+  assert(malformed.every(byte => byte === 0));
   const catalog = signPreview(root, record, { ...settings, interactive: [name] }, secret, publicKey);
   assert(secret.every(byte => byte === 0));
   assert.equal(verifyCatalog(root, record, catalog, publicKey).assets[0].mode, 'manual');

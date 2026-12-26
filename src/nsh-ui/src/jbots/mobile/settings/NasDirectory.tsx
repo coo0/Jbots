@@ -23,6 +23,13 @@ function status(row: NasInventoryDevice): string {
   return parts.filter(Boolean).join(" · ");
 }
 
+function detail(row: NasInventoryDevice): string {
+  const parts = [status(row)];
+  if (row.version?.trim()) parts.push(tr("settings.devicesPage.version", { version: row.version }));
+  if (row.versionCode) parts.push(tr("about.jbotsUpdate.build", { build: row.versionCode }));
+  return parts.join(" · ");
+}
+
 export function NasDirectory() {
   // Reuse the foreground discovery cadence only while the inventory is mounted.
   effect(() => {
@@ -57,7 +64,7 @@ export function NasDirectory() {
           </View>
         </View>
         <If when={expanded() === row().deviceId}>
-          <Text style={{ ...textStyle("caption"), color: palette().textSecondary }}>{status(row())}</Text>
+          <Text style={{ ...textStyle("caption"), color: palette().textSecondary }}>{detail(row())}</Text>
         </If>
       </View>}
     </Each>

@@ -14,10 +14,6 @@ pub(crate) async fn management_devices(
 ) -> Result<Response, StatusCode> {
     use crate::jbots::enrollment;
 
-    let reports = headers.get_all("x-jbots-device-form-factor");
-    let mut reports = reports.iter();
-    let report = reports.next().and_then(|value| value.to_str().ok());
-    let report = report.filter(|_| reports.next().is_none());
     if !auth.is_device_token() {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -28,10 +24,11 @@ pub(crate) async fn management_devices(
         enrollment_id: String,
         last_poll: Option<i64>,
         device_form_factor: Option<String>,
+        client_version_code: Option<i64>,
     }
     let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
     let mut rows = sqlx::query_as::<_, Registered>(
-        "SELECT d.*, e.enrollment_id, e.last_poll, e.device_form_factor FROM devices d
+        "SELECT d.*, e.enrollment_id, e.last_poll, e.device_form_factor, e.client_version_code FROM devices d
          JOIN jbots_enrollments e USING(user_id,device_id)
          JOIN auth_tokens a ON a.user_id=d.user_id AND a.token=? AND a.device_id=?
          WHERE d.user_id=? AND a.expires_at>unixepoch()",
@@ -66,8 +63,13 @@ pub(crate) async fn management_devices(
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let caller_protocol = caller.device.client_protocol_u32();
     // Inventory reads count as a directory poll, never as a permission change.
-    caller.device_form_factor =
-        enrollment::observe_management(directory, auth, &caller.enrollment_id, report).await?;
+    let (factor, code, version) =
+        enrollment::observe_management(directory, auth, &caller.enrollment_id, headers).await?;
+    caller.device_form_factor = factor;
+    caller.client_version_code = code;
+    if version.is_some() {
+        caller.device.client_version = version;
+    }
     let statuses = enrollment::device_statuses(directory, &auth.user_id).await?;
     let mut devices = Vec::with_capacity(rows.len());
     for row in rows {
@@ -97,6 +99,12 @@ pub(crate) async fn management_devices(
         });
         if let Some(form_factor) = form_factor {
             entry["device_form_factor"] = serde_json::json!(form_factor);
+        }
+        if let Some(code) = row
+            .client_version_code
+            .filter(|_| device.device_kind.as_deref() == Some(crate::db::DEVICE_KIND_MOBILE))
+        {
+            entry["client_version_code"] = serde_json::json!(code.to_string());
         }
         devices.push(entry);
     }

@@ -74,12 +74,12 @@ jobs:
     needs: verify
     if: >-
       github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' &&
-      (github.workflow == 'JBots Build All' || inputs.draft == true || (github.event_name == 'push' && github.workflow == 'JBots Unified Release' &&
+      github.workflow == 'JBots Unified Release' && (inputs.draft == true || (github.event_name == 'push' &&
       startsWith(github.event.head_commit.message, '[jbots-draft] ')))
     permissions:
       contents: write
       actions: read
-    concurrency: jbots-unified-draft
+    concurrency: jbots-preview-channel
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -95,10 +95,9 @@ jobs:
           artifact-ids: ${{ needs.verify.outputs.bundle }}
           merge-multiple: true
           path: verified
-      - name: Publish verified Build All preview or stage standalone draft
+      - name: Stage standalone draft
         working-directory: verified
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ inputs.draft_id }}
-          PUBLISH_PREVIEW: ${{ github.workflow == 'JBots Build All' }}
         run: node ../scripts/jbots/release/draft.mjs

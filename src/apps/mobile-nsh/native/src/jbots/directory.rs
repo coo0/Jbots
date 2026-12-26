@@ -35,7 +35,11 @@ impl Directory {
         &self,
         token: &str,
     ) -> Result<(bool, Vec<DirectoryDevice>), String> {
-        let response = Self::send(self.devices_request(token, "?view=management")).await?;
+        let response = Self::send(
+            self.reported_devices_request(token, "?view=management")
+                .await,
+        )
+        .await?;
         let supported = response
             .headers()
             .get("x-jbots-device-directory")

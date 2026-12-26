@@ -39,6 +39,19 @@ pub(super) async fn installed_app() -> Result<String, String> {
     serde_json::to_string(installed().await?).map_err(|error| error.to_string())
 }
 
+pub(super) async fn installed_version() -> (Option<&'static str>, Option<u64>) {
+    match installed().await {
+        Ok(app) => (
+            app.version_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty()),
+            Some(app.build).filter(|build| *build > 0),
+        ),
+        Err(_) => (None, None),
+    }
+}
+
 async fn installed() -> Result<&'static InstalledApp, String> {
     INSTALLED_APP
         .get_or_try_init(|| android_blocking(|| with_context(read_installed_app)))

@@ -289,11 +289,15 @@ fn unix_ms() -> i64 {
 /// `/api/auth/login`, its `/api/auth/logout`, and the cloud node's ensure.
 pub struct IdentityDirectoryLogin {
     host_is_cli: bool,
+    client_version: &'static str,
 }
 
 impl IdentityDirectoryLogin {
     pub fn new(host_is_cli: bool) -> Self {
-        Self { host_is_cli }
+        Self {
+            host_is_cli,
+            client_version: openbitfun_product_domains::account::client_version(),
+        }
     }
 }
 
@@ -310,7 +314,7 @@ impl DirectoryLogin for IdentityDirectoryLogin {
         nas_scope: Option<&reqwest::Url>,
     ) -> Result<AccountSession> {
         super::relay_http::directory_nas(url, nas_scope)?;
-        let client = AccountClient::new();
+        let client = AccountClient::with_client_version(self.client_version);
         let kind = client.reported_device_kind(url, self.host_is_cli).await;
         let (session, _) = client
             .exchange_identity_scoped(url, device, kind, None, nas_scope)
@@ -425,11 +429,22 @@ impl DirectorySessions {
 
     /// The directory from the environment with the real identity login.
     pub fn from_environment(host_is_cli: bool) -> Self {
-        let mut sessions = Self::new(
-            configured_directory_url(),
-            Arc::new(IdentityDirectoryLogin::new(host_is_cli)),
-        )
-        .with_vault(Arc::new(VaultDirectorySessions));
+        Self::with_environment_login(IdentityDirectoryLogin::new(host_is_cli))
+    }
+
+    pub fn from_environment_with_client_version(
+        host_is_cli: bool,
+        client_version: &'static str,
+    ) -> Self {
+        Self::with_environment_login(IdentityDirectoryLogin {
+            host_is_cli,
+            client_version,
+        })
+    }
+
+    fn with_environment_login(login: IdentityDirectoryLogin) -> Self {
+        let mut sessions = Self::new(configured_directory_url(), Arc::new(login))
+            .with_vault(Arc::new(VaultDirectorySessions));
         sessions.follow_nas_binding = true;
         sessions
     }

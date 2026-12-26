@@ -55,6 +55,7 @@ test('只有默认分支调度，签名和写入权限隔离，不构建产品',
   assert.equal(sign.if, "needs.check.outputs.due == 'true'");
   assert.equal(sign.environment, 'jbots-preview-signing');
   assert.equal(publish.environment, 'jbots-preview-channel');
+  assert.equal(publish.concurrency, 'jbots-preview-channel');
   assert.equal(publish.permissions.contents, 'write');
   assert.match(publish.steps.at(-2).run, /renew-preview.mjs verify/);
   assert.doesNotMatch(JSON.stringify([check, publish]), /secrets\.|cargo build|package-fnos/);

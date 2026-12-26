@@ -164,7 +164,14 @@ async fn list_devices(
         if query.view.as_deref() == Some("management") {
             return crate::jbots::management_devices(identity, &state.db, &auth, &headers).await;
         }
-        crate::jbots::enrollment::observe(&state.db, &auth, query.remote_control_allowed).await?;
+        crate::jbots::enrollment::observe(
+            identity,
+            &state.db,
+            &auth,
+            query.remote_control_allowed,
+            &headers,
+        )
+        .await?;
         crate::jbots::enrollment::device_statuses(&state.db, &auth.user_id).await?
     } else {
         Default::default()

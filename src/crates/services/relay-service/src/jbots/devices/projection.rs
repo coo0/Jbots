@@ -51,14 +51,17 @@ pub(super) async fn devices(
         ("NULL", "")
     };
     // The admin process can read the directory before the relay migrates it.
-    let has_form_factor: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jbots_enrollments', 'directory')
-                       WHERE name='device_form_factor')",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    let form_factor = if has_form_factor {
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('jbots_enrollments', 'directory')")
+            .fetch_all(&mut *tx)
+            .await?;
+    let form_factor = if columns.iter().any(|name| name == "device_form_factor") {
         "e.device_form_factor"
+    } else {
+        "NULL"
+    };
+    let version_code = if columns.iter().any(|name| name == "client_version_code") {
+        "e.client_version_code"
     } else {
         "NULL"
     };
@@ -72,6 +75,7 @@ pub(super) async fn devices(
         Option<bool>,
         Option<String>,
         Option<String>,
+        Option<i64>,
     );
     let sql = format!(
         "SELECT a.id, COALESCE(NULLIF(TRIM(d.device_alias), ''), NULLIF(TRIM(d.device_name), ''), a.name, a.id),
@@ -80,7 +84,7 @@ pub(super) async fn devices(
                 CASE WHEN d.last_seen_at IS NULL OR e.last_poll > d.last_seen_at
                      THEN e.last_poll ELSE d.last_seen_at END,
                 e.last_poll BETWEEN unixepoch() - ?1 AND unixepoch(), {permission}, d.device_kind,
-                {form_factor}
+                {form_factor}, {version_code}
          FROM main.devices a
          JOIN directory.jbots_enrollments e ON e.user_id = a.group_id AND e.enrollment_id = a.id
          JOIN directory.devices d ON d.user_id = e.user_id AND d.device_id = e.device_id
@@ -94,7 +98,18 @@ pub(super) async fn devices(
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, os, version, last_seen, online, allowed, kind, form_factor)| {
+            |(
+                id,
+                name,
+                os,
+                version,
+                last_seen,
+                online,
+                allowed,
+                kind,
+                form_factor,
+                version_code,
+            )| {
                 let host = crate::db::device_kind_is_host(kind.as_deref());
                 let mut device = json!({
                     "id": id, "name": name, "online": online, "deviceKind": kind,
@@ -106,6 +121,11 @@ pub(super) async fn devices(
                     form_factor.as_deref(),
                 ) {
                     device["device_form_factor"] = json!(form_factor);
+                }
+                if let Some(code) =
+                    version_code.filter(|_| kind.as_deref() == Some(crate::db::DEVICE_KIND_MOBILE))
+                {
+                    device["versionCode"] = json!(code.to_string());
                 }
                 (id, device)
             },
@@ -166,9 +186,17 @@ mod tests {
             )
             .await
             .unwrap();
-            enrollment::associate(&directory, &group, "same-id", &verified)
-                .await
-                .unwrap();
+            enrollment::associate(
+                &directory,
+                &group,
+                "same-id",
+                &verified,
+                Some("2.0"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
             ids.push(id);
         }
@@ -186,18 +214,32 @@ mod tests {
         let auth = AuthToken::create(&directory, group, "same-id")
             .await
             .unwrap();
-        enrollment::observe(&directory, &auth, Some(true))
-            .await
-            .unwrap();
+        enrollment::observe(
+            &identity,
+            &directory,
+            &auth,
+            Some(true),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         let enabled = list_accounts(&path, true).await.unwrap();
         assert_eq!(
             enabled["groups"][0]["devices"][0]["remoteControlAllowed"],
             true
         );
-        enrollment::observe(&directory, &auth, Some(false))
+        enrollment::observe(
+            &identity,
+            &directory,
+            &auth,
+            Some(false),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        enrollment::observe(&identity, &directory, &auth, None, &Default::default())
             .await
             .unwrap();
-        enrollment::observe(&directory, &auth, None).await.unwrap();
         let fresh = list_accounts(&path, true).await.unwrap();
         assert_eq!(fresh["groups"][0]["devices"][0]["online"], true);
         assert_eq!(

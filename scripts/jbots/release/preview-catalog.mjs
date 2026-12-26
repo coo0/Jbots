@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { recheckPublicPreview, signCatalog, verifyCatalog } from './update-catalog.mjs';
 import { verifyInput } from './update-input.mjs';
 import { readPreviewPublicKey } from '../shared/services.mjs';
+import { readPreviewHead, retiredPreview, validateTransition } from './preview-channel.mjs';
 
-export function previewSettings(env) {
+export function previewSettings(env, requirePublicId = true) {
   const { PUBLIC_RELEASE_ID: id, PREVIEW_SEQUENCE: sequence, PREVIEW_ROLLOUT: rollout, PREVIEW_PAUSED: paused } = env;
-  for (const [field, value] of [['PUBLIC_RELEASE_ID', id], ['PREVIEW_SEQUENCE', sequence]]) {
+  const required = [['PREVIEW_SEQUENCE', sequence]];
+  if (requirePublicId) required.unshift(['PUBLIC_RELEASE_ID', id]);
+  for (const [field, value] of required) {
     assert(typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)), `Invalid ${field}`);
   }
   assert(typeof rollout === 'string' && /^(?:0|[1-9]\d?|100)$/.test(rollout), 'Invalid PREVIEW_ROLLOUT');
@@ -53,12 +56,27 @@ export function verifyPreview(root, record, settings, catalog, publicKey) {
   }
 }
 
+export async function preflightPreview(root, catalog, env = process.env,
+  publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url))), retired = retiredPreview()) {
+  const settings = previewSettings(env, false);
+  // Package structure was checked in the read-only signing job. Rebind the
+  // release bytes and metadata here without running package inspectors with write access.
+  const record = await verifyInput(root, { inspect: false });
+  verifyPreview(root, record, settings, catalog, publicKey);
+  return async gitApi => {
+    const { previous } = await readPreviewHead(gitApi);
+    validateTransition(catalog, publicKey, previous, undefined, retired);
+  };
+}
+
 async function main([action, root, out, ...extra]) {
   // Strip the secret before any archive inspection, network IO or child process.
-  const secret = takeSecret(action, process.env);
+  const staging = action === 'sign-candidate';
+  const secret = takeSecret(staging ? 'sign' : action, process.env);
   try {
-    assert(['sign', 'verify'].includes(action) && root && out && !extra.length, 'Expected sign|verify <bundle> <output-directory>');
-    if (process.env.PUBLIC_RELEASE_ID === 'by-tag') {
+    assert(['sign', 'sign-candidate', 'verify'].includes(action) && root && out && !extra.length,
+      'Expected sign|sign-candidate|verify <bundle> <output-directory>');
+    if (!staging && process.env.PUBLIC_RELEASE_ID === 'by-tag') {
       const { release } = await import('./version.mjs');
       const response = await fetch(`https://api.github.com/repos/coo0/Jbots/releases/tags/jbots-v${release.version}`, {
         redirect: 'error', signal: AbortSignal.timeout(30000),
@@ -66,14 +84,14 @@ async function main([action, root, out, ...extra]) {
       assert(response.ok, `Cannot resolve public preview: ${response.status}`);
       process.env.PUBLIC_RELEASE_ID = String((await response.json()).id);
     }
-    const settings = previewSettings(process.env);
+    const settings = previewSettings(process.env, !staging);
     const publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url)));
     const file = join(out, 'preview.json');
     if (action === 'sign') mkdirSync(out, { recursive: true });
     assert(lstatSync(out).isDirectory(), 'Invalid preview output directory');
     assert.deepEqual(readdirSync(out), secret ? [] : ['preview.json'], 'Unexpected preview output files');
     const record = await verifyInput(root);
-    await recheckPublicPreview(record, settings.id);
+    if (!staging) await recheckPublicPreview(record, settings.id);
     if (!secret) {
       const stat = lstatSync(file);
       assert(stat.isFile() && stat.size <= 65536, 'Expected a regular preview catalog');
@@ -81,7 +99,8 @@ async function main([action, root, out, ...extra]) {
     const catalog = secret ? signPreview(root, record, settings, secret, publicKey) : readFileSync(file, 'utf8');
     verifyPreview(root, record, settings, catalog, publicKey);
     if (secret) writeFileSync(file, catalog, { flag: 'wx' });
-    console.log(`Verified public preview ${settings.id}, sequence ${settings.sequence}. No channel changed.`);
+    const label = staging ? 'preview candidate' : `public preview ${settings.id}`;
+    console.log(`Verified ${label}, sequence ${settings.sequence}. No channel changed.`);
   } finally {
     secret?.fill(0);
   }

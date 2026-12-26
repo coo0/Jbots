@@ -52,15 +52,15 @@ test('汇总不重新编译，唯一写作业只能读取本次已验证的归�
   const { verify, preview } = release.jobs;
   assert.equal(release.permissions.contents, 'read');
   assert.equal(release.on.workflow_dispatch.inputs.draft.default, false);
-  assert.equal(preview.steps.at(-1).env.PUBLISH_PREVIEW, "${{ github.workflow == 'JBots Build All' }}");
+  assert.equal(preview.steps.at(-1).env.PUBLISH_PREVIEW, undefined);
   assert.equal(verify.permissions, undefined);
   assert.equal(preview.permissions.contents, 'write');
   assert.equal(preview.needs, 'verify');
   assert.deepEqual(release.on.push, { branches: ['develop'], paths: ['products/jbots/release-sources.json'] });
   const reuse = `github.event_name == 'push' && github.workflow == '${release.name}'`;
   assert.equal(verify.steps.find(s => s.env?.REUSE).env.REUSE, '${{ ' + reuse + ' }}');
-  assert.equal(preview.if.trim(), `github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (github.workflow == 'JBots Build All' || inputs.draft == true || (${reuse} && startsWith(github.event.head_commit.message, '[jbots-draft] ')))`);
-  assert.equal(preview.concurrency, 'jbots-unified-draft');
+  assert.equal(preview.if.trim(), `github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && github.workflow == '${release.name}' && (inputs.draft == true || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[jbots-draft] ')))`);
+  assert.equal(preview.concurrency, workflow('preview').jobs.channel.concurrency);
   assert.equal(verify.outputs.bundle, '${{ steps.archive.outputs.artifact-id }}');
   const download = preview.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
   assert.equal(download.with['artifact-ids'], '${{ needs.verify.outputs.bundle }}');

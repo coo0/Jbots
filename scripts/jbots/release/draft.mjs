@@ -15,17 +15,20 @@ export const packages = [
   `JBots-Server-${release.fnos}-x86_64-debug.fpk`,
 ];
 
-export async function writeDraft({ cwd = process.cwd(), env = process.env, request = fetch } = {}) {
+export async function writeDraft({ cwd = process.cwd(), env = process.env, request = fetch, preflight } = {}) {
   const { GITHUB_REPOSITORY, GITHUB_SHA, GH_TOKEN, DRAFT_ID = '' } = env;
   assert.equal(GITHUB_REPOSITORY, repo);
   assert.equal(release.channel, 'preview');
   assert(GH_TOKEN && /^[a-f0-9]{40}$/.test(GITHUB_SHA), 'Missing token or invalid commit');
   assert(!DRAFT_ID || (/^[1-9]\d*$/.test(DRAFT_ID) && Number.isSafeInteger(Number(DRAFT_ID))), 'Invalid DRAFT_ID');
   const publish = env.PUBLISH_PREVIEW === 'true';
+  let checkTransition;
   if (publish) {
     assert.equal(env.GITHUB_REF, 'refs/heads/develop');
     assert.equal(env.GITHUB_WORKFLOW, 'JBots Build All');
     assert(!DRAFT_ID, 'Cannot replace an existing draft during automatic publication');
+    assert(preflight, 'Missing verified preview catalog');
+    checkTransition = await preflight();
   }
   const dir = join(cwd, 'jbots-release');
   const names = [...packages, manifest];
@@ -70,6 +73,8 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
     if (res.status !== 204) return res.json();
   }
 
+  const checkChannel = () => checkTransition((resource, method, data) => api(`git/${resource}`, method, data));
+  if (publish) await checkChannel();
   assert.equal(await api(`git/ref/tags/${tag}`), null, 'Tag already exists');
   const existing = [];
   for (let page = 1; ; page++) {
@@ -198,6 +203,7 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
   assert(same(final.r) && final.r.body === metadata.body && final.assets.size === names.length, 'Incomplete draft');
   if (publish) {
     assert.equal(await api(`git/ref/tags/${tag}`), null, 'Tag already exists');
+    await checkChannel();
     const published = await api(path, 'PATCH', { draft: false, prerelease: true, make_latest: 'false' });
     assert(published.id === id && published.tag_name === tag && published.draft === false &&
       published.prerelease === true, 'Unexpected publication state');
@@ -206,5 +212,15 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(`Verified JBots preview: ${await writeDraft()}`);
+  const { GH_TOKEN } = process.env;
+  delete process.env.GH_TOKEN; // Verification tools must not inherit the release-write token.
+  const preflight = async () => {
+    const { preflightPreview } = await import('./preview-catalog.mjs');
+    const file = process.argv[2];
+    const stat = file && lstatSync(file);
+    assert(stat?.isFile() && stat.size <= 65536, 'Expected a signed preview catalog');
+    return preflightPreview(process.cwd(), readFileSync(file, 'utf8'));
+  };
+  const id = await writeDraft({ preflight, env: { ...process.env, GH_TOKEN } });
+  console.log(`Verified JBots preview: ${id}`);
 }

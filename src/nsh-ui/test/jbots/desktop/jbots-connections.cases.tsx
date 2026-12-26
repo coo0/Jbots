@@ -65,7 +65,7 @@ for (const independent of [true, false]) {
 }
 
 test("renaming this device in JBots refreshes the page and sidebar from the fleet", async () => {
-  const local = fleetDeviceRow("local", "Office computer", [], { isClientDevice: true });
+  const local = fleetDeviceRow("local", "Office computer", [], { isClientDevice: true, version: "2.0.9" });
   const navigator = {
     revision: 1, full: true, removedDeviceIds: [],
     totals: { running: 0, waiting: 0, unread: 0 },
@@ -82,10 +82,10 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
         return { ok: true, value: { provider: "device_group", accountId: "group", displayName: "Example Group", initial: "E" } };
       case "account_list_devices":
         return { ok: true, value: [
-          { device_id: "peer", display_name: "Other computer", directory_online: true, remote_control_allowed: false },
+          { device_id: "peer", display_name: "Other computer", device_client_version: "2.0.9", directory_online: true, remote_control_allowed: false },
           { device_id: "legacy", display_name: "Legacy computer", directory_online: true },
           { device_id: "local", display_name: local.name, is_local: true, directory_online: true },
-          { device_id: "phone", device_form_factor: "phone", display_name: "Other computer", device_os: "Android", device_kind: "mobile", controller_only: true, directory_online: true },
+          { device_id: "phone", device_form_factor: "phone", device_client_version: "2.0.7", device_client_version_code: "9007199254740993", display_name: "Other computer", device_os: "Android", device_kind: "mobile", controller_only: true, directory_online: true },
           { device_id: "pad", device_form_factor: "tablet", display_name: "Work tablet", device_os: "Android", device_kind: "mobile", controller_only: true, directory_online: false },
         ] };
       case "account_update_device_alias":
@@ -113,11 +113,13 @@ test("renaming this device in JBots refreshes the page and sidebar from the flee
   await app.waitFor("label:account-device-peer >> label:Online · Remote control blocked");
   expect(app.shows("label:account-device-peer >> text:Online")).toBe(false);
   await app.waitFor("label:account-device-legacy >> label:Online · Remote control permission unknown");
-  await app.waitFor("label:account-device-phone >> label:Android · phone");
+  await app.waitFor("label:account-device-peer >> text:Computer · JBots 2.0.9");
+  await app.waitFor("label:account-device-phone >> text:Android · phone · JBots 2.0.7 · Build 9007199254740993");
   expect(app.shows("id:device-control-phone")).toBe(false);
   await app.waitFor("label:account-device-pad >> label:Android · tablet");
   await app.waitFor("label:account-device-pad >> label:Offline");
   expect(app.shows("id:device-control-pad")).toBe(false);
+  await app.waitFor("label:jbots-local-device >> text:JBots 2.0.9");
   const name = "label:jbots-local-device >> text:Office computer";
   const rename = "id:jbots-local-device-rename";
   await app.waitFor(name);

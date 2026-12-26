@@ -80,10 +80,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends minisign
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
-      - name: Sign the verified public preview with the dedicated update key
+      - name: Sign the verified preview with the dedicated update key
         env:
           JBOTS_PREVIEW_SECRET_B64: ${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}
-        run: node scripts/jbots/release/preview-catalog.mjs sign verified output
+        run: |
+          action=sign
+          if [[ "$GITHUB_WORKFLOW" == 'JBots Build All' ]]; then action=sign-candidate; fi
+          node scripts/jbots/release/preview-catalog.mjs "$action" verified output
       - uses: actions/upload-artifact@v6
         id: archive
         with:
@@ -92,7 +95,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   verify:
-    if: always() && !cancelled() && needs.sign.result == 'success'
+    if: always() && !cancelled() && needs.sign.result == 'success' && inputs.bundle == ''
     needs: [candidate, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -111,7 +114,10 @@ jobs:
         name: Recheck signatures and anonymous public downloads without the private key
         run: node scripts/jbots/release/preview-catalog.mjs verify verified output
   channel:
-    if: always() && !cancelled() && needs.verify.result == 'success' && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (inputs.publish == true || inputs.bundle != '' || github.event_name == 'push')
+    if: >-
+      always() && !cancelled() && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' &&
+      ((inputs.bundle != '' && github.workflow == 'JBots Build All' && needs.sign.result == 'success') ||
+      (inputs.bundle == '' && needs.verify.result == 'success' && (inputs.publish == true || github.event_name == 'push')))
     needs: [candidate, sign, verify]
     environment: jbots-preview-channel
     permissions:
@@ -126,7 +132,14 @@ jobs:
       - *candidate
       - *catalog
       - *tools
-      # Recheck public bytes immediately before advancing the channel.
+      - name: Preflight signed candidate and publish verified release
+        if: inputs.bundle != ''
+        working-directory: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_PREVIEW: 'true'
+        run: node ../scripts/jbots/release/draft.mjs ../output/preview.json
+      # Recheck anonymous public bytes before advancing the channel.
       - *verify
       - name: Advance the preview catalog only
         env:

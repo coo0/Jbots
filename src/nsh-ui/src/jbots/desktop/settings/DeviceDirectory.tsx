@@ -23,7 +23,8 @@ export function deviceDetail(device: DeviceRow, info?: DirectoryDeviceStatus): s
     : info.device_form_factor === "phone" ? "devices.phoneKind" : "devices.mobileKind")
     : deviceKindWord(device.hostKind);
   const parts = [info?.device_os, kind].filter(Boolean);
-  if (device.version) parts.push(tr("settings.devicesPage.version", { version: device.version }));
+  if (device.version?.trim()) parts.push(tr("settings.devicesPage.version", { version: device.version }));
+  if (info?.device_client_version_code) parts.push(tr("about.jbotsUpdate.build", { build: info.device_client_version_code }));
   return parts.join(" · ");
 }
 
@@ -35,6 +36,7 @@ export interface DirectoryDeviceStatus {
   device_form_factor?: string;
   device_os?: string;
   device_client_version?: string;
+  device_client_version_code?: string;
   controller_only?: boolean;
   is_local?: boolean;
   device_id: string;

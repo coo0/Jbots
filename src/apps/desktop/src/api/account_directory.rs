@@ -21,7 +21,11 @@ use openbitfun_services_integrations::remote_connect::DeviceIdentity;
 
 static SESSIONS: OnceLock<RwLock<Arc<DirectorySessions>>> = OnceLock::new();
 fn slot() -> &'static RwLock<Arc<DirectorySessions>> {
-    SESSIONS.get_or_init(|| RwLock::new(Arc::new(DirectorySessions::from_environment(false))))
+    SESSIONS.get_or_init(|| {
+        RwLock::new(Arc::new(
+            DirectorySessions::from_environment_with_client_version(false, crate::VERSION),
+        ))
+    })
 }
 
 fn sessions() -> Arc<DirectorySessions> {

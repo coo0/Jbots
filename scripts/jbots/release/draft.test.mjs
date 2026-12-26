@@ -77,7 +77,7 @@ async function fixture(t) {
     Object.assign(asset, update);
     return response(asset);
   }
-  mock.run = () => writeDraft({ cwd, env, request });
+  mock.run = () => writeDraft({ cwd, env, request, preflight: mock.preflight });
   mock.update = async () => {
     writeFileSync(join(dir, packages[0]), 'new binary');
     await sum();
@@ -202,7 +202,20 @@ test('Build All publishes only verified previews on develop', async t => {
   await assert.rejects(mock.run());
   assert.equal(mock.writes.length, 0);
   mock.env.GITHUB_REF = 'refs/heads/develop';
+  await assert.rejects(mock.run(), /Missing verified preview catalog/);
+  assert.deepEqual(mock.writes, []);
+  mock.preflight = () => { throw new Error('Invalid signature'); };
+  await assert.rejects(mock.run(), /Invalid signature/);
+  assert.deepEqual(mock.writes, []);
+  let checks = 0;
+  mock.preflight = () => () => {
+    if (++checks === 2) throw new Error('Preview sequence must increase');
+  };
+  await assert.rejects(mock.run(), /sequence must increase/);
+  assert.equal(mock.record.draft, true);
+  assert.equal(mock.record.assets.length, 8);
   await mock.run();
+  assert.equal(checks, 4);
   assert.equal(mock.record.draft, false);
   assert.equal(mock.record.prerelease, true);
 });
@@ -210,7 +223,8 @@ test('Build All publishes only verified previews on develop', async t => {
 test('corrupt uploads never become public', async t => {
   const mock = await fixture(t);
   Object.assign(mock.env, { PUBLISH_PREVIEW: 'true', GITHUB_WORKFLOW: 'JBots Build All', GITHUB_REF: 'refs/heads/develop' });
+  mock.preflight = () => () => {};
   mock.corrupt = true;
-  await assert.rejects(mock.run());
+  await assert.rejects(mock.run(), /Bad staging digest/);
   assert.equal(mock.record.draft, true);
 });

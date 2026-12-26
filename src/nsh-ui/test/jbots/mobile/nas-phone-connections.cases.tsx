@@ -244,7 +244,7 @@ test(`${mode} Android shows the controller binding without exposing remote host 
   await app.waitFor("id:nas-device-private-id >> text:This device");
   const edge = app.layout("id:device-status-pad")!.x;
   for (const [id, detail] of [
-    ["pad", "Android · tablet · Presence unconfirmed"],
+    ["pad", `Android · tablet · Presence unconfirmed · ${tr("settings.devicesPage.version", { version: "2.0.7" })} · Build 9007199254740993`],
     ["legacy", "Android · mobile device · offline"],
     ["desk", "Linux · online · Remote control allowed"],
     ["blocked", "Windows · online · Remote control blocked"],

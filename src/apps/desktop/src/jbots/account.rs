@@ -119,7 +119,7 @@ pub(crate) fn start_heartbeat() {
                     use openbitfun_services_integrations::remote_connect::{
                         account::AccountClient, device,
                     };
-                    AccountClient::new()
+                    AccountClient::with_client_version(crate::VERSION)
                         .report_directory_presence(
                             &url,
                             &session,

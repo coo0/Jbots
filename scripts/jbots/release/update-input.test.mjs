@@ -8,6 +8,8 @@ import { checksums, hosts, manifest, platformInfo } from './collect.mjs';
 import { packages } from './draft.mjs';
 import { recheckPublicBytes, verifyInput, verifyPublicRelease } from './update-input.mjs';
 import { release } from './version.mjs';
+import { preflightPreview } from './preview-catalog.mjs';
+import { dryRun } from './update-catalog.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 
@@ -63,6 +65,18 @@ test('归档拒绝来源、版本、签名状态、文件清单和包字节不�
   await assert.rejects(verifyInput(root), /size mismatch/);
   writeFileSync(join(dir, name), 'x'.repeat(file.size));
   await assert.rejects(verifyInput(root), /Package checksum mismatch/);
+});
+
+test('公开前校验把实际七包、受信签名、发行参数和前序绑定在一起', async t => {
+  const { root, record } = await fixture(t);
+  const { catalog, publicKey } = dryRun(root, record, { sequence: 7 });
+  const env = { PREVIEW_SEQUENCE: '7', PREVIEW_ROLLOUT: '100', PREVIEW_PAUSED: 'false' };
+  const check = await preflightPreview(root, catalog, env, publicKey, catalog);
+  await assert.rejects(check(async () => null), /sequence/);
+  const tampered = JSON.parse(catalog);
+  tampered.signature = 'dGVzdA==';
+  await assert.rejects(preflightPreview(root, JSON.stringify(tampered), env, publicKey, catalog), /Minisign signature/);
+  await assert.rejects(preflightPreview(root, catalog, { ...env, PREVIEW_SEQUENCE: '8' }, publicKey, catalog), /sequence mismatch/);
 });
 
 test('公开回读只允许 GitHub 附件地址，拒绝跨域跳转、截断及同长篡改', async t => {

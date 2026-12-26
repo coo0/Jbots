@@ -472,11 +472,17 @@ mod nas_revocation {
             let (group, _, material) = &bindings[group_index];
             let ticket = start(&identity, group, material).await;
             let tokens = poll(&app, &ticket).await;
-            let login = post(&app, Request::post("/directory/api/auth/login"), json!({
+            let mut request = Request::post("/directory/api/auth/login");
+            let mut body = json!({
                 "access_token": access(&tokens), "device_id": id, "device_name": "Same name",
                 "device_kind": kind, "device_os": os, "clientProtocol": 7,
                 "public_key": BASE64.encode([9u8; 32]), "request_id": uuid::Uuid::new_v4().to_string(),
-            }), OK).await;
+            });
+            if group_index == 0 && id == "d" {
+                body["clientVersion"] = json!("2.0.6");
+                request = request.header("x-jbots-client-version-code", "16");
+            }
+            let login = post(&app, request, body, OK).await;
             sessions.push((login["token"].as_str().unwrap().to_owned(), ticket));
         }
         let get = |index: usize, query: &str| {
@@ -486,7 +492,25 @@ mod nas_revocation {
             );
             send(&app, request, Body::empty(), OK)
         };
-        let legacy = get(0, "?remote_control_allowed=true").await;
+        let report_version = |index: usize, query: &str, version: &str, code: &str| {
+            let request = bearer(
+                Request::get(format!("{DEVICES}{query}"))
+                    .header("x-jbots-client-version", version)
+                    .header("x-jbots-client-version-code", code),
+                &sessions[index].0,
+            );
+            send(&app, request, Body::empty(), OK)
+        };
+        let view = "?view=management";
+        let initial = read_json(get(0, view).await).await;
+        assert!(initial
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["device_id"] == "d"
+                && row["client_version"] == "2.0.6"
+                && row["client_version_code"] == "16"));
+        let legacy = report_version(0, "?remote_control_allowed=true", "2.0.9", "99").await;
         assert!(legacy.headers().get("x-jbots-device-directory").is_none());
         assert_eq!(read_json(legacy).await.as_array().unwrap().len(), 3);
         get(1, "?remote_control_allowed=false").await;
@@ -504,7 +528,7 @@ mod nas_revocation {
             send(&app, request, Body::empty(), OK)
         };
         report(3, "?remote_control_allowed=true", "tablet").await;
-        let view = "?view=management";
+        report_version(3, "", "2.0.7", "17").await;
         let response = report(0, view, "phone").await;
         assert_eq!(response.headers()["x-jbots-device-directory"], "1");
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -516,6 +540,12 @@ mod nas_revocation {
             .all(|row| row.get("public_key").is_none() && row.get("enrollment_id").is_none()));
         let row = |id: &str| rows.iter().find(|r| r["device_id"] == id).unwrap();
         assert_eq!(row("a")["remote_control_allowed"], true);
+        assert_eq!(row("a")["client_version"], "2.0.9");
+        assert_eq!(row("a")["client_protocol"], 7);
+        assert!(row("a").get("client_version_code").is_none());
+        assert_eq!(row("d")["client_version"], "2.0.7");
+        assert_eq!(row("d")["client_version_code"], "17");
+        assert!(row("e")["client_version"].is_null());
         assert_eq!(row("b")["directory_online"], true);
         assert_eq!(row("b")["remote_control_allowed"], false);
         assert_eq!(row("c")["directory_online"], false);
@@ -555,7 +585,55 @@ mod nas_revocation {
             StatusCode::FORBIDDEN,
         )
         .await;
+        send(
+            &app,
+            bearer(
+                Request::get(DEVICES)
+                    .header("x-jbots-client-version", "forged")
+                    .header("x-jbots-client-version-code", "999"),
+                &delegated.token,
+            ),
+            Body::empty(),
+            OK,
+        )
+        .await;
+        let lookup = |inventory: &Value| {
+            inventory
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["device_id"] == "d")
+                .unwrap()
+                .clone()
+        };
+        let invalid_build =
+            read_json(report_version(3, view, &"x".repeat(65), "9223372036854775808").await).await;
+        assert_eq!(lookup(&invalid_build)["client_version"], "2.0.7");
+        assert_eq!(lookup(&invalid_build)["client_version_code"], "17");
+        let duplicate = read_json(
+            send(
+                &app,
+                bearer(
+                    Request::get(format!("{DEVICES}{view}"))
+                        .header("x-jbots-client-version", "2.0.1")
+                        .header("x-jbots-client-version", "2.0.2")
+                        .header("x-jbots-client-version-code", "11")
+                        .header("x-jbots-client-version-code", "12"),
+                    &sessions[3].0,
+                ),
+                Body::empty(),
+                OK,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(lookup(&duplicate)["client_version"], "2.0.7");
+        assert_eq!(lookup(&duplicate)["client_version_code"], "17");
+        let current = read_json(report_version(3, view, "2.0.8", "18").await).await;
+        assert_eq!(lookup(&current)["client_version"], "2.0.8");
+        assert_eq!(lookup(&current)["client_version_code"], "18");
         let phone = read_json(report(3, view, "phone").await).await;
+        assert_eq!(lookup(&phone)["client_version_code"], "18");
         assert_eq!(form_factor(&phone, "d"), Some(json!("phone")));
         assert_eq!(form_factor(&phone, "e"), None);
         let tablet = read_json(report(4, view, "tablet").await).await;
@@ -568,6 +646,23 @@ mod nas_revocation {
         let other = read_json(get(5, view).await).await;
         assert_eq!(other.as_array().unwrap().len(), 1);
         assert_eq!(form_factor(&other, "d"), None);
+        assert!(lookup(&other)["client_version"].is_null());
+        assert!(lookup(&other).get("client_version_code").is_none());
+        let enrollment = sessions[3].1["transactionId"].as_str().unwrap();
+        sqlx::query("UPDATE devices SET refresh_expires_at=unixepoch()-1 WHERE id=?")
+            .bind(enrollment)
+            .execute(&identity)
+            .await
+            .unwrap();
+        report_version(3, "", "expired", "20").await;
+        sqlx::query("UPDATE devices SET refresh_expires_at=unixepoch()+900 WHERE id=?")
+            .bind(enrollment)
+            .execute(&identity)
+            .await
+            .unwrap();
+        let after_expiry = read_json(get(3, view).await).await;
+        assert_eq!(lookup(&after_expiry)["client_version"], "2.0.8");
+        assert_eq!(lookup(&after_expiry)["client_version_code"], "18");
         let targets = read_json(get(0, "").await).await;
         let targets = targets.as_array().unwrap();
         assert_eq!(targets.len(), 3);

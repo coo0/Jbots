@@ -406,27 +406,38 @@ pub(crate) async fn login(
             registration_error_status(&error),
         )
     })?;
-    // Refresh the client build from this login. An older client that omits the
-    // fields clears the stored values to NULL rather than leaving a stale build.
     let client_version = crate::db::normalize_client_version(body.client_version.as_deref());
-    crate::db::DeviceRow::set_client_build(
-        db,
-        &user.user_id,
-        &body.device_id,
-        client_version.as_deref(),
-        body.client_protocol,
-    )
-    .await
-    .map_err(|error| {
-        err(
-            "device registration failed",
-            registration_error_status(&error),
-        )
-    })?;
     if let Some((_, id)) = &enrollment {
-        crate::jbots::enrollment::associate(db, &user.user_id, &body.device_id, id)
-            .await
-            .map_err(|_| err("device association failed", StatusCode::SERVICE_UNAVAILABLE))?;
+        let version_code = (body.device_kind == crate::db::DEVICE_KIND_MOBILE)
+            .then(|| crate::jbots::enrollment::version_code(&headers))
+            .flatten();
+        crate::jbots::enrollment::associate(
+            db,
+            &user.user_id,
+            &body.device_id,
+            id,
+            client_version.as_deref(),
+            body.client_protocol,
+            version_code,
+        )
+        .await
+        .map_err(|_| err("device association failed", StatusCode::SERVICE_UNAVAILABLE))?;
+    } else {
+        // Keep the legacy login semantics outside the JBots enrollment path.
+        crate::db::DeviceRow::set_client_build(
+            db,
+            &user.user_id,
+            &body.device_id,
+            client_version.as_deref(),
+            body.client_protocol,
+        )
+        .await
+        .map_err(|error| {
+            err(
+                "device registration failed",
+                registration_error_status(&error),
+            )
+        })?;
     }
     let token = AuthToken::create_idempotent(db, &user.user_id, &body.device_id, &body.request_id)
         .await

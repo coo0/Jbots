@@ -272,7 +272,7 @@ enum DirectoryView {
 
 /// HTTP client for the relay's account endpoints.
 pub struct AccountClient {
-    _private: (),
+    client_version: &'static str,
 }
 
 /// Older Desktop builds persisted the temporary embedded LAN credential into
@@ -389,6 +389,7 @@ pub const RELAY_CAPABILITY_DEVICE_KIND_CLI: &str = "device_kind_cli_v1";
 /// must pass a value that Relay accepts — see
 /// [`AccountClient::reported_device_kind`].
 fn login_request_body(
+    client_version: &str,
     access_token: &str,
     device: &DeviceIdentity,
     device_kind: &str,
@@ -402,7 +403,7 @@ fn login_request_body(
         "device_kind": device_kind,
         "public_key": public_key,
         "request_id": request_id,
-        "clientVersion": openbitfun_product_domains::account::client_version(),
+        "clientVersion": client_version,
         "clientProtocol": openbitfun_product_domains::account::CLIENT_PROTOCOL_VERSION,
     })
 }
@@ -501,6 +502,7 @@ impl AccountClient {
             None => super::session_store::device_secret(relay_url, &account_id, &device.device_id)?,
         };
         let body = login_request_body(
+            self.client_version,
             &access_token,
             device,
             device_kind,
@@ -537,7 +539,12 @@ impl AccountClient {
     }
 
     pub fn new() -> Self {
-        Self { _private: () }
+        Self::with_client_version(openbitfun_product_domains::account::client_version())
+    }
+
+    /// The host's shipped version may differ from the workspace package version.
+    pub fn with_client_version(client_version: &'static str) -> Self {
+        Self { client_version }
     }
 
     fn endpoint(relay_url: &str, path: &str) -> Result<reqwest::Url> {
@@ -649,7 +656,7 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, DirectoryView::Hosts, None)
+        self.list_directory_devices(relay_url, session, DirectoryView::Hosts, None, None)
             .await
     }
 
@@ -662,8 +669,14 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        self.list_directory_devices(relay_url, session, DirectoryView::WithCloudAgent, None)
-            .await
+        self.list_directory_devices(
+            relay_url,
+            session,
+            DirectoryView::WithCloudAgent,
+            None,
+            None,
+        )
+        .await
     }
 
     async fn list_directory_devices(
@@ -672,6 +685,7 @@ impl AccountClient {
         session: &AccountSession,
         view: DirectoryView,
         remote_control_allowed: Option<bool>,
+        client_version: Option<&str>,
     ) -> Result<Vec<DeviceInfo>> {
         let mut url = Self::endpoint(relay_url, "/api/devices")?;
         match view {
@@ -699,13 +713,17 @@ impl AccountClient {
             Ok(())
         };
         check_account().await?;
-        let resp = send_with_retry(
-            "list devices",
-            http.get(url)
-                .header("Authorization", Self::auth_header(session)),
-            RelayHttpRetry::SafeRead,
-        )
-        .await?;
+        let mut request = http
+            .get(url)
+            .header("Authorization", Self::auth_header(session));
+        // Only the host's explicit presence report carries a version; ordinary
+        // discovery (including delegated callers) is not a version report.
+        if nas_scope.is_some() {
+            if let Some(version) = client_version {
+                request = request.header("x-jbots-client-version", version);
+            }
+        }
+        let resp = send_with_retry("list devices", request, RelayHttpRetry::SafeRead).await?;
         if !resp.status().is_success() {
             return Err(Self::into_buffered_error(resp));
         }
@@ -829,6 +847,9 @@ pub struct DeviceInfo {
     /// devices and for Relays that predate the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_client_version: Option<String>,
+    /// Android versionCode as decimal text, without a JavaScript number round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_client_version_code: Option<String>,
     /// Control-contract protocol number the device last reported. Absent for
     /// legacy devices and for Relays that predate the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -881,6 +902,8 @@ struct DeviceListEntry {
     /// Relay field `client_version`; absent on legacy Relays.
     #[serde(default, rename = "client_version", alias = "clientVersion")]
     device_client_version: Option<String>,
+    #[serde(default, rename = "client_version_code")]
+    device_client_version_code: Option<String>,
     /// Relay field `client_protocol`; absent on legacy Relays.
     #[serde(default, rename = "client_protocol", alias = "clientProtocol")]
     device_client_protocol: Option<u32>,
@@ -910,6 +933,7 @@ fn project_device_list_entry(entry: DeviceListEntry) -> DeviceInfo {
         device_os: entry.device_os,
         device_os_version: entry.device_os_version,
         device_client_version: entry.device_client_version,
+        device_client_version_code: entry.device_client_version_code,
         device_client_protocol: entry.device_client_protocol,
         compatible: entry.compatible,
         // Legacy relays omit `online` and only return currently-online
@@ -970,24 +994,25 @@ mod tests {
         let device: DeviceInfo = serde_json::from_value(old).unwrap();
         assert!(device.device_alias.is_none());
         assert!(device.device_form_factor.is_none());
+        assert!(device.device_client_version_code.is_none());
         let round_trip: DeviceInfo =
             serde_json::from_value(serde_json::to_value(&device).unwrap()).unwrap();
         assert_eq!(round_trip.device_name, "technical");
         let entry: DeviceListEntry = serde_json::from_value(serde_json::json!({
             "device_id":"id", "device_name":"technical", "device_alias":"alias",
             "device_model":"model", "device_os":"linux", "device_os_version":null,
-            "device_form_factor":"tablet", "future_field":true
+            "device_form_factor":"tablet", "client_version_code":"9007199254740993", "future_field":true
         }))
         .unwrap();
         assert_eq!(entry.device_alias.as_deref(), Some("alias"));
         assert_eq!(entry.device_name, "technical");
         assert_eq!(entry.online, None);
         assert_eq!(entry.device_os_version, None);
+        let projected = project_device_list_entry(entry);
+        assert_eq!(projected.device_form_factor.as_deref(), Some("tablet"));
         assert_eq!(
-            project_device_list_entry(entry)
-                .device_form_factor
-                .as_deref(),
-            Some("tablet")
+            projected.device_client_version_code.as_deref(),
+            Some("9007199254740993")
         );
     }
 
@@ -999,6 +1024,7 @@ mod tests {
             mac_address: "aa:bb:cc:dd:ee:ff".to_string(),
         };
         let body = login_request_body(
+            "2.0.9-desktop",
             "token-1",
             &device,
             DEVICE_KIND_CLI,
@@ -1009,10 +1035,7 @@ mod tests {
             body["clientProtocol"].as_u64(),
             Some(openbitfun_product_domains::account::CLIENT_PROTOCOL_VERSION as u64)
         );
-        assert_eq!(
-            body["clientVersion"].as_str(),
-            Some(openbitfun_product_domains::account::client_version())
-        );
+        assert_eq!(body["clientVersion"].as_str(), Some("2.0.9-desktop"));
         assert_eq!(body["device_id"], device.device_id);
         assert_eq!(body["request_id"], "req-1");
         // Pins the wire value the Relay validates against its own kind list.

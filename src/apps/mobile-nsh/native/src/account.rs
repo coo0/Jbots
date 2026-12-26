@@ -112,6 +112,9 @@ pub(crate) struct DirectoryDevice {
     pub(crate) device_model: Option<String>,
     #[serde(default, rename = "client_version", alias = "clientVersion")]
     pub(crate) client_version: Option<String>,
+    #[cfg(feature = "jbots")]
+    #[serde(default)]
+    pub(crate) client_version_code: Option<String>,
     /// Absent on legacy directories (online list only).
     #[serde(default)]
     pub(crate) online: Option<bool>,
@@ -369,6 +372,23 @@ fn logout_confirmed(service: &str, result: reqwest::Result<reqwest::Response>) -
     false
 }
 
+#[cfg(all(feature = "jbots", any(test, target_os = "android")))]
+fn device_version_headers(
+    mut request: reqwest::RequestBuilder,
+    version: Option<&str>,
+    code: Option<u64>,
+) -> reqwest::RequestBuilder {
+    if let Some(version) =
+        version.and_then(|value| reqwest::header::HeaderValue::from_bytes(value.as_bytes()).ok())
+    {
+        request = request.header("x-jbots-client-version", version);
+    }
+    if let Some(code) = code {
+        request = request.header("x-jbots-client-version-code", code.to_string());
+    }
+    request
+}
+
 /// The account directory (names and public keys of the account's devices).
 #[derive(Clone)]
 pub(crate) struct Directory {
@@ -444,18 +464,27 @@ impl Directory {
             "device_kind": DEVICE_KIND_MOBILE,
             "public_key": public_key,
             "request_id": request_id,
-            "clientVersion": env!("CARGO_PKG_VERSION"),
             "clientProtocol": CLIENT_PROTOCOL_VERSION,
         });
+        #[cfg(not(feature = "jbots"))]
+        {
+            body["clientVersion"] = env!("CARGO_PKG_VERSION").into();
+        }
+        #[allow(unused_mut)]
+        let mut request = self.http.post(self.url("/api/auth/login"));
         #[cfg(all(feature = "jbots", target_os = "android"))]
         {
+            let (version, code) = crate::android_update::installed_version().await;
+            if let Some(version) = version {
+                body["clientVersion"] = version.into();
+            }
+            request = device_version_headers(request, None, code);
             body["device_model"] = crate::device::android_property("ro.product.model").into();
             body["device_os"] = "Android".into();
             body["device_os_version"] =
                 crate::device::android_property("ro.build.version.release").into();
         }
-        self.json(self.http.post(self.url("/api/auth/login")).json(&body))
-            .await
+        self.json(request.json(&body)).await
     }
 
     fn devices_request(&self, token: &str, query: &str) -> reqwest::RequestBuilder {
@@ -471,8 +500,19 @@ impl Directory {
         request
     }
 
+    async fn reported_devices_request(&self, token: &str, query: &str) -> reqwest::RequestBuilder {
+        let request = self.devices_request(token, query);
+        #[cfg(all(feature = "jbots", target_os = "android"))]
+        let request = {
+            let (version, code) = crate::android_update::installed_version().await;
+            device_version_headers(request, version, code)
+        };
+        request
+    }
+
     pub(crate) async fn devices(&self, token: &str) -> Result<Vec<DirectoryDevice>, String> {
-        self.json(self.devices_request(token, "")).await
+        self.json(self.reported_devices_request(token, "").await)
+            .await
     }
 
     /// `device_id`'s public key (base64).
@@ -568,7 +608,7 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
-        const MOBILE: &str = r#"[{"device_id":"phone","device_kind":"mobile","device_form_factor":"tablet","device_os":"Android","online":false,"directory_online":null,"remote_control_allowed":null,"compatible":false}]"#;
+        const MOBILE: &str = r#"[{"device_id":"phone","device_kind":"mobile","device_form_factor":"tablet","device_os":"Android","client_version":"2.0.7","client_version_code":"9007199254740993","online":false,"directory_online":null,"remote_control_allowed":null,"compatible":false}]"#;
         const LEGACY: &str = r#"[{"device_id":"pc","device_name":"Desk","compatible":true}]"#;
         openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -587,6 +627,40 @@ mod tests {
         let request = directory.devices_request("test-only", "").build().unwrap();
         assert_eq!(request.headers()["x-jbots-device-form-factor"], "phone");
         directory.form_factor = Some("tablet");
+        let request = device_version_headers(
+            directory.devices_request("test-only", ""),
+            Some("2.0.7"),
+            Some(9007199254740993),
+        )
+        .build()
+        .unwrap();
+        assert_eq!(request.headers()["x-jbots-client-version"], "2.0.7");
+        assert_eq!(
+            request.headers()["x-jbots-client-version-code"],
+            "9007199254740993"
+        );
+        let localized = device_version_headers(
+            directory.devices_request("test-only", ""),
+            Some("2.0.7-预览"),
+            None,
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            localized.headers()["x-jbots-client-version"].as_bytes(),
+            "2.0.7-预览".as_bytes()
+        );
+        let omitted = device_version_headers(
+            directory.devices_request("test-only", ""),
+            Some("bad\nversion"),
+            None,
+        )
+        .build()
+        .unwrap();
+        assert!(!omitted.headers().contains_key("x-jbots-client-version"));
+        assert!(!omitted
+            .headers()
+            .contains_key("x-jbots-client-version-code"));
         let server = std::thread::spawn(move || {
             for (status, capability, body) in [
                 ("200 OK", "x-jbots-device-directory: 1\r\n", MOBILE),
@@ -623,6 +697,11 @@ mod tests {
         assert_eq!(rows[0].device_id, "phone");
         assert_eq!(rows[0].device_kind.as_deref(), Some("mobile"));
         assert_eq!(rows[0].device_form_factor.as_deref(), Some("tablet"));
+        assert_eq!(rows[0].client_version.as_deref(), Some("2.0.7"));
+        assert_eq!(
+            rows[0].client_version_code.as_deref(),
+            Some("9007199254740993")
+        );
         assert_eq!(rows[0].online, Some(false));
         assert_eq!(rows[0].remote_control_allowed, None);
         assert_eq!(rows[0].compatible, Some(false));
@@ -634,6 +713,7 @@ mod tests {
             assert_eq!(rows[0].device_name, "Desk");
             assert_eq!(rows[0].online, None);
             assert_eq!(rows[0].compatible, Some(true));
+            assert_eq!(rows[0].client_version_code, None);
         }
         assert_eq!(
             directory.management_devices("test-only").await.unwrap_err(),

@@ -9,7 +9,7 @@ installControllerPort({
   nasInventory: async () => ({
     full: true, account: controllerAccount()!, devices: [
       { deviceId: "private-id", formFactor: "phone", name: controllerAccount()!.deviceName!, kind: "mobile", os: "Android", online: true, remoteControlAllowed: null },
-      { deviceId: "pad", formFactor: "tablet", name: "Other tablet", kind: "mobile", os: "Android", online: null, remoteControlAllowed: null },
+      { deviceId: "pad", formFactor: "tablet", name: "Other tablet", version: "2.0.7", versionCode: "9007199254740993", kind: "mobile", os: "Android", online: null, remoteControlAllowed: null },
       { deviceId: "legacy", name: "Old Android", kind: "mobile", os: "Android", online: false, remoteControlAllowed: null },
       { deviceId: "desk", name: "Desk", kind: "desktop", os: "Linux", online: true, remoteControlAllowed: true },
       { deviceId: "blocked", name: "Blocked", kind: "desktop", os: "Windows", online: true, remoteControlAllowed: false },

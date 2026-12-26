@@ -161,6 +161,8 @@ export interface NasInventoryDevice {
   kind: string | null;
   formFactor?: "phone" | "tablet" | null;
   os: string | null;
+  version?: string | null;
+  versionCode?: string | null;
   online: boolean | null;
   remoteControlAllowed: boolean | null;
 }

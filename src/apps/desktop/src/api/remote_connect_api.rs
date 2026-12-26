@@ -1434,7 +1434,7 @@ async fn login_account_on_relay_for_generation(
         return Err("account context changed".to_string());
     }
     let device = current_device_identity()?;
-    let client = AccountClient::new();
+    let client = AccountClient::with_client_version(crate::VERSION);
     let (session, profile) = client
         .login_with_identity(&relay_url, &device, DEVICE_KIND_DESKTOP)
         .await
@@ -1637,6 +1637,8 @@ pub struct AccountDeviceInfo {
     pub device_os: Option<String>,
     pub device_os_version: Option<String>,
     pub device_client_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_client_version_code: Option<String>,
     pub device_client_protocol: Option<u32>,
     pub compatible: Option<bool>,
     /// Directory presence.
@@ -1702,6 +1704,7 @@ pub async fn account_list_devices() -> Result<Vec<AccountDeviceInfo>, String> {
             device_os: d.device_os,
             device_os_version: d.device_os_version,
             device_client_version: d.device_client_version,
+            device_client_version_code: d.device_client_version_code,
             device_client_protocol: d.device_client_protocol,
             compatible: d.compatible,
             online: d.online,

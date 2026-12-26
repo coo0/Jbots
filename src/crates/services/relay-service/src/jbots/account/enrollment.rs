@@ -1,6 +1,6 @@
 //! A binding transaction and a Link device have different IDs. Only associate
 //! them on a verified directory login, never by host name or account size.
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
 pub(crate) async fn register(
@@ -53,6 +53,9 @@ pub(crate) async fn associate(
     group: &str,
     device: &str,
     id: &str,
+    client_version: Option<&str>,
+    client_protocol: Option<u32>,
+    version_code: Option<i64>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = directory.begin().await?;
     sqlx::query(
@@ -67,15 +70,31 @@ pub(crate) async fn associate(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO jbots_enrollments(user_id,device_id,enrollment_id) VALUES(?,?,?)
+        "UPDATE devices SET client_protocol=?, client_version=COALESCE(?, CASE WHEN EXISTS(
+            SELECT 1 FROM jbots_enrollments WHERE user_id=?3 AND device_id=?4 AND enrollment_id=?5
+        ) THEN client_version END) WHERE user_id=?3 AND device_id=?4",
+    )
+    .bind(client_protocol.map(i64::from))
+    .bind(client_version)
+    .bind(group)
+    .bind(device)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO jbots_enrollments(user_id,device_id,enrollment_id,client_version_code) VALUES(?,?,?,?)
         ON CONFLICT(user_id,device_id) DO UPDATE SET
             device_form_factor=CASE WHEN jbots_enrollments.enrollment_id=excluded.enrollment_id
                                     THEN jbots_enrollments.device_form_factor END,
+            client_version_code=COALESCE(excluded.client_version_code,
+                CASE WHEN jbots_enrollments.enrollment_id=excluded.enrollment_id
+                     THEN jbots_enrollments.client_version_code END),
             enrollment_id=excluded.enrollment_id",
     )
     .bind(group)
     .bind(device)
     .bind(id)
+    .bind(version_code)
     .execute(&mut *tx)
     .await?;
     tx.commit().await
@@ -84,17 +103,20 @@ pub(crate) async fn associate(
 pub(crate) async fn initialize(directory: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS jbots_enrollments (
         user_id TEXT NOT NULL, device_id TEXT NOT NULL, enrollment_id TEXT NOT NULL, last_poll INTEGER,
-        device_form_factor TEXT,
+        device_form_factor TEXT, client_version_code INTEGER,
         PRIMARY KEY(user_id,device_id), UNIQUE(user_id,enrollment_id),
         FOREIGN KEY(user_id,device_id) REFERENCES devices(user_id,device_id) ON DELETE CASCADE)")
         .execute(directory).await?;
-    if let Err(error) =
-        sqlx::query("ALTER TABLE jbots_enrollments ADD COLUMN device_form_factor TEXT")
-            .execute(directory)
-            .await
-    {
-        if !error.to_string().contains("duplicate column name") {
-            return Err(error);
+    for column in ["device_form_factor TEXT", "client_version_code INTEGER"] {
+        if let Err(error) = sqlx::query(&format!(
+            "ALTER TABLE jbots_enrollments ADD COLUMN {column}"
+        ))
+        .execute(directory)
+        .await
+        {
+            if !error.to_string().contains("duplicate column name") {
+                return Err(error);
+            }
         }
     }
     sqlx::query("CREATE TABLE IF NOT EXISTS jbots_control_reports (
@@ -139,62 +161,131 @@ pub(crate) fn mobile_form_factor<'a>(
     })
 }
 
-/// A management poll may report the shape of its own mobile device. Recheck
-/// the current token, binding and device kind in the update, since any could
-/// have changed since the inventory was read. Never update host permissions.
-pub(crate) async fn observe_management(
-    directory: &SqlitePool,
+fn reported_version(headers: &HeaderMap) -> Option<String> {
+    crate::db::normalize_client_version(single_header(headers, "x-jbots-client-version"))
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = std::str::from_utf8(values.next()?.as_bytes()).ok()?;
+    values.next().is_none().then_some(value)
+}
+
+pub(crate) fn version_code(headers: &HeaderMap) -> Option<i64> {
+    let value = single_header(headers, "x-jbots-client-version-code")?;
+    if value.is_empty() || value.len() > 19 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<i64>().ok().filter(|code| *code > 0)
+}
+
+// A report belongs to the device in the authenticated token, never a device
+// supplied by the caller. Recheck token and enrollment in the write transaction.
+async fn poll(
+    tx: &mut Transaction<'_, Sqlite>,
     auth: &crate::db::AuthToken,
-    enrollment_id: &str,
-    report: Option<&str>,
-) -> Result<Option<String>, StatusCode> {
-    sqlx::query_scalar(
+    enrollment_id: Option<&str>,
+    version_enrollment: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<(Option<String>, Option<i64>, Option<String>), StatusCode> {
+    let factor = enrollment_id.and_then(|_| {
+        headers
+            .get("x-jbots-device-form-factor")
+            .and_then(|value| value.to_str().ok())
+    });
+    let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
+    let (factor, code, binding) = sqlx::query_as::<_, (Option<String>, Option<i64>, String)>(
         "UPDATE jbots_enrollments SET last_poll=unixepoch(),
              device_form_factor=CASE WHEN ?1 IN ('phone', 'tablet') AND EXISTS(
                  SELECT 1 FROM devices WHERE user_id=?2 AND device_id=?3 AND device_kind='mobile'
-             ) THEN ?1 ELSE device_form_factor END
-         WHERE user_id=?2 AND device_id=?3 AND enrollment_id=?4 AND EXISTS(
+             ) THEN ?1 ELSE device_form_factor END,
+             client_version_code=CASE WHEN enrollment_id=?7 AND ?6 IS NOT NULL AND EXISTS(
+                 SELECT 1 FROM devices WHERE user_id=?2 AND device_id=?3 AND device_kind='mobile'
+             ) THEN ?6 ELSE client_version_code END
+         WHERE user_id=?2 AND device_id=?3 AND (?4 IS NULL OR enrollment_id=?4) AND EXISTS(
              SELECT 1 FROM auth_tokens WHERE token=?5 AND user_id=?2 AND device_id=?3
                AND token_kind='device' AND expires_at>unixepoch()
          )
-         RETURNING device_form_factor",
+         RETURNING device_form_factor, client_version_code, enrollment_id",
     )
-    .bind(report)
+    .bind(factor)
     .bind(&auth.user_id)
     .bind(&auth.device_id)
     .bind(enrollment_id)
     .bind(&auth.token)
-    .fetch_optional(directory)
+    .bind(version_code(headers))
+    .bind(version_enrollment)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .ok_or(StatusCode::UNAUTHORIZED)
+    .map_err(unavailable)?
+    // Existing clients retry directory login once after 401, including when a
+    // cached pre-mapping session has no verified enrollment yet.
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+    let version = (version_enrollment == Some(binding.as_str()))
+        .then(|| reported_version(headers))
+        .flatten();
+    if let Some(version) = &version {
+        sqlx::query("UPDATE devices SET client_version=? WHERE user_id=? AND device_id=? AND client_version IS NOT ?")
+            .bind(version)
+            .bind(&auth.user_id)
+            .bind(&auth.device_id)
+            .bind(version)
+            .execute(&mut **tx)
+            .await
+            .map_err(unavailable)?;
+    }
+    Ok((factor, code, version))
+}
+
+/// Management polls never change host permissions.
+pub(crate) async fn observe_management(
+    directory: &SqlitePool,
+    auth: &crate::db::AuthToken,
+    enrollment_id: &str,
+    headers: &HeaderMap,
+) -> Result<(Option<String>, Option<i64>, Option<String>), StatusCode> {
+    let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
+    let mut tx = directory.begin().await.map_err(unavailable)?;
+    let metadata = poll(
+        &mut tx,
+        auth,
+        Some(enrollment_id),
+        Some(enrollment_id),
+        headers,
+    )
+    .await?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(metadata)
 }
 
 /// Native Link uses the directory, not the legacy realtime WebSocket. Record
 /// authenticated directory polls only, never delegated controller traffic.
 pub(crate) async fn observe(
+    identity: &SqlitePool,
     directory: &SqlitePool,
     auth: &crate::db::AuthToken,
     remote_control_allowed: Option<bool>,
+    headers: &HeaderMap,
 ) -> Result<(), StatusCode> {
     if !auth.is_device_token() {
         return Ok(());
     }
     let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
+    // A legacy presence poll keeps its existing behavior even when the
+    // enrollment expires. Only metadata writes require a live binding.
+    let active = if reported_version(headers).is_some() || version_code(headers).is_some() {
+        match active_version_enrollment(identity, directory, auth).await {
+            Ok(active) => active,
+            Err(error) => {
+                tracing::warn!(%error, "Unable to validate the version report binding");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut tx = directory.begin().await.map_err(unavailable)?;
-    let seen = sqlx::query(
-        "UPDATE jbots_enrollments SET last_poll=unixepoch() WHERE user_id=? AND device_id=?",
-    )
-    .bind(&auth.user_id)
-    .bind(&auth.device_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(unavailable)?;
-    if seen.rows_affected() == 0 {
-        // The existing client retries directory login once after a 401. This
-        // upgrades a cached pre-mapping session without guessing the enrollment.
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    poll(&mut tx, auth, None, active.as_deref(), headers).await?;
     if let Some(allowed) = remote_control_allowed {
         sqlx::query("INSERT INTO jbots_control_reports(user_id,device_id,enrollment_id,allowed,reported_at)
             SELECT user_id,device_id,enrollment_id,?,last_poll FROM jbots_enrollments WHERE user_id=? AND device_id=?
@@ -204,4 +295,29 @@ pub(crate) async fn observe(
             .execute(&mut *tx).await.map_err(unavailable)?;
     }
     tx.commit().await.map_err(unavailable)
+}
+
+async fn active_version_enrollment(
+    identity: &SqlitePool,
+    directory: &SqlitePool,
+    auth: &crate::db::AuthToken,
+) -> Result<Option<String>, sqlx::Error> {
+    let mapped: Option<String> = sqlx::query_scalar(
+        "SELECT enrollment_id FROM jbots_enrollments WHERE user_id=? AND device_id=?",
+    )
+    .bind(&auth.user_id)
+    .bind(&auth.device_id)
+    .fetch_optional(directory)
+    .await?;
+    let Some(mapped) = mapped else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(
+        "SELECT d.id FROM devices d JOIN groups g ON g.id=d.group_id
+         WHERE d.group_id=? AND d.id=? AND d.refresh_expires_at>unixepoch() AND g.enabled=1",
+    )
+    .bind(&auth.user_id)
+    .bind(mapped)
+    .fetch_optional(identity)
+    .await
 }

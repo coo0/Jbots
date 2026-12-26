@@ -64,5 +64,6 @@ test('unknown platform is not assigned desktop permissions, but known legacy des
 test('inline metadata keeps all four fields in order even for legacy devices', () => {
   const device = { id: 't', name: 'Test', deviceKind: 'mobile', device_form_factor: 'tablet', os: 'Android 15', version: '2.0.0' }
   assert.equal(deviceDetails(device, '2026-12-24 16:30:00'), '平板 · Android 15 · 客户端 2.0.0 · 最后在线 2026-12-24 16:30:00')
+  assert.equal(deviceDetails({ ...device, version: '2.0.7', versionCode: '9007199254740993' }, '未知'), '平板 · Android 15 · 客户端 2.0.7 · 构建号 9007199254740993 · 最后在线 未知')
   assert.equal(deviceDetails({ id: 'd', name: 'Desk', deviceKind: 'desktop' }, '未知'), '电脑 · 系统未知 · 客户端 未知 · 最后在线 未知')
 })

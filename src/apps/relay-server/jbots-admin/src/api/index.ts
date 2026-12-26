@@ -8,6 +8,7 @@ export interface Device {
   remoteControlAllowed?: boolean | null
   os?: string | null
   version?: string | null
+  versionCode?: string | null
   lastSeenAt?: number | null
 }
 

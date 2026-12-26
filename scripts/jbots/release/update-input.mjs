@@ -58,7 +58,7 @@ function validateRecord(record) {
   return { files, sums };
 }
 
-export async function verifyInput(root) {
+export async function verifyInput(root, { inspect = true } = {}) {
   root = resolve(root);
   assert(lstatSync(root).isDirectory(), 'Invalid input directory');
   assert.deepEqual(readdirSync(root).sort(), ['jbots-release', 'release-manifest.json', 'release-notes.md'], 'Unexpected input files');
@@ -79,9 +79,11 @@ export async function verifyInput(root) {
   assert.equal(await checksums(dir, packages), sums, 'Package checksum mismatch');
   // Structural checks never execute the downloaded packages. APK verification also
   // checks the certificate, manifest and alignment, using the existing Android tools.
-  const options = { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] };
-  execFileSync('python3', ['-I', script('./inspect-packages.py'), release.desktop, release.fnos], { ...options, cwd: dir });
-  execFileSync('bash', [script('./verify-apk.sh'), join(dir, apk)], { ...options, cwd: script('../../../') });
+  if (inspect) {
+    const options = { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] };
+    execFileSync('python3', ['-I', script('./inspect-packages.py'), release.desktop, release.fnos], { ...options, cwd: dir });
+    execFileSync('bash', [script('./verify-apk.sh'), join(dir, apk)], { ...options, cwd: script('../../../') });
+  }
   return record;
 }
 

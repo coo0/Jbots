@@ -11,6 +11,10 @@ import { AccountDevicesPage } from "../../../scenes/AccountDevicesPage";
 
 export function DesktopConnectionsPage() {
   const signedIn = () => accountDisplay().signedIn;
+  const localVersionDetail = () => {
+    const version = jbotsLocalDevice()?.version;
+    return version ? tr("settings.devicesPage.version", { version }) : undefined;
+  };
   const renameLocalDevice = () => {
     const device = jbotsLocalDevice();
     if (signedIn() && device?.deviceId) openRenameDevice(device.deviceId, jbotsLocalName(), true);
@@ -19,6 +23,7 @@ export function DesktopConnectionsPage() {
     <View accessibilityLabel="jbots-connections" style={{ gap: layout.sectionGap }}>
       <ConfigSection title={tr("devices.thisDevice")} flush>
         <ConfigRow label={jbotsLocalName()} divider={false} accessibilityLabel="jbots-local-device"
+          description={localVersionDetail()}
           labelTrailing={signedIn() && jbotsLocalDevice()?.deviceId ? (
             <IconButton
               icon="edit"

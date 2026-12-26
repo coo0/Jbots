@@ -1091,7 +1091,8 @@ function DeviceRows(props: { rows: DeviceRow[]; offline: boolean; directoryStatu
           <ConfigRow
             accessibilityLabel={`account-device-${device().deviceId}`}
             label={device().name}
-            description={props.directoryStatus ? undefined : deviceDetail(device())}
+            description={!props.directoryStatus || device().version || props.directoryStatus(device().deviceId)?.device_client_version_code
+              ? deviceDetail(device(), props.directoryStatus?.(device().deviceId)) : undefined}
             labelLeading={props.directoryStatus ? (
               <DirectoryGlyph device={device()} info={props.directoryStatus(device().deviceId)} />
             ) : undefined}

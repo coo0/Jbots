@@ -47,27 +47,49 @@ function nondecreasing(current, prior) {
   assert(index < 0 || next[index] > old[index], 'Version rollback');
 }
 
-export function validateTransition(text, key, previous, now = Math.floor(Date.now() / 1000)) {
-  const next = verified(text, key);
-  assert(next.issuedAt <= now && now < next.expiresAt && next.expiresAt - next.issuedAt <= 30 * 86400, 'Invalid catalog time');
-  assert(next.assets.every(a => a.mode === 'manual'), 'Only manual preview packages are approved');
-  if (previous == null || previous === text) return next;
-  // A valid, expired predecessor can still be renewed with a higher sequence.
-  const old = verified(previous, key);
-  assert(next.sequence > old.sequence, 'Preview sequence must increase');
-  nondecreasing(next.version, old.version);
+export function retiredPreview() {
+  return readFileSync(new URL('./preview-2.0.17.json', import.meta.url), 'utf8');
+}
+
+function comparePackages(next, old, retired = false) {
   for (const asset of next.assets) {
     const prior = old.assets.find(a => a.platform === asset.platform && a.kind === asset.kind);
     assert(prior && asset.build >= prior.build, 'Package rollback');
-    nondecreasing(asset.version, prior.version);
+    // The retired FPK used release numbering; it is no longer installed via
+    // this catalog. Keep same-revision digest checks even across that boundary.
+    if (!retired || asset.platform !== 'fnos') nondecreasing(asset.version, prior.version);
     if (asset.build ? asset.build === prior.build : asset.version === prior.version) {
       assert.equal(asset.sha256, prior.sha256, 'Same package revision has different bytes');
     }
   }
+}
+
+export function validateTransition(text, key, previous, now = Math.floor(Date.now() / 1000), retired) {
+  const next = verified(text, key);
+  assert(next.issuedAt <= now && now < next.expiresAt && next.expiresAt - next.issuedAt <= 30 * 86400, 'Invalid catalog time');
+  assert(next.assets.every(a => a.mode === 'manual'), 'Only manual preview packages are approved');
+  const baseline = retired === undefined ? undefined : verified(retired, key);
+  const unified = next.assets.every(asset => asset.version === next.version);
+  if (baseline) {
+    // The old release tag and FPK used independent numbering. Desktop and APK
+    // still use the same revision identity and must not replace published bytes.
+    assert(next.sequence > baseline.sequence, 'Preview sequence must increase past the retired catalog');
+    comparePackages(next, baseline, unified);
+  }
+  if (previous != null && previous !== text) {
+    // Expiration never erases the predecessor. Match the signed retired package
+    // set exactly (including when renewed), not just its release version.
+    const old = verified(previous, key);
+    assert(next.sequence > old.sequence, 'Preview sequence must increase');
+    const oldNumbering = unified && baseline && old.tag === baseline.tag &&
+      JSON.stringify(old.assets) === JSON.stringify(baseline.assets);
+    if (!oldNumbering) nondecreasing(next.version, old.version);
+    comparePackages(next, old, oldNumbering);
+  }
   return next;
 }
 
-export async function publishPreview(text, key, api, expected) {
+export async function readPreviewHead(api) {
   const head = await api(`ref/${ref}`, 'GET', undefined, true);
   let previous;
   if (head) {
@@ -81,8 +103,13 @@ export async function publishPreview(text, key, api, expected) {
     assert.equal(blob.encoding, 'base64');
     previous = Buffer.from(blob.content, 'base64').toString('utf8');
   }
+  return { head, previous };
+}
+
+export async function publishPreview(text, key, api, expected, retired) {
+  const { head, previous } = await readPreviewHead(api);
   if (expected !== undefined) assert.equal(previous, expected, 'Preview changed during renewal');
-  const next = validateTransition(text, key, previous);
+  const next = validateTransition(text, key, previous, undefined, retired);
   if (previous === text) return;
   const tree = await api('trees', 'POST', { tree: [{ path, type: 'blob', mode: '100644', content: text }] });
   const commit = await api('commits', 'POST', { message: `更新 JBots 预览目录 #${next.sequence}`, tree: tree.sha, parents: head ? [head.object.sha] : [] });
@@ -113,7 +140,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (optional && response.status === 404) return null;
     assert(response.ok, `Git reference operation failed: ${response.status}`);
     return response.json();
-  }, renewal ? readFileSync(process.argv[3], 'utf8') : undefined);
+  }, renewal ? readFileSync(process.argv[3], 'utf8') : undefined, renewal ? undefined : retiredPreview());
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(raw, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     if (response.ok && await response.text() === text) break;

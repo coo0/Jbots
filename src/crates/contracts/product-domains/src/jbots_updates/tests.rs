@@ -237,6 +237,84 @@ fn prevents_replay_and_selects_by_local_component() {
 }
 
 #[test]
+fn retired_mixed_preview_checkpoint_survives_unified_version_numbering() {
+    let historical = include_bytes!("../../../../../../scripts/jbots/release/preview-2.0.17.json");
+    let key = include_str!("../../../../../../products/jbots/preview.pub").trim();
+    let accepted = Catalog::verify(historical, &[key], 1_798_212_226, None).unwrap();
+    assert_eq!(accepted.version().to_string(), "2.0.17");
+    assert_eq!(accepted.checkpoint().sequence, 51_806_294_568);
+    assert_eq!(accepted.assets()[Target::AndroidArm64 as usize].build(), 17);
+    assert_eq!(
+        accepted.assets()[Target::FnosX64 as usize]
+            .version()
+            .to_string(),
+        "2.0.17"
+    );
+    let persisted = serde_json::to_vec(accepted.checkpoint()).unwrap();
+    let previous: Checkpoint = serde_json::from_slice(&persisted).unwrap();
+    let mut next = payload();
+    let mut set_version = |release: &str, desktop: &str, build: u64| {
+        next["sequence"] = json!(previous.sequence + 1);
+        next["version"] = json!(release);
+        next["tag"] = json!(format!("jbots-v{release}"));
+        for asset in next["assets"].as_array_mut().unwrap() {
+            let revision = if asset["platform"] == "fnos" {
+                release
+            } else {
+                desktop
+            };
+            let target = Target::from_wire(
+                asset["platform"].as_str().unwrap(),
+                asset["kind"].as_str().unwrap(),
+            )
+            .unwrap();
+            let build = if target == Target::AndroidArm64 {
+                build
+            } else {
+                0
+            };
+            asset["version"] = json!(revision);
+            asset["build"] = json!(build);
+            asset["name"] = json!(target.name(&version(revision).unwrap(), build));
+        }
+        check(&next, ISSUED, Some(&previous))
+    };
+    assert!(matches!(
+        set_version("2.0.1", "2.0.1", 17),
+        Err(Error::ChangedPackage(Target::LinuxX64))
+    ));
+    assert!(matches!(
+        set_version("2.0.2", "2.0.2", 17),
+        Err(Error::ChangedPackage(Target::AndroidArm64))
+    ));
+    let successor = set_version("2.0.2", "2.0.2", 18).unwrap();
+    for (target, installed) in [
+        (Target::LinuxX64, InstalledVersion::Semver("2.0.1")),
+        (Target::AndroidArm64, InstalledVersion::AndroidBuild(17)),
+    ] {
+        assert!(
+            matches!(successor.select(target, target.identity(), installed, &[0; 32], ISSUED),
+            Ok(Decision::Manual { asset, .. }) if asset.version().to_string() == "2.0.2")
+        );
+    }
+    assert!(matches!(
+        successor.select(
+            Target::FnosX64,
+            Target::FnosX64.identity(),
+            InstalledVersion::Semver("2.0.17"),
+            &[0; 32],
+            ISSUED
+        ),
+        Ok(Decision::Current)
+    ));
+    next["sequence"] = json!(previous.sequence);
+    assert!(matches!(
+        check(&next, ISSUED, Some(&previous)),
+        Err(Error::Replay)
+    ));
+}
+
+#[test]
 fn verifies_stream_size_digest_and_signature() {
     let mut record = payload();
     let catalog = check(&record, ISSUED, None).unwrap();

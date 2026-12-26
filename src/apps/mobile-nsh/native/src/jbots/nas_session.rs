@@ -37,6 +37,8 @@ fn management_rows(own: &str, full: bool, devices: &[account::DirectoryDevice]) 
                 "name": device.display_name(),
                 "kind": device.device_kind,
                 "os": device.device_os,
+                "version": device.client_version,
+                "versionCode": device.client_version_code,
                 "formFactor": factor,
                 "online": device.directory_online,
                 "remoteControlAllowed": device.remote_control_allowed.filter(|_| host),
@@ -79,6 +81,17 @@ impl Controller {
                 json!({"deviceId":id, "name":view["deviceName"], "kind":"mobile",
                 "os":"Android", "formFactor":crate::device::form_factor(), "online":null, "remoteControlAllowed":null}),
             );
+        }
+        #[cfg(target_os = "android")]
+        if let Some(own) = rows.iter_mut().find(|row| row["deviceId"] == id) {
+            // The installed version is authoritative for this device even on an old NAS.
+            let (version, code) = crate::android_update::installed_version().await;
+            if let Some(version) = version {
+                own["version"] = json!(version);
+            }
+            if let Some(code) = code {
+                own["versionCode"] = json!(code.to_string());
+            }
         }
         Ok(json!({"full":full, "account":view, "devices":rows}))
     }
@@ -253,7 +266,7 @@ mod tests {
     #[test]
     fn nas_inventory_distinguishes_presence_from_permissions() {
         let devices: Vec<account::DirectoryDevice> = serde_json::from_value(json!([
-            {"device_id":"self","device_kind":"mobile","device_os":"Android","device_alias":" Tab ","device_form_factor":"tablet"},
+            {"device_id":"self","device_kind":"mobile","device_os":"Android","device_alias":" Tab ","device_form_factor":"tablet","client_version":"2.0.7","client_version_code":"17"},
             {"device_id":"self","device_kind":"mobile"},
             {"device_id":"other","device_kind":"mobile","device_name":"Tab","device_form_factor":"future","online":false,"remote_control_allowed":true},
             {"device_id":"pc","device_kind":"desktop","directory_online":false,"remote_control_allowed":true},
@@ -264,6 +277,9 @@ mod tests {
         assert_eq!(rows[0]["name"], "Tab");
         assert_eq!(rows[0]["os"], "Android");
         assert_eq!(rows[0]["formFactor"], "tablet");
+        assert_eq!(rows[0]["version"], "2.0.7");
+        assert_eq!(rows[0]["versionCode"], "17");
+        assert_eq!(rows[1]["versionCode"], Value::Null);
         assert_eq!(rows[1]["formFactor"], Value::Null);
         assert_eq!(rows[1]["online"], Value::Null);
         assert_eq!(rows[1]["remoteControlAllowed"], Value::Null);
