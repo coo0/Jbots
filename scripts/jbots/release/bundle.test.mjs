@@ -88,7 +88,7 @@ test('归集不同已验证来源的七包，草稿文件与归档元数据分�
   assert.deepEqual(record.sources, sources);
   assert.equal(record.files.length, 7);
   const notes = readFileSync(join(cwd, 'release-notes.md'), 'utf8');
-  for (const name of [...names, '35731', '35730', '调试证书', '未签名']) assert(notes.includes(name));
+  for (const name of [...names, '飞牛桌面', '35730', '调试证书', '未签名']) assert(notes.includes(name));
   assert.match(run().stderr, /already exists/);
 });
 

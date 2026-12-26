@@ -1,7 +1,4 @@
-//! NAS relay TLS and separate LAN-only HTTP management. Do not expose
-//! management through a proxy or port forward: the allowlist checks the
-//! direct TCP peer, not the original client behind a proxy.
-
+//! TLS for the public NAS relay only.
 use anyhow::{ensure, Context};
 use axum::{extract::ConnectInfo, Extension, Router};
 use hyper::{rt, server::conn::http1};
@@ -12,7 +9,6 @@ use hyper_util::{
 use std::{
     fs,
     io::{self, Write},
-    net::IpAddr,
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -22,7 +18,6 @@ use std::{
 use tokio::{
     net::TcpListener,
     sync::{OwnedSemaphorePermit, Semaphore},
-    task::JoinSet,
     time::timeout,
 };
 use tokio_rustls::{
@@ -36,14 +31,13 @@ use tokio_rustls::{
 const RELAY_TLS_DIR: &str = "relay-tls";
 const CERT_FILE: &str = "cert.pem";
 const KEY_FILE: &str = "key.pem";
-const MAX_ADMIN_CONNECTIONS: usize = 32;
 const MAX_RELAY_CONNECTIONS: usize = 128;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub async fn serve_relay(
+pub(super) async fn serve_relay(
     listener: TcpListener,
     app: Router,
     root: PathBuf,
@@ -141,50 +135,11 @@ impl<I: rt::Write + Unpin> rt::Write for RelayIo<I> {
     }
 }
 
-fn http1_builder() -> http1::Builder {
+pub(super) fn http1_builder() -> http1::Builder {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT);
     http
-}
-
-pub async fn serve(listener: TcpListener, app: Router) -> anyhow::Result<()> {
-    let local = listener.local_addr()?;
-    let bind_ip = local.ip().to_canonical();
-    ensure!(
-        bind_ip.is_unspecified() || allowed_peer(bind_ip),
-        "NAS admin listener requires a loopback, private, or wildcard bind address"
-    );
-    eprintln!(
-        "NAS admin HTTP listening on {local}. Credentials and sessions are sent in cleartext. Use only on a trusted LAN; do not expose through a proxy or port forward."
-    );
-
-    let mut connections = JoinSet::new();
-    loop {
-        let (stream, peer) = listener
-            .accept()
-            .await
-            .context("Accept NAS admin connection")?;
-        while connections.try_join_next().is_some() {}
-        // Enforce admission before HTTP parsing; never trust forwarded IP headers.
-        if !allowed_peer(peer.ip()) || connections.len() >= MAX_ADMIN_CONNECTIONS {
-            continue;
-        }
-        let app = app.clone().layer(Extension(ConnectInfo(peer)));
-        connections.spawn(async move {
-            let connection = http1_builder()
-                .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
-            // Bound connection lifetime as well, including slow bodies and responses.
-            let _ = timeout(CONNECTION_TIMEOUT, connection).await;
-        });
-    }
-}
-
-fn allowed_peer(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-    }
 }
 
 fn tls_acceptor(
@@ -290,79 +245,6 @@ fn check_private(path: &Path, directory: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_loopback_and_private_tcp_peers_are_allowed() {
-        for addr in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "172.31.255.254",
-            "192.168.1.2",
-            "::1",
-            "fd00::1",
-            "::ffff:192.168.1.2",
-        ] {
-            assert!(allowed_peer(addr.parse().unwrap()), "{addr}");
-        }
-        for addr in [
-            "0.0.0.0",
-            "8.8.8.8",
-            "172.32.0.1",
-            "100.64.0.1",
-            "169.254.1.2",
-            "2001:4860::1",
-            "::ffff:8.8.8.8",
-        ] {
-            assert!(!allowed_peer(addr.parse().unwrap()), "{addr}");
-        }
-    }
-
-    #[tokio::test]
-    async fn admin_serves_http_without_touching_legacy_identity() -> anyhow::Result<()> {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpStream,
-        };
-
-        let root = tempfile::tempdir()?;
-        let legacy = root.path().join("nas-tls");
-        fs::create_dir(&legacy)?;
-        let cert = legacy.join(CERT_FILE);
-        let key = legacy.join(KEY_FILE);
-        fs::write(&cert, b"old certificate")?;
-        fs::write(&key, b"old key")?;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let app = Router::new().route(
-            "/admin/",
-            axum::routing::get(
-                |ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>| async move {
-                    peer.ip().to_string()
-                },
-            ),
-        );
-        let server = tokio::spawn(serve(listener, app));
-        let response = timeout(Duration::from_secs(5), async {
-            let mut stream = TcpStream::connect(addr).await?;
-            stream
-                .write_all(b"GET /admin/ HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 8.8.8.8\r\nConnection: close\r\n\r\n")
-                .await?;
-            let mut response = String::new();
-            stream.read_to_string(&mut response).await?;
-            Ok::<_, io::Error>(response)
-        })
-        .await;
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-
-        let response = response??;
-        assert!(response.starts_with("HTTP/1.1 200 "));
-        assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "127.0.0.1");
-        assert_eq!(fs::read(cert)?.as_slice(), b"old certificate");
-        assert_eq!(fs::read(key)?.as_slice(), b"old key");
-        Ok(())
-    }
 
     #[cfg(unix)]
     #[test]

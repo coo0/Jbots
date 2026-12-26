@@ -1,4 +1,6 @@
 //! Optional, same-origin JBots operator API. Never accepts device credentials.
+mod releases;
+pub use releases::release_routes;
 #[cfg(test)]
 mod tests;
 
@@ -69,10 +71,20 @@ struct Session {
     started: Instant,
     key: Option<Arc<LessSafeKey>>,
 }
+enum Auth {
+    Password {
+        admin: Admin,
+        origin: Option<String>,
+    },
+    Gateway {
+        port: u16,
+        csrf: String,
+        key: Arc<LessSafeKey>,
+    },
+}
 struct Service {
-    admin: Admin,
+    auth: Auth,
     db: PathBuf,
-    origin: Option<String>,
     sessions: Mutex<HashMap<[u8; 32], Session>>,
     attempts: Mutex<Vec<Instant>>,
     capacity: Semaphore,
@@ -80,15 +92,29 @@ struct Service {
 }
 impl Service {
     fn new(admin: Admin, db: PathBuf, origin: Option<String>) -> Self {
+        Self::with_auth(Auth::Password { admin, origin }, db)
+    }
+
+    fn with_auth(auth: Auth, db: PathBuf) -> Self {
         Self {
-            admin,
+            auth,
             db,
-            origin,
             sessions: Mutex::default(),
             attempts: Mutex::default(),
             capacity: Semaphore::new(8),
             binding_update: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    fn origin(&self) -> Option<&str> {
+        match &self.auth {
+            Auth::Password { origin, .. } => origin.as_deref(),
+            Auth::Gateway { .. } => None,
+        }
+    }
+
+    fn is_gateway(&self) -> bool {
+        matches!(&self.auth, Auth::Gateway { .. })
     }
 }
 type App = Arc<Service>;
@@ -110,14 +136,85 @@ fn session(req: &Request, nas: bool) -> Option<[u8; 32]> {
     let token = values.next()?;
     (token.len() == 64 && values.next().is_none()).then(|| Sha256::digest(token).into())
 }
+fn unique_header(
+    headers: &axum::http::HeaderMap,
+    name: impl axum::http::header::AsHeaderName,
+) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn gateway_post_allowed(headers: &axum::http::HeaderMap, csrf: &str) -> bool {
+    let Some(host) = unique_header(headers, header::HOST) else {
+        return false;
+    };
+    let Some(origin) = unique_header(headers, header::ORIGIN) else {
+        return false;
+    };
+    let Some(authority) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    // fnOS can rewrite Host. In that case require proof the browser could
+    // read the authenticated, no-store gateway response, not forwarded headers.
+    let valid_authority = |value: &str| {
+        !value.ends_with(':')
+            && !value.contains(['@', ',', '/', '\\', '?', '#', '%'])
+            && value.parse::<axum::http::uri::Authority>().is_ok()
+    };
+    valid_authority(host)
+        && valid_authority(authority)
+        && reqwest::Url::parse(origin).is_ok_and(|url| url.host().is_some())
+        && unique_header(headers, "x-jbots-admin") == Some("1")
+        && (!headers.contains_key("sec-fetch-site")
+            || unique_header(headers, "sec-fetch-site") == Some("same-origin"))
+        && (authority.eq_ignore_ascii_case(host)
+            || unique_header(headers, "x-jbots-csrf") == Some(csrf))
+}
+
+/// Check trusted identity headers on the private gateway listener only.
+pub fn check_gateway_identity(headers: &axum::http::HeaderMap) -> Result<(), StatusCode> {
+    if !unique_header(headers, "x-trim-userid").is_some_and(|id| {
+        id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|id| id > 0)
+    }) {
+        return Err(DENIED);
+    }
+    if unique_header(headers, "x-trim-isadmin") != Some("true") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
 async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response {
     let mut response = async {
+        if app.is_gateway() {
+            if let Err(status) = check_gateway_identity(req.headers()) {
+                return status.into_response();
+            }
+        }
         let Ok(_slot) = app.capacity.try_acquire() else {
             return BUSY.into_response();
         };
+        if let Auth::Gateway { key, csrf, .. } = &app.auth {
+            if req.method() == Method::POST && !gateway_post_allowed(req.headers(), csrf) {
+                return StatusCode::PRECONDITION_REQUIRED.into_response();
+            }
+            if req.method() != Method::GET
+                && req.method() != Method::HEAD
+                && req.method() != Method::POST
+            {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            req.extensions_mut().insert(key.clone());
+            return next.run(req).await;
+        }
+        let origin = app.origin();
         if req.method() == Method::POST {
             let headers = req.headers();
-            let expected = app.origin.clone().or_else(|| {
+            let expected = origin.map(str::to_owned).or_else(|| {
                 let host = headers.get(header::HOST)?.to_str().ok()?;
                 host.parse::<axum::http::uri::Authority>().ok()?;
                 Some(format!("http://{host}"))
@@ -131,7 +228,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
             }
         }
         if req.uri().path() != "/login" {
-            let Some(id) = session(&req, app.origin.is_none()) else {
+            let Some(id) = session(&req, app.origin().is_none()) else {
                 return DENIED.into_response();
             };
             let mut sessions = app.sessions.lock().unwrap();
@@ -157,47 +254,59 @@ struct Login {
     username: String,
     password: String,
 }
-async fn authenticate(app: &App, input: Login) -> Result<Option<Arc<LessSafeKey>>, StatusCode> {
-    {
-        let mut attempts = app.attempts.lock().unwrap();
-        attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
-        if attempts.len() >= 8 {
-            return Err(BUSY);
-        }
-        attempts.push(Instant::now());
+fn login_attempt(app: &Service) -> Result<(), StatusCode> {
+    let mut attempts = app.attempts.lock().unwrap();
+    attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
+    if attempts.len() >= 8 {
+        return Err(BUSY);
     }
+    attempts.push(Instant::now());
+    Ok(())
+}
+
+fn verify_password(admin: &Admin, password: &str) -> Result<(), StatusCode> {
+    pbkdf2::verify(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ROUNDS,
+        &admin.salt,
+        password.as_bytes(),
+        &admin.hash,
+    )
+    .map_err(|_| DENIED)
+}
+
+fn legacy_key(admin: &Admin, password: &str) -> Result<LessSafeKey, StatusCode> {
+    // Independent of the stored login verifier.
+    let salt = [b"JBots NAS bindings v1".as_slice(), &admin.salt].concat();
+    let mut bytes = [0; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ROUNDS,
+        &salt,
+        password.as_bytes(),
+        &mut bytes,
+    );
+    let key = UnboundKey::new(&CHACHA20_POLY1305, &bytes);
+    bytes.fill(0);
+    key.map(LessSafeKey::new)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn authenticate(app: &App, input: Login) -> Result<Option<Arc<LessSafeKey>>, StatusCode> {
+    login_attempt(app)?;
     let state = app.clone();
     tokio::task::spawn_blocking(move || {
-        let a = &state.admin;
-        let valid = pbkdf2::verify(
-            pbkdf2::PBKDF2_HMAC_SHA256,
-            ROUNDS,
-            &a.salt,
-            input.password.as_bytes(),
-            &a.hash,
-        )
-        .is_ok()
-            && a.username == input.username;
-        if !valid {
+        let Auth::Password { admin, origin } = &state.auth else {
+            return Err(DENIED);
+        };
+        verify_password(admin, &input.password)?;
+        if admin.username != input.username {
             return Err(DENIED);
         }
-        if state.origin.is_some() {
+        if origin.is_some() {
             return Ok(None);
         }
-        // Independent of the stored login verifier; only keep the key in the NAS session.
-        let salt = [b"JBots NAS bindings v1".as_slice(), &a.salt].concat();
-        let mut bytes = [0; 32];
-        pbkdf2::derive(
-            pbkdf2::PBKDF2_HMAC_SHA256,
-            ROUNDS,
-            &salt,
-            input.password.as_bytes(),
-            &mut bytes,
-        );
-        let key = UnboundKey::new(&CHACHA20_POLY1305, &bytes)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        bytes.fill(0);
-        Ok(Some(Arc::new(LessSafeKey::new(key))))
+        legacy_key(admin, &input.password).map(|key| Some(Arc::new(key)))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -221,7 +330,7 @@ async fn login(State(app): State<App>, Json(input): Json<Login>) -> ResultApi {
             key,
         },
     );
-    Ok(cookie(&token, TTL.as_secs(), app.origin.is_none()))
+    Ok(cookie(&token, TTL.as_secs(), app.origin().is_none()))
 }
 fn cookie(value: &str, age: u64, nas: bool) -> Response {
     let (prefix, scope) = if nas {
@@ -243,11 +352,72 @@ async fn logout(
     axum::Extension(id): axum::Extension<[u8; 32]>,
 ) -> Response {
     app.sessions.lock().unwrap().remove(&id);
-    cookie("", 0, app.origin.is_none())
+    cookie("", 0, app.origin().is_none())
 }
-async fn groups(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
-    jbots::list_accounts(&app.db, app.origin.is_none())
+async fn migration_required(app: &Service) -> Result<bool, StatusCode> {
+    jbots::migration_required(&app.db)
         .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn gateway(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
+    let Auth::Gateway { port, csrf, .. } = &app.auth else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    Ok(Json(
+        json!({"port": port, "csrf": csrf, "migrationRequired": migration_required(&app).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Migrate {
+    password: String,
+}
+
+async fn migrate(State(app): State<App>, Json(input): Json<Migrate>) -> ResultApi {
+    let slot = app
+        .binding_update
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| BUSY)?;
+    login_attempt(&app)?;
+    // Retain the permit through password verification and database writes, even
+    // if the request is dropped.
+    tokio::spawn(async move {
+        let _slot = slot;
+        let Auth::Gateway { key, .. } = &app.auth else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let path = app.db.with_file_name("admin.json");
+        let old = tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(path).map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => StatusCode::CONFLICT,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            })?;
+            let admin: Admin =
+                serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            verify_password(&admin, &input.password)?;
+            legacy_key(&admin, &input.password)
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+        jbots::migrate_bindings(&app.db, &old, key.as_ref())
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn groups(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
+    let result = if app.is_gateway() {
+        jbots::list_gateway_accounts(&app.db).await
+    } else {
+        jbots::list_accounts(&app.db, app.origin().is_none()).await
+    };
+    result
         .map(Json)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
@@ -357,6 +527,34 @@ async fn binding(
     // Keep the slot until the write completes even if the HTTP request is dropped.
     tokio::spawn(async move {
         let _slot = slot;
+        if app.is_gateway() {
+            let (group, name, password) = match input {
+                Binding::Create { name, password, .. } => (None, name, password),
+                Binding::Update { group, password } => (Some(group), None, password),
+                Binding::Legacy { password } => {
+                    let accounts = jbots::list_gateway_accounts(&app.db)
+                        .await
+                        .map_err(binding_error)?;
+                    let groups = accounts["groups"]
+                        .as_array()
+                        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+                    let group = match groups.as_slice() {
+                        [] => None,
+                        [group] => Some(
+                            group["id"]
+                                .as_str()
+                                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+                                .to_owned(),
+                        ),
+                        _ => return Err(INVALID),
+                    };
+                    (group, None, password)
+                }
+            };
+            return jbots::save_gateway_protected(&app.db, group, name, password, Some(&key))
+                .await
+                .map_err(binding_error);
+        }
         match input {
             Binding::Create { name, password, .. } => {
                 jbots::save_protected(&app.db, None, name, password, Some(&key)).await
@@ -366,10 +564,10 @@ async fn binding(
             }
             Binding::Legacy { password } => jbots::set_binding(&app.db, password).await,
         }
+        .map_err(binding_error)
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(binding_error)?;
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
     Ok(Json(json!({})))
 }
 
@@ -397,12 +595,21 @@ async fn reveal(
     State(app): State<App>,
     axum::Extension(key): axum::Extension<Arc<LessSafeKey>>,
     Json(input): Json<Reveal>,
-) -> Result<Json<Value>, StatusCode> {
-    let password = jbots::reveal_binding(&app.db, &input.group, &key)
-        .await
-        .map_err(binding_error)?
-        .ok_or(StatusCode::CONFLICT)?;
-    Ok(Json(json!({"password":password})))
+) -> ResultApi {
+    let result = if app.is_gateway() {
+        jbots::reveal_gateway_binding(&app.db, &input.group, &key).await
+    } else {
+        jbots::reveal_binding(&app.db, &input.group, &key).await
+    };
+    match result.map_err(binding_error)? {
+        Some(password) => Ok(Json(json!({"password":password})).into_response()),
+        None if app.is_gateway() => Ok((
+            StatusCode::CONFLICT,
+            Json(json!({"migrationRequired": migration_required(&app).await?})),
+        )
+            .into_response()),
+        None => Err(StatusCode::CONFLICT),
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -444,39 +651,70 @@ pub fn nas_router_with_updates(admin: Admin, db: PathBuf, updates: Router) -> Ro
     admin_routes(Arc::new(Service::new(admin, db, None)), Some(updates))
 }
 
-/// Keep the host's verified-file lease until completion or client disconnect.
-pub async fn stream_verified_package(
-    path: &std::path::Path,
-    lease: impl Send + 'static,
-) -> Result<Response, StatusCode> {
-    use tokio::io::AsyncReadExt;
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let size = file
-        .metadata()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .len();
-    let stream = futures_util::stream::try_unfold((file, lease), |(mut file, lease)| async move {
-        let mut chunk = Vec::with_capacity(64 * 1024);
-        let n = file.read_buf(&mut chunk).await?;
-        Ok::<_, std::io::Error>((n > 0).then_some((chunk, (file, lease))))
-    });
-    Ok((
-        [(header::CONTENT_LENGTH, size.to_string())],
-        axum::body::Body::from_stream(stream),
-    )
-        .into_response())
+/// Only mount on a private UDS behind the trusted fnOS gateway, which must
+/// strip client-supplied identity headers before adding its own.
+pub fn gateway_router(db: PathBuf, port: u16, updates: Option<Router>) -> anyhow::Result<Router> {
+    anyhow::ensure!(port != 0, "Expected a nonzero gateway port");
+    let key = Arc::new(read_gateway_key(&db.with_file_name("gateway.key"))?);
+    let app = Arc::new(Service::with_auth(
+        Auth::Gateway {
+            port,
+            key,
+            csrf: jbots::new_issuer_seed()?,
+        },
+        db,
+    ));
+    Ok(admin_routes(app, updates))
+}
+
+#[cfg(unix)]
+fn read_gateway_key(path: &std::path::Path) -> anyhow::Result<LessSafeKey> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    // The host guards the state directory and creates the key before startup.
+    let expected = path.symlink_metadata()?;
+    anyhow::ensure!(expected.is_file(), "gateway.key must be a regular file");
+    let mut file = std::fs::File::open(path)?;
+    let info = file.metadata()?;
+    anyhow::ensure!(
+        info.is_file()
+            && (info.dev(), info.ino()) == (expected.dev(), expected.ino())
+            && info.permissions().mode() & 0o077 == 0
+            && info.len() == 32,
+        "gateway.key must be a private 32-byte file"
+    );
+    let mut bytes = [0; 32];
+    let result = (|| {
+        file.read_exact(&mut bytes)?;
+        anyhow::ensure!(file.read(&mut [0])? == 0, "gateway.key must be 32 bytes");
+        UnboundKey::new(&CHACHA20_POLY1305, &bytes)
+            .map(LessSafeKey::new)
+            .map_err(|_| anyhow::anyhow!("Invalid gateway.key"))
+    })();
+    bytes.fill(0);
+    result
+}
+
+#[cfg(not(unix))]
+fn read_gateway_key(_: &std::path::Path) -> anyhow::Result<LessSafeKey> {
+    anyhow::bail!("The fnOS gateway requires a Unix host")
 }
 
 fn admin_routes(app: App, updates: Option<Router>) -> Router {
     let routes = Router::new()
-        .route("/login", post(login))
-        .route("/logout", post(logout))
         .route("/groups", get(groups))
         .route("/revoke", post(change));
-    let routes = if app.origin.is_some() {
+    let routes = if app.is_gateway() {
+        routes
+            .route("/gateway", get(gateway))
+            .route("/migrate", post(migrate))
+    } else {
+        routes
+            .route("/login", post(login))
+            .route("/logout", post(logout))
+    };
+    let routes = if app.origin().is_some() {
         routes
             .route("/create", post(change))
             .route("/update", post(change))

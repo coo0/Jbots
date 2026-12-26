@@ -2,15 +2,35 @@
 # Exercise the packaged hooks without touching fnOS or a real service.
 set -euo pipefail
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+cleanup() {
+    if [[ -n ${TRIM_APPDEST:-} && $TRIM_APPDEST == "$work/app" ]]; then
+        "$work/cmd/main" stop >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
 if [[ $# == 0 ]]; then
     cp -a "${BASH_SOURCE[0]%/*}/../../../products/jbots/fnos/"{cmd,wizard,manifest} "$work/"
+    mkdir -p "$work/app/ui"
+    cp "${BASH_SOURCE[0]%/*}/../../../products/jbots/fnos/app/ui/config" "$work/app/ui/"
 else
-    tar xf "$1" -C "$work" cmd wizard/uninstall manifest
+    tar xf "$1" -C "$work" cmd wizard manifest
+    mkdir -p "$work/app"
+    tar -xOf "$1" app.tgz | tar -xz -C "$work/app"
+    # Do not run the actual packaged binaries in the lifecycle fixtures.
+    rm -f -- "$work/app/bin/"{jbots-relay,jbots-link-node}
 fi
 cd "$work"
 umask 077
-mkdir -p var/state app
+mkdir -p var/state app/bin app/admin mocks
+jq -e '.".url"["jbots-relay.admin"] |
+    .type == "iframe" and .gatewayPrefix == "/app/jbots-relay" and .gatewaySocket == "app.sock" and
+    .url == "/app/jbots-relay/" and .allUsers == false and .control.accessPerm == "readonly" and
+    ((has("port") or has("protocol")) | not)' app/ui/config >/dev/null
+jq -e '[.[] | .items[] | [.field, .initValue]] == [["wizard_jbots_relay_port", "35730"]]' wizard/install >/dev/null
+jq -e '[.[] | .items[] | [.field, .initValue]] == [["wizard_jbots_relay_port", "35730"]]' wizard/config >/dev/null
+grep -Exq 'service_port[[:blank:]]*=[[:blank:]]*\$\{wizard_jbots_relay_port\}[[:blank:]]*' manifest
+printf '<html></html>\n' > app/admin/index.html
 printf 'keep\n' > var/state/marker
 printf '35731\n35730\n' > var/state/fnos-settings
 printf 'fake-admin\n' > var/state/admin.json
@@ -44,3 +64,164 @@ for value in "$option" '["purge"]' unknown; do
     grep -q '数据' error
 done
 grep -qx keep var/state/marker
+
+# Use real listeners so process/FD ownership checks are exercised. Only the
+# TLS probe is stubbed; the Unix health probe reaches the fixture over curl.
+cat > fixture.c <<'EOF'
+#include <arpa/inet.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static void put(const char *name, const char *text) {
+    FILE *file = fopen(name, "w");
+    assert(file && fputs(text, file) >= 0 && fclose(file) == 0);
+}
+
+static void tcp_listener(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0), yes = 1;
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(port),
+                                .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    assert(fd >= 0 && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) == 0);
+    assert(bind(fd, (void *)&addr, sizeof addr) == 0 && listen(fd, 8) == 0);
+}
+
+int main(int argc, char **argv) {
+    assert(argc >= 2 && getuid() != 0 && umask(077) == 077);
+    if (strcmp(argv[1], "--state") == 0) {
+        assert(argc == 4 && strcmp(argv[3], "init-gateway") == 0 && chdir(argv[2]) == 0);
+        if (access("issuer.key", F_OK) != 0) put("issuer.key", "new-issuer\n");
+        put("gateway.key", "gateway\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "export-link-key") == 0) {
+        assert(chdir(getenv("JBOTS_STATE_DIR")) == 0);
+        put("join.pub", "join\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "--listeners") == 0) {
+        assert(strcmp(argv[2], "ws://127.0.0.1:11011/") == 0);
+        tcp_listener(11011);
+        for (;;) pause();
+    }
+    assert(argc == 8 && strcmp(argv[1], "serve") == 0 && strcmp(argv[2], "--nas-socket") == 0);
+    assert(strcmp(argv[4], "--port") == 0 && strcmp(argv[6], "--local-link-port") == 0);
+    assert(strcmp(argv[7], "11011") == 0);
+    if (strcmp(argv[5], "36743") == 0) return 1; /* Simulate a startup failure. */
+    tcp_listener(atoi(argv[5]));
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    assert(strlen(argv[3]) < sizeof addr.sun_path);
+    strcpy(addr.sun_path, argv[3]);
+    unlink(addr.sun_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(fd >= 0 && bind(fd, (void *)&addr, sizeof addr) == 0 && listen(fd, 8) == 0);
+    for (;;) {
+        int peer = accept(fd, NULL, NULL);
+        char request[1024] = {0};
+        assert(peer >= 0 && read(peer, request, sizeof request - 1) > 0);
+        const char *response = strncmp(request, "GET /healthz ", 13) == 0
+            ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            : "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        assert(write(peer, response, strlen(response)) == (ssize_t)strlen(response));
+        close(peer);
+    }
+}
+EOF
+cc -o app/bin/jbots-relay fixture.c
+cp app/bin/jbots-relay app/bin/jbots-link-node
+export REAL_CURL
+REAL_CURL=$(command -v curl)
+cat > mocks/curl <<'EOF'
+#!/bin/bash
+case ${!#} in
+    https://localhost:*/directory/health) printf 200 ;;
+    *) exec "$REAL_CURL" "$@" ;;
+esac
+EOF
+export REAL_MV
+REAL_MV=$(command -v mv)
+cat > mocks/mv <<'EOF'
+#!/bin/bash
+if [[ ${FAIL_SETTINGS_SAVE:-} == 1 && ${!#} == */fnos-settings ]]; then exit 1; fi
+exec "$REAL_MV" "$@"
+EOF
+chmod +x mocks/{curl,mv}
+export PATH=$PWD/mocks:$PATH JBOTS_NAS_LOOPBACK=1
+unset wizard_jbots_relay_port
+cmd/install_init
+for invalid in '' 1023 11011 65536; do
+    if wizard_jbots_relay_port=$invalid cmd/config_init 2>error; then exit 1; fi
+done
+
+# Retained install data wins over wizard defaults; neither old format is
+# rewritten until there is a successful configuration change.
+printf '36740\n36742\n' > var/state/fnos-settings
+cp var/state/fnos-settings legacy-settings
+mkdir -p var/state/relay-tls
+printf 'fixture-cert\n' > var/state/relay-tls/cert.pem
+cmd/install_callback
+cmp legacy-settings var/state/fnos-settings
+cmp var/state/admin.json "$snapshot/state/admin.json"
+grep -qx fake-key var/state/issuer.key
+grep -qx gateway var/state/gateway.key
+chmod 775 app
+cmd/main start
+cmd/main status
+[[ -S app/app.sock && $(stat -c %a app) == 755 ]]
+if wizard_jbots_relay_port=36743 cmd/config_callback 2>error; then exit 1; fi
+grep -q '已恢复原端口和服务' error
+cmp legacy-settings var/state/fnos-settings
+cmd/main status
+if FAIL_SETTINGS_SAVE=1 wizard_jbots_relay_port=36744 cmd/config_callback 2>error; then exit 1; fi
+grep -q '已恢复原端口和服务' error
+cmp legacy-settings var/state/fnos-settings
+cmd/main status
+wizard_jbots_relay_port=36744 cmd/config_callback
+grep -qx 'relay_port=36744' var/state/fnos-settings
+cmd/main status
+cmd/main stop
+
+printf '19731\n' > var/state/fnos-settings
+cmd/main start
+printf -v legacy_listener '0100007F:%04X' 19730
+awk -v addr="$legacy_listener" '$2 == addr && $4 == "0A" { found=1 } END { exit !found }' /proc/net/tcp
+cmd/main stop
+
+# A fresh install creates key-only native state and remains eligible for backup.
+mv var/state var/legacy-state
+mkdir -m 700 var/state
+mkdir -p var/state/relay-tls
+printf 'fixture-cert\n' > var/state/relay-tls/cert.pem
+(umask 022; cmd/install_callback)
+cmd/main status
+before=$(cat var/state/relay.pid)
+cmd/main start
+[[ $(cat var/state/relay.pid) == "$before" ]]
+TRIM_APP_STATUS=UPGRADE cmd/main stop
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+cmd/main status
+cmd/main stop
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+if cmd/main status; then exit 1; fi
+[[ $(stat -c '%a' var/state) == 700 && ! -e var/state/admin.json ]]
+grep -qx 'relay_port=35730' var/state/fnos-settings
+grep -qx new-issuer var/state/issuer.key
+[[ $(stat -c '%a' var/state/gateway.key) == 600 ]]
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+native_snapshot=$store/$(cat "$store/latest")
+cmp var/state/gateway.key "$native_snapshot/state/gateway.key"
+TRIM_APP_STATUS=UNINSTALL cmd/uninstall_init
+cmp var/state/gateway.key "$native_snapshot/state/gateway.key"
+
+# Never reinitialize an established instance whose issuer key is missing.
+mv var/state/issuer.key var/removed-issuer
+if cmd/install_callback 2>error; then exit 1; fi
+grep -q 'issuer.key' error
+[[ ! -e var/state/issuer.key ]]
+cmp var/state/gateway.key "$native_snapshot/state/gateway.key"

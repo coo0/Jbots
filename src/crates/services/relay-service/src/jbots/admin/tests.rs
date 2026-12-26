@@ -638,7 +638,7 @@ async fn nas_binding_rejects_a_busy_writer_and_existing_multiple_groups() {
         .unwrap();
     let before = jbots::admin_list(&path).await.unwrap();
     let state = Arc::new(Service::new(nas_admin(), path.clone(), None));
-    let app = Router::new().nest("/admin/api", admin_routes(state.clone()));
+    let app = Router::new().nest("/admin/api", admin_routes(state.clone(), None));
     let cookie = nas_session(&app).await;
     let request = || nas_post(BINDING).header(header::COOKIE, cookie.clone());
     let password = "test binding password";
@@ -656,4 +656,413 @@ async fn nas_binding_rejects_a_busy_writer_and_existing_multiple_groups() {
     drop(slot);
     post(&app, request(), &legacy, StatusCode::BAD_REQUEST).await;
     assert_eq!(jbots::admin_list(&path).await.unwrap(), before);
+}
+
+#[cfg(unix)]
+fn gateway_key_file(path: &std::path::Path, mode: u32, bytes: &[u8]) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn gateway_requires_a_private_regular_key_of_exact_length() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("identity.sqlite");
+    let key = temp.path().join("gateway.key");
+    let build = || super::gateway_router(path.clone(), 35730, None);
+    assert!(build().is_err());
+    gateway_key_file(&key, 0o600, &[42; 31]);
+    assert!(build().is_err());
+    std::fs::remove_file(&key).unwrap();
+    gateway_key_file(&key, 0o600, &[42; 33]);
+    assert!(build().is_err());
+    std::fs::remove_file(&key).unwrap();
+    gateway_key_file(&key, 0o600, &[42; 32]);
+    assert!(build().is_ok());
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(build().is_err());
+    let linked = key.with_extension("target");
+    std::fs::rename(&key, &linked).unwrap();
+    std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(linked, key).unwrap();
+    assert!(build().is_err());
+}
+
+#[cfg(unix)]
+fn gateway_admin(request: Builder) -> Builder {
+    request
+        .header("x-trim-userid", "42")
+        .header("x-trim-isadmin", "true")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gateway_requires_single_trusted_headers_and_guards_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    gateway_key_file(&temp.path().join("gateway.key"), 0o600, &[42; 32]);
+    let updates = Router::new().route(
+        "/check",
+        axum::routing::post(|| async { StatusCode::NO_CONTENT })
+            .put(|| async { StatusCode::NO_CONTENT }),
+    );
+    let app =
+        super::gateway_router(temp.path().join("identity.sqlite"), 35730, Some(updates)).unwrap();
+    for id in ["0", "+1", "-1", "1, 2", "18446744073709551616"] {
+        send(
+            &app,
+            Request::get("/gateway")
+                .header("x-trim-userid", id)
+                .header("x-trim-isadmin", "true"),
+            Body::empty(),
+            DENIED,
+        )
+        .await;
+    }
+    for request in [
+        gateway_admin(Request::get("/gateway")).header("x-trim-userid", "42"),
+        Request::get("/gateway"),
+    ] {
+        send(&app, request, Body::empty(), DENIED).await;
+    }
+    let forbidden = StatusCode::FORBIDDEN;
+    let headers = gateway_admin(Request::get("/gateway"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(super::check_gateway_identity(headers.headers()), Ok(()));
+    for request in [
+        Request::get("/gateway").header("x-trim-userid", "42"),
+        gateway_admin(Request::get("/gateway")).header("x-trim-isadmin", "true"),
+        Request::get("/gateway")
+            .header("x-trim-userid", "42")
+            .header("x-trim-isadmin", "false"),
+    ] {
+        send(&app, request, Body::empty(), forbidden).await;
+    }
+    let response = send(
+        &app,
+        gateway_admin(Request::get("/gateway")),
+        Body::empty(),
+        OK,
+    )
+    .await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let mut info = read_json(response).await;
+    let token = info["csrf"].take();
+    let token = token.as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    assert_eq!(
+        info,
+        json!({"port":35730,"migrationRequired":false,"csrf":null})
+    );
+
+    let blocked = StatusCode::PRECONDITION_REQUIRED;
+    let update = || gateway_admin(Request::post("/updates/check"));
+    let same_origin = || {
+        update()
+            .header(header::HOST, NAS_HOST)
+            .header(header::ORIGIN, NAS_ORIGIN)
+            .header("x-jbots-admin", "1")
+    };
+    send(&app, nas_post("/updates/check"), Body::empty(), DENIED).await;
+    send(
+        &app,
+        gateway_admin(Request::put("/updates/check")),
+        Body::empty(),
+        StatusCode::METHOD_NOT_ALLOWED,
+    )
+    .await;
+    for request in [
+        same_origin().header(header::HOST, NAS_HOST),
+        same_origin().header(header::ORIGIN, NAS_ORIGIN),
+        same_origin().header("x-jbots-admin", "1"),
+        update()
+            .header(header::ORIGIN, NAS_ORIGIN)
+            .header("x-jbots-admin", "1"),
+        update()
+            .header(header::HOST, NAS_HOST)
+            .header(header::ORIGIN, NAS_ORIGIN),
+        update()
+            .header(header::HOST, NAS_HOST)
+            .header("x-jbots-admin", "1"),
+        update()
+            .header(header::HOST, NAS_HOST)
+            .header(header::ORIGIN, NAS_ORIGIN)
+            .header("x-jbots-admin", "1, 1"),
+    ] {
+        send(&app, request, Body::empty(), blocked).await;
+    }
+    for origin in [
+        "null",
+        ORIGIN,
+        "ftp://nas.example.test:19731",
+        "http://nas.example.test:19731/",
+        "http://nas.example.test:19732",
+        "http://other.example.test:19731",
+    ] {
+        send(
+            &app,
+            update()
+                .header(header::HOST, NAS_HOST)
+                .header(header::ORIGIN, origin)
+                .header("x-jbots-admin", "1"),
+            Body::empty(),
+            blocked,
+        )
+        .await;
+    }
+    for authority in [
+        "user@nas.example.test:19731",
+        "nas.example.test:19731/nested",
+        "nas.example.test:65536",
+    ] {
+        send(
+            &app,
+            update()
+                .header(header::HOST, authority)
+                .header(header::ORIGIN, format!("https://{authority}"))
+                .header("x-jbots-admin", "1"),
+            Body::empty(),
+            blocked,
+        )
+        .await;
+    }
+    let proxy = |value: &str| {
+        update()
+            .header(header::HOST, "localhost")
+            .header(header::ORIGIN, NAS_ORIGIN)
+            .header("x-jbots-admin", "1")
+            .header("x-jbots-csrf", value)
+    };
+    send(&app, proxy(token), Body::empty(), StatusCode::NO_CONTENT).await;
+    send(&app, proxy("wrong"), Body::empty(), blocked).await;
+    send(
+        &app,
+        proxy(token).header("sec-fetch-site", "cross-site"),
+        Body::empty(),
+        blocked,
+    )
+    .await;
+    for origin in [NAS_ORIGIN, "https://nas.example.test:19731"] {
+        let response = send(
+            &app,
+            update()
+                .header(header::HOST, NAS_HOST)
+                .header(header::ORIGIN, origin)
+                .header("x-jbots-admin", "1"),
+            Body::empty(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    for path in ["/login", "/logout"] {
+        let response = send(
+            &app,
+            gateway_admin(nas_post(path)),
+            Body::empty(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gateway_migrates_legacy_binding_with_old_password_and_rate_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("identity.sqlite");
+    let key = temp.path().join("gateway.key");
+    gateway_key_file(&key, 0o600, &[42; 32]);
+    let admin = nas_admin();
+    std::fs::write(
+        path.with_file_name("admin.json"),
+        serde_json::to_vec(&admin).unwrap(),
+    )
+    .unwrap();
+    let old = super::legacy_key(&admin, NAS_ADMIN_PASSWORD).unwrap();
+    let password = "binding password";
+    let (group, _) = jbots::admin_create(&path, "Legacy account", false)
+        .await
+        .unwrap();
+    jbots::save_protected(
+        &path,
+        Some(group.clone()),
+        None,
+        password.to_owned(),
+        Some(&old),
+    )
+    .await
+    .unwrap();
+    let auth = super::Auth::Gateway {
+        csrf: crate::jbots::new_issuer_seed().unwrap(),
+        port: 35730,
+        key: Arc::new(super::read_gateway_key(&key).unwrap()),
+    };
+    let state = Arc::new(Service::with_auth(auth, path));
+    let app = admin_routes(state.clone(), None);
+    let migration = || gateway_admin(nas_post("/migrate"));
+    let info = || gateway_admin(Request::get("/gateway"));
+
+    assert_eq!(
+        read_json(send(&app, info(), Body::empty(), OK).await).await["migrationRequired"],
+        true
+    );
+    let response = post(
+        &app,
+        gateway_admin(nas_post("/reveal")),
+        &json!({"group":group}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        read_json(response).await,
+        json!({"migrationRequired": true})
+    );
+
+    let binding = || gateway_admin(nas_post("/binding"));
+    let reveal = || gateway_admin(nas_post("/reveal"));
+    post(
+        &app,
+        binding(),
+        &json!({"create":true,"name":"Before migration","password":"new before migration"}),
+        OK,
+    )
+    .await;
+    let groups = read_json(
+        send(
+            &app,
+            gateway_admin(Request::get("/groups")),
+            Body::empty(),
+            OK,
+        )
+        .await,
+    )
+    .await;
+    let new = groups["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Before migration")
+        .unwrap();
+    let new_id = text(new, "id");
+    assert_eq!(new["canReveal"], true);
+    let new_password = "updated before migration";
+    post(
+        &app,
+        binding(),
+        &json!({"group":new_id,"password":new_password}),
+        OK,
+    )
+    .await;
+    let response = post(&app, reveal(), &json!({"group":new_id}), OK).await;
+    assert_eq!(read_json(response).await["password"], new_password);
+    assert_eq!(
+        read_json(send(&app, info(), Body::empty(), OK).await).await["migrationRequired"],
+        true
+    );
+
+    post(
+        &app,
+        migration(),
+        &json!({"password":"wrong password"}),
+        DENIED,
+    )
+    .await;
+    state
+        .attempts
+        .lock()
+        .unwrap()
+        .resize(8, std::time::Instant::now());
+    post(
+        &app,
+        migration(),
+        &json!({"password":NAS_ADMIN_PASSWORD}),
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await;
+    state.attempts.lock().unwrap().clear();
+    let response = post(
+        &app,
+        migration(),
+        &json!({"password":NAS_ADMIN_PASSWORD}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert!(to_bytes(response.into_body(), 0).await.unwrap().is_empty());
+    assert_eq!(
+        read_json(send(&app, info(), Body::empty(), OK).await).await["migrationRequired"],
+        false
+    );
+    let response = post(
+        &app,
+        gateway_admin(nas_post("/reveal")),
+        &json!({"group":group}),
+        OK,
+    )
+    .await;
+    assert_eq!(read_json(response).await["password"], password);
+
+    let response = post(&app, reveal(), &json!({"group":new_id}), OK).await;
+    assert_eq!(read_json(response).await["password"], new_password);
+
+    let rotated_password = "rotated gateway binding";
+    post(
+        &app,
+        gateway_admin(nas_post("/binding")),
+        &json!({"group":group,"password":rotated_password}),
+        OK,
+    )
+    .await;
+    let response = post(
+        &app,
+        gateway_admin(nas_post("/reveal")),
+        &json!({"group":group}),
+        OK,
+    )
+    .await;
+    assert_eq!(read_json(response).await["password"], rotated_password);
+
+    let new_password = "new gateway binding";
+    post(
+        &app,
+        gateway_admin(nas_post("/binding")),
+        &json!({"create":true,"name":"Gateway account","password":new_password}),
+        OK,
+    )
+    .await;
+    let groups = read_json(
+        send(
+            &app,
+            gateway_admin(Request::get("/groups")),
+            Body::empty(),
+            OK,
+        )
+        .await,
+    )
+    .await;
+    let new = groups["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "Gateway account")
+        .unwrap();
+    assert_eq!(new["canReveal"], true);
+    let response = post(
+        &app,
+        gateway_admin(nas_post("/reveal")),
+        &json!({"group":text(new, "id")}),
+        OK,
+    )
+    .await;
+    assert_eq!(read_json(response).await["password"], new_password);
 }

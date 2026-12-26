@@ -1,13 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ElAlert, ElButton, ElCard, ElInput } from 'element-plus'
-import { checkFnosUpdate, downloadFnosUpdate, HttpError, listGroups, post, revealBinding, type Device, type Group, type UpdateReport } from './api'
+import { ElAlert, ElButton, ElInput } from 'element-plus'
+import {
+  checkFnosUpdate, getGateway, HttpError, isGatewayPath, listGroups,
+  migrateLegacyBindings, post, revealBinding, type Device, type GatewayInfo, type Group,
+} from './api'
 import './styles/style.css'
 import AdminDialog from './components/AdminDialog.vue'
 import AccountsView from './views/AccountsView.vue'
 import LoginView from './views/LoginView.vue'
-import { createdTime, deviceName, groupName, groupRemark } from './utils/display'
+import { deviceName, groupName, groupRemark } from './utils/display'
 
+const gatewayMode = isGatewayPath(window.location.pathname)
+const insecureTransport = window.location.protocol !== 'https:'
+const brandIcon = './assets/icon.png'
+const gateway = shallowRef<GatewayInfo>()
+const migrationOpen = ref(false)
+const migrationPassword = ref('')
+let migrationOffered = false
+let recheckAfterRestore = false
+const settingsOpen = ref(false)
 const phase = ref<'checking' | 'unavailable' | 'login' | 'ready'>('checking')
 const busy = ref(false)
 const stale = ref(false)
@@ -15,40 +27,18 @@ const error = ref('')
 const notice = ref('')
 const groups = shallowRef<Group[]>([])
 const fnosVersion = ref<string | null>(null)
-const updateReport = shallowRef<UpdateReport>()
+const pollFailed = ref(false)
+const accountUnavailable = computed(() => stale.value || pollFailed.value)
+const deviceCounts = computed(() => {
+  const devices = groups.value.flatMap(group => group.devices)
+  return { online: devices.filter(device => device.online === true).length, total: devices.length }
+})
+const canCheckUpdate = computed(() => phase.value === 'ready' && (gatewayMode || Boolean(fnosVersion.value)))
+const availableVersion = ref<string | null>(null)
+const updateStatus = ref<'current' | 'failed'>()
 const checkingUpdate = ref(false)
-const downloading = shallowRef<AbortController>()
-const verifiedDigest = ref('')
-const updateLabels: Record<UpdateReport['status'], string> = {
-  disabled: '未配置可信更新源',
-  current: '已是最新版本',
-  manual: '发现新版，仅支持手动升级',
-  paused: '此更新已暂停',
-  outsideRollout: '此设备暂未纳入发布范围',
-  failed: '无法确认是否有新版',
-  busy: '已有检查正在进行，请稍后重试',
-}
-const updateErrors: Record<string, string> = {
-  configuration: '可信更新源与公钥配置不正确。',
-  network: '飞牛无法访问可信更新源，请检查网络后重试。',
-  time: '更新目录尚未生效或已过期，请核对飞牛系统时间。',
-  signature: '无法通过更新目录的签名验证。',
-  rollback: '更新目录版本不可信，已拒绝使用。',
-  installed: '无法确认本机安装包版本。',
-  catalog: '更新目录无效或不含适用的安装包。',
-  storage: '无法读取或保存本机更新状态，请检查服务端存储。',
-}
-const updateError = computed(() => {
-  const code = updateReport.value?.error
-  return code ? (Object.hasOwn(updateErrors, code) ? updateErrors[code] : code) : ''
-})
-const updateUrl = computed(() => {
-  const report = updateReport.value
-  const url = report?.status === 'manual' ? report.url : null
-  // The backend supplies a signed-catalog URL; only render official HTTPS FPK links.
-  return url && /^https:\/\/github\.com\/coo0\/Jbots\/releases\/download\/jbots-v[A-Za-z0-9.+-]+\/JBots-Server-[A-Za-z0-9.+-]+-x86_64-debug\.fpk$/.test(url)
-    ? url : null
-})
+let updateRequest: AbortController | undefined
+let updateTimer: number | undefined
 const username = ref('')
 const password = ref('')
 type BindingTarget = { mode: 'create' } | { mode: 'existing' | 'remark'; group: Group }
@@ -77,7 +67,7 @@ const validBindingLength = computed(() => bindingLength.value >= 6 && bindingLen
 const matchingBinding = computed(() => bindingPassword.value === bindingConfirmation.value)
 const validBinding = computed(() => validBindingLength.value && matchingBinding.value)
 const canSaveBinding = computed(() => {
-  if (bindingGroup.value && stale.value) return false
+  if (bindingGroup.value && accountUnavailable.value) return false
   if (editingRemark.value) return validRemark.value
   return validBinding.value && (bindingTarget.value?.mode !== 'create' || validRemark.value)
 })
@@ -86,6 +76,7 @@ function clearPasswords() {
   password.value = ''
   bindingPassword.value = ''
   bindingConfirmation.value = ''
+  migrationPassword.value = ''
 }
 
 function closeBinding() {
@@ -97,7 +88,7 @@ function closeBinding() {
 
 function openBinding(target: BindingTarget) {
   if (phase.value !== 'ready' || busy.value || bindingTarget.value || revealTarget.value) return
-  if (target.mode !== 'create' && (stale.value || !groups.value.includes(target.group))) return
+  if (target.mode !== 'create' && (accountUnavailable.value || !groups.value.includes(target.group))) return
   if (target.mode === 'existing' && typeof target.group.hasBinding !== 'boolean') return
   error.value = ''
   notice.value = ''
@@ -117,10 +108,10 @@ function closeReveal() {
 }
 
 async function openReveal(group: Group) {
-  if (phase.value !== 'ready' || busy.value || stale.value || bindingTarget.value || revealTarget.value) return
+  if (phase.value !== 'ready' || busy.value || accountUnavailable.value || bindingTarget.value || revealTarget.value) return
   if (!group.hasBinding || !groups.value.includes(group)) return
   revealTarget.value = { group, controller: new AbortController() }
-  if (!group.canReveal) return
+  if (group.canReveal !== true) return
   const target = revealTarget.value
   revealError.value = ''
   revealBusy.value = true
@@ -137,14 +128,11 @@ async function openReveal(group: Group) {
   } catch (cause) {
     if (revealTarget.value !== target) return
     const status = cause instanceof HttpError ? cause.status : undefined
+    if (handleAccessError(cause)) return
     switch (status) {
-      case 401:
-        endSession()
-        error.value = '会话已失效，请重新登录。'
-        break
       case 403: revealError.value = '当前会话无权查看此密码。'; break
       case 429: revealError.value = '查看请求过于频繁，请稍后再试。'; break
-      case 409: revealError.value = '旧密码无法显示，请先更新绑定密码。'; break
+      case 409: revealError.value = '此密码当前无法查看，请刷新账号列表后重试。'; break
       default: revealError.value = `无法查看绑定密码：${describe(cause)}`
     }
   } finally {
@@ -153,17 +141,28 @@ async function openReveal(group: Group) {
 }
 
 function endSession() {
+  phase.value = gatewayMode ? 'unavailable' : 'login'
+  gateway.value = undefined
+  migrationOpen.value = false
+  settingsOpen.value = false
   removal.value = undefined
+  resetUpdate()
   closeReveal()
   closeBinding()
   groups.value = []
   fnosVersion.value = null
-  verifiedDigest.value = ''
-  updateReport.value = undefined
   stale.value = false
   username.value = ''
   notice.value = ''
-  phase.value = 'login'
+}
+
+function handleAccessError(cause: unknown): boolean {
+  if (!(cause instanceof HttpError) || (cause.status !== 401 && !(gatewayMode && cause.status === 403))) return false
+  endSession()
+  error.value = !gatewayMode ? '会话已失效，请重新登录。'
+    : cause.status === 403 ? '仅飞牛管理员可访问 JBots Server。'
+      : '飞牛会话已失效，请登录飞牛并从应用中心重新打开 JBots Server。'
+  return true
 }
 
 function describe(cause: unknown) {
@@ -172,6 +171,7 @@ function describe(cause: unknown) {
     case 400: return '请求无效，请刷新页面后重试。'
     case 409: return '此绑定密码已存在，请使用其他密码。'
     case 422: return '备注无效。去除首尾空白后，备注不得超过 80 个字符，也不能包含控制字符。'
+    case 428: return '飞牛网关未能验证请求来源，请刷新管理台后重试。'
     case 429: return '服务正忙，请稍后重试。'
     case 500: return '服务端保存失败，请检查服务端存储权限。'
     case 507: return '已达到 32 个绑定上限，无法新增绑定。'
@@ -187,24 +187,26 @@ async function run(label: string, task: () => Promise<void>, loginAttempt = fals
   try {
     await task()
   } catch (cause) {
-    if (cause instanceof HttpError && cause.status === 401 && !loginAttempt) {
-      endSession()
-      error.value = '会话已失效，请重新登录。'
-    } else if (loginAttempt && cause instanceof HttpError && [401, 403].includes(cause.status)) {
+    if (!loginAttempt && handleAccessError(cause)) return
+    if (loginAttempt && cause instanceof HttpError && [401, 403].includes(cause.status)) {
       error.value = '登录失败，请核对用户名和密码。'
     } else {
       error.value = `${label}：${describe(cause)}`
     }
   } finally {
     busy.value = false
+    if (recheckAfterRestore) {
+      recheckAfterRestore = false
+      endSession()
+      void checkSession()
+    }
   }
 }
 
 const visible = ref(!document.hidden)
-const pollFailed = ref(false)
 // Dialogs keep references to the selected rows. Never replace them during an edit or a mutation.
 watch(() => visible.value && phase.value === 'ready' && !busy.value && !stale.value &&
-  !bindingTarget.value && !revealTarget.value && !removal.value, (enabled, _, onCleanup) => {
+  !bindingTarget.value && !revealTarget.value && !removal.value && !migrationOpen.value && !settingsOpen.value, (enabled, _, onCleanup) => {
   if (!enabled) return
   let pending: AbortController | undefined
   const timer = window.setInterval(async () => {
@@ -220,12 +222,7 @@ watch(() => visible.value && phase.value === 'ready' && !busy.value && !stale.va
       pollFailed.value = false
     } catch (cause) {
       if (!pending) return
-      if (cause instanceof HttpError && cause.status === 401) {
-        endSession()
-        error.value = '会话已失效，请重新登录。'
-      } else {
-        pollFailed.value = true
-      }
+      if (!handleAccessError(cause)) pollFailed.value = true
     } finally {
       window.clearTimeout(deadline)
       pending = undefined
@@ -239,10 +236,13 @@ watch(() => visible.value && phase.value === 'ready' && !busy.value && !stale.va
 }, { flush: 'sync' })
 
 async function loadGroups() {
+  const sessionPhase = phase.value
+  if (sessionPhase !== 'ready' && sessionPhase !== 'checking') return
   closeReveal()
   pollFailed.value = false
   stale.value = true
   const next = await listGroups()
+  if (phase.value !== sessionPhase) return
   groups.value = next.groups
   fnosVersion.value = next.fnosVersion
   stale.value = false
@@ -253,9 +253,11 @@ function checkSession() {
   return run('无法加载账号列表', async () => {
     phase.value = 'checking'
     try {
+      if (gatewayMode) gateway.value = await getGateway()
       await loadGroups()
+      if (gateway.value?.migrationRequired && !migrationOffered) openMigration()
     } catch (cause) {
-      if (cause instanceof HttpError && [401, 403].includes(cause.status)) {
+      if (!gatewayMode && cause instanceof HttpError && [401, 403].includes(cause.status)) {
         endSession()
       } else {
         phase.value = 'unavailable'
@@ -266,7 +268,7 @@ function checkSession() {
 }
 
 function login() {
-  if (busy.value || !username.value.trim() || !password.value) return
+  if (gatewayMode || phase.value !== 'login' || busy.value || !username.value.trim() || !password.value) return
   return run('登录失败', async () => {
     const credentials = { username: username.value.trim(), password: password.value }
     password.value = ''
@@ -286,6 +288,7 @@ function login() {
 }
 
 function logout() {
+  if (gatewayMode) return
   closeReveal()
   return run('退出失败', async () => {
     closeBinding()
@@ -295,50 +298,136 @@ function logout() {
 }
 
 function refresh() {
-  return run('无法刷新账号列表', loadGroups)
-}
-
-function downloadUpdate() {
-  const url = updateUrl.value
-  if (phase.value !== 'ready' || !url) return
-  return run('无法下载更新', async () => {
-    const task = new AbortController()
-    downloading.value = task
-    verifiedDigest.value = ''
-    try {
-      verifiedDigest.value = await downloadFnosUpdate(url, task.signal)
-    } catch (cause) {
-      if (task.signal.aborted) notice.value = '已取消下载，当前服务未变更。'
-      else if (cause instanceof HttpError && cause.status === 412) {
-        updateReport.value = undefined
-        error.value = '无法安全下载或验证 FPK，请检查网络和存储空间，重新检查版本后再试。'
-      } else throw cause
-    } finally {
-      downloading.value = undefined
+  return run('无法刷新账号列表', async () => {
+    stale.value = true
+    if (gatewayMode) {
+      const next = await getGateway()
+      if (phase.value !== 'ready') return
+      gateway.value = next
     }
+    await loadGroups()
   })
 }
 
-function checkUpdate() {
-  if (phase.value !== 'ready' || !fnosVersion.value) return
-  return run('无法检查更新', async () => {
-    verifiedDigest.value = ''
-    updateReport.value = undefined
-    checkingUpdate.value = true
+function openMigration() {
+  if (phase.value !== 'ready' || !gateway.value?.migrationRequired) return
+  migrationOffered = true
+  error.value = ''
+  migrationOpen.value = true
+}
+
+function closeMigration() {
+  migrationOpen.value = false
+  migrationPassword.value = ''
+  error.value = ''
+}
+
+function migrate() {
+  const current = gateway.value
+  if (phase.value !== 'ready' || !current?.migrationRequired || !migrationOpen.value || busy.value || !migrationPassword.value) return
+  const password = migrationPassword.value
+  return run('无法迁移旧版绑定密码', async () => {
+    migrationPassword.value = ''
     try {
-      updateReport.value = await checkFnosUpdate()
-    } finally {
+      await migrateLegacyBindings(password)
+    } catch (cause) {
+      if (cause instanceof HttpError && cause.status === 401) {
+        // The migration endpoint also returns 401 for an incorrect legacy password.
+        // Recheck the gateway before showing a credential error or retaining any account data.
+        try {
+          const next = await getGateway()
+          if (phase.value !== 'ready') return
+          gateway.value = next
+        } catch (accessError) {
+          if (handleAccessError(accessError)) return
+          endSession()
+          throw accessError
+        }
+        if (!gateway.value.migrationRequired) {
+          closeMigration()
+          await reloadAfterMutation()
+        } else {
+          error.value = '旧版管理密码不正确，原有数据未更改。'
+        }
+        return
+      }
+      if (cause instanceof HttpError && [400, 409, 422].includes(cause.status)) {
+        error.value = '迁移未完成，请核对旧版管理密码，或刷新以确认是否已迁移。'
+        return
+      }
+      throw cause
+    }
+    if (phase.value !== 'ready') return
+    gateway.value = { ...current, migrationRequired: false }
+    closeMigration()
+    notice.value = '迁移完成，原有账号和设备已保留。'
+    await reloadAfterMutation()
+  })
+}
+
+function clearUpdateStatus() {
+  window.clearTimeout(updateTimer)
+  updateTimer = undefined
+  updateStatus.value = undefined
+}
+
+function resetUpdate() {
+  updateRequest?.abort()
+  updateRequest = undefined
+  checkingUpdate.value = false
+  availableVersion.value = null
+  clearUpdateStatus()
+}
+
+function showUpdateStatus(status: 'current' | 'failed') {
+  updateStatus.value = status
+  updateTimer = window.setTimeout(clearUpdateStatus, 5_000)
+}
+
+async function checkUpdate(manual: boolean) {
+  if (!canCheckUpdate.value || checkingUpdate.value) return
+  // A manual check takes precedence over an in-flight automatic check.
+  updateRequest?.abort()
+  const request = new AbortController()
+  updateRequest = request
+  checkingUpdate.value = manual
+  clearUpdateStatus()
+  try {
+    const { version, cached } = await checkFnosUpdate(manual, request.signal)
+    if (updateRequest !== request) return
+    availableVersion.value = version
+    if (version === null && (manual || !cached)) showUpdateStatus('current')
+  } catch (cause) {
+    if (updateRequest !== request || handleAccessError(cause)) return
+    showUpdateStatus('failed')
+  } finally {
+    if (updateRequest === request) {
+      updateRequest = undefined
       checkingUpdate.value = false
     }
-  })
+  }
 }
 
-async function reloadAfterMutation() {
+watch(canCheckUpdate, enabled => {
+  if (enabled) void checkUpdate(false)
+  else resetUpdate()
+})
+
+async function reloadAfterMutation(refreshMigration = false) {
   try {
     await loadGroups()
   } catch (cause) {
-    if (cause instanceof HttpError && cause.status === 401) throw cause
+    if (handleAccessError(cause)) return
     error.value = `账号列表未更新：${describe(cause)} 请刷新后再操作。`
+    return
+  }
+  if (phase.value === 'ready' && refreshMigration && gateway.value?.migrationRequired) {
+    try {
+      const next = await getGateway()
+      if (phase.value === 'ready') gateway.value = next
+    } catch (cause) {
+      if (!handleAccessError(cause)) error.value = '无法刷新旧密码迁移状态，请手动刷新。'
+    }
   }
 }
 
@@ -360,18 +449,19 @@ function saveBinding() {
     }
     closeBinding()
     notice.value = `${title}成功。`
-    await reloadAfterMutation()
+    await reloadAfterMutation(target.mode === 'existing')
   })
 }
 
 function requestRemoval(group: Group, device?: Device) {
+  if (phase.value !== 'ready' || busy.value || accountUnavailable.value || !groups.value.includes(group)) return
   error.value = ''
   removal.value = { group, device }
 }
 
 function confirmRemoval() {
   const target = removal.value
-  if (!target || busy.value || stale.value || phase.value !== 'ready') return
+  if (!target || busy.value || accountUnavailable.value || phase.value !== 'ready') return
   const { group, device } = target
   if (!groups.value.includes(group) || (device && !group.devices.includes(device))) return
   return run(device ? '无法移除设备' : '无法删除账号', async () => {
@@ -384,8 +474,13 @@ function confirmRemoval() {
       notice.value = '账号已删除。'
     }
     removal.value = undefined
-    await reloadAfterMutation()
+    await reloadAfterMutation(!device)
   })
+}
+
+function migrateFromReveal() {
+  closeReveal()
+  openMigration()
 }
 
 function changeLegacyPassword(group: Group) {
@@ -394,25 +489,41 @@ function changeLegacyPassword(group: Group) {
 }
 
 function onPageHide() {
-  downloading.value?.abort()
+  resetUpdate()
   closeReveal()
   clearPasswords()
 }
 
 function onVisibilityChange() {
   visible.value = !document.hidden
-  if (document.hidden) closeReveal()
+  if (document.hidden) {
+    closeReveal()
+    migrationPassword.value = ''
+  }
+}
+
+function onPageShow(event: PageTransitionEvent) {
+  if (!event.persisted) return
+  endSession()
+  if (busy.value) {
+    phase.value = 'checking'
+    recheckAfterRestore = true
+  } else {
+    void checkSession()
+  }
 }
 
 onMounted(() => {
   window.addEventListener('blur', closeReveal)
   window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
   document.addEventListener('visibilitychange', onVisibilityChange)
   void checkSession()
 })
 onUnmounted(() => {
   window.removeEventListener('blur', closeReveal)
   window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('pageshow', onPageShow)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   onPageHide()
 })
@@ -420,21 +531,17 @@ onUnmounted(() => {
 
 <template>
   <main class="shell">
-    <header class="page-header" :class="{ 'login-header': phase === 'login' }">
+    <header v-if="phase !== 'ready'" class="page-header" :class="{ 'login-header': phase === 'login' }">
       <div class="brand">
-        <img class="brand-mark" :src="'/admin/assets/icon.png'" alt="" width="44" height="44" />
+        <img class="brand-mark" :src="brandIcon" alt="" width="44" height="44" />
         <h1>JBots Server</h1>
-      </div>
-      <div v-if="phase === 'ready' || phase === 'unavailable'" class="actions">
-        <ElButton v-if="phase === 'ready'" type="primary" :disabled="busy" @click="openBinding({ mode: 'create' })">新增绑定密码</ElButton>
-        <ElButton plain :disabled="busy" @click="logout">退出登录</ElButton>
       </div>
     </header>
 
-    <ElAlert v-if="error && !bindingTarget && !removal" :title="error" type="error" :closable="false" show-icon />
+    <ElAlert v-if="error && !bindingTarget && !removal && !migrationOpen" :title="error" type="error" :closable="false" show-icon />
     <ElAlert v-if="notice" :title="notice" type="success" :closable="false" show-icon />
 
-    <p v-if="phase === 'checking'" class="status muted" role="status">正在检查登录状态…</p>
+    <p v-if="phase === 'checking'" class="status muted" role="status">{{ gatewayMode ? '正在加载飞牛管理台…' : '正在检查登录状态…' }}</p>
     <div v-else-if="phase === 'unavailable'" class="status">
       <ElButton :disabled="busy" @click="checkSession">重新加载</ElButton>
     </div>
@@ -445,39 +552,72 @@ onUnmounted(() => {
     />
 
     <template v-else>
-      <ElCard v-if="fnosVersion !== null" class="panel" shadow="never">
-        <section aria-labelledby="fnos-update-title" :aria-busy="checkingUpdate">
-          <div class="section-header">
-            <h2 id="fnos-update-title">飞牛版本更新</h2>
-            <ElButton plain :loading="checkingUpdate" :disabled="busy || !fnosVersion" @click="checkUpdate">检查更新</ElButton>
-          </div>
-          <div class="device-details">
-            <p>本机版本：{{ fnosVersion || '未知' }}</p>
-            <p>可用版本：{{ updateReport?.version ?? '—' }}</p>
-            <p>检查时间：{{ updateReport?.checkedAt != null ? createdTime(updateReport.checkedAt) : '—' }}</p>
-            <p class="muted" role="status">{{ checkingUpdate ? '正在检查更新…' : updateReport ? updateLabels[updateReport.status] : fnosVersion ? '尚未检查（仅手动）' : '无法确认本机版本，已停用更新检查。' }}</p>
-          </div>
-          <ElAlert v-if="updateError" :title="updateError" type="error" :closable="false" show-icon />
-          <p v-if="updateReport?.error === 'network'" class="hint">可在联网电脑打开 <a href="https://github.com/coo0/Jbots/releases" target="_blank" rel="noopener noreferrer">官方发行页</a>，下载 FPK 并独立验签后在应用中心手动升级。飞牛未验证该文件。</p>
-          <p v-if="updateReport?.notes" class="panel-description update-notes">版本说明：{{ updateReport.notes }}</p>
-          <template v-if="updateUrl">
-            <div class="actions">
-              <ElButton type="primary" :disabled="busy" :loading="Boolean(downloading)" @click="downloadUpdate">由飞牛验证并下载 FPK</ElButton>
-              <ElButton v-if="downloading" plain @click="downloading.abort()">取消下载</ElButton>
-              <a :href="updateUrl" target="_blank" rel="noopener noreferrer">从 GitHub 直接下载（未经飞牛验证）</a>
+      <header class="panel server-summary">
+        <div class="brand summary-brand">
+          <img class="brand-mark" :src="brandIcon" alt="" width="44" height="44" />
+          <div>
+            <h1>JBots Server</h1>
+            <div class="muted summary-detail">
+              <span v-if="accountUnavailable">状态待确认</span>
+              <span v-else class="running">管理接口可用</span>
+              <div class="summary-version">
+                <span v-if="fnosVersion">v{{ fnosVersion }}</span>
+                <ElButton
+                  v-if="availableVersion" tag="a" type="danger" size="small" class="update-download"
+                  :href="`https://github.com/coo0/Jbots/releases/tag/jbots-v${availableVersion}`" target="_blank" rel="noopener noreferrer"
+                >↓ 下载 v{{ availableVersion }}</ElButton>
+                <span class="update-status" :class="updateStatus" role="status">{{ updateStatus === 'current' ? '已是最新版本' : updateStatus === 'failed' ? '检查失败' : '' }}</span>
+              </div>
             </div>
-            <p v-if="verifiedDigest" class="panel-description update-notes" role="status">飞牛已验签，已交给浏览器保存。服务端 SHA256：{{ verifiedDigest }}</p>
-            <p class="hint">管理台使用 HTTP，安装前请用独立可信的公钥和签名目录复验本地 FPK。升级会中断连接，请安排维护窗口，保留旧 FPK，停服并备份私有状态和权限。</p>
-            <p class="hint">在飞牛应用中心选择手动安装同一应用（jbots-relay）的更高版本，不要卸载。升级后确认服务已启动，检查管理登录、端口、设备重连和分组隔离。</p>
-            <p class="hint">升级失败时停止服务，保留当前状态和升级前快照。请先在隔离目录恢复验证，勿直接降级、覆盖数据库或重置证书。</p>
-          </template>
-          <ElAlert v-else-if="updateReport?.status === 'manual'" title="未收到安全的 FPK 链接，无法提供下载入口。" type="warning" :closable="false" show-icon />
-        </section>
-      </ElCard>
+          </div>
+        </div>
+        <div v-if="gateway" class="summary-stat"><small>中转端口</small><strong>{{ gateway.port }}</strong></div>
+        <div class="summary-stat"><small>在线设备</small><strong>{{ accountUnavailable ? '—' : deviceCounts.online }} <small v-if="!accountUnavailable">/ {{ deviceCounts.total }}</small></strong></div>
+        <div class="actions">
+          <ElButton
+            v-if="gatewayMode || fnosVersion !== null" plain class="update-check"
+            :disabled="busy || !canCheckUpdate || checkingUpdate" @click="checkUpdate(true)"
+          >{{ checkingUpdate ? '检查中…' : '检查更新' }}</ElButton>
+          <ElButton v-if="gateway" plain :disabled="busy" aria-label="应用设置" title="应用设置" @click="settingsOpen = true">
+            <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true">
+              <path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-5 0a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z" />
+            </svg>
+          </ElButton>
+          <ElButton v-if="!gatewayMode" plain :disabled="busy" @click="logout">退出登录</ElButton>
+        </div>
+      </header>
+
+      <div v-if="gateway?.migrationRequired" class="migration-notice">
+        <span>仅查看可恢复的旧版绑定密码需要迁移。新增、修改和查看新密码不受影响。</span>
+        <ElButton plain :disabled="busy" @click="openMigration">继续迁移</ElButton>
+      </div>
+
+      <AdminDialog v-if="settingsOpen && gateway" title="应用设置" @close="settingsOpen = false">
+        <p>由飞牛管理员会话授权，无需单独设置管理账号或 Web 端口。</p>
+        <p class="panel-description">当前中转端口：<strong>{{ gateway.port }}</strong></p>
+        <p class="panel-description muted">请前往飞牛应用中心修改中转端口。修改后，客户端与内网穿透配置均需使用新端口；请勿将管理接口用于穿透。</p>
+        <div class="actions form-stack"><ElButton @click="settingsOpen = false">关闭</ElButton></div>
+      </AdminDialog>
+
+      <AdminDialog v-if="migrationOpen" title="迁移旧版绑定密码" :busy="busy" @close="closeMigration">
+        <p>使用旧版管理密码恢复查看可迁移的旧版绑定密码。可跳过，现有设备连接不受影响。</p>
+        <form class="form-stack" autocomplete="off" @submit.prevent="migrate">
+          <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
+          <p v-if="insecureTransport" class="hint">当前不是 HTTPS，请仅在可信网络内操作。</p>
+          <div class="field">
+            <label for="migration-password">旧版管理密码</label>
+            <ElInput id="migration-password" v-model="migrationPassword" type="password" autocomplete="off" :disabled="busy" />
+          </div>
+          <div class="actions">
+            <ElButton :disabled="busy" @click="closeMigration">稍后再说</ElButton>
+            <ElButton type="primary" native-type="submit" :loading="busy" :disabled="!migrationPassword">完成迁移</ElButton>
+          </div>
+        </form>
+      </AdminDialog>
 
       <AccountsView
         :groups="groups" :busy="busy" :stale="stale" :poll-failed="pollFailed"
-        @refresh="refresh" @binding="openBinding" @reveal="openReveal" @remove="requestRemoval"
+        @refresh="refresh" @create="openBinding({ mode: 'create' })" @binding="openBinding" @reveal="openReveal" @remove="requestRemoval"
       />
 
       <AdminDialog
@@ -488,7 +628,7 @@ onUnmounted(() => {
         <div class="form-stack">
           <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
           <p v-if="removal.device">移除「{{ deviceName(removal.device) }}」后，这台设备需要重新绑定才能加入。</p>
-          <p v-else>删除后，该账号下所有设备的授权都会被移除。此操作无法恢复。</p>
+          <p v-else>删除后，该账号下 {{ removal.group.devices.length }} 台设备的授权都会被移除。此操作无法恢复。</p>
           <div class="actions">
             <ElButton type="danger" :loading="busy" @click="confirmRemoval">{{ removal.device ? '移除设备' : '永久删除' }}</ElButton>
             <ElButton :disabled="busy" @click="removal = undefined; error = ''">取消</ElButton>
@@ -546,11 +686,14 @@ onUnmounted(() => {
       <AdminDialog v-if="revealTarget" title="查看绑定密码" @close="closeReveal">
         <div class="field">
           <p class="device-details">目标账号：<strong>{{ groupName(revealTarget.group) }}</strong></p>
-          <ElAlert v-if="revealTarget.group.canReveal" title="HTTP 会明文传输密码。仅限可信内网直连，请勿通过公网、代理或穿透访问。" type="warning" :closable="false" show-icon />
+          <ElAlert v-if="revealTarget.group.canReveal && insecureTransport" title="HTTP 会明文传输密码。仅限可信内网直连，请勿通过公网、代理或穿透访问。" type="warning" :closable="false" show-icon />
         </div>
-        <div v-if="!revealTarget.group.canReveal" class="form-stack">
-          <p>旧版未保存可查看的密码。请先修改绑定密码，之后即可查看。已绑定设备无需重新绑定。</p>
+        <p v-if="typeof revealTarget.group.canReveal !== 'boolean'" class="muted panel-description">服务端未确认此密码可查看，暂不可显示。</p>
+        <div v-else-if="revealTarget.group.canReveal === false" class="form-stack">
+          <p v-if="gateway?.migrationRequired">此密码暂不可查看。若属于待迁移的旧版密码，可尝试迁移；也可以直接修改绑定密码。已绑定设备无需重新绑定。</p>
+          <p v-else>此密码无法查看。修改绑定密码后即可查看新密码，已绑定设备无需重新绑定。</p>
           <div class="actions">
+            <ElButton v-if="gateway?.migrationRequired" @click="migrateFromReveal">迁移旧版密码</ElButton>
             <ElButton type="primary" @click="changeLegacyPassword(revealTarget.group)">修改绑定密码</ElButton>
             <ElButton @click="closeReveal">取消</ElButton>
           </div>

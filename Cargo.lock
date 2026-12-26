@@ -6730,7 +6730,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "openbitfun-relay-service",
- "openbitfun-services-core",
  "rcgen",
  "rpassword",
  "serde_json",

@@ -3,10 +3,10 @@
     "jbots-relay.admin": {
       "title": "JBots Server",
       "icon": "images/icon_{0}.png",
-      "type": "url",
-      "protocol": "http",
-      "port": "${wizard_jbots_web_port}",
-      "url": "/admin/",
+      "type": "iframe",
+      "gatewayPrefix": "/app/jbots-relay",
+      "gatewaySocket": "app.sock",
+      "url": "/app/jbots-relay/",
       "allUsers": false,
       "control": { "accessPerm": "readonly" }
     }

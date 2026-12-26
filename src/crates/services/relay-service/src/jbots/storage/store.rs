@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    ConnectOptions, SqliteConnection, SqlitePool,
+    ConnectOptions, Connection, SqliteConnection, SqlitePool,
 };
 use std::{collections::HashMap, io::ErrorKind, num::NonZeroU32, path::Path, time::Duration};
 
@@ -21,6 +21,27 @@ const MAX_TICKETS: i64 = 4096;
 const APPLICATION_ID: i64 = 0x4a42_4f54;
 const BINDING_ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 const MAX_BINDINGS: i64 = 32;
+const IDENTITY_VERSION: i64 = 3;
+
+fn identity_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5))
+        .disable_statement_logging()
+}
+
+fn identity_path(path: &Path) -> Result<std::path::PathBuf> {
+    ensure!(
+        !path.as_os_str().is_empty(),
+        "Missing JBots identity database path"
+    );
+    ensure!(
+        path != Path::new(":memory:"),
+        "JBots identity requires a persistent database"
+    );
+    Ok(std::path::absolute(path)?)
+}
 
 const BINDING_SCHEMA: &str = r#"
 CREATE TABLE nas_binding_salt (
@@ -78,15 +99,7 @@ PRAGMA user_version = 1;
 "#;
 
 pub(crate) async fn open_pool(db_path: &Path) -> Result<SqlitePool> {
-    ensure!(
-        !db_path.as_os_str().is_empty(),
-        "Missing JBots identity database path"
-    );
-    ensure!(
-        db_path != Path::new(":memory:"),
-        "JBots identity requires a persistent database"
-    );
-    let path = std::path::absolute(db_path)?;
+    let path = identity_path(db_path)?;
     match tokio::fs::symlink_metadata(&path).await {
         Ok(metadata) => ensure!(
             metadata.is_file(),
@@ -112,14 +125,9 @@ pub(crate) async fn open_pool(db_path: &Path) -> Result<SqlitePool> {
         }
         Err(error) => return Err(error).context("Could not inspect JBots identity database"),
     }
-    let options = SqliteConnectOptions::new()
-        .filename(&path)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(5))
-        .disable_statement_logging();
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
-        .connect_with(options)
+        .connect_with(identity_options(&path))
         .await?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let app_id: i64 = sqlx::query_scalar("PRAGMA application_id")
@@ -138,13 +146,7 @@ pub(crate) async fn open_pool(db_path: &Path) -> Result<SqlitePool> {
             .await?;
         sqlx::Executor::execute(&mut *tx, SCHEMA).await?;
     }
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *tx)
-        .await?;
-    ensure!(
-        (0..=2).contains(&version),
-        "Unsupported JBots identity database version"
-    );
+    let version = identity_version(&mut tx).await?;
     if version == 0 {
         sqlx::Executor::execute(&mut *tx, GROUP_POLICY_MIGRATION).await?;
     }
@@ -163,9 +165,12 @@ pub(crate) async fn open_pool(db_path: &Path) -> Result<SqlitePool> {
             .execute(&mut *tx)
             .await?;
     }
+    if version < IDENTITY_VERSION {
+        sqlx::Executor::execute(&mut *tx, "CREATE TABLE IF NOT EXISTS nas_secrets (group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS nas_gateway_secrets (group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL);").await?;
+    }
     // Additive metadata keeps older databases readable. Do not invent dates for existing accounts.
-    sqlx::Executor::execute(&mut *tx, "CREATE TABLE IF NOT EXISTS nas_secrets (group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL);
-    CREATE TABLE IF NOT EXISTS nas_accounts (
+    sqlx::Executor::execute(&mut *tx, "CREATE TABLE IF NOT EXISTS nas_accounts (
         number INTEGER PRIMARY KEY, group_id TEXT UNIQUE NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
         created_at INTEGER
     );
@@ -189,6 +194,76 @@ pub(crate) async fn open_pool(db_path: &Path) -> Result<SqlitePool> {
     Ok(pool)
 }
 
+async fn identity_version(db: &mut SqliteConnection) -> Result<i64> {
+    let version = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(db)
+        .await?;
+    ensure!(
+        (0..=IDENTITY_VERSION).contains(&version),
+        "Unsupported JBots identity database version"
+    );
+    Ok(version)
+}
+
+async fn probe_bindings(path: &Path, protection: SecretFormat) -> Result<bool> {
+    let path = identity_path(path)?;
+    match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => ensure!(
+            metadata.is_file(),
+            "JBots identity database must be a regular file"
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("Could not inspect JBots identity database"),
+    }
+    let mut db = identity_options(&path).read_only(true).connect().await?;
+    let mut tx = db.begin().await?;
+    let app_id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut *tx)
+        .await?;
+    if app_id != APPLICATION_ID {
+        let empty: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)")
+            .fetch_one(&mut *tx)
+            .await?;
+        ensure!(
+            app_id == 0 && empty,
+            "Database does not belong to JBots identity"
+        );
+        return Ok(false);
+    }
+    let version = identity_version(&mut tx).await?;
+    let table = protection.table();
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?)",
+    )
+    .bind(table)
+    .fetch_one(&mut *tx)
+    .await?;
+    ensure!(
+        version < IDENTITY_VERSION || exists,
+        "JBots binding protection table is missing"
+    );
+    if !exists {
+        return Ok(false);
+    }
+    Ok(
+        sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 FROM {table})"))
+            .fetch_one(&mut *tx)
+            .await?,
+    )
+}
+
+/// Checks whether any old recoverable passwords still need to be migrated.
+/// Hash-only bindings do not require migration.
+pub async fn migration_required(path: &Path) -> Result<bool> {
+    probe_bindings(path, SecretFormat::Legacy).await
+}
+
+/// Checks for passwords already protected by the gateway key, without creating
+/// or migrating the identity database. A probe error must prevent key creation.
+pub async fn has_gateway_bindings(path: &Path) -> Result<bool> {
+    probe_bindings(path, SecretFormat::Gateway).await
+}
+
 #[derive(Debug)]
 pub(crate) enum BindingError {
     Duplicate,
@@ -207,6 +282,28 @@ impl std::fmt::Display for BindingError {
     }
 }
 impl std::error::Error for BindingError {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecretFormat {
+    Legacy,
+    Gateway,
+}
+
+impl SecretFormat {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Legacy => "nas_secrets",
+            Self::Gateway => "nas_gateway_secrets",
+        }
+    }
+
+    fn aad(self, group: &str) -> Vec<u8> {
+        match self {
+            Self::Legacy => group.as_bytes().to_vec(),
+            Self::Gateway => [b"jbots-gateway-binding-v1\0".as_slice(), group.as_bytes()].concat(),
+        }
+    }
+}
 
 enum BindingTarget<'a> {
     New(Option<&'a str>),
@@ -231,6 +328,30 @@ pub(crate) async fn save_protected(
     password: String,
     key: Option<&LessSafeKey>,
 ) -> Result<()> {
+    save_binding_with_format(path, group, name, password, key, SecretFormat::Legacy).await
+}
+
+/// Creates or rotates a binding with the gateway key, even before migration.
+/// A missing key is an error, never a hash-only write.
+pub(crate) async fn save_gateway_protected(
+    path: &Path,
+    group: Option<String>,
+    name: Option<String>,
+    password: String,
+    key: Option<&LessSafeKey>,
+) -> Result<()> {
+    ensure!(key.is_some(), "Missing JBots gateway binding key");
+    save_binding_with_format(path, group, name, password, key, SecretFormat::Gateway).await
+}
+
+async fn save_binding_with_format(
+    path: &Path,
+    group: Option<String>,
+    name: Option<String>,
+    password: String,
+    key: Option<&LessSafeKey>,
+    format: SecretFormat,
+) -> Result<()> {
     let target = match group.as_deref() {
         Some(group) => {
             check_group(group).context(BindingError::InvalidGroup)?;
@@ -242,12 +363,19 @@ pub(crate) async fn save_protected(
                 .transpose()?,
         ),
     };
-    write_binding(path, target, password, key).await
+    write_binding(path, target, password, key, format).await
 }
 
 /// Compatibility entry point for empty databases and single-group installations.
 pub async fn set_binding(path: &Path, password: String) -> anyhow::Result<()> {
-    write_binding(path, BindingTarget::Legacy, password, None).await
+    write_binding(
+        path,
+        BindingTarget::Legacy,
+        password,
+        None,
+        SecretFormat::Legacy,
+    )
+    .await
 }
 
 async fn write_binding(
@@ -255,6 +383,7 @@ async fn write_binding(
     target: BindingTarget<'_>,
     password: String,
     key: Option<&LessSafeKey>,
+    format: SecretFormat,
 ) -> Result<()> {
     ensure!(
         (6..=256).contains(&password.chars().count()) && !password.contains(['\r', '\n']),
@@ -262,6 +391,14 @@ async fn write_binding(
     );
     let pool = open_pool(path).await?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if format == SecretFormat::Legacy {
+        ensure!(
+            identity_version(&mut tx).await? < IDENTITY_VERSION,
+            "JBots gateway bindings require the gateway write interface"
+        );
+    } else if let Some(key) = key {
+        verify_gateway_key(&mut tx, key).await?;
+    }
     let (group, name) = match target {
         BindingTarget::New(name) => (None, name),
         BindingTarget::Existing(group) => (Some(group.to_owned()), None),
@@ -357,27 +494,17 @@ async fn write_binding(
     .bind(material.as_slice())
     .execute(&mut *tx)
     .await?;
-    // Legacy writes must also invalidate any previous recoverable copy.
+    // A password change invalidates the old recoverable copy, including when
+    // a gateway rotation replaces a legacy password before migration.
     sqlx::query("DELETE FROM nas_secrets WHERE group_id = ?")
         .bind(&group)
         .execute(&mut *tx)
         .await?;
     if let Some(key) = key {
-        let mut data = password.into_bytes();
-        let mut nonce = [0u8; 12];
-        OsRng.try_fill_bytes(&mut nonce)?;
-        key.seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce),
-            Aad::from(group.as_bytes()),
-            &mut data,
-        )
-        .map_err(|_| anyhow::anyhow!("Cannot protect binding"))?;
-        sqlx::query("INSERT INTO nas_secrets(group_id,nonce,ciphertext) VALUES(?,?,?)")
-            .bind(&group)
-            .bind(nonce.as_slice())
-            .bind(data)
-            .execute(&mut *tx)
-            .await?;
+        store_secret(&mut tx, &group, password.into_bytes(), key, format).await?;
+    }
+    if format == SecretFormat::Gateway {
+        mark_gateway_format(&mut tx).await?;
     }
     sqlx::query("DELETE FROM tickets WHERE group_id = ?")
         .bind(&group)
@@ -394,6 +521,102 @@ async fn write_binding(
     Ok(())
 }
 
+async fn mark_gateway_format(db: &mut SqliteConnection) -> Result<()> {
+    // Old binaries must not rotate a binding while unaware of its gateway copy.
+    sqlx::query("PRAGMA user_version = 3").execute(db).await?;
+    Ok(())
+}
+
+async fn store_secret(
+    db: &mut SqliteConnection,
+    group: &str,
+    mut data: Vec<u8>,
+    key: &LessSafeKey,
+    format: SecretFormat,
+) -> Result<()> {
+    let mut nonce = [0u8; 12];
+    OsRng.try_fill_bytes(&mut nonce)?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(format.aad(group)),
+        &mut data,
+    )
+    .map_err(|_| anyhow::anyhow!("Cannot protect binding"))?;
+    let table = format.table();
+    sqlx::query(&format!(
+        "INSERT INTO {table}(group_id, nonce, ciphertext) VALUES (?, ?, ?)
+         ON CONFLICT(group_id) DO UPDATE SET nonce = excluded.nonce, ciphertext = excluded.ciphertext"
+    ))
+    .bind(group)
+    .bind(nonce.as_slice())
+    .bind(data)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+fn open_secret(
+    group: &str,
+    nonce: &[u8],
+    mut data: Vec<u8>,
+    key: &LessSafeKey,
+    format: SecretFormat,
+) -> Result<Vec<u8>> {
+    let nonce = Nonce::try_assume_unique_for_key(nonce)
+        .map_err(|_| anyhow::anyhow!("Invalid binding record"))?;
+    let len = key
+        .open_in_place(nonce, Aad::from(format.aad(group)), &mut data)
+        .map_err(|_| anyhow::anyhow!("Cannot read binding"))?
+        .len();
+    data.truncate(len);
+    Ok(data)
+}
+
+async fn verify_gateway_key(db: &mut SqliteConnection, key: &LessSafeKey) -> Result<()> {
+    let rows: Vec<(String, Vec<u8>, Vec<u8>)> =
+        sqlx::query_as("SELECT group_id, nonce, ciphertext FROM nas_gateway_secrets")
+            .fetch_all(db)
+            .await?;
+    for (group, nonce, data) in rows {
+        open_secret(&group, &nonce, data, key, SecretFormat::Gateway)
+            .context("Cannot verify existing JBots gateway bindings with supplied key")?;
+    }
+    Ok(())
+}
+
+/// Reprotects all remaining legacy passwords in one transaction. Existing
+/// gateway passwords and hash-only bindings are unchanged.
+pub async fn migrate_bindings(path: &Path, old: &LessSafeKey, new: &LessSafeKey) -> Result<()> {
+    let pool = open_pool(path).await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let rows: Vec<(String, Vec<u8>, Vec<u8>)> =
+        sqlx::query_as("SELECT group_id, nonce, ciphertext FROM nas_secrets ORDER BY group_id")
+            .fetch_all(&mut *tx)
+            .await?;
+    if !rows.is_empty() {
+        let overlap: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM nas_secrets JOIN nas_gateway_secrets USING (group_id))",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(!overlap, "Conflicting JBots binding protection records");
+        verify_gateway_key(&mut tx, new).await?;
+        for (group, nonce, data) in rows {
+            let clear = open_secret(&group, &nonce, data, old, SecretFormat::Legacy)
+                .context("Cannot migrate JBots legacy binding")?;
+            store_secret(&mut tx, &group, clear, new, SecretFormat::Gateway).await?;
+        }
+        sqlx::query("DELETE FROM nas_secrets")
+            .execute(&mut *tx)
+            .await?;
+        mark_gateway_format(&mut tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Reads the recorded format using only the supplied key. No recoverable copy
+/// returns `None`; a key that cannot open the recorded format returns an error.
 pub(crate) async fn reveal_binding(
     path: &Path,
     group: &str,
@@ -401,20 +624,61 @@ pub(crate) async fn reveal_binding(
 ) -> Result<Option<String>> {
     check_group(group).context(BindingError::InvalidGroup)?;
     let pool = open_pool(path).await?;
-    let row: Option<(Vec<u8>, Vec<u8>)> =
-        sqlx::query_as("SELECT nonce,ciphertext FROM nas_secrets WHERE group_id=?")
-            .bind(group)
-            .fetch_optional(&pool)
-            .await?;
-    let Some((nonce, mut data)) = row else {
+    let mut rows: Vec<(bool, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT 0, nonce, ciphertext FROM nas_secrets WHERE group_id = ?1
+         UNION ALL
+         SELECT 1, nonce, ciphertext FROM nas_gateway_secrets WHERE group_id = ?1",
+    )
+    .bind(group)
+    .fetch_all(&pool)
+    .await?;
+    ensure!(
+        rows.len() <= 1,
+        "Conflicting JBots binding protection records"
+    );
+    let Some((gateway, nonce, data)) = rows.pop() else {
         return Ok(None);
     };
-    let nonce = Nonce::try_assume_unique_for_key(&nonce)
-        .map_err(|_| anyhow::anyhow!("Invalid binding record"))?;
-    let clear = key
-        .open_in_place(nonce, Aad::from(group.as_bytes()), &mut data)
-        .map_err(|_| anyhow::anyhow!("Cannot read binding"))?;
-    Ok(Some(std::str::from_utf8(clear)?.to_owned()))
+    let format = if gateway {
+        SecretFormat::Gateway
+    } else {
+        SecretFormat::Legacy
+    };
+    Ok(Some(String::from_utf8(open_secret(
+        group, &nonce, data, key, format,
+    )?)?))
+}
+
+/// Reads only the gateway format. Unmigrated bindings return `None`.
+pub(crate) async fn reveal_gateway_binding(
+    path: &Path,
+    group: &str,
+    key: &LessSafeKey,
+) -> Result<Option<String>> {
+    reveal_with_format(path, group, key, SecretFormat::Gateway).await
+}
+
+async fn reveal_with_format(
+    path: &Path,
+    group: &str,
+    key: &LessSafeKey,
+    format: SecretFormat,
+) -> Result<Option<String>> {
+    check_group(group).context(BindingError::InvalidGroup)?;
+    let pool = open_pool(path).await?;
+    let table = format.table();
+    let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(&format!(
+        "SELECT nonce, ciphertext FROM {table} WHERE group_id = ?"
+    ))
+    .bind(group)
+    .fetch_optional(&pool)
+    .await?;
+    let Some((nonce, data)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(String::from_utf8(open_secret(
+        group, &nonce, data, key, format,
+    )?)?))
 }
 
 const ACTIVE_BINDING: &str = "FROM nas_bindings b JOIN groups g ON g.id = b.group_id
@@ -516,15 +780,28 @@ pub(crate) async fn save_remark(path: &Path, group: &str, name: &str) -> Result<
 mod projection;
 
 pub(crate) async fn list_accounts(path: &Path, nas: bool) -> Result<Value> {
+    list_accounts_with_format(path, nas, SecretFormat::Legacy).await
+}
+
+/// The gateway only advertises password reveal for gateway-protected rows.
+pub(crate) async fn list_gateway_accounts(path: &Path) -> Result<Value> {
+    list_accounts_with_format(path, true, SecretFormat::Gateway).await
+}
+
+async fn list_accounts_with_format(path: &Path, nas: bool, format: SecretFormat) -> Result<Value> {
     let pool = open_pool(path).await?;
     let mut tx = pool.begin().await?;
-    let groups: Vec<(String, String, bool, bool, bool,i64,Option<i64>,bool)> = sqlx::query_as(
-        "SELECT id, COALESCE(name, id), enabled, approval_required,
-            EXISTS (SELECT 1 FROM nas_bindings WHERE group_id = groups.id), a.number, a.created_at, EXISTS (SELECT 1 FROM nas_secrets WHERE group_id = groups.id)
-         FROM groups JOIN nas_accounts a ON a.group_id = groups.id ORDER BY CASE WHEN ? THEN a.number END, id",
-    )
-    .bind(nas).fetch_all(&mut *tx)
-    .await?;
+    let table = format.table();
+    let groups: Vec<(String, String, bool, bool, bool, i64, Option<i64>, bool)> =
+        sqlx::query_as(&format!(
+            "SELECT id, COALESCE(name, id), enabled, approval_required,
+                EXISTS (SELECT 1 FROM nas_bindings WHERE group_id = groups.id),
+                a.number, a.created_at, EXISTS (SELECT 1 FROM {table} WHERE group_id = groups.id)
+             FROM groups JOIN nas_accounts a ON a.group_id = groups.id ORDER BY CASE WHEN ? THEN a.number END, id"
+        ))
+        .bind(nas)
+        .fetch_all(&mut *tx)
+        .await?;
     let members: Vec<(String, String, String, bool)> = sqlx::query_as(
         "SELECT group_id, id, COALESCE(name, id), 0 FROM devices WHERE refresh_expires_at > unixepoch()
          UNION ALL

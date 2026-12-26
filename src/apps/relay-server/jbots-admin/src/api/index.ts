@@ -36,20 +36,50 @@ interface AdminRequests {
 }
 
 export class HttpError extends Error {
-  constructor(readonly status: number) {
+  readonly status: number
+
+  constructor(status: number) {
     super(`请求失败（HTTP ${status}）`)
+    this.status = status
   }
 }
 
+let gatewayCsrf = ''
+const gatewayPath = '/app/jbots-relay'
+
+export function isGatewayPath(pathname: string): boolean {
+  return pathname === gatewayPath || pathname.startsWith(`${gatewayPath}/`)
+}
+
 async function request(action: string, options?: RequestInit): Promise<Response> {
-  const response = await fetch(`/admin/api/${action}`, {
+  const gateway = isGatewayPath(window.location.pathname)
+  const response = await fetch(`${gateway ? gatewayPath : '/admin'}/api/${action}`, {
     credentials: 'same-origin',
+    mode: 'same-origin',
+    referrerPolicy: 'same-origin',
     cache: 'no-store',
-    redirect: 'error',
+    redirect: gateway ? 'manual' : 'error',
     ...options,
   })
+  if (response.type === 'opaqueredirect') throw new HttpError(401)
   if (!response.ok) throw new HttpError(response.status)
   return response
+}
+
+export interface GatewayInfo {
+  port: number
+  migrationRequired: boolean
+}
+
+export async function getGateway(): Promise<GatewayInfo> {
+  const response = await request('gateway')
+  const data = await response.json() as (Partial<GatewayInfo> & { csrf?: string }) | null
+  if (typeof data?.port !== 'number' || !Number.isInteger(data.port) || data.port < 1 || data.port > 65535 ||
+      typeof data.migrationRequired !== 'boolean') {
+    throw new Error('网关信息响应无效')
+  }
+  gatewayCsrf = typeof data.csrf === 'string' ? data.csrf : ''
+  return { port: data.port, migrationRequired: data.migrationRequired }
 }
 
 export async function listGroups(signal?: AbortSignal): Promise<{ groups: Group[]; fnosVersion: string | null }> {
@@ -65,7 +95,9 @@ export async function listGroups(signal?: AbortSignal): Promise<{ groups: Group[
 function postRequest(action: string, body: object, signal?: AbortSignal) {
   return request(action, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-JBots-Admin': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-JBots-Admin': '1',
+      ...(gatewayCsrf && isGatewayPath(window.location.pathname) ? { 'X-JBots-CSRF': gatewayCsrf } : {}),
+    },
     body: JSON.stringify(body),
     signal,
   })
@@ -75,50 +107,22 @@ export async function post<A extends keyof AdminRequests>(action: A, body: Admin
   await postRequest(action, body)
 }
 
+export async function migrateLegacyBindings(password: string): Promise<void> {
+  const response = await postRequest('migrate', { password })
+  if (response.status !== 204) throw new Error('迁移响应无效')
+}
+
 export async function revealBinding(group: string, signal: AbortSignal): Promise<string> {
   const data = await (await postRequest('reveal', { group }, signal)).json() as { password?: unknown } | null
   if (typeof data?.password !== 'string') throw new Error('绑定密码响应无效')
   return data.password
 }
 
-const updateStatuses = ['disabled', 'current', 'manual', 'paused', 'outsideRollout', 'failed', 'busy'] as const
-
-export interface UpdateReport {
-  status: typeof updateStatuses[number]
-  checkedAt: number | null
-  version: string | null
-  build: number | null
-  notes: string | null
-  url: string | null
-  error: string | null
-}
-
-export async function downloadFnosUpdate(url: string, signal: AbortSignal): Promise<string> {
-  const response = await postRequest('updates/download', { url }, signal)
-  const digest = response.headers.get('x-jbots-sha256')
-  const filename = url.slice(url.lastIndexOf('/') + 1)
-  if (!digest || !/^[0-9a-f]{64}$/.test(digest) ||
-      response.headers.get('content-type') !== 'application/octet-stream' ||
-      response.headers.get('content-disposition') !== `attachment; filename="${filename}"`) {
-    throw new Error('更新包响应无效')
-  }
-  const blob = await response.blob()
-  if (!blob.size || blob.size !== Number(response.headers.get('content-length'))) throw new Error('更新包不完整')
-  signal.throwIfAborted()
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = filename
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
-  return digest
-}
-
-export async function checkFnosUpdate(): Promise<UpdateReport> {
-  const data = await (await postRequest('updates/check', {})).json() as UpdateReport | null
-  if (!data || !updateStatuses.includes(data.status) ||
-      ![data.version, data.notes, data.url, data.error].every(value => value === null || typeof value === 'string') ||
-      ![data.checkedAt, data.build].every(value => value === null || Number.isSafeInteger(value))) {
+export async function checkFnosUpdate(manual: boolean, signal: AbortSignal): Promise<{ version: string | null; cached: boolean }> {
+  const data = await (await postRequest('updates/check', { manual }, signal)).json() as { version?: unknown; cached?: unknown } | null
+  if (!data || typeof data.cached !== 'boolean' ||
+      (data.version !== null && (typeof data.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(data.version)))) {
     throw new Error('更新检查响应无效')
   }
-  return data
+  return { version: data.version, cached: data.cached }
 }

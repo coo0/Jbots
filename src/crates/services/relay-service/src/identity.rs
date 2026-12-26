@@ -91,6 +91,24 @@ fn remember_completed_poll(
     );
 }
 
+pub(crate) fn https_client() -> anyhow::Result<reqwest::Client> {
+    // Standalone relay does not link the workspace service facade. Select
+    // ring for this client without installing a second process provider.
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
 impl IdentityVerifier {
     pub(crate) async fn start_auth(
         &self,
@@ -192,23 +210,8 @@ impl IdentityVerifier {
                     && me_url.host_str() == Some("127.0.0.1")),
             "The identity authority must use HTTPS"
         );
-        // Standalone relay does not link the workspace service facade. Select
-        // ring for this client without installing a second process provider.
-        let roots =
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
         Ok(Self::Remote {
-            client: reqwest::Client::builder()
-                .tls_backend_preconfigured(tls)
-                .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(5))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            client: https_client()?,
             me_url,
         })
     }

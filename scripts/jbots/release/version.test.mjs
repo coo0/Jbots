@@ -17,7 +17,7 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, 'products/jbots');
   for (const name of ['mobile', 'fnos']) mkdirSync(join(dir, name), { recursive: true });
-  const config = { version: '2.0.18', channel: 'preview', notes: 'test' };
+  const config = { version: '2.0.1', channel: 'preview', notes: 'test' };
   const save = overrides => writeFileSync(join(dir, 'release.jsonc'), '// preview\n' + JSON.stringify({ ...config, ...overrides }));
   save();
   writeFileSync(join(dir, 'mobile/android.json'), JSON.stringify({ id: 'com.jbots.mobile' }));
@@ -27,12 +27,12 @@ function fixture(t) {
 
 test('三端统一版本，安卓跨小版本和主版本递增，拒绝手动覆盖', t => {
   const { root, config, save } = fixture(t);
-  for (const [version, build] of [['2.0.18', 18], ['2.0.19', 19], ['2.0.999', 999], ['2.1.0', 1000],
-    ['2.999.999', 999999], ['3.0.0', 1000000]]) {
+  for (const [version, build] of [['2.0.1', 17], ['2.0.2', 18], ['2.0.999', 1015], ['2.1.0', 1016],
+    ['2.999.999', 1000015], ['3.0.0', 1000016]]) {
     save({ version });
     assert.deepEqual(readRelease(root), { ...config, version, desktop: version, android: version, fnos: version, build });
   }
-  for (const bad of [{ version: '2.0.17' }, { version: '2.1.1000' }, { version: '2.1000.0' },
+  for (const bad of [{ version: '2.0.0' }, { version: '2.1.1000' }, { version: '2.1000.0' },
     { version: '2.01.0' }, { version: '2102.0.1' }, { channel: 'stable' }, { desktop: '01.0.0' }, { version: '1.0.0\nbuild=99' }, { fnos: '1.0.0' },
     { android: '1.0.0' }, { build: 15 }, { build: 901 }, { build: 1.2 }, { notes: '' }, { unexpected: true }]) {
     save(bad);

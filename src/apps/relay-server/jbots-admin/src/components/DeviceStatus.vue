@@ -30,5 +30,6 @@ const shieldPath = 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18
         <path v-else d="M-1.8-1.95a1.85 1.85 0 1 1 3.7 0C1.9-.8 0-.6 0 .65m0 2.7h.01" />
       </g>
     </svg>
+    <span aria-hidden="true">{{ status.label }}</span>
   </span>
 </template>

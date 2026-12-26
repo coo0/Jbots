@@ -151,7 +151,7 @@ test('桌面后端 Cargo 使用产品投影覆盖调用者目录配置', () => {
   }
 });
 
-test('飞牛独立打包向 Cargo 传入目录配置与 jbots-updates', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, t => {
+test('飞牛独立打包保留发行检查，不注入签名目录', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, t => {
   const dir = mkdtempSync(join(tmpdir(), 'jbots-fnos-cargo-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'fnpack'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
@@ -165,9 +165,8 @@ exit 73
     env: { ...process.env, ...injectedCatalog, PATH: `${dir}:${process.env.PATH}`, FNPACK: join(dir, 'fnpack') },
   });
   assert.equal(result.status, 73, result.stderr);
-  const expected = readServiceEnvironment(root);
   assert.deepEqual(result.stdout.trimEnd().split('\n'), [
-    `url=${expected.JBOTS_CATALOG_URL}`, `pubkey=${expected.JBOTS_CATALOG_PUBKEY}`,
+    'url=unset', 'pubkey=unset',
     'build', '--locked', '-j', '1', '--features', 'jbots-updates',
     '-p', 'openbitfun-link-node', '--bin', 'openbitfun-link-node', '-p', 'openbitfun-relay-server', '--bin', 'jbots-relay',
   ]);

@@ -1,5 +1,7 @@
 //! JBots control plane. Standalone mode requires a trusted HTTPS reverse proxy;
-//! NAS mode separates the encrypted relay from the trusted-LAN HTTP console.
+//! NAS mode separates the encrypted relay from the fnOS gateway socket.
+#[path = "jbots_relay/gateway.rs"]
+mod gateway;
 #[path = "jbots_relay/nas_tls.rs"]
 mod nas_tls;
 #[cfg(feature = "jbots-updates")]
@@ -24,6 +26,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    InitGateway,
     InitAdmin {
         username: String,
         /// For a local installer only. Never put the password in argv.
@@ -52,7 +55,7 @@ enum Action {
         #[arg(long, env = "JBOTS_PUBLIC_ORIGIN")]
         origin: Option<String>,
         #[arg(long, conflicts_with = "origin", requires_all = ["admin_dist", "local_link_port"])]
-        nas_web_port: Option<u16>,
+        nas_socket: Option<PathBuf>,
         #[arg(long, default_value_t = 35730)]
         port: u16,
         #[arg(long, env = "MESH_ISSUER_KEY_FILE")]
@@ -86,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
     let identity = root.join("identity.sqlite");
     let config = root.join("admin.json");
     match cli.action {
+        Action::InitGateway => gateway::initialize(&root).await?,
         Action::InitAdmin {
             username,
             password_stdin,
@@ -144,17 +148,14 @@ async fn main() -> anyhow::Result<()> {
         Action::Serve {
             admin_dist,
             origin,
-            nas_web_port,
+            nas_socket,
             port,
             issuer_key,
             mut peers,
             local_link_port,
         } => {
-            if let Some(web) = nas_web_port {
-                ensure!(
-                    web >= 1024 && port >= 1024 && web != port && Some(web) != local_link_port,
-                    "Invalid NAS ports"
-                );
+            if nas_socket.is_some() {
+                ensure!(port >= 1024, "Invalid NAS relay port");
             }
             if let Some(link) = local_link_port {
                 ensure!(link != 0 && link != port, "Expected a distinct Link port");
@@ -179,14 +180,14 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 Ipv4Addr::UNSPECIFIED
             };
-            let relay_ip = nas_web_port.map_or(Ipv4Addr::LOCALHOST, |_| nas_ip);
+            let relay_ip = nas_socket.as_ref().map_or(Ipv4Addr::LOCALHOST, |_| nas_ip);
             let listener = tokio::net::TcpListener::bind((relay_ip, port))
                 .await
                 .context("Bind relay listener")?;
             let directory = Arc::new(db::connect(filename).await?);
             let version = env!("CARGO_PKG_VERSION");
             let fnos_version = option_env!("JBOTS_FNOS_VERSION");
-            let mut app = if nas_web_port.is_some() {
+            let mut app = if nas_socket.is_some() {
                 openbitfun_relay_service::build_nas_router(
                     &identity,
                     directory.clone(),
@@ -223,48 +224,26 @@ async fn main() -> anyhow::Result<()> {
                         && !dist.starts_with(&root),
                     "Expected a separate built admin directory"
                 );
-                let admin = serde_json::from_slice(
-                    &std::fs::read(config).context("Run init-admin first")?,
-                )?;
-                let api = match origin {
-                    Some(origin) => openbitfun_relay_service::jbots_admin::router(
+                if let Some(path) = nas_socket {
+                    #[cfg(feature = "jbots-updates")]
+                    let api = updates::with_routes(port, identity.clone(), fnos_version)?;
+                    #[cfg(not(feature = "jbots-updates"))]
+                    let api = openbitfun_relay_service::jbots_admin::gateway_router(
+                        identity.clone(),
+                        port,
+                        None,
+                    )?;
+                    web = Some(gateway::serve(path, gateway::console(dist, api)));
+                } else {
+                    let admin = serde_json::from_slice(
+                        &std::fs::read(config).context("Run init-admin first")?,
+                    )?;
+                    let api = openbitfun_relay_service::jbots_admin::router(
                         admin,
                         identity.clone(),
-                        origin,
-                    ),
-                    None => match nas_web_port {
-                        #[cfg(feature = "jbots-updates")]
-                        Some(_) => updates::with_routes(
-                            admin,
-                            identity.clone(),
-                            root.clone(),
-                            fnos_version,
-                        ),
-                        _ => openbitfun_relay_service::jbots_admin::nas_router(
-                            admin,
-                            identity.clone(),
-                        ),
-                    },
-                };
-                use tower_http::services::{ServeDir, ServeFile};
-                let console = axum::Router::new()
-                    .nest("/admin/api", api)
-                    .route(
-                        "/admin",
-                        axum::routing::get(|| async {
-                            axum::response::Redirect::permanent("/admin/")
-                        }),
-                    )
-                    .route_service("/admin/", ServeFile::new(dist.join("index.html")))
-                    .nest_service("/admin/assets", ServeDir::new(dist.join("assets")))
-                    .layer(axum::middleware::map_response(admin_headers));
-                if let Some(port) = nas_web_port {
-                    let socket = tokio::net::TcpListener::bind((nas_ip, port))
-                        .await
-                        .context("Bind NAS admin listener")?;
-                    web = Some(nas_tls::serve(socket, console));
-                } else {
-                    app = app.merge(console);
+                        origin.context("Missing HTTPS origin")?,
+                    );
+                    app = app.merge(console("/admin", dist, api));
                 }
             }
             let _sweeper = directory_hygiene::spawn_sweeper(
@@ -289,11 +268,38 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn admin_headers(mut response: axum::response::Response) -> axum::response::Response {
+fn console(prefix: &'static str, dist: PathBuf, api: axum::Router) -> axum::Router {
+    use tower_http::services::{ServeDir, ServeFile};
+    axum::Router::new()
+        .nest(&format!("{prefix}/api"), api)
+        .route(
+            prefix,
+            axum::routing::get(move || async move {
+                axum::response::Redirect::permanent(&format!("{prefix}/"))
+            }),
+        )
+        .route_service(
+            &format!("{prefix}/"),
+            ServeFile::new(dist.join("index.html")),
+        )
+        .nest_service(
+            &format!("{prefix}/assets"),
+            ServeDir::new(dist.join("assets")),
+        )
+        .layer(axum::middleware::map_response(move |response| {
+            admin_headers(response, prefix != "/admin")
+        }))
+}
+
+async fn admin_headers(
+    mut response: axum::response::Response,
+    gateway: bool,
+) -> axum::response::Response {
     use axum::http::{header, HeaderValue};
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-    ));
+    let ancestors = if gateway { "'self'" } else { "'none'" };
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!(
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'self'",
+    )).expect("static policy"));
     response.headers_mut().insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),

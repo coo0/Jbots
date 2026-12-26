@@ -924,6 +924,243 @@ async fn nas_binding_limit_counts_disabled_groups_and_allows_rotation() {
     assert_ne!(current, original);
 }
 
+fn binding_key(byte: u8) -> ring::aead::LessSafeKey {
+    use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
+    LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &[byte; 32]).unwrap())
+}
+
+#[tokio::test]
+async fn gateway_bindings_are_usable_before_migration_without_mixing_formats() {
+    use super::store::{
+        has_gateway_bindings, list_gateway_accounts, migration_required, reveal_binding,
+        reveal_gateway_binding, save_gateway_protected, save_protected,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("identity.sqlite");
+    let key = binding_key(1);
+    assert!(!migration_required(&db).await.unwrap());
+    assert!(!has_gateway_bindings(&db).await.unwrap());
+    assert!(!db.exists());
+    assert!(
+        save_gateway_protected(&db, None, None, "no key password".into(), None)
+            .await
+            .is_err()
+    );
+    assert!(!db.exists());
+
+    for password in ["legacy password", "to be rotated"] {
+        save_protected(
+            &db,
+            None,
+            Some(password.into()),
+            password.into(),
+            Some(&key),
+        )
+        .await
+        .unwrap();
+    }
+    // A pre-gateway database has no gateway table; the startup probe must not add it.
+    let pool = open_pool(&db).await.unwrap();
+    sqlx::query("DROP TABLE nas_gateway_secrets")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(migration_required(&db).await.unwrap());
+    assert!(!has_gateway_bindings(&db).await.unwrap());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'nas_gateway_secrets'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let accounts = admin_list(&db).await.unwrap();
+    let group = |name: &str| {
+        accounts["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let legacy = group("legacy password");
+    let rotated = group("to be rotated");
+    // Even the same key bytes cannot make a legacy row visible to gateway reads.
+    assert_eq!(
+        reveal_gateway_binding(&db, &legacy, &key).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        reveal_binding(&db, &legacy, &key).await.unwrap().as_deref(),
+        Some("legacy password")
+    );
+    save_gateway_protected(
+        &db,
+        None,
+        Some("Gateway".into()),
+        "gateway password".into(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    save_gateway_protected(
+        &db,
+        Some(rotated.clone()),
+        None,
+        "rotated password".into(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    assert!(migration_required(&db).await.unwrap());
+    assert!(has_gateway_bindings(&db).await.unwrap());
+    assert_eq!(
+        reveal_binding(&db, &rotated, &key)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("rotated password")
+    );
+    assert!(reveal_binding(&db, &rotated, &binding_key(2))
+        .await
+        .is_err());
+    assert_eq!(
+        reveal_gateway_binding(&db, &rotated, &key)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("rotated password")
+    );
+    assert!(reveal_gateway_binding(&db, &rotated, &binding_key(2))
+        .await
+        .is_err());
+    assert!(
+        save_binding(&db, Some(rotated), None, "downgrade password".into())
+            .await
+            .is_err()
+    );
+    assert!(save_gateway_protected(
+        &db,
+        None,
+        None,
+        "wrong key password".into(),
+        Some(&binding_key(2))
+    )
+    .await
+    .is_err());
+    let listed = list_gateway_accounts(&db).await.unwrap();
+    for row in listed["groups"].as_array().unwrap() {
+        assert_eq!(row["canReveal"], row["id"] != legacy.as_str());
+    }
+    sqlx::query("DROP TABLE nas_gateway_secrets")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(has_gateway_bindings(&db).await.is_err());
+}
+
+#[tokio::test]
+async fn gateway_binding_migration_rolls_back_and_preserves_identity_and_material() {
+    use super::store::{
+        has_gateway_bindings, migrate_bindings, migration_required, reveal_binding,
+        reveal_gateway_binding, save_gateway_protected, save_protected,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("identity.sqlite");
+    let (old, new) = (binding_key(1), binding_key(2));
+    save_binding(&db, None, None, "hash only password".into())
+        .await
+        .unwrap();
+    assert!(!migration_required(&db).await.unwrap());
+    let pool = open_pool(&db).await.unwrap();
+    let (hash_only, _, _) = single_binding(&pool).await;
+    for password in ["first password", "second password"] {
+        save_protected(&db, None, None, password.into(), Some(&old))
+            .await
+            .unwrap();
+    }
+    save_gateway_protected(&db, None, None, "gateway password".into(), Some(&new))
+        .await
+        .unwrap();
+    let materials = binding_materials(&pool).await.unwrap();
+    let identities = "SELECT id, key_hash FROM groups ORDER BY id";
+    let before: Vec<(String, Vec<u8>)> = sqlx::query_as(identities).fetch_all(&pool).await.unwrap();
+    let secrets_sql =
+        "SELECT group_id, nonce, ciphertext FROM nas_gateway_secrets ORDER BY group_id";
+    let gateway_before: Vec<(String, Vec<u8>, Vec<u8>)> =
+        sqlx::query_as(secrets_sql).fetch_all(&pool).await.unwrap();
+    let legacy: Vec<String> =
+        sqlx::query_scalar("SELECT group_id FROM nas_secrets ORDER BY group_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let first = reveal_binding(&db, &legacy[0], &old).await.unwrap();
+    let second = reveal_binding(&db, &legacy[1], &old).await.unwrap();
+    let nonce: Vec<u8> = sqlx::query_scalar("SELECT nonce FROM nas_secrets WHERE group_id = ?")
+        .bind(&legacy[1])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE nas_secrets SET nonce = X'00' WHERE group_id = ?")
+        .bind(&legacy[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(migrate_bindings(&db, &old, &new).await.is_err());
+    assert!(migration_required(&db).await.unwrap());
+    assert_eq!(reveal_binding(&db, &legacy[0], &old).await.unwrap(), first);
+    assert_eq!(
+        reveal_gateway_binding(&db, &legacy[0], &new).await.unwrap(),
+        None
+    );
+    sqlx::query("UPDATE nas_secrets SET nonce = ? WHERE group_id = ?")
+        .bind(nonce)
+        .bind(&legacy[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(migrate_bindings(&db, &new, &new).await.is_err());
+    assert!(migrate_bindings(&db, &old, &old).await.is_err());
+    migrate_bindings(&db, &old, &new).await.unwrap();
+    assert!(!migration_required(&db).await.unwrap());
+    assert!(has_gateway_bindings(&db).await.unwrap());
+    for (group, password) in legacy.iter().zip([first, second]) {
+        assert!(reveal_binding(&db, group, &old).await.is_err());
+        assert_eq!(reveal_binding(&db, group, &new).await.unwrap(), password);
+    }
+    assert_eq!(
+        reveal_gateway_binding(&db, &hash_only, &new).await.unwrap(),
+        None
+    );
+    assert_eq!(binding_materials(&pool).await.unwrap(), materials);
+    assert_eq!(
+        sqlx::query_as::<_, (String, Vec<u8>)>(identities)
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        before
+    );
+    let after: Vec<(String, Vec<u8>, Vec<u8>)> =
+        sqlx::query_as(secrets_sql).fetch_all(&pool).await.unwrap();
+    assert_eq!(after.len(), 3);
+    assert!(after.contains(&gateway_before[0]));
+    migrate_bindings(&db, &old, &new).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (String, Vec<u8>, Vec<u8>)>(secrets_sql)
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        after
+    );
+}
+
 #[test]
 fn public_base_rejects_insecure_and_ambiguous_urls() {
     for base in [

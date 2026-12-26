@@ -5,7 +5,9 @@ mod bootstrap;
 #[path = "jbots/account/enrollment.rs"]
 pub(crate) mod enrollment;
 pub use bootstrap::bootstrap;
-pub use store::{save_binding, set_binding};
+pub use store::{
+    has_gateway_bindings, migrate_bindings, migration_required, save_binding, set_binding,
+};
 mod http;
 #[path = "jbots/devices/management.rs"]
 mod management;
@@ -17,7 +19,10 @@ pub(crate) mod revocations;
 #[path = "jbots/storage/store.rs"]
 mod store;
 pub(crate) use remove::delete_account;
-pub(crate) use store::{reveal_binding, save_protected};
+pub(crate) use store::{
+    list_gateway_accounts, reveal_binding, reveal_gateway_binding, save_gateway_protected,
+    save_protected,
+};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
