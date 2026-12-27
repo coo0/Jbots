@@ -3,17 +3,13 @@ import { createHash } from 'node:crypto';
 import { createReadStream, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checksums, hosts, manifest, platformInfo } from './collect.mjs';
+import { checksums, manifest, packages } from './collect.mjs';
 import { release } from './version.mjs';
 
 const repo = 'coo0/Jbots';
 const tag = `jbots-v${release.version}`;
 const marker = '<!-- jbots-unified-v1:';
-export const packages = [
-  ...Object.keys(hosts).flatMap(host => platformInfo(host).files),
-  `JBots-${release.android}-${release.build}-android-arm64-v8a-debug.apk`,
-  `JBots-Server-${release.fnos}-x86_64-debug.fpk`,
-];
+export { packages };
 
 export async function writeDraft({ cwd = process.cwd(), env = process.env, request = fetch, preflight } = {}) {
   const { GITHUB_REPOSITORY, GITHUB_SHA, GH_TOKEN, DRAFT_ID = '' } = env;

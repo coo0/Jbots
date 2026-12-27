@@ -27,6 +27,12 @@ export function platformInfo(name) {
   return { platform, arch, files };
 }
 
+export const packages = [
+  ...Object.keys(hosts).flatMap(host => platformInfo(host).files),
+  `JBots-${release.android}-${release.build}-android-arm64-v8a-debug.apk`,
+  `JBots-Server-${release.fnos}-x86_64-debug.fpk`,
+];
+
 export async function checksums(dir, files) {
   const lines = [];
   for (const file of [...files].sort()) {

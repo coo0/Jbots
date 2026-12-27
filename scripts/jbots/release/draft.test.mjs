@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -227,4 +229,15 @@ test('corrupt uploads never become public', async t => {
   mock.corrupt = true;
   await assert.rejects(mock.run(), /Bad staging digest/);
   assert.equal(mock.record.draft, true);
+});
+
+test('真实发布入口可加载预检模块，缺失签名目录时在联网前明确失败', () => {
+  const file = fileURLToPath(new URL('./draft.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [file], {
+    windowsHide: true, encoding: 'utf8', timeout: 10000,
+    env: { GITHUB_REPOSITORY: 'coo0/Jbots', GITHUB_SHA: 'a'.repeat(40), GH_TOKEN: 'fixture',
+      GITHUB_REF: 'refs/heads/develop', GITHUB_WORKFLOW: 'JBots Build All', PUBLISH_PREVIEW: 'true' },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Expected a signed preview catalog/);
 });

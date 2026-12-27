@@ -2,12 +2,13 @@ name: JBots Build All
 on:
   push:
     branches: [develop]
-    paths: ['products/jbots/build-all.txt']
+    paths: ['products/jbots/build-all.txt', 'scripts/jbots/release/collect.mjs']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   check:
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, '续发 2.0.2：')
     runs-on: ubuntu-24.04
     steps:
       - name: Require trusted develop branch
@@ -161,3 +162,63 @@ jobs:
     with:
       bundle: ${{ needs.release.outputs.bundle }}
       catalog: ${{ needs.sign-preview.outputs.catalog }}
+  resume-2-0-2:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && github.event_name == 'push' && github.event.before == '09e5982cdc5895da1cd4c61fbec76b77a06b08fb' && startsWith(github.event.head_commit.message, '续发 2.0.2：')
+    environment: jbots-preview-channel
+    concurrency: jbots-preview-channel
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PREVIEW_SEQUENCE: '52035935447'
+      PREVIEW_ROLLOUT: '100'
+      PREVIEW_PAUSED: 'false'
+      PUBLIC_RELEASE_ID: by-tag
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52035935447
+          artifact-ids: '17950862076'
+          merge-multiple: true
+          path: verified
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52035935447
+          artifact-ids: '17951186142'
+          merge-multiple: true
+          path: output
+      - name: Verify original bundle, source and signatures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          jq -e '.release.version == "2.0.2" and (.sources | length == 6 and all(.[]; .run == 52035935447 and .sha == "09e5982cdc5895da1cd4c61fbec76b77a06b08fb"))' verified/release-manifest.json
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { verifyInput } from './scripts/jbots/release/update-input.mjs';
+          import { verifyPreview, previewSettings } from './scripts/jbots/release/preview-catalog.mjs';
+          import { readPreviewPublicKey } from './scripts/jbots/shared/services.mjs';
+          verifyPreview('verified', await verifyInput('verified'), previewSettings(process.env, false),
+            readFileSync('output/preview.json','utf8'), readPreviewPublicKey(process.cwd()));
+          JS
+      - name: Publish verified seven packages for the original build commit
+        working-directory: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_PREVIEW: 'true'
+        run: GITHUB_SHA=09e5982cdc5895da1cd4c61fbec76b77a06b08fb node ../scripts/jbots/release/draft.mjs ../output/preview.json
+      - run: node scripts/jbots/release/preview-catalog.mjs verify verified output
+      - run: node scripts/jbots/release/preview-channel.mjs output/preview.json
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -4,8 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checksums, hosts, manifest, platformInfo } from './collect.mjs';
-import { packages } from './draft.mjs';
+import { checksums, hosts, manifest, packages, platformInfo } from './collect.mjs';
 import { release } from './version.mjs';
 
 const apk = packages.find(name => name.endsWith('.apk'));
