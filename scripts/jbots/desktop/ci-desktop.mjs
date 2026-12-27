@@ -1,7 +1,7 @@
 import { configureWindowsTar } from './windows/windows-tar.mjs';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+  openSync, readFileSync, readSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { plan } from '../build.mjs';
@@ -74,6 +74,20 @@ function checkWindowsTar(buildEnv) {
   }
 }
 
+function verifyMacApp(app, desktop, arch) {
+  const contents = join(app, 'Contents');
+  for (const [key, expected] of [['CFBundleIdentifier', desktop.bundleId], ['CFBundleShortVersionString', version], ['CFBundleVersion', version]]) {
+    requireThat(capture('/usr/libexec/PlistBuddy', '-c', `Print :${key}`, join(contents, 'Info.plist')) === expected,
+      `Unexpected ${key} in ${app}`);
+  }
+  const machine = arch === 'x64' ? 'x86_64' : 'arm64';
+  for (const file of [`MacOS/${desktop.fileStem}`, 'Frameworks/libopenbitfun_desktop_lib.dylib']) {
+    requireThat(capture('lipo', '-archs', join(contents, file)) === machine, `Expected ${machine} Mach-O: ${file}`);
+  }
+  requireThat(existsSync(join(contents, 'Resources/nsh/bundle.nshc')), `Missing NSH bundle in ${app}`);
+  run('codesign', ['--verify', '--deep', '--strict', app]);
+}
+
 async function packageDesktop() {
   const name = env.JBOTS_PLATFORM;
   requireThat(Object.hasOwn(hosts, name), `Unsupported desktop platform: ${name}`);
@@ -101,7 +115,8 @@ async function packageDesktop() {
 export -f mksquashfs
 exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
     } else {
-      run(process.execPath, [script, ...args], { env: buildEnv });
+      // The upstream macOS packager builds both outputs from the same signed .app.
+      run(process.execPath, [script, ...args, ...(platform === 'darwin' ? ['--updater-archive'] : [])], { env: buildEnv });
     }
   }
 
@@ -136,28 +151,41 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
       rmSync(scratch, { recursive: true, force: true });
     }
   } else {
-    const dmg = join(desktop.output, files[0]);
-    const mount = mkdtempSync(join(tmpdir(), 'jbots-dmg-'));
+    const [dmg, archive] = files.map(file => join(desktop.output, file));
+    const appName = 'JBots.app';
+    run('hdiutil', ['verify', dmg]);
+    run('gzip', ['-t', archive]);
+    const entries = capture('tar', '-tzf', archive).split('\n').map(entry => entry.replace(/\/$/, ''));
+    requireThat(entries.includes(appName) && entries.every(entry =>
+      (entry === appName || entry.startsWith(`${appName}/`)) && !entry.split('/').includes('..')),
+      `Expected a single ${appName} archive root: ${archive}`);
+
+    const scratch = mkdtempSync(join(tmpdir(), 'jbots-updater-'));
     try {
-      run('hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg]);
+      run('tar', ['-xzf', archive, '-C', scratch]);
+      const roots = readdirSync(scratch, { withFileTypes: true });
+      requireThat(roots.length === 1 && roots[0].name === appName && roots[0].isDirectory(),
+        `Unexpected extracted archive layout: ${archive}`);
+      const extracted = join(scratch, appName);
+      verifyMacApp(extracted, desktop, arch);
+      const mount = mkdtempSync(join(tmpdir(), 'jbots-dmg-'));
       try {
-        const contents = join(mount, `${desktop.displayName}.app`, 'Contents');
-        for (const [key, expected] of [['CFBundleIdentifier', desktop.bundleId], ['CFBundleShortVersionString', version], ['CFBundleVersion', version]]) {
-          requireThat(capture('/usr/libexec/PlistBuddy', '-c', `Print :${key}`, join(contents, 'Info.plist')) === expected,
-            `Unexpected ${key} in DMG`);
-        }
-        for (const file of [`MacOS/${desktop.fileStem}`, 'Frameworks/libopenbitfun_desktop_lib.dylib']) {
-          const machine = arch === 'x64' ? 'x86_64' : 'arm64';
-          requireThat(capture('lipo', '-archs', join(contents, file)) === machine, `Expected ${machine} Mach-O: ${file}`);
+        run('hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg]);
+        try {
+          const mounted = join(mount, appName);
+          verifyMacApp(mounted, desktop, arch);
+          run('diff', ['-qr', mounted, extracted]);
+        } finally {
+          run('hdiutil', ['detach', mount]);
         }
       } finally {
-        run('hdiutil', ['detach', mount]);
+        // Refuse recursive cleanup: never remove files from a still-mounted image.
+        if (existsSync(mount)) rmdirSync(mount);
       }
     } finally {
-      // Refuse recursive cleanup: never remove files from a still-mounted image.
-      if (existsSync(mount)) rmdirSync(mount);
+      rmSync(scratch, { recursive: true, force: true });
     }
-    copyFileSync(dmg, join(stage, files[0]));
+    for (const file of files) copyFileSync(join(desktop.output, file), join(stage, file));
   }
   writeFileSync(join(stage, manifest), await checksums(stage, files));
 }

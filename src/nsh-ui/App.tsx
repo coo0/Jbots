@@ -341,7 +341,7 @@ import {
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
 import { AboutDialog, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
-import { startJbotsForegroundChecks } from "./src/jbots/shared/product/localUpdates";
+import { jbotsDesktopProgress, startJbotsForegroundChecks, type UpdateDownload } from "./src/jbots/shared/product/localUpdates";
 import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
   clearNotifications,
@@ -1460,7 +1460,6 @@ function errorText(error: unknown): string {
 // Every update command is controller local, so a driven peer never answers them.
 
 type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "verifying" | "ready" | "installing";
-type UpdateDownload = { version: string; phase: "downloading" | "verifying"; fraction: number | null };
 type PendingAppUpdate = { version?: string; installError?: string };
 type AppUpdateStatus = {
   download: UpdateDownload | null;
@@ -1479,10 +1478,10 @@ function isUpdateDownloading(): boolean {
   return updatePhase() === "downloading" || updatePhase() === "verifying";
 }
 
-function updateProgressLabel(): string {
-  if (updatePhase() === "verifying") return tr("shell.updates.verifying");
+function updateProgressLabel(download?: UpdateDownload | null): string {
+  if ((download?.phase ?? updatePhase()) === "verifying") return tr("shell.updates.verifying");
   const label = tr("shell.updates.downloading");
-  const percent = formatPercent(updateFraction());
+  const percent = formatPercent(download ? download.fraction : updateFraction());
   return percent ? `${label} ${percent}` : label;
 }
 
@@ -3670,8 +3669,8 @@ function FleetUpdateNotice() {
 
 function AppUpdateProgressNotice() {
   return (
-    <If when={!drawerOpen() && isUpdateDownloading()}>
-      <FloatingNotice persistent icon="download" message={updateProgressLabel()} accessibilityLabel="app-update-progress-notice" />
+    <If when={!drawerOpen() && (isUpdateDownloading() || Boolean(jbotsDesktopProgress()))}>
+      <FloatingNotice persistent icon="download" message={updateProgressLabel(jbotsDesktopProgress())} accessibilityLabel="app-update-progress-notice" />
     </If>
   );
 }

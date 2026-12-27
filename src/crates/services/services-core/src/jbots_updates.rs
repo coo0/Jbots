@@ -1,17 +1,24 @@
 //! Local JBots updates. Only the signed catalog supplies download destinations.
 mod download;
-pub use download::{prepare, Prepared};
-use openbitfun_product_domains::jbots_updates::{Catalog, Checkpoint, Decision, Error};
+mod network;
+pub use download::{
+    native_download_client, native_response, prepare, prepare_with_progress, Prepared,
+};
+use openbitfun_product_domains::jbots_updates::{
+    verify_envelope, Catalog, Checkpoint, Decision, Error,
+};
 pub use openbitfun_product_domains::jbots_updates::{InstalledVersion, Target};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const SOURCE: &str = "https://raw.githubusercontent.com/coo0/Jbots/jbots-updates/v1/preview.json";
+const DESKTOP_SOURCE: &str =
+    "https://raw.githubusercontent.com/coo0/Jbots/jbots-updates/v1/desktop.json";
 const LIMIT: usize = 64 * 1024;
 const INTERVAL: u64 = 6 * 3600;
 
@@ -71,26 +78,28 @@ fn reason(error: Error) -> &'static str {
 }
 
 async fn fetch() -> Result<String, &'static str> {
-    let tls = crate::tls_provider::bundled_tls_client_config(&[b"http/1.1"]);
-    let client = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| "network")?;
-    let mut response = client.get(SOURCE).send().await.map_err(|_| "network")?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err("network");
-    }
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
-        if data.len() + chunk.len() > LIMIT {
-            return Err("catalog");
+    fetch_envelope(SOURCE, "catalog").await
+}
+
+async fn fetch_envelope(url: &str, resource: &'static str) -> Result<String, &'static str> {
+    let client = network::client(resource, reqwest::redirect::Policy::none(), 25, 15)?;
+    let data = network::retry(resource, |_| async {
+        let mut response = network::get(&client, url).await?;
+        let mut data = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| network::Failure::transport("body", error, true))?
+        {
+            if chunk.len() > LIMIT - data.len() {
+                return Ok(None);
+            }
+            data.extend_from_slice(&chunk);
         }
-        data.extend_from_slice(&chunk);
-    }
-    String::from_utf8(data).map_err(|_| "catalog")
+        Ok(Some(data))
+    })
+    .await?;
+    String::from_utf8(data.ok_or("catalog")?).map_err(|_| "catalog")
 }
 
 pub fn configured() -> bool {
@@ -102,14 +111,88 @@ pub fn configured() -> bool {
             .is_empty()
 }
 
+#[derive(Debug)]
+pub struct NativeOffer {
+    pub report: Report,
+    pub manifest: Vec<u8>,
+    pub sha256: String,
+    pub size: u64,
+    _lock: File,
+}
+
+/// Forces a fresh preview check before fetching the desktop manifest. Keep the
+/// offer alive through handoff, and match the manifest version and URL against
+/// `report` before attempting a download.
+pub async fn native_offer(
+    dir: &Path,
+    target: Target,
+    local: InstalledVersion<'_>,
+    expected_url: &str,
+) -> Result<NativeOffer, &'static str> {
+    let key = catalog_key()?;
+    native_offer_from(
+        dir,
+        target,
+        local,
+        expected_url,
+        key,
+        fetch(),
+        fetch_envelope(DESKTOP_SOURCE, "desktop"),
+    )
+    .await
+}
+
+async fn native_offer_from(
+    dir: &Path,
+    target: Target,
+    local: InstalledVersion<'_>,
+    expected_url: &str,
+    key: &str,
+    preview: impl std::future::Future<Output = Result<String, &'static str>>,
+    desktop: impl std::future::Future<Output = Result<String, &'static str>>,
+) -> Result<NativeOffer, &'static str> {
+    if matches!(target, Target::AndroidArm64 | Target::FnosX64) {
+        return Err("installed");
+    }
+    let (catalog, seed, checked_at, lock) = load(dir, true, key, preview).await?;
+    let report = report_for(&catalog, target, local, &seed, checked_at)?;
+    if report.url.as_deref() != Some(expected_url) {
+        return Err("changed");
+    }
+    if !report.interactive {
+        return Err("manual");
+    }
+    let envelope = desktop.await?;
+    let manifest = verify_envelope(envelope.as_bytes(), &[key]).map_err(reason)?;
+    // Do not hand off an offer whose authorizing catalog expired while fetching.
+    report_for(&catalog, target, local, &seed, checked_at)?;
+    let asset = &catalog.assets()[target as usize];
+    Ok(NativeOffer {
+        report,
+        manifest,
+        sha256: asset.sha256(),
+        size: asset.size(),
+        _lock: lock,
+    })
+}
+
+fn catalog_key() -> Result<&'static str, &'static str> {
+    let key = option_env!("JBOTS_CATALOG_PUBKEY").unwrap_or_default();
+    if option_env!("JBOTS_CATALOG_URL") == Some(SOURCE) && !key.is_empty() {
+        Ok(key)
+    } else {
+        Err("configuration")
+    }
+}
+
 pub async fn check(dir: &Path, target: Target, local: InstalledVersion<'_>, force: bool) -> Report {
     if !configured() {
         return Report::disabled();
     }
-    let key = option_env!("JBOTS_CATALOG_PUBKEY").unwrap_or_default();
-    if option_env!("JBOTS_CATALOG_URL") != Some(SOURCE) || key.is_empty() {
-        return Report::failed("configuration");
-    }
+    let key = match catalog_key() {
+        Ok(key) => key,
+        Err(error) => return Report::failed(error),
+    };
     discover(dir, target, local, force, key, fetch())
         .await
         .unwrap_or_else(Report::failed)
@@ -271,6 +354,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_offer_never_fetches_desktop_without_an_authorized_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let unexpected = || async { panic!("unexpected request") };
+        let url = "https://example.invalid/asset";
+        let offer = |target, local| {
+            native_offer_from(root, target, local, url, "", unexpected(), unexpected())
+        };
+        assert_eq!(
+            offer(AndroidArm64, AndroidBuild(16)).await.unwrap_err(),
+            "installed"
+        );
+        assert_eq!(
+            offer(FnosX64, Semver("2.0.0")).await.unwrap_err(),
+            "installed"
+        );
+
+        let lock = File::create(root.join("jbots-preview.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(offer(LinuxX64, Semver("2.0.0")).await.unwrap_err(), "busy");
+        drop(lock);
+        assert_eq!(
+            native_offer_from(
+                root,
+                LinuxX64,
+                Semver("2.0.0"),
+                url,
+                "",
+                async { Ok("{}".into()) },
+                unexpected()
+            )
+            .await
+            .unwrap_err(),
+            "catalog"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires JBOTS_INTERACTIVE_FIXTURE and JBOTS_TEST_DESKTOP_CATALOG"]
+    async fn native_offer_verifies_manifest_and_holds_preview_lock() {
+        let fixture =
+            std::path::PathBuf::from(std::env::var_os("JBOTS_INTERACTIVE_FIXTURE").unwrap());
+        let key = fs::read_to_string(fixture.join("interactive.pub")).unwrap();
+        let key = key.trim();
+        let preview = fs::read_to_string(fixture.join("interactive.json")).unwrap();
+        let envelope =
+            fs::read_to_string(std::env::var_os("JBOTS_TEST_DESKTOP_CATALOG").unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let local = Semver("1.0.0");
+        let target = LinuxX64;
+        let catalog = Catalog::verify(preview.as_bytes(), &[key], now(), None).unwrap();
+        let report = report_for(&catalog, target, local, &[0; 32], now()).unwrap();
+        let url = report.url.as_deref().unwrap();
+        let changed = native_offer_from(
+            root,
+            target,
+            local,
+            "",
+            key,
+            async { Ok(preview.clone()) },
+            async { panic!("mismatched confirmation must not fetch the desktop manifest") },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(changed, "changed");
+        let offer = native_offer_from(
+            root,
+            target,
+            local,
+            url,
+            key,
+            async { Ok(preview.clone()) },
+            async { Ok(envelope.clone()) },
+        )
+        .await
+        .unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&offer.manifest).unwrap();
+        assert!(manifest["platforms"].is_object());
+        assert!(offer.report.interactive);
+        let asset = &catalog.assets()[target as usize];
+        assert_eq!(offer.sha256, asset.sha256());
+        assert_eq!(offer.size, asset.size());
+        let reload = || load(root, true, key, async { Ok(preview.clone()) });
+        assert_eq!(reload().await.err(), Some("busy"));
+        drop(offer);
+        assert!(reload().await.is_ok());
+    }
+
+    #[tokio::test]
     async fn bad_catalog_does_not_advance_checkpoint() {
         let root = tempfile::tempdir().unwrap();
         let run = |result| {
@@ -286,6 +459,44 @@ mod tests {
         assert_eq!(run(Err("network")).await.unwrap_err(), "network");
         assert_eq!(run(Ok("{}".into())).await.unwrap_err(), "catalog");
         assert!(!root.path().join("jbots-preview.json").exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the live GitHub preview catalog to offer an update for Linux 2.0.1"]
+    async fn live_public_catalog_discovers_update_from_2_0_1() {
+        struct NetworkLog;
+        impl log::Log for NetworkLog {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.target().strip_suffix("::network")
+                    == module_path!().strip_suffix("::tests")
+                    && metadata.level() <= log::Level::Warn
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    eprintln!("{}", record.args());
+                }
+            }
+
+            fn flush(&self) {}
+        }
+        // module_path!() inside this test includes ::tests; use the sibling module's target.
+        static LOGGER: NetworkLog = NetworkLog;
+        log::set_logger(&LOGGER).expect("run this diagnostic test by itself");
+        log::set_max_level(log::LevelFilter::Warn);
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = include_str!("../../../../../products/jbots/preview.pub").trim();
+        let report = discover(dir.path(), LinuxX64, Semver("2.0.1"), true, key, fetch())
+            .await
+            .expect("public catalog could not be fetched or verified");
+        assert_eq!(
+            report.status, "manual",
+            "no eligible update for Linux 2.0.1"
+        );
+        assert!(report.version.is_some() && report.url.is_some());
+        assert!(dir.path().join("jbots-preview.json").is_file());
+        eprintln!("Verified public Linux update: {}", report.version.unwrap());
     }
 
     #[tokio::test]

@@ -7,18 +7,28 @@ import { checkRelease, due, renew } from './renew-preview.mjs';
 
 const day = 86400;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const targets = [['linux-x64', 'appimage'], ['windows-x64', 'exe'], ['windows-x64', 'zip'],
+  ['macos-arm64', 'dmg'], ['macos-x64', 'dmg'], ['android', 'apk'], ['fnos', 'fpk']];
 const data = { version: '2.0.17', tag: 'jbots-v2.0.17', issuedAt: day, expiresAt: 31 * day,
-  sequence: 41, paused: true, rollout: 20, assets: Array.from({ length: 7 }, (_, i) => ({
+  sequence: 41, paused: true, rollout: 20, assets: targets.map(([platform, kind], i) => ({
+    platform, kind, build: platform === 'android' ? 17 : 0,
     name: `test-${i}`, size: 1, sha256: hash(String(i)), mode: 'manual', version: '2.0.1', signature: 'unchanged',
   })) };
+const interactive = { ...data, assets: data.assets.map((a, i) => ({ ...a, mode: i < 5 ? 'interactive' : 'manual' })) };
 
 test('续签边界、过期恢复和暂停灰度保持不变', () => {
   assert.equal(due(data, 21 * day), false);
   assert.throws(() => renew(data, 21 * day));
-  for (const time of [21 * day + 1, 32 * day]) {
-    assert.deepEqual(renew(data, time), { ...data, sequence: 42, issuedAt: time, expiresAt: time + 30 * day });
+  for (const original of [data, interactive]) {
+    for (const time of [21 * day + 1, 32 * day]) {
+      assert.deepEqual(renew(original, time), { ...original, sequence: 42, issuedAt: time, expiresAt: time + 30 * day });
+    }
   }
   assert.throws(() => renew({ ...data, sequence: Number.MAX_SAFE_INTEGER }, 32 * day));
+  for (const platform of ['android', 'fnos']) {
+    const assets = interactive.assets.map(a => a.platform === platform ? { ...a, mode: 'interactive' } : a);
+    assert.throws(() => renew({ ...interactive, assets }, 32 * day), /Unsupported preview package mode/);
+  }
 });
 
 test('按已签旧版而非工作树版本复验七包，拒绝缺包、错误摘要、篡改内容、错误校验表和草稿', async () => {
@@ -52,6 +62,7 @@ test('只有默认分支调度，签名和写入权限隔离，不构建产品',
   assert.match(dispatch.if, /refs\/heads\/main/);
   assert.match(dispatch.steps[0].run, /--ref develop/);
   assert.match(check.if, /refs\/heads\/develop/);
+  assert.equal(check.steps.at(-1).with.path.trim(), 'original.json\noriginal-desktop.json');
   assert.equal(sign.if, "needs.check.outputs.due == 'true'");
   assert.equal(sign.environment, 'jbots-preview-signing');
   assert.equal(publish.environment, 'jbots-preview-channel');
@@ -72,8 +83,7 @@ test('临时密钥完整续签，原始包签名不变，错误签名拒绝', as
   const secret = `${root}/secret`;
   execFileSync('minisign', ['-G', '-W', '-s', secret, '-p', `${root}/pub`], { windowsHide: true, stdio: 'ignore' });
   const key = readFileSync(`${root}/pub`, 'utf8').trim().split('\n').at(-1);
-  const original = signPayload({ ...data, schemaVersion: 1, product: 'jbots', channel: 'preview',
-    assets: data.assets.map((a, i) => ({ ...a, platform: String(i), build: 0, kind: 'zip' })) }, root, secret, key);
+  const original = signPayload({ ...interactive, schemaVersion: 1, product: 'jbots', channel: 'preview' }, root, secret, key);
   const old = verified(original, key);
   mkdirSync(`${root}/next`);
   const renewed = signPayload(renew(old), `${root}/next`, secret, key);

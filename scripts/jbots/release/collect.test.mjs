@@ -7,14 +7,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { installers, packages as releasePackages, platformInfo } from './collect.mjs';
 import { release } from './version.mjs';
 
 const version = release.desktop;
 const packages = {
   'linux-x64': [`JBots-${version}-x86_64.AppImage`],
   'windows-x64': [`JBots-Desktop-${version}-windows-x64.exe`, `JBots-Desktop-${version}-windows-x64-portable.zip`],
-  'macos-arm64': [`JBots-Desktop-${version}-macos-arm64.dmg`],
-  'macos-x64': [`JBots-Desktop-${version}-macos-x64.dmg`],
+  'macos-arm64': [`JBots-Desktop-${version}-macos-arm64.dmg`, `JBots-Desktop-${version}-macos-arm64.app.tar.gz`],
+  'macos-x64': [`JBots-Desktop-${version}-macos-x64.dmg`, `JBots-Desktop-${version}-macos-x64.app.tar.gz`],
 };
 const payload = file => `fixture: ${file}`;
 const sums = files => [...files].sort().map(file =>
@@ -39,7 +40,20 @@ function fixture(t) {
   return { cwd, input, dir, run, local: join(cwd, 'dist/jbots/release'), legacy: join(cwd, 'jbots-release') };
 }
 
-test('本地与旧 CI 入口各自输出相同五包和校验文件，不混入飞牛', t => {
+test('平台与发行包包含两个更新归档，安装包集合仍为原七包', () => {
+  for (const [name, files] of Object.entries(packages)) assert.deepEqual(platformInfo(name).files, files);
+  const mobileAndServer = [
+    `JBots-${release.android}-${release.build}-android-arm64-v8a-debug.apk`,
+    `JBots-Server-${release.fnos}-x86_64-debug.fpk`,
+  ];
+  assert.deepEqual(releasePackages, [...Object.values(packages).flat(), ...mobileAndServer]);
+  assert.deepEqual(installers, [
+    ...packages['linux-x64'], ...packages['windows-x64'],
+    packages['macos-arm64'][0], packages['macos-x64'][0], ...mobileAndServer,
+  ]);
+});
+
+test('本地与旧 CI 入口各自输出五个桌面安装包、两个更新归档和校验文件，不混入飞牛', t => {
   const { input, run, local, legacy } = fixture(t);
   mkdirSync(join(input, 'jbots-fnos-2.0.11-x86_64'));
   const files = Object.values(packages).flat();
@@ -68,8 +82,14 @@ for (const [label, change, error] of [
   ['旧版本归档', ({ input }) => mkdirSync(join(input, 'jbots-desktop-old-linux-x64')), /Unexpected desktop artifact/],
   ['额外的旧包', ({ dir }) => writeFileSync(join(dir('macos-x64'), 'old.dmg'), 'old'), /Unexpected artifact contents/],
   ['缺失平台', ({ dir }) => rmSync(dir('macos-x64'), { recursive: true }), /ENOENT/],
+  ['仅含 DMG 的旧归档', ({ dir }) => {
+    const [dmg, updater] = packages['macos-x64'];
+    const artifact = dir('macos-x64');
+    rmSync(join(artifact, updater));
+    writeFileSync(join(artifact, 'SHA256SUMS'), sums([dmg]));
+  }, /Unexpected artifact contents/],
   ['篡改摘要', ({ dir }) => writeFileSync(join(dir('macos-x64'), 'SHA256SUMS'), 'bad'), /Checksum mismatch/],
-  ['内容变化', ({ dir }) => writeFileSync(join(dir('macos-x64'), packages['macos-x64'][0]), 'bad'), /Checksum mismatch/],
+  ['更新包内容变化', ({ dir }) => writeFileSync(join(dir('macos-x64'), packages['macos-x64'][1]), 'bad'), /Checksum mismatch/],
   ['空包', ({ dir }) => writeFileSync(join(dir('macos-x64'), packages['macos-x64'][0]), ''), /empty package/],
   ['符号链接', ({ dir }) => {
     const file = join(dir('macos-x64'), packages['macos-x64'][0]);

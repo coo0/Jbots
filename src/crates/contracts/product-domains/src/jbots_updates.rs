@@ -305,6 +305,28 @@ impl WireAsset {
     }
 }
 
+/// Returns the exact signed payload bytes. The caller must validate the payload
+/// schema and its relationship to the authorized catalog offer before using it.
+pub fn verify_envelope(bytes: &[u8], public_keys: &[&str]) -> Result<Vec<u8>, Error> {
+    verify_signed_payload(bytes, public_keys).map(|(payload, _)| payload)
+}
+
+fn verify_signed_payload(
+    bytes: &[u8],
+    public_keys: &[&str],
+) -> Result<(Vec<u8>, PublicKey), Error> {
+    if bytes.len() > MAX_ENVELOPE {
+        return Err(Error::Envelope);
+    }
+    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Error::Envelope)?;
+    let key = trusted_key(&envelope.key_id, public_keys).ok_or(Error::UntrustedKey)?;
+    let signature = signature(&envelope.signature).ok_or(Error::Signature)?;
+    let signed = decode(&envelope.payload_base64, MAX_PAYLOAD).ok_or(Error::Envelope)?;
+    key.verify(&signed, &signature, false)
+        .map_err(|_| Error::Signature)?;
+    Ok((signed, key))
+}
+
 impl Catalog {
     /// `public_keys` must come from trusted product configuration, not the catalog.
     /// Use `None` for `previous` only if no checkpoint has ever been accepted.
@@ -314,15 +336,7 @@ impl Catalog {
         now: u64,
         previous: Option<&Checkpoint>,
     ) -> Result<Self, Error> {
-        if bytes.len() > MAX_ENVELOPE {
-            return Err(Error::Envelope);
-        }
-        let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Error::Envelope)?;
-        let key = trusted_key(&envelope.key_id, public_keys).ok_or(Error::UntrustedKey)?;
-        let signature = signature(&envelope.signature).ok_or(Error::Signature)?;
-        let signed = decode(&envelope.payload_base64, MAX_PAYLOAD).ok_or(Error::Envelope)?;
-        key.verify(&signed, &signature, false)
-            .map_err(|_| Error::Signature)?;
+        let (signed, key) = verify_signed_payload(bytes, public_keys)?;
         Self::from_verified_payload(&signed, key, now, previous)
     }
 
@@ -520,7 +534,12 @@ impl Asset {
         self.mode == Mode::Interactive
             && matches!(
                 self.target,
-                Target::LinuxX64 | Target::WindowsX64Portable | Target::AndroidArm64
+                Target::LinuxX64
+                    | Target::WindowsX64Setup
+                    | Target::WindowsX64Portable
+                    | Target::MacosArm64
+                    | Target::MacosX64
+                    | Target::AndroidArm64 // Preserve explicit opt-in in existing v1 catalogs.
             )
     }
 

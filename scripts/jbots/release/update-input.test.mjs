@@ -67,16 +67,47 @@ test('归档拒绝来源、版本、签名状态、文件清单和包字节不�
   await assert.rejects(verifyInput(root), /Package checksum mismatch/);
 });
 
-test('公开前校验把实际七包、受信签名、发行参数和前序绑定在一起', async t => {
+test('新发行输入和公开回读均要求两架构更新包且平台、摘要和大小正确', async t => {
+  const { root, dir, record, save, info } = await fixture(t);
+  assert.equal(record.files.length, 9);
+  assert.deepEqual(await verifyInput(root, { inspect: false }), record);
+  const native = record.files.filter(file => file.name.endsWith('.app.tar.gz'));
+  assert.deepEqual(native.map(file => file.platform).sort(), ['macos-arm64', 'macos-x64']);
+  const tar = native[0];
+  const original = { ...tar };
+  for (const [changes, reason] of [
+    [{ platform: native[1].platform }, /Package identity or signing mismatch/],
+    [{ signing: 'unsigned' }, /Package identity or signing mismatch/],
+    [{ size: 512 * 1024 * 1024 + 1 }, /Package exceeds update limit/],
+  ]) {
+    Object.assign(tar, changes);
+    save();
+    await assert.rejects(verifyInput(root, { inspect: false }), reason);
+    Object.assign(tar, original);
+  }
+  save();
+  writeFileSync(join(dir, tar.name), 'x'.repeat(tar.size));
+  await assert.rejects(verifyInput(root, { inspect: false }), /Package checksum mismatch/);
+  const legacy = { ...record, files: record.files.filter(file => !native.includes(file)) };
+  writeFileSync(join(root, 'release-manifest.json'), JSON.stringify(legacy));
+  await assert.rejects(verifyInput(root, { inspect: false }), /Unexpected package count/);
+  assert.throws(() => verifyPublicRelease({ ...info, assets: info.assets.filter(a => a.name !== tar.name) }, record, 42),
+    /Unexpected public asset count/);
+});
+
+test('公开前校验把实际发行包、受信签名、发行参数和前序绑定在一起', async t => {
   const { root, record } = await fixture(t);
-  const { catalog, publicKey } = dryRun(root, record, { sequence: 7 });
+  const { catalog, desktop, publicKey } = dryRun(root, record, { sequence: 7 });
   const env = { PREVIEW_SEQUENCE: '7', PREVIEW_ROLLOUT: '100', PREVIEW_PAUSED: 'false' };
-  const check = await preflightPreview(root, catalog, env, publicKey, catalog);
+  const preflight = (preview = catalog, manifest = desktop, settings = env) =>
+    preflightPreview(root, preview, settings, publicKey, catalog, manifest);
+  const check = await preflight();
   await assert.rejects(check(async () => null), /sequence/);
-  const tampered = JSON.parse(catalog);
-  tampered.signature = 'dGVzdA==';
-  await assert.rejects(preflightPreview(root, JSON.stringify(tampered), env, publicKey, catalog), /Minisign signature/);
-  await assert.rejects(preflightPreview(root, catalog, { ...env, PREVIEW_SEQUENCE: '8' }, publicKey, catalog), /sequence mismatch/);
+  const tamper = value => JSON.stringify({ ...JSON.parse(value), signature: 'dGVzdA==' });
+  await assert.rejects(preflight(tamper(catalog)), /Minisign signature/);
+  await assert.rejects(preflight(catalog, tamper(desktop)), /Minisign signature/);
+  await assert.rejects(preflightPreview(root, catalog, env, publicKey, catalog), /missing desktop manifest/);
+  await assert.rejects(preflight(catalog, desktop, { ...env, PREVIEW_SEQUENCE: '8' }), /sequence mismatch/);
 });
 
 test('公开回读只允许 GitHub 附件地址，拒绝跨域跳转、截断及同长篡改', async t => {
@@ -92,7 +123,7 @@ test('公开回读只允许 GitHub 附件地址，拒绝跨域跳转、截断及
   }
 });
 
-test('公开预览须匹配指定 ID、标签及归档重建的八附件', async t => {
+test('公开预览须匹配指定 ID、标签及归档重建的十附件', async t => {
   const { record, info } = await fixture(t);
   assert.doesNotThrow(() => verifyPublicRelease(info, record, '42'));
   assert.throws(() => verifyPublicRelease(info, record, 43), /ID mismatch/);

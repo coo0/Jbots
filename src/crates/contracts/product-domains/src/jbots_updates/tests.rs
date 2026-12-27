@@ -95,6 +95,21 @@ fn verifies_signature_before_payload_parsing() {
 }
 
 #[test]
+fn verifies_opaque_envelope_without_parsing_or_reserializing_payload() {
+    let verify =
+        |value: Value, keys: &[&str]| verify_envelope(&serde_json::to_vec(&value).unwrap(), keys);
+    assert_eq!(
+        verify(envelope(b"test"), &[KEY]).unwrap().as_slice(),
+        b"test"
+    );
+    assert_eq!(verify(envelope(b"Test"), &[KEY]), Err(Error::Signature));
+    assert_eq!(verify(envelope(b"test"), &[]), Err(Error::UntrustedKey));
+    let mut extra = envelope(b"test");
+    extra["unexpected"] = json!(true);
+    assert_eq!(verify(extra, &[KEY]), Err(Error::Envelope));
+}
+
+#[test]
 fn rejects_bad_schema_time_and_package_matrix() {
     let valid = payload();
     for (key, value) in [
@@ -243,6 +258,10 @@ fn retired_mixed_preview_checkpoint_survives_unified_version_numbering() {
     let accepted = Catalog::verify(historical, &[key], 1_798_212_226, None).unwrap();
     assert_eq!(accepted.version().to_string(), "2.0.17");
     assert_eq!(accepted.checkpoint().sequence, 51_806_294_568);
+    assert!(accepted
+        .assets()
+        .iter()
+        .all(|asset| asset.mode == Mode::Manual));
     assert_eq!(accepted.assets()[Target::AndroidArm64 as usize].build(), 17);
     assert_eq!(
         accepted.assets()[Target::FnosX64 as usize]
@@ -276,6 +295,9 @@ fn retired_mixed_preview_checkpoint_survives_unified_version_numbering() {
             asset["version"] = json!(revision);
             asset["build"] = json!(build);
             asset["name"] = json!(target.name(&version(revision).unwrap(), build));
+            if target.identity() == "com.jbots.desktop" {
+                asset["mode"] = json!("interactive");
+            }
         }
         check(&next, ISSUED, Some(&previous))
     };
@@ -288,6 +310,21 @@ fn retired_mixed_preview_checkpoint_survives_unified_version_numbering() {
         Err(Error::ChangedPackage(Target::AndroidArm64))
     ));
     let successor = set_version("2.0.2", "2.0.2", 18).unwrap();
+    assert_eq!(
+        successor
+            .assets()
+            .iter()
+            .filter(|asset| asset.interactive())
+            .map(Asset::target)
+            .collect::<Vec<_>>(),
+        [
+            Target::LinuxX64,
+            Target::WindowsX64Setup,
+            Target::WindowsX64Portable,
+            Target::MacosArm64,
+            Target::MacosX64,
+        ]
+    );
     for (target, installed) in [
         (Target::LinuxX64, InstalledVersion::Semver("2.0.1")),
         (Target::AndroidArm64, InstalledVersion::AndroidBuild(17)),

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checksums } from './collect.mjs';
+import { checksums, installers } from './collect.mjs';
 import { packages, writeDraft } from './draft.mjs';
 
 async function fixture(t) {
@@ -44,7 +44,7 @@ async function fixture(t) {
       Object.assign(record, JSON.parse(options.body));
       assert(record.prerelease);
       if (!record.draft) {
-        assert.equal(record.assets.length, 8);
+        assert.equal(record.assets.length, 10);
         assert.equal(record.make_latest, 'false');
       }
       return response(record);
@@ -89,11 +89,11 @@ async function fixture(t) {
   return mock;
 }
 
-test('创建七包草稿并回读，完全相同的重试零写入', async t => {
+test('创建十附件草稿并回读，完全相同的重试零写入', async t => {
   const mock = await fixture(t);
   assert.equal(await mock.run(), 10);
-  assert.equal(mock.record.assets.length, 8);
-  assert.equal(mock.live().length, 8);
+  assert.equal(mock.record.assets.length, 10);
+  assert.equal(mock.live().length, 10);
   mock.writes.length = 0;
   assert.equal(await mock.run(), 10);
   assert.deepEqual(mock.writes, []);
@@ -166,6 +166,24 @@ test('同一发行号升级安卓构建：恢复旧文件名、重试后仅保�
   assert(!mock.record.body.includes('jbots-backups'));
 });
 
+test('经旧指纹验证的七包草稿可迁移；元数据失败时仍保留原八附件', async t => {
+  const mock = await fixture(t);
+  await mock.run();
+  mock.record.assets = mock.record.assets.filter(a => !a.name.endsWith('.app.tar.gz'));
+  const fingerprint = createHash('sha256').update(await checksums(mock.dir, installers)).digest('hex');
+  mock.record.body = mock.record.body.replace(/[a-f0-9]{64}/, fingerprint);
+  mock.record.assets.find(a => a.name === 'SHA256SUMS').digest = `sha256:${fingerprint}`;
+  const before = structuredClone(mock.live());
+  assert.equal(before.length, 8);
+  mock.env.DRAFT_ID = String(mock.record.id);
+  mock.failMetadata = true;
+  await assert.rejects(mock.run(), /failed: 500/);
+  assert.deepEqual(mock.live(), before);
+  delete mock.failMetadata;
+  await mock.run();
+  assert.deepEqual(mock.record.assets.map(a => a.name).sort(), [...packages, 'SHA256SUMS'].sort());
+});
+
 test('旧包摘要或旧清单被替换时禁止任何写入', async t => {
   const { mock, old } = await previousBuild(t);
   for (const name of [old, 'SHA256SUMS']) {
@@ -191,8 +209,8 @@ for (const kind of ['corrupt', 'failRename', 'failMetadata']) {
     assert.deepEqual(mock.live(), old);
     delete mock[kind];
     assert.equal(await mock.run(), 10);
-    assert.equal(mock.record.assets.length, 8);
-    assert.equal(mock.live().length, 8);
+    assert.equal(mock.record.assets.length, 10);
+    assert.equal(mock.live().length, 10);
     assert(!mock.live().some(asset => asset.id === old[0].id));
   });
 }
@@ -215,7 +233,7 @@ test('Build All publishes only verified previews on develop', async t => {
   };
   await assert.rejects(mock.run(), /sequence must increase/);
   assert.equal(mock.record.draft, true);
-  assert.equal(mock.record.assets.length, 8);
+  assert.equal(mock.record.assets.length, 10);
   await mock.run();
   assert.equal(checks, 4);
   assert.equal(mock.record.draft, false);

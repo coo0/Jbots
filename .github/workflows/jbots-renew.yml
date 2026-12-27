@@ -35,17 +35,17 @@ jobs:
           package-manager-cache: false
       - &tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
-      - name: Read current channel without CDN caching
-        run: |
-          curl -fsS --max-time 30 --max-filesize 65536 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/coo0/Jbots/contents/v1/preview.json?ref=jbots-updates' -o original.json
-      - id: check
+      - name: Check renewal from one Git commit without CDN caching
+        id: check
         run: node scripts/jbots/release/renew-preview.mjs check
       - id: archive
         if: steps.check.outputs.due == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: original-${{ github.run_attempt }}
-          path: original.json
+          path: |
+            original.json
+            original-desktop.json
           retention-days: 2
           if-no-files-found: error
   sign:

@@ -45,6 +45,7 @@ fn package_kind() -> Result<&'static str, String> {
     }
     Ok(match std::env::consts::OS {
         "windows" => "nsh-zip",
+        "linux" if jbots_build() => "jbots-appimage",
         "linux" => "nsh-tar",
         _ => "nsh-app",
     })
@@ -192,6 +193,10 @@ fn cache_dir(kind: &str) -> Result<PathBuf, String> {
 struct DownloadAsset {
     url: String,
     signature: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -525,7 +530,8 @@ fn jbots_status_response(include_download: bool) -> Value {
     if !include_download {
         return Value::Null;
     }
-    let mut status = json!({ "pending": null, "download": null, "available": null });
+    let mut status =
+        json!({ "pending": null, "download": download_progress().clone(), "available": null });
     if let Some(report) = jbots_updates::last_report() {
         status["jbotsUpdate"] = json!(report);
     }
@@ -725,14 +731,25 @@ async fn stage_download(
         use futures::StreamExt;
         use tokio::io::AsyncWriteExt;
 
-        let client = http_client()?;
-        let response = client
-            .get(&platform.url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|error| format!("The update download failed: {error}"))?;
-        let total = response.content_length();
+        let response = if jbots_build() {
+            openbitfun_services_core::jbots_updates::native_response(&platform.url)
+                .await
+                .map_err(str::to_owned)?
+        } else {
+            http_client()?
+                .get(&platform.url)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|error| format!("The update download failed: {error}"))?
+        };
+        let mut total = response.content_length();
+        if jbots_build() {
+            if total.is_some() && total != platform.size {
+                return Err("package".into());
+            }
+            total = platform.size;
+        }
         if let Some(len) = total {
             if len > MAX_ARCHIVE_BYTES {
                 return Err(format!(
@@ -765,7 +782,7 @@ async fn stage_download(
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| format!("The update download failed: {error}"))?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
-            if downloaded > MAX_ARCHIVE_BYTES {
+            if downloaded > MAX_ARCHIVE_BYTES || (jbots_build() && Some(downloaded) > total) {
                 return Err(format!(
                     "Update archive exceeds maximum size limit ({} MiB)",
                     MAX_ARCHIVE_BYTES / (1024 * 1024)
@@ -788,6 +805,10 @@ async fn stage_download(
         drop(writer);
         activity.report(DownloadPhase::Verifying, downloaded, total);
         let sha256 = format!("{:x}", hasher.finalize());
+        if jbots_build() && (Some(downloaded) != total || platform.sha256.as_ref() != Some(&sha256))
+        {
+            return Err("package".into());
+        }
         Ok::<_, String>((temp_file, sha256))
     };
     let (temp_file, sha256) = tokio::select! {
@@ -818,7 +839,9 @@ async fn stage_download(
             crate::update_maintenance::validate_portable_update(temp_file.path())?;
         }
         #[cfg(target_os = "linux")]
-        crate::update_maintenance::validate_portable_update(temp_file.path())?;
+        if kind != "jbots-appimage" {
+            crate::update_maintenance::validate_portable_update(temp_file.path())?;
+        }
         update_api::commit_package_file(&dir, &record, temp_file)?;
         Ok::<_, String>(record.response())
     })
@@ -908,54 +931,131 @@ fn jbots_confirmation(report: Option<&JBotsUpdateReport>, url: &str, install: bo
     })
 }
 
-async fn jbots_transfer(
+// The seven-package catalog owns rollout and consent. Only its exact release
+// may supply a native package; macOS uses the companion archive, not the DMG.
+fn jbots_asset(
+    bytes: &[u8],
+    version: &str,
+    url: &str,
+    digest: &str,
+    size: u64,
+    platform: &str,
+    kind: &str,
+) -> Result<DownloadAsset, &'static str> {
+    let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| "catalog")?;
+    if manifest.version != version {
+        return Err("changed");
+    }
+    let asset = release_from_manifest(
+        manifest,
+        &current_version().map_err(|_| "installed")?,
+        platform,
+        kind,
+    )
+    .map_err(|_| "catalog")?
+    .and_then(|release| release.platform)
+    .ok_or("changed")?;
+    if !matches!(asset.size, Some(1..=MAX_ARCHIVE_BYTES))
+        || !asset
+            .sha256
+            .as_ref()
+            .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        || asset.signature.is_empty()
+    {
+        return Err("catalog");
+    }
+    if platform.starts_with("darwin-") {
+        let prefix = url.strip_suffix(".dmg").ok_or("changed")?;
+        if asset.url != format!("{prefix}.app.tar.gz") {
+            return Err("changed");
+        }
+    } else if asset.url != url
+        || asset.sha256.as_deref() != Some(digest)
+        || asset.size != Some(size)
+    {
+        return Err("changed");
+    }
+    Ok(asset)
+}
+
+async fn jbots_native_transfer(
     host: &NativeHost,
     url: &str,
     install: bool,
 ) -> Result<JBotsUpdateReport, &'static str> {
     use crate::update_maintenance::jbots as maintenance;
-    let _operation = UPDATE
-        .get_or_init(Default::default)
-        .try_lock()
-        .map_err(|_| "busy")?;
-    if !jbots_confirmation(jbots_updates::last_report().as_ref(), url, install) {
-        return Err("changed");
+    use base64::Engine;
+    if !maintenance::supported() {
+        return Err("manual");
     }
-    let mut package = if install {
-        match jbots_updates::prepare(url, true).await {
-            Ok(package) => package,
-            Err(code @ ("package" | "storage" | "manual" | "changed")) => {
-                // Do not keep offering a missing, damaged or withdrawn package.
-                return Ok(jbots_updates::remember(JBotsUpdateReport::failed(code)));
-            }
-            Err(code) => return Err(code),
+    let mut offer = jbots_updates::native_offer(url).await?;
+    let version = offer.report.version.as_deref().ok_or("changed")?;
+    let kind = package_kind().map_err(|_| "installed")?;
+    let asset = jbots_asset(
+        &offer.manifest,
+        version,
+        url,
+        &offer.sha256,
+        offer.size,
+        &platform_key(),
+        kind,
+    )?;
+    let dir = cache_dir(kind).map_err(|_| "storage")?;
+    // OpenBitFun accepts a base64-encoded minisign public key file.
+    let key = option_env!("JBOTS_CATALOG_PUBKEY").ok_or("configuration")?;
+    let pubkey = base64::engine::general_purpose::STANDARD
+        .encode(format!("untrusted comment: JBots\n{key}\n"));
+    if !install {
+        let activity = DownloadActivity {
+            host,
+            version: version.to_owned(),
+        };
+        activity.report(DownloadPhase::Downloading, 0, None);
+        if let Err(error) = stage_download(&activity, asset, dir, &pubkey, kind).await {
+            let code = match error.as_str() {
+                "Update download canceled" => "cancelled",
+                "network" => "network",
+                "storage" => "storage",
+                _ if error.starts_with("The update download failed") => "network",
+                _ => "package",
+            };
+            let _ = host.emit(
+                "openbitfun-update-failed",
+                json!({"version":version,"error":code}),
+            );
+            return Err(code);
         }
+        offer.report.status = "ready";
     } else {
-        let (sender, cancelled) = tokio::sync::oneshot::channel();
-        *CANCEL_DOWNLOAD
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|_| "busy")? = Some(sender);
-        let _cancellation = DownloadCancellation;
-        tokio::select! {
-            result = jbots_updates::prepare(url, false) => result?,
-            _ = cancelled => return Err("cancelled"),
+        let current = current_version().map_err(|_| "installed")?;
+        let record =
+            update_api::read_record_for_kind(&dir, &current, &update_api::platform(), kind)
+                .map_err(|_| "storage")?
+                .ok_or("package")?;
+        if record.version != version
+            || Some(&record.sha256) != asset.sha256.as_ref()
+            || record.signature != asset.signature
+        {
+            return Err("changed");
         }
-    };
-    let supported = package.interactive && maintenance::supported();
-    package.report.status = if install {
-        if !supported {
-            return Err("manual");
-        }
+        let path = dir.join(record.package_name().map_err(|_| "package")?);
+        let (path, digest) = tokio::task::spawn_blocking(move || {
+            update_api::verify_package_file(&path, &record, &pubkey).map_err(|_| "package")?;
+            Ok::<_, &'static str>((path, record.sha256))
+        })
+        .await
+        .map_err(|_| "package")??;
         jbots_updates::ensure_idle(host).await?;
         let operation = update_shell_operation();
         if !host.shell().offers(operation) {
             return Err("shell");
         }
-        let version = package.report.version.as_deref().ok_or("changed")?;
-        maintenance::install(&package.path, version, &package.sha256)
+        maintenance::install(&path, version, &digest)
             .await
-            .map_err(|_| "install")?;
+            .map_err(|error| {
+                log::warn!("JBots installation failed: {error}");
+                "install"
+            })?;
         host.shell_request(
             operation,
             Value::Null,
@@ -963,10 +1063,69 @@ async fn jbots_transfer(
         )
         .await
         .map_err(|_| "restart")?;
-        "submitted"
-    } else if supported {
-        "ready"
-    } else {
+        offer.report.status = "submitted";
+    }
+    Ok(jbots_updates::remember(offer.report))
+}
+
+async fn jbots_transfer(
+    host: &NativeHost,
+    url: &str,
+    install: bool,
+) -> Result<JBotsUpdateReport, &'static str> {
+    let _operation = UPDATE
+        .get_or_init(Default::default)
+        .try_lock()
+        .map_err(|_| "busy")?;
+    let offer = jbots_updates::last_report().ok_or("changed")?;
+    if !jbots_confirmation(Some(&offer), url, install) {
+        return Err("changed");
+    }
+    if offer.interactive {
+        return match jbots_native_transfer(host, url, install).await {
+            Err(code @ ("package" | "storage" | "manual" | "changed")) if install => {
+                Ok(jbots_updates::remember(JBotsUpdateReport::failed(code)))
+            }
+            other => other,
+        };
+    }
+    // Historical signed manual offers never authorize an installation.
+    let mut package = {
+        let (sender, cancelled) = tokio::sync::oneshot::channel();
+        *CANCEL_DOWNLOAD
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "busy")? = Some(sender);
+        let _cancellation = DownloadCancellation;
+        let activity = DownloadActivity {
+            host,
+            version: offer.version.ok_or("changed")?,
+        };
+        activity.report(DownloadPhase::Downloading, 0, None);
+        let progress = |downloaded, total| {
+            let phase = if downloaded == total {
+                DownloadPhase::Verifying
+            } else {
+                DownloadPhase::Downloading
+            };
+            activity.report(phase, downloaded, Some(total));
+        };
+        let result = tokio::select! {
+            result = jbots_updates::prepare(url, false, progress) => result,
+            _ = cancelled => Err("cancelled"),
+        };
+        if let Err(error) = &result {
+            let _ = host.emit(
+                "openbitfun-update-failed",
+                json!({ "version": activity.version, "error": error }),
+            );
+        }
+        result?
+    };
+    if package.interactive {
+        return Err("changed");
+    }
+    package.report.status = {
         // Reveal the exact verified file. Never run an installer or resolve a
         // path relative to the active (possibly remote) workspace.
         let path = package.path.clone();
@@ -998,9 +1157,12 @@ async fn jbots_action(host: &NativeHost, args: &Value, install: bool) -> Result<
     } else {
         jbots_transfer(host, url, install)
             .await
-            .unwrap_or_else(JBotsUpdateReport::failed)
+            .unwrap_or_else(|code| {
+                log::warn!("JBots {command} failed: {code}");
+                JBotsUpdateReport::failed(code)
+            })
     };
-    if matches!(report.status, "ready" | "saved" | "submitted") {
+    if matches!(report.status, "ready" | "saved" | "submitted" | "failed") {
         let _ = host.emit("update://availability", Value::Null);
     }
     Ok(json!({"jbotsUpdate": report}))
@@ -1116,6 +1278,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jbots_native_manifest_is_bound_to_the_confirmed_offer() {
+        let digest = "a".repeat(64);
+        let asset =
+            |name: &str| json!({"url": name, "size": 42, "signature":"sig", "sha256":digest});
+        let mut win = asset("portable.zip");
+        win["setup"] = asset("setup.exe");
+        let manifest = json!({"version":"99.0.0", "platforms": {
+            "windows-x86_64-nsh":win, "darwin-aarch64-nsh":asset("arm64.app.tar.gz"),
+            "darwin-x86_64-nsh":asset("x64.app.tar.gz"), "linux-x86_64-nsh":asset("linux.AppImage")
+        }})
+        .to_string();
+        for (target, kind, url) in [
+            ("windows-x86_64-nsh", "nsh-zip", "portable.zip"),
+            ("windows-x86_64-nsh", WINDOWS_SETUP_KIND, "setup.exe"),
+            ("darwin-aarch64-nsh", "nsh-app", "arm64.dmg"),
+            ("darwin-x86_64-nsh", "nsh-app", "x64.dmg"),
+            ("linux-x86_64-nsh", "jbots-appimage", "linux.AppImage"),
+        ] {
+            let select = |version, url| {
+                jbots_asset(manifest.as_bytes(), version, url, &digest, 42, target, kind)
+            };
+            assert!(select("99.0.0", url).is_ok());
+            assert!(select("99.0.1", url).is_err());
+            assert!(select("99.0.0", "different.dmg").is_err());
+        }
+    }
+
+    #[test]
     fn jbots_check_is_not_an_in_place_update_offer() {
         let report = JBotsUpdateReport {
             status: "manual",
@@ -1182,6 +1372,21 @@ mod tests {
                 data_dir: String::new(),
             },
         );
+        {
+            let activity = DownloadActivity {
+                host: &host,
+                version: "3.0.0".into(),
+            };
+            activity.report(DownloadPhase::Downloading, 25, Some(100));
+            assert!(jbots_status_response(false).is_null());
+            assert_eq!(jbots_status_response(true)["download"]["fraction"], 0.25);
+            activity.report(DownloadPhase::Verifying, 100, Some(100));
+            assert_eq!(
+                jbots_status_response(true)["download"]["phase"],
+                "verifying"
+            );
+        }
+        assert!(jbots_status_response(true)["download"].is_null());
         let args = json!({"request":{"jbotsUrl":"https://example.test/package"}});
         let denied = "JBots updates require the local desktop shell";
         assert_eq!(

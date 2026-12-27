@@ -1,10 +1,11 @@
 // Protected preview job only. Neither this command nor its verifier can change a channel.
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recheckPublicPreview, signCatalog, verifyCatalog } from './update-catalog.mjs';
+import { desktopInteractive, readManifestFile, recheckPublicPreview, signCatalogPair, verifyCatalog, verifyNativeManifest } from './update-catalog.mjs';
+import { hasNativeArchives } from './native-manifest.mjs';
 import { verifyInput } from './update-input.mjs';
 import { readPreviewPublicKey } from '../shared/services.mjs';
 import { readPreviewHead, retiredPreview, validateTransition } from './preview-channel.mjs';
@@ -42,30 +43,32 @@ export function signPreview(root, record, { sequence, rollout, paused }, secret,
   try {
     const path = join(dir, 'preview.key');
     writeFileSync(path, secret, { flag: 'wx', mode: 0o600 });
-    return signCatalog(root, record, { sequence, rollout, paused }, dir, path, publicKey);
+    return signCatalogPair(root, record, { sequence, rollout, paused, interactive: desktopInteractive(record) }, dir, path, publicKey);
   } finally {
     secret.fill(0);
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-export function verifyPreview(root, record, settings, catalog, publicKey) {
-  const data = verifyCatalog(root, record, catalog, publicKey);
+export function verifyPreview(root, record, settings, catalog, publicKey, { allowManual = true } = {}) {
+  const data = verifyCatalog(root, record, catalog, publicKey, desktopInteractive(record), { allowManual });
   for (const field of ['sequence', 'rollout', 'paused']) {
     assert.equal(data[field], settings[field], `Preview ${field} mismatch`);
   }
+  return data;
 }
 
 export async function preflightPreview(root, catalog, env = process.env,
-  publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url))), retired = retiredPreview()) {
+  publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url))), retired = retiredPreview(), desktop) {
   const settings = previewSettings(env, false);
   // Package structure was checked in the read-only signing job. Rebind the
   // release bytes and metadata here without running package inspectors with write access.
   const record = await verifyInput(root, { inspect: false });
-  verifyPreview(root, record, settings, catalog, publicKey);
+  const preview = verifyPreview(root, record, settings, catalog, publicKey);
+  verifyNativeManifest(root, record, desktop, preview, publicKey);
   return async gitApi => {
-    const { previous } = await readPreviewHead(gitApi);
-    validateTransition(catalog, publicKey, previous, undefined, retired);
+    const { previous, previousDesktop } = await readPreviewHead(gitApi);
+    validateTransition(catalog, publicKey, previous, undefined, retired, { desktop, previousDesktop });
   };
 }
 
@@ -87,18 +90,23 @@ async function main([action, root, out, ...extra]) {
     const settings = previewSettings(process.env, !staging);
     const publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url)));
     const file = join(out, 'preview.json');
+    const desktopFile = join(out, 'desktop.json');
     if (secret) mkdirSync(out, { recursive: true });
     assert(lstatSync(out).isDirectory(), 'Invalid preview output directory');
-    assert.deepEqual(readdirSync(out), secret ? [] : ['preview.json'], 'Unexpected preview output files');
     const record = await verifyInput(root);
+    const native = hasNativeArchives(record);
+    assert.deepEqual(readdirSync(out).sort(), secret ? [] : native ? ['desktop.json', 'preview.json'] : ['preview.json'],
+      'Unexpected preview output files');
     if (!staging) await recheckPublicPreview(record, settings.id);
-    if (!secret) {
-      const stat = lstatSync(file);
-      assert(stat.isFile() && stat.size <= 65536, 'Expected a regular preview catalog');
+    const { catalog, desktop } = secret ? signPreview(root, record, settings, secret, publicKey) : {
+      catalog: readManifestFile(file), desktop: native ? readManifestFile(desktopFile) : undefined,
+    };
+    const preview = verifyPreview(root, record, settings, catalog, publicKey, { allowManual: !secret });
+    verifyNativeManifest(root, record, desktop, preview, publicKey);
+    if (secret) {
+      writeFileSync(file, catalog, { flag: 'wx' });
+      if (desktop !== undefined) writeFileSync(desktopFile, desktop, { flag: 'wx' });
     }
-    const catalog = secret ? signPreview(root, record, settings, secret, publicKey) : readFileSync(file, 'utf8');
-    verifyPreview(root, record, settings, catalog, publicKey);
-    if (secret) writeFileSync(file, catalog, { flag: 'wx' });
     const label = staging ? 'preview candidate' : `public preview ${settings.id}`;
     console.log(`Verified ${label}, sequence ${settings.sequence}. No channel changed.`);
   } finally {

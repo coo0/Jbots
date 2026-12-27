@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import test from 'node:test';
 import { previewSettings, signPreview, takeSecret, verifyPreview } from './preview-catalog.mjs';
-import { recheckPublicPreview, verifyCatalog } from './update-catalog.mjs';
+import { assertPreviewModes, desktopInteractive, dryRun, recheckPublicPreview, verifyCatalog } from './update-catalog.mjs';
 import { release } from './version.mjs';
 
 const inputs = { PUBLIC_RELEASE_ID: '42', PREVIEW_SEQUENCE: '7', PREVIEW_ROLLOUT: '15', PREVIEW_PAUSED: 'false' };
@@ -48,7 +48,18 @@ test('仅匿名读取明确指定的公开预览，拒绝草稿、稳定发行�
   await assert.rejects(recheckPublicPreview({}, undefined, () => assert.fail('unexpected network')), /PUBLIC_RELEASE_ID/);
 });
 
-test('隔离演练身份签署的目录仅支持手动安装，独立复验绑定预览参数和包字节', t => {
+test('历史七包的 v1 目标只给五种桌面包匹配自动发行交互许可', () => {
+  const envelope = JSON.parse(readFileSync(new URL('./preview-2.0.17.json', import.meta.url), 'utf8'));
+  const { assets } = JSON.parse(Buffer.from(envelope.payloadBase64, 'base64'));
+  assertPreviewModes(assets);
+  assert.deepEqual(desktopInteractive({ files: assets }), [
+    'JBots-2.0.1-x86_64.AppImage', 'JBots-Desktop-2.0.1-windows-x64.exe',
+    'JBots-Desktop-2.0.1-windows-x64-portable.zip', 'JBots-Desktop-2.0.1-macos-arm64.dmg',
+    'JBots-Desktop-2.0.1-macos-x64.dmg',
+  ]);
+});
+
+test('自动签发五个桌面交互包、复验历史手动目录并拒绝越权策略', t => {
   if (spawnSync('minisign', ['-v'], { windowsHide: true }).error?.code === 'ENOENT') return t.skip('requires minisign');
   const root = mkdtempSync(join(tmpdir(), 'jbots-ephemeral-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -60,25 +71,42 @@ test('隔离演练身份签署的目录仅支持手动安装，独立复验绑�
   rmSync(key);
   const secret = takeSecret('sign', env);
   assert.deepEqual(env, {});
-  const name = 'JBots-test.AppImage';
   mkdirSync(join(root, 'jbots-release'));
-  const file = join(root, 'jbots-release', name);
-  writeFileSync(file, 'stub');
-  const record = { release, files: [{ name, platform: 'linux-x64', version: release.desktop, signing: 'not-certified',
-    size: 4, sha256: createHash('sha256').update('stub').digest('hex') }] };
+  const packages = [
+    ['linux-x64', 'JBots-test.AppImage'], ['windows-x64', 'JBots-test-windows-x64.exe'],
+    ['windows-x64', 'JBots-test-windows-x64-portable.zip'], ['macos-arm64', 'JBots-test-macos-arm64.dmg'],
+    ['macos-x64', 'JBots-test-macos-x64.dmg'], ['android', 'JBots-test.apk', 'jbots-debug-v2-v3'],
+    ['fnos', 'JBots-test.fpk', 'unsigned'],
+  ];
+  const files = packages.map(([platform, name, signing = 'not-certified']) => {
+    writeFileSync(join(root, 'jbots-release', name), name);
+    return { platform, name, signing, version: release.version, size: name.length,
+      sha256: createHash('sha256').update(name).digest('hex') };
+  });
+  const record = { release, files };
+  const interactive = files.slice(0, 5).map(file => file.name);
   const wrongKey = Buffer.from(publicKey, 'base64');
   wrongKey[2] ^= 1;
   const malformed = Buffer.from(secret);
   assert.throws(() => signPreview(root, record, settings, malformed, wrongKey.toString('base64')), /Minisign .* failed/);
   assert(malformed.every(byte => byte === 0));
-  const catalog = signPreview(root, record, { ...settings, interactive: [name] }, secret, publicKey);
+  const { catalog, desktop } = signPreview(root, record, settings, secret, publicKey);
+  assert.equal(desktop, undefined);
   assert(secret.every(byte => byte === 0));
-  assert.equal(verifyCatalog(root, record, catalog, publicKey).assets[0].mode, 'manual');
-  verifyPreview(root, record, settings, catalog, publicKey);
+  assert.deepEqual(verifyCatalog(root, record, catalog, publicKey, interactive).assets.map(a => a.mode),
+    ['interactive', 'interactive', 'interactive', 'interactive', 'interactive', 'manual', 'manual']);
+  verifyPreview(root, record, settings, catalog, publicKey, { allowManual: false });
+  const legacy = dryRun(root, record, settings);
+  verifyPreview(root, record, settings, legacy.catalog, legacy.publicKey);
+  assert.throws(() => verifyPreview(root, record, settings, legacy.catalog, legacy.publicKey, { allowManual: false }), /does not match/);
+  for (const names of [interactive.slice(1), [...interactive, files[5].name]]) {
+    const other = dryRun(root, record, { ...settings, interactive: names });
+    assert.throws(() => verifyPreview(root, record, settings, other.catalog, other.publicKey), /does not match/);
+  }
   for (const changed of [{ sequence: 8 }, { rollout: 16 }, { paused: true }]) {
     assert.throws(() => verifyPreview(root, record, { ...settings, ...changed }, catalog, publicKey), /mismatch/);
   }
-  writeFileSync(file, 'fake');
+  writeFileSync(join(root, 'jbots-release', files[0].name), 'fake');
   assert.throws(() => verifyPreview(root, record, settings, catalog, publicKey), /verification/);
 });
 

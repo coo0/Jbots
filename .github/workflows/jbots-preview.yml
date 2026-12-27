@@ -35,7 +35,7 @@ on:
         type: boolean
         default: false
       publish:
-        description: Update jbots-updates/v1/preview.json
+        description: Advance the signed jbots-updates manifests
         type: boolean
         default: false
 permissions:
@@ -91,7 +91,9 @@ jobs:
         id: archive
         with:
           name: jbots-signed-preview-${{ github.run_attempt }}
-          path: output/preview.json
+          path: |
+            output/preview.json
+            output/desktop.json
           if-no-files-found: error
           retention-days: 14
   verify:
@@ -141,7 +143,7 @@ jobs:
         run: node ../scripts/jbots/release/draft.mjs ../output/preview.json
       # Recheck anonymous public bytes before advancing the channel.
       - *verify
-      - name: Advance the preview catalog only
+      - name: Advance the signed preview manifests atomically
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/jbots/release/preview-channel.mjs output/preview.json

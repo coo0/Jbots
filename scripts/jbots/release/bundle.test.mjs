@@ -6,14 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checksums, hosts, platformInfo } from './collect.mjs';
+import { checksums, hosts, installers, platformInfo } from './collect.mjs';
 import { release } from './version.mjs';
 
 // Structural fixtures only. Real APK certificate and DMG architecture checks run in native jobs.
 const fixtures = String.raw`
-import io, json, sys, tarfile, zipfile
+import gzip, io, json, plistlib, struct, sys, tarfile, zipfile
 from pathlib import Path
 release = json.loads(sys.argv[1])
+malformed = sys.argv[2]
 def elf(machine):
     return b'\x7fELF\x02\x01\x01\0AI\x02' + bytes(7) + bytes([machine, 0])
 def pe(machine):
@@ -26,7 +27,38 @@ def tar(files):
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
     return buf.getvalue()
-for file in map(Path, sys.argv[2:]):
+def mac_tar(file, issue):
+    cpu = 0x0100000c if 'macos-arm64' in file.name else 0x01000007
+    def macho(kind):
+        return struct.pack('<8I', 0xfeedfacf, cpu, 0, kind, 0, 0, 0, 0)
+    prefix = 'JBots.app/Contents'
+    with tarfile.open(file, 'w:gz') as t:
+        def add(name, data=b'', kind=tarfile.REGTYPE, link='', mode=0o644):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname, info.mode, info.size = kind, link, mode, len(data)
+            t.addfile(info, io.BytesIO(data))
+        for path in ('JBots.app', prefix, prefix + '/MacOS', prefix + '/Frameworks',
+                     prefix + '/Resources', prefix + '/Resources/nsh'):
+            add(path, kind=tarfile.DIRTYPE, mode=0o755)
+        version = release['desktop']
+        add(prefix + '/Info.plist', plistlib.dumps(dict(
+            CFBundleIdentifier='com.jbots.desktop', CFBundleExecutable='JBots', CFBundlePackageType='APPL',
+            CFBundleVersion=version, CFBundleShortVersionString='0.0.0' if issue == 'version' else version)))
+        add(prefix + '/MacOS/JBots', macho(2), mode=0o755)
+        add(prefix + '/MacOS/jbots-desktop', kind=tarfile.SYMTYPE, link='../../outside' if issue == 'unsafe-link' else 'JBots')
+        if issue == 'wrong-arch': cpu = 0x01000007
+        add(prefix + '/Frameworks/libopenbitfun_desktop_lib.dylib', macho(6))
+        add(prefix + '/Resources/nsh/app.json', b'{"id":"com.jbots.desktop"}')
+        if issue != 'missing-ui': add(prefix + '/Resources/nsh/bundle.nshc', b'compiled bundle')
+        if issue == 'traversal': add(prefix + '/Resources/../outside', b'bad')
+        if issue == 'other-root': add('Extra.app', kind=tarfile.DIRTYPE)
+        if issue == 'collision': add(prefix + '/MacOS/JBOTS', b'bad')
+        if issue == 'hardlink': add(prefix + '/native', kind=tarfile.LNKTYPE, link=prefix + '/MacOS/JBots')
+        if issue == 'file-as-dir': add(prefix + '/MacOS/JBots/nested', b'bad')
+    if issue == 'truncated-gzip': file.write_bytes(file.read_bytes()[:-1])
+    if issue == 'trailing-data': file.write_bytes(gzip.compress(gzip.decompress(file.read_bytes()) + b'bad'))
+for file in map(Path, sys.argv[3:]):
+    if file.name.endswith('.app.tar.gz'): mac_tar(file, malformed if 'macos-arm64' in file.name else '')
     if file.suffix == '.exe': file.write_bytes(pe(0x14c))
     if file.suffix == '.dmg': file.write_bytes(file.name.encode() + b'koly' + bytes(508))
     if file.suffix == '.AppImage': file.write_bytes(elf(62))
@@ -49,7 +81,7 @@ for file in map(Path, sys.argv[2:]):
         file.write_bytes(tar({'app.tgz': app, 'manifest': manifest.encode()}))
 `;
 
-async function fixture(t) {
+async function fixture(t, malformed = '') {
   const cwd = mkdtempSync(join(tmpdir(), 'jbots bundle '));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const files = Object.fromEntries(Object.keys(hosts).map(p => [p, platformInfo(p).files]));
@@ -66,7 +98,7 @@ async function fixture(t) {
     mkdirSync(dir(p), { recursive: true });
   }
   const all = Object.entries(files).flatMap(([p, names]) => names.map(name => join(dir(p), name)));
-  execFileSync('python3', ['-I', '-c', fixtures, JSON.stringify(release), ...all], { cwd, windowsHide: true });
+  execFileSync('python3', ['-I', '-c', fixtures, JSON.stringify(release), malformed, ...all], { cwd, windowsHide: true });
   const sign = async p => writeFileSync(join(dir(p), hosts[p] ? 'SHA256SUMS' : `${files[p][0]}.sha256`), await checksums(dir(p), files[p]));
   for (const p of Object.keys(files)) await sign(p);
   const run = () => {
@@ -76,7 +108,7 @@ async function fixture(t) {
   return { cwd, dir, file, run, sign, sources, files };
 }
 
-test('归集不同已验证来源的七包，草稿文件与归档元数据分离', async t => {
+test('归集七个安装包与两个原生更新包，发行说明只列安装包', async t => {
   const { cwd, run, sources, files } = await fixture(t);
   const result = run();
   assert.equal(result.status, 0, result.stderr);
@@ -86,11 +118,41 @@ test('归集不同已验证来源的七包，草稿文件与归档元数据分�
   assert.equal(readFileSync(join(out, 'SHA256SUMS'), 'utf8'), await checksums(out, names));
   const record = JSON.parse(readFileSync(join(cwd, 'release-manifest.json')));
   assert.deepEqual(record.sources, sources);
-  assert.equal(record.files.length, 7);
+  assert.equal(record.files.length, 9);
   const notes = readFileSync(join(cwd, 'release-notes.md'), 'utf8');
-  for (const name of [...names, '飞牛桌面', '35730', '调试证书', '未签名']) assert(notes.includes(name));
+  assert.equal(installers.length, 7);
+  for (const name of [...installers, '飞牛桌面', '35730', '调试证书', '未签名']) assert(notes.includes(name));
+  for (const arch of ['arm64', 'x64']) {
+    const [dmg, tar] = record.files.filter(file => file.platform === `macos-${arch}`)
+      .sort((a, b) => Number(a.name.endsWith('.app.tar.gz')) - Number(b.name.endsWith('.app.tar.gz')));
+    assert.equal(tar.name, dmg.name.replace(/\.dmg$/, '.app.tar.gz'));
+    assert.equal(tar.signing, dmg.signing);
+    assert(!notes.includes(tar.name));
+  }
   assert.match(run().stderr, /already exists/);
 });
+
+for (const [issue, reason] of Object.entries({
+  version: /Wrong macOS bundle identity or version/,
+  'wrong-arch': /Wrong macOS Mach-O type or architecture/,
+  'missing-ui': /Incomplete macOS update bundle/,
+  traversal: /Unsafe macOS archive path/,
+  'other-root': /Unsafe macOS archive path/,
+  collision: /Duplicate macOS archive path/,
+  'unsafe-link': /Unsafe macOS archive entry/,
+  hardlink: /Unsafe macOS archive entry/,
+  'file-as-dir': /Invalid macOS archive directory layout/,
+  'truncated-gzip': /EOFError/,
+  'trailing-data': /Unexpected data after macOS tar terminator/,
+})) {
+  test(`已重算摘要的无效 macOS 更新包不能归集：${issue}`, async t => {
+    const { cwd, run } = await fixture(t, issue);
+    const result = run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, reason);
+    assert(!existsSync(join(cwd, 'jbots-release')));
+  });
+}
 
 test('更新演练为七包和目录签名，拒绝乱序、错钥、篡改与无效策略', async t => {
   if (spawnSync('minisign', ['-v'], { windowsHide: true }).error?.code === 'ENOENT') return t.skip('requires minisign');

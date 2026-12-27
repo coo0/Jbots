@@ -10,7 +10,7 @@ on:
         default: false
     outputs:
       bundle:
-        description: Verified seven-package candidate artifact ID
+        description: Verified release candidate artifact ID
         value: ${{ jobs.candidate.outputs.bundle }}
   workflow_dispatch:
     inputs:
@@ -101,6 +101,7 @@ jobs:
           name: test-only-update-catalog-${{ github.run_attempt }}
           path: |
             rehearsal/preview.json
+            rehearsal/desktop.json
             rehearsal/test.pub
           if-no-files-found: error
           retention-days: 1

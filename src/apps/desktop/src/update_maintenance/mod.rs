@@ -30,7 +30,9 @@ pub(crate) fn validate_portable_update(path: &std::path::Path) -> Result<(), Str
 
 #[cfg(any(target_os = "linux", windows))]
 fn portable_format() -> portable::Format {
-    if cfg!(windows) {
+    if cfg!(windows) && crate::jbots::enabled() {
+        portable::Format::JBotsZip
+    } else if cfg!(windows) {
         portable::Format::Zip
     } else {
         portable::Format::TarGz

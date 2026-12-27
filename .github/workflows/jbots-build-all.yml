@@ -149,7 +149,9 @@ jobs:
         id: archive
         with:
           name: jbots-signed-preview-${{ github.run_attempt }}
-          path: output/preview.json
+          path: |
+            output/preview.json
+            output/desktop.json
           if-no-files-found: error
           retention-days: 14
   catalog:

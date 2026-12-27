@@ -1,5 +1,25 @@
 use openbitfun_services_core::process_manager::create_command;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[path = "macos_jbots.rs"]
+mod jbots;
+
+pub(super) fn jbots_supported() -> bool {
+    jbots::installed_bundle().is_ok()
+}
+
+/// The caller must first verify the JBots catalog and its package signature,
+/// then request `app.restart` through the local shell after successful replacement.
+pub(super) async fn jbots_install(path: &Path, version: &str, sha256: &str) -> Result<(), String> {
+    let (path, version, sha256) = (path.to_owned(), version.to_owned(), sha256.to_owned());
+    tokio::task::spawn_blocking(move || jbots::install(&path, &version, &sha256))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
 
 pub(super) fn install_file(archive_path: &Path) -> io::Result<()> {
     let file = fs::File::open(archive_path)?;
@@ -30,25 +50,7 @@ fn install_reader<R: io::Read>(reader: R) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let unpack = stage.path().join("unpack");
-    fs::create_dir(&unpack)?;
-    // tar validates traversal and symlink parents during unpack.
-    tar::Archive::new(flate2::read::GzDecoder::new(reader)).unpack(&unpack)?;
-    let apps = fs::read_dir(&unpack)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|path| {
-            path.extension().is_some_and(|extension| extension == "app")
-                && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
-        })
-        .collect::<Vec<_>>();
-    if apps.len() != 1 {
-        return Err(io::Error::other(
-            "Update archive must contain one application bundle",
-        ));
-    }
-    let new_app = &apps[0];
+    let new_app = &unpack_bundle(reader, stage.path(), None)?;
     let name = executable
         .file_name()
         .ok_or_else(|| io::Error::other("Application binary name is unavailable"))?;
@@ -87,8 +89,45 @@ fn install_reader<R: io::Read>(reader: R) -> io::Result<()> {
     Ok(())
 }
 
+/// Unpack into a fresh directory in the private replacement stage.
+fn unpack_bundle(
+    reader: impl io::Read,
+    stage: &Path,
+    expected_app: Option<&str>,
+) -> io::Result<PathBuf> {
+    let unpack = stage.join("unpack");
+    fs::create_dir(&unpack)?;
+    // tar confines extraction to the destination, including through symlink parents.
+    tar::Archive::new(flate2::read::GzDecoder::new(reader)).unpack(&unpack)?;
+    let entries = fs::read_dir(&unpack)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    if let Some(name) = expected_app {
+        let app = unpack.join(name);
+        if entries.len() == 1
+            && entries[0] == app
+            && fs::symlink_metadata(&app).is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Ok(app);
+        }
+        return Err(io::Error::other(format!(
+            "Update archive must contain only a real {name} at its root"
+        )));
+    }
+    let mut apps = entries.into_iter().filter(|path| {
+        path.extension().is_some_and(|extension| extension == "app")
+            && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    });
+    match (apps.next(), apps.next()) {
+        (Some(app), None) => Ok(app),
+        _ => Err(io::Error::other(
+            "Update archive must contain one application bundle",
+        )),
+    }
+}
+
 /// `<Name>.app` for an executable at `<Name>.app/Contents/MacOS/<exe>`.
-fn bundle_of_executable(executable: &Path) -> io::Result<std::path::PathBuf> {
+fn bundle_of_executable(executable: &Path) -> io::Result<PathBuf> {
     let macos = executable.parent();
     let contents = macos.and_then(Path::parent);
     match (macos, contents, contents.and_then(Path::parent)) {

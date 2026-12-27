@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checksums, collect, hosts, manifest, platformInfo } from './collect.mjs';
+import { checksums, collect, hosts, installers, manifest, packages, platformInfo } from './collect.mjs';
 import { release } from './version.mjs';
 
 const desktop = Object.keys(hosts);
@@ -93,14 +93,15 @@ export async function bundle() {
       signing: platform === 'android' ? 'jbots-debug-v2-v3' : platform === 'fnos' ? 'unsigned' : 'not-certified',
       size: lstatSync(join(dir, name)).size,
     })));
-    const sums = await checksums(dir, files.map(file => file.name));
+    assert.deepEqual(files.map(file => file.name).sort(), [...packages].sort(), 'Unexpected release packages');
+    const sums = await checksums(dir, packages);
     const hashes = new Map(sums.trimEnd().split('\n').map(line => [line.slice(66), line.slice(0, 64)]));
-    assert.equal(hashes.size, 7);
-    assert.equal(new Set(hashes.values()).size, 7, 'Duplicate package bytes');
+    assert.equal(hashes.size, packages.length);
+    assert.equal(new Set(hashes.values()).size, packages.length, 'Duplicate package bytes');
     for (const file of files) file.sha256 = hashes.get(file.name);
     writeFileSync(join(dir, manifest), sums);
     const record = { schemaVersion: 1, release, sources, files };
-    const data = [JSON.stringify(record, null, 2) + '\n', notes(files)];
+    const data = [JSON.stringify(record, null, 2) + '\n', notes(files.filter(file => installers.includes(file.name)))];
     for (const [index, file] of metadata.entries()) {
       writeFileSync(file, data[index], { flag: 'wx' });
       written.push(file);

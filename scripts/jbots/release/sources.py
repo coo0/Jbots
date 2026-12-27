@@ -75,15 +75,21 @@ def resolve(key, run, sha, data, versions, current):
     return dict(run=run, sha=sha, artifact=expected, id=a['id'], digest=a['digest'])
 
 
-def unpack(archive, dest, digest):
+def unpack(archive, dest, digest, *, expected_names=None):
     archive.seek(0)
     require('sha256:' + hashlib.file_digest(archive, 'sha256').hexdigest() == digest, 'Artifact digest mismatch')
     with zipfile.ZipFile(archive) as z:
-        require(1 <= len(z.infolist()) <= 3, 'Unexpected file count')
+        entries = z.infolist()
+        names = {item.filename for item in entries}
+        require(1 <= len(entries) <= 3 and len(names) == len(entries), 'Unexpected file count or duplicate entry')
+        if expected_names is not None:
+            require(names == expected_names, 'Expected macOS DMG, native update tar and SHA256SUMS')
+        for item in entries:
+            require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', item.orig_filename) and
+                    stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG) and
+                    0 < item.file_size < 2**31, 'Invalid entry')
         dest.mkdir()
-        for item in z.infolist():
-            require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', item.filename) and
-                    not stat.S_ISLNK(item.external_attr >> 16) and 0 < item.file_size < 2**31, 'Invalid entry')
+        for item in entries:
             with z.open(item) as src, (dest / item.filename).open('xb') as out:
                 shutil.copyfileobj(src, out)
 
@@ -106,9 +112,13 @@ def main():
                                      for suffix in ('', '/jobs?filter=latest&per_page=100', '/artifacts?per_page=100')]
             cache[run] = info, jobs['jobs'], artifacts['artifacts']
         record = resolve(key, run, commit, cache[run], versions, current)
+        expected_names = None
+        if key.startswith('macos-'):
+            stem = f"JBots-Desktop-{versions['desktop']}-{key}"
+            expected_names = {f'{stem}.dmg', f'{stem}.app.tar.gz', 'SHA256SUMS'}
         with tempfile.TemporaryFile() as f:
             subprocess.run([*api, f"repos/{REPO}/actions/artifacts/{record['id']}/zip"], stdout=f, check=True)
-            unpack(f, root / record['artifact'], record['digest'])
+            unpack(f, root / record['artifact'], record['digest'], expected_names=expected_names)
         sources[key] = record
     Path('sources.json').write_text(json.dumps(sources, indent=2) + '\n')
 

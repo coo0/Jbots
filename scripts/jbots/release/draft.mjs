@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checksums, manifest, packages } from './collect.mjs';
+import { checksums, installers, manifest, packages } from './collect.mjs';
 import { release } from './version.mjs';
 
 const repo = 'coo0/Jbots';
@@ -103,17 +103,22 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
       // Only a cleanup interrupted after committing the new metadata needs this journal.
       for (const backup of JSON.parse(r.body.slice(journal.length, -4))) original.set(backup.label, backup);
     } else if (initial && !r.body.startsWith(`${marker}${fingerprint} -->`)) {
-      for (const name of names) {
+      // A managed legacy draft may contain just the seven installers. Select the
+      // old set by its checksum fingerprint, not by whether new tar files are live.
+      const findOld = name => {
         const candidates = r.assets.filter(a => !a.name.startsWith('staged-') && slot(a.label) === slot(name));
-        const old = candidates.find(a => a.name.startsWith('previous-')) ?? candidates[0];
-        assert(old?.state === 'uploaded' && /^sha256:[a-f0-9]{64}$/.test(old.digest), 'Missing old draft asset');
-        original.set(old.label, old);
-      }
-      const oldSums = [...original.keys()].filter(name => name !== manifest).sort()
-        .map(name => `${original.get(name).digest.slice(7)}  ${name}\n`).join('');
-      const digest = createHash('sha256').update(oldSums).digest('hex');
-      assert(r.body.startsWith(`${marker}${digest} -->`) && original.get(manifest).digest === `sha256:${digest}`,
-        'Old draft fingerprint mismatch');
+        return candidates.find(a => a.name.startsWith('previous-')) ?? candidates[0];
+      };
+      const checksum = findOld(manifest);
+      const previous = [packages, installers].map(set => set.map(findOld)).find(set => {
+        if (!set.every(a => a?.state === 'uploaded' && /^sha256:[a-f0-9]{64}$/.test(a.digest))) return false;
+        const oldSums = set.map(a => a.label).sort()
+          .map(name => `${set.find(a => a.label === name).digest.slice(7)}  ${name}\n`).join('');
+        const digest = createHash('sha256').update(oldSums).digest('hex');
+        return r.body.startsWith(`${marker}${digest} -->`) && checksum?.state === 'uploaded' && checksum.digest === `sha256:${digest}`;
+      });
+      assert(previous, 'Old draft fingerprint mismatch');
+      for (const asset of [...previous, checksum]) original.set(asset.label, asset);
     }
     for (const asset of assets.values()) {
       const old = original.get(asset.label);
@@ -177,9 +182,8 @@ export async function writeDraft({ cwd = process.cwd(), env = process.env, reque
       for (const name of names) {
         const oldName = oldNames.get(name);
         const previous = assets.get(`previous-${oldName}`);
-        if (!previous) continue;
-        if (matches(assets.get(name), name)) await change(assets.get(name), `staged-${name}`);
-        if (!(await state()).assets.has(oldName)) await change(previous, oldName);
+        if ((previous || !oldName) && matches(assets.get(name), name)) await change(assets.get(name), `staged-${name}`);
+        if (previous && !(await state()).assets.has(oldName)) await change(previous, oldName);
       }
     }
     throw error;
@@ -212,10 +216,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   delete process.env.GH_TOKEN; // Verification tools must not inherit the release-write token.
   const preflight = async () => {
     const { preflightPreview } = await import('./preview-catalog.mjs');
+    const { readManifestFile } = await import('./update-catalog.mjs');
     const file = process.argv[2];
-    const stat = file && lstatSync(file);
-    assert(stat?.isFile() && stat.size <= 65536, 'Expected a signed preview catalog');
-    return preflightPreview(process.cwd(), readFileSync(file, 'utf8'));
+    assert(file, 'Expected a signed preview catalog');
+    const catalog = readManifestFile(file);
+    const desktop = readManifestFile(join(dirname(file), 'desktop.json'));
+    return preflightPreview(process.cwd(), catalog, undefined, undefined, undefined, desktop);
   };
   const id = await writeDraft({ preflight, env: { ...process.env, GH_TOKEN } });
   console.log(`Verified JBots preview: ${id}`);

@@ -2,7 +2,8 @@ $ErrorActionPreference = 'Stop'
 $stage = $env:OBF_UPDATE_STAGE
 $target = $env:OBF_UPDATE_TARGET
 $backup = Join-Path $stage 'previous'
-$jbots = [bool]$env:JBOTS_UPDATE_ARCHIVE
+$archive = $env:JBOTS_UPDATE_ARCHIVE
+$jbots = [bool]$env:JBOTS_UPDATE_SHA256 -or [bool]$archive
 $root = if ($jbots) { 'JBots' } else { 'OpenBitFun' }
 $exe = if ($jbots) { 'jbots-desktop.exe' } else { 'openbitfun-desktop.exe' }
 $staged = Join-Path $stage $root
@@ -16,29 +17,74 @@ $parent = Get-Process -Id ([int]$env:OBF_UPDATE_PARENT)
 $null = $parent.Handle
 [System.IO.FileStream]$installerHandle = $null
 if ($jbots) {
-    if ($installer -or $env:JBOTS_UPDATE_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid JBots handoff.' }
-    Add-Type -AssemblyName System.IO.Compression
+    if ([bool]$installer -eq [bool]$archive -or $env:JBOTS_UPDATE_SHA256 -notmatch '\A[0-9a-f]{64}\z') {
+        throw 'Invalid JBots handoff.'
+    }
+    if ($archive) { Add-Type -AssemblyName System.IO.Compression }
     $restartArguments = $null
-    $installerHandle = [System.IO.File]::Open($env:JBOTS_UPDATE_ARCHIVE, 'Open', 'Read', 'Read')
+    $package = if ($installer) { $installer } else { $archive }
+    $installerHandle = [System.IO.File]::Open($package, 'Open', 'Read', 'Read')
 } elseif ($installer) {
     $installerHandle = [System.IO.File]::Open($installer, 'Open', 'Read', 'Read')
 }
-[System.IO.File]::WriteAllText((Join-Path $stage 'ready'), 'ready')
 $lock = $null
 
-# Re-check the exact staged bytes after the old process exits, before moving it.
+function Assert-JBotsIdentity($directory, $version) {
+    $manifest = Join-Path $directory 'openbitfun-package.json'
+    foreach ($path in @($manifest, (Join-Path $directory $exe))) {
+        if (-not [IO.File]::Exists($path) -or
+            ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Invalid JBots installation files.'
+        }
+    }
+    $info = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    if ($info.bundleId -cne 'com.jbots.desktop' -or $info.executable -cne $exe -or
+        $info.productId -cne 'jbots' -or $info.dataNamespace -cne 'jbots' -or
+        ($null -ne $info.target -and $info.target -cne 'x86_64-pc-windows-msvc') -or
+        $info.version -cne $version) {
+        throw 'Unexpected JBots package identity or version.'
+    }
+}
+
+function Get-JBotsInstallScope($version) {
+    for ($dir = [IO.DirectoryInfo]::new($target); $null -ne $dir; $dir = $dir.Parent) {
+        if (-not $dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unsafe JBots installation path.'
+        }
+    }
+    Assert-JBotsIdentity $target $version
+    $scope = $null
+    # The x64 helper uses the same registry view and AppId as JBots Inno Setup.
+    foreach ($hive in 'HKCU:', 'HKLM:') {
+        $key = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.jbots.desktop_is1"
+        $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if (-not $entry.InstallLocation -or -not [string]::Equals(
+                $entry.InstallLocation.TrimEnd([char]'\'), $target, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($scope -or $entry.UninstallString -notmatch '^"(.+\\unins[0-9]+\.exe)"$') {
+            throw 'Ambiguous or invalid JBots Setup registration.'
+        }
+        $uninstaller = $Matches[1]
+        if (-not [string]::Equals([IO.Path]::GetDirectoryName($uninstaller), $target,
+                [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected JBots uninstall path.' }
+        foreach ($path in @($uninstaller, [IO.Path]::ChangeExtension($uninstaller, '.dat'))) {
+            if (-not [IO.File]::Exists($path) -or
+                ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Invalid JBots Setup uninstall files.'
+            }
+        }
+        $scope = if ($hive -eq 'HKCU:') { '/CURRENTUSER' } else { '/ALLUSERS' }
+    }
+    if ([bool]$installer -ne [bool]$scope -or
+        (-not $installer -and [IO.Directory]::GetFiles($target, 'unins*.dat').Length)) {
+        throw 'The JBots update does not match the installation type.'
+    }
+    return $scope
+}
+
+# Re-check exact staged bytes after the old process exits, before moving it.
 function Assert-JBotsPayload {
-    if ($installed.bundleId -cne 'com.jbots.desktop' -or $installed.executable -cne $exe -or
-        $installed.productId -cne 'jbots' -or $installed.dataNamespace -cne 'jbots' -or
-        [IO.Directory]::GetFiles($target, 'unins*.dat').Length -or
-        ([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint) -or
-        ([IO.File]::GetAttributes($staged) -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Not a JBots portable installation.'
-    }
-    if ((Get-FileHash -InputStream $installerHandle -Algorithm SHA256).Hash -ne $env:JBOTS_UPDATE_SHA256) {
-        throw 'The JBots ZIP changed before installation.'
-    }
-    $installerHandle.Position = 0
+    if ([IO.File]::GetAttributes($staged) -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected staged link.' }
+    Assert-JBotsIdentity $staged $env:OBF_UPDATE_VERSION
     $zip = [IO.Compression.ZipArchive]::new($installerHandle, [IO.Compression.ZipArchiveMode]::Read, $true)
     try {
         $files = @{}
@@ -75,27 +121,52 @@ function Start-UpdatedApplication {
     }
 }
 
+if ($jbots) {
+    try { $scope = Get-JBotsInstallScope $env:OBF_UPDATE_CURRENT }
+    catch {
+        [IO.File]::WriteAllText((Join-Path $stage 'handoff-error'), $_.Exception.Message)
+        throw
+    }
+}
+[IO.File]::WriteAllText((Join-Path $stage 'ready'), 'ready')
 try {
     if (-not $parent.WaitForExit(60000)) {
         throw 'The application did not exit. The update can be retried.'
     }
     $lock = [System.IO.File]::Open($env:OBF_UPDATE_LOCK, 'OpenOrCreate', 'ReadWrite', 'None')
-    $installed = Get-Content -LiteralPath (Join-Path $target 'openbitfun-package.json') -Raw | ConvertFrom-Json
-    if ($installed.version -ne $env:OBF_UPDATE_CURRENT) {
-        throw 'The installed version changed before the update could be applied.'
+    if ($jbots) {
+        if ((Get-JBotsInstallScope $env:OBF_UPDATE_CURRENT) -ne $scope) {
+            throw 'The JBots installation scope changed before the update.'
+        }
+        if ((Get-FileHash -InputStream $installerHandle -Algorithm SHA256).Hash -ne $env:JBOTS_UPDATE_SHA256) {
+            throw 'The JBots package changed before installation.'
+        }
+        $installerHandle.Position = 0
+    } else {
+        $installed = Get-Content -LiteralPath (Join-Path $target 'openbitfun-package.json') -Raw | ConvertFrom-Json
+        if ($installed.version -ne $env:OBF_UPDATE_CURRENT) {
+            throw 'The installed version changed before the update could be applied.'
+        }
     }
     if ($installer) {
-        # Inno Setup restores the previous install scope and uninstall registration.
         $arguments = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /DIR="' + $target + '"'
+        if ($jbots) { $arguments += ' ' + $scope }
         $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
         if ($setup.ExitCode -eq 3010) {
             $result.rebootRequired = $true
         } elseif ($setup.ExitCode -ne 0) {
-            throw "OpenBitFun Setup exited with code $($setup.ExitCode)."
+            $name = if ($jbots) { 'JBots' } else { 'OpenBitFun' }
+            throw "$name Setup exited with code $($setup.ExitCode)."
         } else {
-            $updated = Get-Content -LiteralPath (Join-Path $target 'openbitfun-package.json') -Raw | ConvertFrom-Json
-            if ($updated.version -ne $env:OBF_UPDATE_VERSION) {
-                throw 'OpenBitFun Setup completed without updating this installation.'
+            if ($jbots) {
+                if ((Get-JBotsInstallScope $env:OBF_UPDATE_VERSION) -ne $scope) {
+                    throw 'JBots Setup did not preserve the installation scope.'
+                }
+            } else {
+                $updated = Get-Content -LiteralPath (Join-Path $target 'openbitfun-package.json') -Raw | ConvertFrom-Json
+                if ($updated.version -ne $env:OBF_UPDATE_VERSION) {
+                    throw 'OpenBitFun Setup completed without updating this installation.'
+                }
             }
             Start-UpdatedApplication
         }
@@ -145,6 +216,12 @@ try {
     }
 }
 if (-not $result.success -and $parent.HasExited -and -not [System.IO.Directory]::Exists($backup)) {
+    # After Setup commits, never mistake a failed candidate for the old app.
+    if ($jbots) {
+        try {
+            if ((Get-JBotsInstallScope $env:OBF_UPDATE_CURRENT) -ne $scope) { return }
+        } catch { return }
+    }
     $runner = Join-Path $target $exe
     if ([System.IO.File]::Exists($runner)) {
         $launch = @{FilePath = $runner; WorkingDirectory = $target}

@@ -19,7 +19,7 @@ test('更新演练固定来源、独立验包且无发布能力', () => {
   assert.match(JSON.stringify(candidate), /sources\.py.*bundle\.mjs.*verify-apk\.sh/);
   assert.match(JSON.stringify(rehearsal), /update-catalog\.mjs dry-run.*update-catalog\.mjs verify/);
   assert.doesNotMatch(JSON.stringify(check), /secrets\.|: *"write"|draft\.mjs|git push|gh release|cargo build/);
-  assert.equal(rehearsal.steps.at(-1).with.path.trim(), 'rehearsal/preview.json\nrehearsal/test.pub');
+  assert.equal(rehearsal.steps.at(-1).with.path.trim(), 'rehearsal/preview.json\nrehearsal/desktop.json\nrehearsal/test.pub');
 });
 
 test('总入口复用三个独立工作流，自动发布预览，所有构建成功后才能汇总', () => {
@@ -78,6 +78,16 @@ test('汇总不重新编译，唯一写作业只能读取本次已验证的归�
   assert.doesNotMatch(JSON.stringify(release), /cargo build|package-desktop|android\.mjs|package-fnos|secrets\./);
   const pin = workflow('android').jobs.sign.env.CERT;
   assert.ok(read('verify-apk.sh').includes(`cert=${pin}\n`));
+});
+
+test('统一发行归档携带完整包目录，上传前核对目录内九包摘要', () => {
+  const { steps } = release.jobs.verify;
+  const archive = steps.find(s => s.id === 'archive');
+  assert.deepEqual(archive.with.path.trim().split('\n'), ['jbots-release/', 'release-notes.md', 'release-manifest.json']);
+  const bundleIndex = steps.findIndex(s => s.run === 'node scripts/jbots/release/bundle.mjs');
+  const checksumIndex = steps.findIndex(s => s.run?.includes('(cd jbots-release && sha256sum -c SHA256SUMS)'));
+  assert(bundleIndex >= 0 && checksumIndex > bundleIndex && steps.indexOf(archive) > checksumIndex);
+  assert.equal(archive.with['if-no-files-found'], 'error');
 });
 
 test('总入口只复用无密钥候选构建，顶层独立签名与单端完全一致', () => {

@@ -20,10 +20,10 @@ export function platformInfo(name) {
   const [platform, arch] = hosts[name];
   const { target } = platforms.find(entry => entry.name === name);
   const os = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : 'linux';
-  const { installer } = desktopPackageFiles({ appName: 'JBots', version, os, arch: target });
+  const { installer, updater } = desktopPackageFiles({ appName: 'JBots', version, os, arch: target });
   const files = platform === 'linux'
     ? [`JBots-${version}-x86_64.AppImage`]
-    : platform === 'win32' ? [installer, `JBots-Desktop-${version}-windows-${arch}-portable.zip`] : [installer];
+    : platform === 'win32' ? [installer, `JBots-Desktop-${version}-windows-${arch}-portable.zip`] : [installer, updater];
   return { platform, arch, files };
 }
 
@@ -32,6 +32,7 @@ export const packages = [
   `JBots-${release.android}-${release.build}-android-arm64-v8a-debug.apk`,
   `JBots-Server-${release.fnos}-x86_64-debug.fpk`,
 ];
+export const installers = packages.filter(file => !file.endsWith('.app.tar.gz'));
 
 export async function checksums(dir, files) {
   const lines = [];

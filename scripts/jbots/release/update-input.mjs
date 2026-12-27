@@ -18,7 +18,7 @@ const expected = new Map([
 const platforms = [...Object.keys(hosts), 'android', 'fnos'];
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const sha256 = /^[0-9a-f]{64}$/;
-const assetNames = [...packages, manifest].sort();
+const maxUpdateSize = 512 * 1024 * 1024;
 const tag = `jbots-v${release.version}`;
 const script = name => fileURLToPath(new URL(name, import.meta.url));
 
@@ -49,6 +49,7 @@ function validateRecord(record) {
     assert.deepEqual({ platform, version, signing }, expected.get(name), `Package identity or signing mismatch: ${name}`);
     assert(positive(size) && typeof digest === 'string' && sha256.test(digest) && !digests.has(digest),
       `Invalid package size or digest: ${name}`);
+    assert(!name.endsWith('.app.tar.gz') || size <= maxUpdateSize, `Package exceeds update limit: ${name}`);
     digests.add(digest);
     files.set(name, { size, digest: `sha256:${digest}` });
   }
@@ -69,7 +70,7 @@ export async function verifyInput(root, { inspect = true } = {}) {
   const record = JSON.parse(readFileSync(metadata, 'utf8'));
   const { files, sums } = validateRecord(record);
   assert(lstatSync(dir).isDirectory(), 'Invalid release directory');
-  assert.deepEqual(readdirSync(dir).sort(), assetNames, 'Unexpected release files');
+  assert.deepEqual(readdirSync(dir).sort(), [...files.keys()].sort(), 'Unexpected release files');
   for (const [name, { size }] of files) {
     const stat = lstatSync(join(dir, name));
     assert(stat.isFile() && stat.size === size, `Invalid file or size mismatch: ${name}`);

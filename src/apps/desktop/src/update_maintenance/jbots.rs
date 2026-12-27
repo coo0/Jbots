@@ -8,10 +8,10 @@ pub(crate) fn supported() -> bool {
     #[cfg(target_os = "linux")]
     return appimage_installer().is_some();
     #[cfg(windows)]
-    return matches!(super::windows_setup_managed(), Ok(false));
-    // In particular, a DMG is not an upstream .app.tar.gz. Don't attempt to
-    // replace a bundle without a trusted signing team and notarization policy.
-    #[cfg(not(any(target_os = "linux", windows)))]
+    return super::windows::jbots_supported();
+    #[cfg(target_os = "macos")]
+    return super::macos::jbots_supported();
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     false
 }
 
@@ -26,7 +26,9 @@ pub(crate) async fn install(path: &Path, version: &str, sha256: &str) -> Result<
     return super::windows::jbots_install(path, version, sha256).await;
     #[cfg(target_os = "linux")]
     return install_appimage(path, sha256).await;
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    return super::macos::jbots_install(path, version, sha256).await;
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     Err("Manual JBots installation required".into())
 }
 

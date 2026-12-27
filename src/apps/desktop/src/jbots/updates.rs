@@ -40,16 +40,28 @@ fn directory() -> Result<std::path::PathBuf, &'static str> {
     Ok(paths.user_data_dir().join("jbots-update-discovery"))
 }
 
+pub(crate) async fn native_offer(url: &str) -> Result<jbots_updates::NativeOffer, &'static str> {
+    jbots_updates::native_offer(
+        &directory()?,
+        local_target().map_err(|_| "installed")?,
+        InstalledVersion::Semver(crate::VERSION),
+        url,
+    )
+    .await
+}
+
 pub(crate) async fn prepare(
     url: &str,
     install: bool,
+    progress: impl Fn(u64, u64) + Send + Sync,
 ) -> Result<jbots_updates::Prepared, &'static str> {
-    jbots_updates::prepare(
+    jbots_updates::prepare_with_progress(
         &directory()?,
         local_target().map_err(|_| "installed")?,
         InstalledVersion::Semver(crate::VERSION),
         url,
         install,
+        progress,
     )
     .await
 }
@@ -68,7 +80,11 @@ pub(crate) async fn check(force: bool) -> Report {
     if !configured() {
         return Report::disabled();
     }
-    remember(check_local(force).await.unwrap_or_else(Report::failed))
+    let report = check_local(force).await.unwrap_or_else(Report::failed);
+    if let Some(code) = report.error {
+        log::warn!("JBots update check failed: {code}");
+    }
+    remember(report)
 }
 
 pub(crate) fn remember(mut report: Report) -> Report {

@@ -60,6 +60,7 @@ test('retired mixed preview preserves its floor and package digests even when th
   const make = (version, build, sequence = old.sequence + 1, changed = old.assets) => sign(sequence, {
     version, tag: `jbots-v${version}`,
     assets: changed.map((a, i) => ({ ...a, version, build: a.build ? build : 0,
+      mode: i < 5 ? 'interactive' : 'manual',
       sha256: createHash('sha256').update(`new package ${i}`).digest('hex') })),
   });
   const next = make('2.0.2', 18);
@@ -87,6 +88,12 @@ test('retired mixed preview preserves its floor and package digests even when th
   assert.throws(() => validateTransition(sign(old.sequence + 2, { version: '2.0.1', assets: verified(next, key).assets }),
     key, next, undefined, retired), /Version rollback/);
   assert.throws(() => validateTransition(next, key, undefined, undefined, historical), /AssertionError/);
+  for (const [index, mode] of [[5, 'interactive'], [6, 'interactive'], [1, 'automatic']]) {
+    const invalid = verified(next, key);
+    invalid.assets[index].mode = mode;
+    assert.throws(() => validateTransition(sign(invalid.sequence, invalid), key, retired, undefined, retired),
+      /Unsupported preview package mode/);
+  }
 });
 
 test('only a standalone single-file preview branch is writable, with non-force and idempotent updates', async t => {

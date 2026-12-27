@@ -48,7 +48,7 @@ test('签名密钥仅在保护环境的单个步骤可用，只归档签名目�
   assert.equal(preview.on.workflow_call.inputs.catalog.required, true);
   assert.equal(JSON.stringify(preview).match(/secrets\./g).length, 1);
   assert.doesNotMatch(JSON.stringify([sign, verify]), /GH_TOKEN|github\.token/);
-  assert.equal(sign.steps.at(-1).with.path, 'output/preview.json');
+  assert.equal(sign.steps.at(-1).with.path.trim(), 'output/preview.json\noutput/desktop.json');
   assert.equal(sign.outputs.catalog, '${{ steps.archive.outputs.artifact-id }}');
   assert.deepEqual(verify.needs, ['candidate', 'sign']);
   assert.equal(verify.environment, undefined);

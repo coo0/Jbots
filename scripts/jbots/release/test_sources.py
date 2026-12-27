@@ -84,6 +84,27 @@ class Sources(unittest.TestCase):
                     self.get()
                 obj[key] = old
 
+    def test_mac_artifact_requires_both_native_packages_and_checksums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for arch in ('arm64', 'x64'):
+                stem = f'JBots-Desktop-2.0.0-macos-{arch}'
+                install, update, sums = f'{stem}.dmg', f'{stem}.app.tar.gz', 'SHA256SUMS'
+                for i, names in enumerate(((install, update, sums), (install, sums), (install, update),
+                                           (install, update.replace(arch, 'wrong'), sums), (install, update, 'extra'))):
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, 'w') as z:
+                        for name in names:
+                            z.writestr(name, b'fixture')
+                    dest = Path(tmp) / f'{arch}-{i}'
+                    digest = 'sha256:' + hashlib.sha256(buf.getvalue()).hexdigest()
+                    if i:
+                        with self.assertRaisesRegex(ValueError, 'Expected macOS DMG'):
+                            unpack(buf, dest, digest, expected_names={install, update, sums})
+                        self.assertFalse(dest.exists())
+                    else:
+                        unpack(buf, dest, digest, expected_names={install, update, sums})
+                        self.assertEqual({p.name for p in dest.iterdir()}, {install, update, sums})
+
     def test_archive_digest_and_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             for i, name in enumerate(('JBots.zip', '../bad', 'dir/nested', '/absolute')):
