@@ -259,7 +259,7 @@ start_service() {
         --hostname jbots-link --join-public-key-file "$JBOTS_STATE_DIR/join.pub" ||
         start_failed '无法启动或记录 JBots Link 节点。'
     deadline=$((SECONDS + 8))
-    until owns_listener "$link_pidfile" "$link_port"; do
+    until owns_listener "$link_pidfile" "$link_port" "$link"; do
         if (( SECONDS >= deadline )) || ! running "$link_pidfile"; then
             start_failed 'JBots 内置 Link 节点未就绪，请检查程序版本、端口占用和运行依赖。'
         fi
