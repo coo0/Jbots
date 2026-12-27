@@ -2,7 +2,14 @@
 # Exercise the packaged hooks without touching fnOS or a real service.
 set -euo pipefail
 work=$(mktemp -d)
+shell_only=0
+if [[ ${1:-} == --upgrade-shell ]]; then shell_only=1; shift; fi
+fixture_pid=
 cleanup() {
+    if [[ -n $fixture_pid ]]; then
+        kill "$fixture_pid" 2>/dev/null || true
+        wait "$fixture_pid" 2>/dev/null || true
+    fi
     if [[ -n ${TRIM_APPDEST:-} && $TRIM_APPDEST == "$work/app" ]]; then
         "$work/cmd/main" stop >/dev/null 2>&1 || true
     fi
@@ -39,6 +46,10 @@ export TRIM_PKGVAR=$PWD/var TRIM_APPDEST=$PWD/app TRIM_APPNAME=jbots-relay TRIM_
 unset TRIM_TEMP_LOGFILE wizard_jbots_purge
 option=$(jq -er '.[] | .items[] | select(.type == "checkbox" and .field == "wizard_jbots_purge" and .initValue == "") | .options[0].value' wizard/uninstall)
 [[ $option == purge ]]
+# A legacy pre-hook could stop the service without creating a snapshot.
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+[[ ! -e var/state/.jbots-upgrades ]]
+grep -qx keep var/state/marker
 TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
 TRIM_APP_STATUS=UPGRADE wizard_jbots_purge=$option cmd/uninstall_init
 TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
@@ -64,6 +75,87 @@ for value in "$option" '["purge"]' unknown; do
     grep -q '数据' error
 done
 grep -qx keep var/state/marker
+
+# A record can refer even to the hook shell itself. argv/comm may look like
+# JBots, but only the kernel executable identifies the service.
+TRIM_APP_STATUS=UPGRADE bash -c '
+    read -r stat < /proc/$$/stat
+    read -ra fields <<< "${stat##*) }"
+    printf "%s %s\n" "$$" "${fields[19]}" > var/state/relay.pid
+    exec cmd/upgrade_init
+'
+snapshot=$store/$(cat "$store/latest")
+grep -qx 0 "$snapshot/resume"
+[[ ! -e var/state/relay.pid && ! -e var/state/.resume-upgrade ]]
+
+sleep_bin=$(command -v sleep)
+mkdir unrelated
+cp -- "$sleep_bin" unrelated/jbots-relay
+bash -c 'exec -a "$1" "$2" 60' _ "$TRIM_APPDEST/bin/jbots-relay" "$PWD/unrelated/jbots-relay" &
+fixture_pid=$!
+printf '%s 0\n' "$fixture_pid" > var/state/link.pid
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+kill -0 "$fixture_pid"
+[[ ! -e var/state/link.pid ]]
+kill "$fixture_pid"
+wait "$fixture_pid" 2>/dev/null || true
+fixture_pid=
+
+# A process with no PID record (or an obsolete record) remains a blocker,
+# including when the executable has been deleted under fnOS's target alias.
+ln -s app target
+cp -- "$sleep_bin" app/bin/jbots-relay
+app/bin/jbots-relay 60 &
+fixture_pid=$!
+for ((i=0; i<100; i++)); do
+    [[ /proc/$fixture_pid/exe -ef app/bin/jbots-relay ]] && break
+    sleep 0.02
+done
+[[ /proc/$fixture_pid/exe -ef app/bin/jbots-relay ]]
+latest=$(cat "$store/latest")
+printf '%s 0\n' "$fixture_pid" > var/state/relay.pid
+for phase in stop upgrade-backup verify-upgrade recover-copy; do
+    if TRIM_APPDEST=$PWD/target cmd/main "$phase" 2>error; then exit 1; fi
+    grep -Fq "PID $fixture_pid" error
+    kill -0 "$fixture_pid"
+done
+rm app/bin/jbots-relay
+cp -- "$sleep_bin" app/bin/jbots-relay
+[[ $(readlink "/proc/$fixture_pid/exe") == "$PWD/app/bin/jbots-relay (deleted)" ]]
+if TRIM_APPDEST=$PWD/target TRIM_APP_STATUS=UPGRADE cmd/upgrade_init 2>error; then exit 1; fi
+grep -Fq "PID $fixture_pid" error
+[[ $(cat "$store/latest") == "$latest" ]]
+grep -qx keep var/state/marker
+
+# With the real birth stamp, the deleted executable can be stopped safely.
+# A failure after stopping must not lose the running intent on upgrade retry.
+read -r stat < "/proc/$fixture_pid/stat"
+read -ra fields <<< "${stat##*) }"
+printf '%s %s\n' "$fixture_pid" "${fields[19]}" > var/state/relay.pid
+cp var/state/fnos-settings saved-settings
+printf 'invalid\n' > var/state/fnos-settings
+if TRIM_APPDEST=$PWD/target TRIM_APP_STATUS=UPGRADE cmd/upgrade_init 2>error; then exit 1; fi
+grep -q '设置' error
+! kill -0 "$fixture_pid" 2>/dev/null
+wait "$fixture_pid" 2>/dev/null || true
+fixture_pid=
+[[ $(cat "$store/latest") == "$latest" && -f var/state/.resume-upgrade ]]
+mv saved-settings var/state/fnos-settings
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+grep -qx 1 "$store/$(cat "$store/latest")/resume"
+TRIM_APP_STATUS=STOP cmd/main stop
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+snapshot=$store/$(cat "$store/latest")
+grep -qx 0 "$snapshot/resume"
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+[[ -f $snapshot/completed && ! -e var/state/.resume-upgrade ]]
+if cmd/main status; then exit 1; else [[ $? == 3 ]]; fi
+rm app/bin/jbots-relay
+if [[ $shell_only == 1 ]]; then
+    printf '%s\n' 'fnOS shell upgrade checks passed'
+    exit 0
+fi
 
 # Use real listeners so process/FD ownership checks are exercised. Only the
 # TLS probe is stubbed; the Unix health probe reaches the fixture over curl.
@@ -204,6 +296,16 @@ cmd/main start
 TRIM_APP_STATUS=UPGRADE cmd/main stop
 TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
 TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+cmd/main status
+before=$(cat var/state/relay.pid)
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+[[ $(cat var/state/relay.pid) == "$before" ]]
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_init
+# Exercise the other ordering: fnOS starts the new service before callback.
+TRIM_APP_STATUS=UPGRADE cmd/main start
+before=$(cat var/state/relay.pid)
+TRIM_APP_STATUS=UPGRADE cmd/upgrade_callback
+[[ $(cat var/state/relay.pid) == "$before" ]]
 cmd/main status
 cmd/main stop
 TRIM_APP_STATUS=UPGRADE cmd/upgrade_init

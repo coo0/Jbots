@@ -1,4 +1,5 @@
 #!/bin/bash
-# Older releases did not create snapshots. Do not invent one after replacement.
+# An installed older upgrade_init may run before this package is applied.
+# If it did not create a snapshot, do not invent one after replacement.
 [[ -n ${TRIM_PKGVAR:-} && -e $TRIM_PKGVAR/state/.jbots-upgrades/latest ]] || exit 0
 exec "${0%/*}/main" verify-upgrade

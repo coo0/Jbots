@@ -102,32 +102,56 @@ running() {
         actual=$(process_birth "$pid") && [[ $actual == "$expected" ]]
 }
 
+# Compare the kernel executable, not argv, comm or a process name substring.
+# fnOS exposes target through an alias; procfs can show the volume path, even
+# after an executable has been unlinked or replaced.
 process_matches() {
-    local image
-    [[ /proc/$1/exe -ef $2 ]] && return 0
-    image=$(readlink -- "/proc/$1/exe") && [[ $image == "$2 (deleted)" ]]
+    [[ /proc/$1/exe -ef $2 || $4 == "$2" || $4 == "$2 (deleted)" ||
+        $4 == "$3" || $4 == "$3 (deleted)" ]]
+}
+
+record_upgrade_resume() {
+    local pid binary image marker=$state/.resume-upgrade
+    if [[ -e $marker || -L $marker ]]; then
+        [[ -f $marker && ! -L $marker && -O $marker && $(stat -c '%h' -- "$marker") == 1 ]] ||
+            fail '升级运行状态记录异常，已中止操作。'
+        return 0
+    fi
+    if running "$relay_pidfile" && binary=$(realpath -m -- "$relay") &&
+        image=$(readlink -- "/proc/$pid/exe" 2>/dev/null) && process_matches "$pid" "$relay" "$binary" "$image"; then
+        touch "$marker" || fail '无法记录升级前运行状态。'
+    fi
 }
 
 stop_process() {
-    local pid i binary
+    local pid i binary image birth
     if [[ -e $1 || -L $1 ]]; then
         [[ ! -L $1 && -f $1 && -O $1 && $(stat -c '%h' -- "$1") == 1 ]] || return 1
     fi
-    if running "$1"; then
-        binary=$(realpath -e -- "$2") && process_matches "$pid" "$binary" || return 1
-        kill -TERM "$pid" 2>/dev/null || ! running "$1" || return 1
-        for ((i=0; i<25; i++)); do
-            running "$1" || break
-            sleep 0.2
-        done
-        if running "$1"; then
-            process_matches "$pid" "$binary" || return 1
-            kill -KILL "$pid" 2>/dev/null || ! running "$1" || return 1
-            for ((i=0; i<10; i++)); do
-                running "$1" || break
+    if [[ -f $1 ]] && read -r pid birth < "$1" && [[ -n $birth && $(process_birth "$pid") == "$birth" ]]; then
+        binary=$(realpath -m -- "$2") || return 1
+        if ! image=$(readlink -- "/proc/$pid/exe" 2>/dev/null); then
+            [[ $(process_birth "$pid") != "$birth" ]] || return 1
+        elif process_matches "$pid" "$2" "$binary" "$image" && [[ $(process_birth "$pid") == "$birth" ]]; then
+            kill -TERM "$pid" 2>/dev/null || [[ $(process_birth "$pid") != "$birth" ]] || return 1
+            for ((i=0; i<25; i++)); do
+                [[ $(process_birth "$pid") == "$birth" ]] || break
                 sleep 0.2
             done
-            running "$1" && return 1
+            if [[ $(process_birth "$pid") == "$birth" ]]; then
+                if image=$(readlink -- "/proc/$pid/exe" 2>/dev/null) && process_matches "$pid" "$2" "$binary" "$image"; then
+                    if [[ $(process_birth "$pid") == "$birth" ]]; then
+                        kill -KILL "$pid" 2>/dev/null || [[ $(process_birth "$pid") != "$birth" ]] || return 1
+                    fi
+                elif [[ $(process_birth "$pid") == "$birth" ]]; then
+                    return 1
+                fi
+                for ((i=0; i<10; i++)); do
+                    [[ $(process_birth "$pid") == "$birth" ]] || break
+                    sleep 0.2
+                done
+                [[ $(process_birth "$pid") != "$birth" ]] || return 1
+            fi
         fi
     fi
     rm -f -- "$1"
@@ -159,9 +183,9 @@ spawn_process() {
 # Check socket ownership so an unrelated port occupant cannot appear ready.
 owns_listener() {
     local pid address status inode fd
-    local hex_port bind=${3:-0100007F}
+    local hex_port bind=${4:-0100007F}
     printf -v hex_port '%04X' "$2"
-    running "$1" || return 1
+    running "$1" && [[ /proc/$pid/exe -ef $3 ]] || return 1
     while read -r _ address _ status _ _ _ _ _ inode _; do
         [[ $address == "$bind:$hex_port" && $status == 0A && $inode != 0 ]] || continue
         for fd in /proc/"$pid"/fd/*; do
@@ -173,7 +197,7 @@ owns_listener() {
 
 owns_nas_socket() {
     local pid flags type status inode path fd
-    [[ -S $nas_socket && ! -L $nas_socket ]] && running "$relay_pidfile" || return 1
+    [[ -S $nas_socket && ! -L $nas_socket ]] && running "$relay_pidfile" && [[ /proc/$pid/exe -ef $relay ]] || return 1
     while read -r _ _ _ flags type status inode path; do
         [[ $flags == 00010000 && $type == 0001 && $status == 01 && $inode != 0 ]] || continue
         [[ $path == "$nas_socket" || $path -ef $nas_socket ]] || continue
@@ -187,8 +211,8 @@ owns_nas_socket() {
 service_listening() {
     local nas_bind=00000000
     if [[ ${JBOTS_NAS_LOOPBACK:-} == 1 ]]; then nas_bind=0100007F; fi
-    owns_listener "$link_pidfile" "$link_port" &&
-        owns_listener "$relay_pidfile" "$relay_port" "$nas_bind" &&
+    owns_listener "$link_pidfile" "$link_port" "$link" &&
+        owns_listener "$relay_pidfile" "$relay_port" "$relay" "$nas_bind" &&
         owns_nas_socket
 }
 
@@ -221,6 +245,7 @@ start_service() {
     fi
     service_listening && admin_http_ready && https_ready "$state/relay-tls/cert.pem" "$relay_port" localhost /directory/health && return 0
     stop_service || fail '无法清理上一次的 JBots 进程，请重试停止。'
+    require_stopped '启动已中止。'
     [[ -x $link && -x $relay && -r $TRIM_APPDEST/admin/index.html ]] || fail '安装包缺少 Link 节点、中继程序或管理台文件。'
     command -v curl >/dev/null || fail '系统缺少 curl，无法检查 JBots 启动状态。'
     init_gateway
@@ -335,22 +360,32 @@ check_uninstall_tree() {
     [[ -d $state && ! -L $state && -O $state && $state -ef /proc/$$/fd/9 &&
         $(stat -c '%a' -- "$state") == 700 ]] || fail 'JBots 状态目录已变更或权限异常，不会删除数据。'
     check_uninstall_mounts
-    unexpected=$(find -P . -xdev \( ! -uid "$EUID" -o ! \( -type d -o -type f \) -o \
+    unexpected=$(find -P "${1:-.}" -xdev \( ! -uid "$EUID" -o ! \( -type d -o -type f \) -o \
         \( -type f -links +1 \) \) -printf x -quit) || fail '无法完整检查 JBots 私有数据，不会删除数据。'
     [[ -z $unexpected ]] || fail 'JBots 私有数据含链接、特殊文件或非包用户所有的条目，不会删除数据。'
 }
 
 require_stopped() {
-    local exe process
+    local exe pid image role relay_path link_path
+    local active_relay=${2:-} active_link=${3:-}
+    relay_path=$(realpath -m -- "$relay") && link_path=$(realpath -m -- "$link") ||
+        fail "无法确认 JBots 程序路径。$1"
     for exe in /proc/[0-9]*/exe; do
-        process=$(readlink -- "$exe" 2>/dev/null) || continue
-        if [[ $exe -ef $relay || $exe -ef $link ]]; then
-            fail '检测到仍在运行的 JBots 进程，请先停服；不会删除数据。'
+        image=$(readlink -- "$exe" 2>/dev/null) || continue
+        pid=${exe#/proc/}
+        pid=${pid%/exe}
+        if [[ $pid == "$active_relay" && $exe -ef $relay || $pid == "$active_link" && $exe -ef $link ]]; then
+            continue
         fi
-        case $process in
-            "$relay"|"$link"|"$relay (deleted)"|"$link (deleted)")
-                fail '检测到仍在运行的 JBots 进程，请停止后重试；不会删除数据。' ;;
-        esac
+        if process_matches "$pid" "$relay" "$relay_path" "$image"; then
+            role=中继
+        elif process_matches "$pid" "$link" "$link_path" "$image"; then
+            role='Link 节点'
+        else
+            continue
+        fi
+        process_birth "$pid" >/dev/null || continue
+        fail "检测到仍在运行的 JBots $role（PID $pid），请确认该进程已退出后重试。$1"
     done
 }
 
@@ -369,13 +404,20 @@ upgrade_state() {
     local store=.jbots-upgrades snapshot digest copy marker name pkgvar state resume=0
     pkgvar=$(realpath -e -- "$TRIM_PKGVAR") || fail '无法定位私有数据目录。'
     state=$pkgvar/state
-    if [[ $1 == upgrade-backup ]]; then
-        if running "$relay_pidfile" || [[ -f $state/.resume-upgrade ]]; then resume=1; fi
-        stop_service || fail '无法安全停止 JBots，已中止升级。'
-    fi
-    require_stopped
     cd -P -- "$state" && [[ . -ef /proc/$$/fd/9 ]] || fail '无法定位升级状态目录。'
-    check_uninstall_tree
+    case $1 in
+        upgrade-backup)
+            record_upgrade_resume
+            if [[ -f $state/.resume-upgrade ]]; then resume=1; fi
+            stop_service || fail '无法安全停止 JBots，已中止升级。'
+            require_stopped '已中止升级，未创建快照。'
+            check_uninstall_tree
+            ;;
+        recover-copy)
+            require_stopped '未生成恢复副本。'
+            check_uninstall_tree
+            ;;
+    esac
     if [[ $1 == upgrade-backup ]]; then
         state_file "$state/issuer.key" && (state_file "$state/gateway.key" || state_file "$state/admin.json") ||
             fail '私有状态不完整，已中止升级。'
@@ -396,17 +438,25 @@ upgrade_state() {
             fail '升级备份未通过校验，已中止升级。请检查磁盘空间，保留原数据，确认旧版后再启动。'
         return
     fi
-    read -r name < "$store/latest" && [[ $name =~ ^before\.[a-zA-Z0-9]{8}$ ]] || fail '无法识别升级前快照。'
+    state_file "$store/latest" && read -r name < "$store/latest" && [[ $name =~ ^before\.[a-zA-Z0-9]{8}$ ]] ||
+        fail '无法识别升级前快照。'
     snapshot=$store/$name
+    # The application center may already have restarted the new service. Verify
+    # the offline snapshot without traversing or modifying its live data tree.
+    if [[ $1 == verify-upgrade ]]; then check_uninstall_tree "$snapshot"; fi
     digest=$(state_digest "$snapshot/state") && [[ $digest == "$(cat -- "$snapshot/digest")" ]] ||
         fail '升级前快照校验失败，请保留现场，勿降级或覆盖数据库。'
     if [[ $1 == verify-upgrade && -f $snapshot/resume && ! -e $snapshot/completed ]]; then
-        if grep -qx 1 "$snapshot/resume"; then
-            load_settings
-            start_service
+        read -r resume < "$snapshot/resume" && [[ $resume == 0 || $resume == 1 ]] || fail '无法识别升级前运行状态。'
+        load_settings
+        local pid active_relay= active_link=
+        if service_listening; then
+            if running "$relay_pidfile"; then active_relay=$pid; fi
+            if running "$link_pidfile"; then active_link=$pid; fi
         fi
-        touch "$snapshot/completed" || fail '无法记录升级完成状态。'
-        rm -f -- "$state/.resume-upgrade"
+        require_stopped '升级后检查未完成，未启动 JBots。' "$active_relay" "$active_link"
+        if [[ $resume == 1 ]]; then start_service; fi
+        rm -f -- "$state/.resume-upgrade" && touch "$snapshot/completed" || fail '无法记录升级完成状态。'
     fi
     if [[ $1 == recover-copy ]]; then
         # Explicit, offline recovery only. Never replace a potentially migrated DB.
@@ -432,7 +482,7 @@ uninstall_state() {
     fi
     load_settings
     stop_service || fail '无法安全停止 JBots 服务，不会删除数据。'
-    require_stopped
+    require_stopped '不会删除数据。'
     check_uninstall_tree
     find -P . -xdev -depth -mindepth 1 -delete &&
         [[ ! -L $state && $state -ef /proc/$$/fd/9 ]] && rmdir -- "$state" ||
@@ -446,7 +496,7 @@ case ${1:-} in
         prepare_uninstall
         check_uninstall_mounts
         if [[ ! -e $state && ! -L $state ]]; then
-            require_stopped
+            require_stopped '不会删除数据。'
             exit 0
         fi
         ;;
@@ -503,13 +553,13 @@ case $1 in
     uninstall) uninstall_state ;;
     stop)
         if [[ ${TRIM_APP_STATUS:-} == UPGRADE ]]; then
-            if running "$relay_pidfile"; then
-                touch "$state/.resume-upgrade" || fail '无法记录升级前运行状态。'
-            fi
+            record_upgrade_resume
         else
-            rm -f -- "$state/.resume-upgrade"
+            rm -f -- "$state/.resume-upgrade" || fail '无法清除升级运行状态记录。'
         fi
-        stop_service || fail 'JBots 未在限定时间内停止，请稍后重试。' ;;
+        stop_service || fail 'JBots 未在限定时间内停止，请稍后重试。'
+        require_stopped '停止操作未完成。'
+        ;;
     status)
         [[ -f $settings ]] || exit 3
         load_settings
