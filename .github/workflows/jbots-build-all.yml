@@ -2,7 +2,7 @@ name: JBots Build All
 on:
   push:
     branches: [develop]
-    paths: ['products/jbots/build-all.txt', 'scripts/jbots/release/collect.mjs']
+    paths: ['products/jbots/build-all.txt', '.github/workflows/jbots-build-all.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -163,7 +163,7 @@ jobs:
       bundle: ${{ needs.release.outputs.bundle }}
       catalog: ${{ needs.sign-preview.outputs.catalog }}
   resume-2-0-2:
-    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && github.event_name == 'push' && github.event.before == '09e5982cdc5895da1cd4c61fbec76b77a06b08fb' && startsWith(github.event.head_commit.message, '续发 2.0.2：')
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && github.event_name == 'push' && github.event.before == '369b1340be52cd0c233d9e1c8644d0f497ffef92' && startsWith(github.event.head_commit.message, '续发 2.0.2：')
     environment: jbots-preview-channel
     concurrency: jbots-preview-channel
     permissions:
@@ -212,12 +212,12 @@ jobs:
           verifyPreview('verified', await verifyInput('verified'), previewSettings(process.env, false),
             readFileSync('output/preview.json','utf8'), readPreviewPublicKey(process.cwd()));
           JS
-      - name: Publish verified seven packages for the original build commit
+      - name: Publish verified seven packages from the original build commit
         working-directory: verified
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_PREVIEW: 'true'
-        run: GITHUB_SHA=09e5982cdc5895da1cd4c61fbec76b77a06b08fb node ../scripts/jbots/release/draft.mjs ../output/preview.json
+        run: node ../scripts/jbots/release/draft.mjs ../output/preview.json
       - run: node scripts/jbots/release/preview-catalog.mjs verify verified output
       - run: node scripts/jbots/release/preview-channel.mjs output/preview.json
         env:
