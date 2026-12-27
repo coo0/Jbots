@@ -1,6 +1,6 @@
 {
   // JBots release metadata is separate from OpenBitFun's workspace version.
-  "version": "2.0.2",
+  "version": "2.0.3",
   "channel": "preview",
-  "notes": "统一三端版本上报，自动刷新已绑定设备版本，修复预览更新签名与发行前检查。"
+  "notes": "桌面接入原生更新流程，支持下载进度、取消和验签后安装；修复飞牛覆盖升级时的进程误判和运行状态恢复。"
 }
