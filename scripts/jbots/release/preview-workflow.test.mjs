@@ -43,7 +43,9 @@ test('签名密钥仅在保护环境的单个步骤可用，只归档签名目�
   assert.equal(sign.environment, 'jbots-preview-signing');
   const signing = sign.steps.find(step => step.env?.JBOTS_PREVIEW_SECRET_B64);
   assert.deepEqual(signing.env, { JBOTS_PREVIEW_SECRET_B64: '${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}' });
-  assert.match(signing.run, /action=sign\n.*JBots Build All.*action=sign-candidate.*\n.*preview-catalog\.mjs "\$action" verified output/);
+  assert.equal(signing.run, 'node scripts/jbots/release/preview-catalog.mjs sign verified output');
+  assert.match(sign.if, /needs.candidate.result == 'success' && !inputs.bundle/);
+  assert.equal(preview.on.workflow_call.inputs.catalog.required, true);
   assert.equal(JSON.stringify(preview).match(/secrets\./g).length, 1);
   assert.doesNotMatch(JSON.stringify([sign, verify]), /GH_TOKEN|github\.token/);
   assert.equal(sign.steps.at(-1).with.path, 'output/preview.json');
@@ -65,7 +67,7 @@ test('按不可变归档编号复验，只有复验成功后的渠道作业可�
     assert.equal(job.steps.find(s => s.uses?.startsWith('actions/checkout')).with['persist-credentials'], false);
     const ids = job.steps.filter(s => s.uses?.startsWith('actions/download-artifact')).map(s => [s.with.path, s.with['artifact-ids']]);
     const expected = [['verified', '${{ inputs.bundle || needs.candidate.outputs.bundle }}']];
-    if (job !== sign) expected.push(['output', '${{ needs.sign.outputs.catalog }}']);
+    if (job !== sign) expected.push(['output', '${{ inputs.catalog || needs.sign.outputs.catalog }}']);
     assert.deepEqual(ids, expected);
   }
   assert.equal(channel.steps.at(-2).run, verification);
@@ -75,6 +77,6 @@ test('按不可变归档编号复验，只有复验成功后的渠道作业可�
   assert.equal(publish.if, "inputs.bundle != ''");
   assert.equal(publish.run, 'node ../scripts/jbots/release/draft.mjs ../output/preview.json');
   assert.deepEqual(publish.env, { GH_TOKEN: '${{ github.token }}', PUBLISH_PREVIEW: 'true' });
-  assert.match(channel.if, /inputs.bundle != '' && github.workflow == 'JBots Build All' && needs.sign.result == 'success'/);
+  assert.match(channel.if, /inputs.bundle != '' && inputs.catalog != '' && github.workflow == 'JBots Build All' && needs.sign.result == 'skipped'/);
   assert.equal(JSON.stringify(preview).match(/github\.token/g).length, 2);
 });

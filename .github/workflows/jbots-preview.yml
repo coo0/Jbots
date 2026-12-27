@@ -8,6 +8,9 @@ on:
       bundle:
         type: string
         required: true
+      catalog:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       sources:
@@ -51,7 +54,7 @@ jobs:
       sources: ${{ inputs.sources }}
       candidate_only: true
   sign:
-    if: always() && !cancelled() && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && (needs.candidate.result == 'success' || (needs.candidate.result == 'skipped' && inputs.bundle != '' && github.workflow == 'JBots Build All'))
+    if: always() && !cancelled() && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && needs.candidate.result == 'success' && !inputs.bundle
     needs: candidate
     environment: jbots-preview-signing
     runs-on: ubuntu-24.04
@@ -83,10 +86,7 @@ jobs:
       - name: Sign the verified preview with the dedicated update key
         env:
           JBOTS_PREVIEW_SECRET_B64: ${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}
-        run: |
-          action=sign
-          if [[ "$GITHUB_WORKFLOW" == 'JBots Build All' ]]; then action=sign-candidate; fi
-          node scripts/jbots/release/preview-catalog.mjs "$action" verified output
+        run: node scripts/jbots/release/preview-catalog.mjs sign verified output
       - uses: actions/upload-artifact@v6
         id: archive
         with:
@@ -106,7 +106,7 @@ jobs:
       - &catalog
         uses: actions/download-artifact@v7
         with:
-          artifact-ids: ${{ needs.sign.outputs.catalog }}
+          artifact-ids: ${{ inputs.catalog || needs.sign.outputs.catalog }}
           merge-multiple: true
           path: output
       - *tools
@@ -116,7 +116,7 @@ jobs:
   channel:
     if: >-
       always() && !cancelled() && github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' &&
-      ((inputs.bundle != '' && github.workflow == 'JBots Build All' && needs.sign.result == 'success') ||
+      ((inputs.bundle != '' && inputs.catalog != '' && github.workflow == 'JBots Build All' && needs.sign.result == 'skipped') ||
       (inputs.bundle == '' && needs.verify.result == 'success' && (inputs.publish == true || github.event_name == 'push')))
     needs: [candidate, sign, verify]
     environment: jbots-preview-channel

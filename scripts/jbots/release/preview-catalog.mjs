@@ -87,7 +87,7 @@ async function main([action, root, out, ...extra]) {
     const settings = previewSettings(process.env, !staging);
     const publicKey = readPreviewPublicKey(fileURLToPath(new URL('../../../', import.meta.url)));
     const file = join(out, 'preview.json');
-    if (action === 'sign') mkdirSync(out, { recursive: true });
+    if (secret) mkdirSync(out, { recursive: true });
     assert(lstatSync(out).isDirectory(), 'Invalid preview output directory');
     assert.deepEqual(readdirSync(out), secret ? [] : ['preview.json'], 'Unexpected preview output files');
     const record = await verifyInput(root);

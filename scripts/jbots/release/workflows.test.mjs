@@ -39,11 +39,21 @@ test('总入口复用三个独立工作流，自动发布预览，所有构建�
 });
 
 test('总入口仅把已验证归档编号交给预览目录工作流，不传密钥', () => {
+  const direct = all.jobs['sign-preview'];
+  const standalone = workflow('preview').jobs.sign;
+  assert.equal(direct.needs, 'release');
+  assert.equal(direct.environment, 'jbots-preview-signing');
+  assert.deepEqual(direct.permissions, { contents: 'read', actions: 'read' });
+  assert.deepEqual(direct.outputs, standalone.outputs);
+  const steps = structuredClone(standalone.steps);
+  steps.find(step => step.with?.path === 'verified').with['artifact-ids'] = '${{ needs.release.outputs.bundle }}';
+  steps.find(step => step.env?.JBOTS_PREVIEW_SECRET_B64).run = 'node scripts/jbots/release/preview-catalog.mjs sign-candidate verified output';
+  assert.deepEqual(direct.steps, steps);
   assert.deepEqual(all.jobs.catalog, {
-    needs: 'release',
+    needs: ['release', 'sign-preview'],
     permissions: { contents: 'write', actions: 'read' },
     uses: './.github/workflows/jbots-preview.yml',
-    with: { bundle: '${{ needs.release.outputs.bundle }}' },
+    with: { bundle: '${{ needs.release.outputs.bundle }}', catalog: '${{ needs.sign-preview.outputs.catalog }}' },
   });
   assert.equal(release.on.workflow_call.outputs.bundle.value, '${{ jobs.verify.outputs.bundle }}');
 });

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import test from 'node:test';
 import { previewSettings, signPreview, takeSecret, verifyPreview } from './preview-catalog.mjs';
@@ -79,4 +80,17 @@ test('隔离演练身份签署的目录仅支持手动安装，独立复验绑�
   }
   writeFileSync(file, 'fake');
   assert.throws(() => verifyPreview(root, record, settings, catalog, publicKey), /verification/);
+});
+
+test('候选签名自动创建输出目录，输入缺失时不生成目录文件', t => {
+  const root = mkdtempSync(join(tmpdir(), 'jbots-stage-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, 'output');
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./preview-catalog.mjs', import.meta.url)),
+    'sign-candidate', join(root, 'missing-input'), out], {
+    env: { ...inputs, JBOTS_PREVIEW_SECRET_B64: 'dGVzdA==' }, windowsHide: true, encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /missing-input/);
+  assert.deepEqual(readdirSync(out), []);
 });

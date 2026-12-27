@@ -108,11 +108,56 @@ jobs:
       actions: read
       contents: write
     uses: ./.github/workflows/jbots-release.yml
-  catalog:
+  # Bind the signing environment here, as for Android. Pass only artifact IDs downstream.
+  sign-preview:
     needs: release
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PREVIEW_SEQUENCE: ${{ github.run_id }}
+      PREVIEW_ROLLOUT: '100'
+      PREVIEW_PAUSED: 'false'
+    environment: jbots-preview-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      catalog: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.release.outputs.bundle }}
+          merge-multiple: true
+          path: verified
+      - name: Prepare verification tools without signing credentials
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+      - name: Sign the verified preview with the dedicated update key
+        env:
+          JBOTS_PREVIEW_SECRET_B64: ${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}
+        run: node scripts/jbots/release/preview-catalog.mjs sign-candidate verified output
+      - uses: actions/upload-artifact@v6
+        id: archive
+        with:
+          name: jbots-signed-preview-${{ github.run_attempt }}
+          path: output/preview.json
+          if-no-files-found: error
+          retention-days: 14
+  catalog:
+    needs: [release, sign-preview]
     permissions:
       contents: write
       actions: read
     uses: ./.github/workflows/jbots-preview.yml
     with:
       bundle: ${{ needs.release.outputs.bundle }}
+      catalog: ${{ needs.sign-preview.outputs.catalog }}
