@@ -166,14 +166,77 @@ async fn native_offer_from(
     let manifest = verify_envelope(envelope.as_bytes(), &[key]).map_err(reason)?;
     // Do not hand off an offer whose authorizing catalog expired while fetching.
     report_for(&catalog, target, local, &seed, checked_at)?;
+    // Keep the original signed envelope, never a trusted deserialized offer.
+    // Failure to cache must not invalidate an otherwise verified online update.
+    if let Err(error) = cache_desktop(dir, &envelope) {
+        log::warn!("Could not cache JBots desktop manifest: {error}");
+    }
+    Ok(offer_for(report, manifest, &catalog, target, lock))
+}
+
+fn cache_desktop(dir: &Path, envelope: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(envelope.as_bytes())?;
+    temp.persist(dir.join("jbots-desktop.json"))?;
+    Ok(())
+}
+
+/// Offline display only. Installation still requires a fresh native_offer.
+pub fn cached_native_offer(
+    dir: &Path,
+    target: Target,
+    local: InstalledVersion<'_>,
+) -> Result<Option<NativeOffer>, &'static str> {
+    cached_offer_from(dir, target, local, catalog_key()?)
+}
+
+fn cached_offer_from(
+    dir: &Path,
+    target: Target,
+    local: InstalledVersion<'_>,
+    key: &str,
+) -> Result<Option<NativeOffer>, &'static str> {
+    let path = dir.join("jbots-desktop.json");
+    if !path.is_file() || matches!(target, Target::AndroidArm64 | Target::FnosX64) {
+        return Ok(None);
+    }
+    let (state, lock) = read_locked(dir, false)?;
+    let Some(state) = state else { return Ok(None) };
+    let catalog = Catalog::verify(
+        state.envelope.as_bytes(),
+        &[key],
+        now(),
+        Some(&state.checkpoint),
+    )
+    .map_err(reason)?;
+    let report = report_for(&catalog, target, local, &state.seed, state.checked_at)?;
+    if !report.interactive {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| "storage")?;
+    let manifest = verify_envelope(&bytes, &[key]).map_err(reason)?;
+    Ok(Some(offer_for(report, manifest, &catalog, target, lock)))
+}
+
+fn offer_for(
+    report: Report,
+    manifest: Vec<u8>,
+    catalog: &Catalog,
+    target: Target,
+    lock: File,
+) -> NativeOffer {
     let asset = &catalog.assets()[target as usize];
-    Ok(NativeOffer {
+    NativeOffer {
         report,
         manifest,
         sha256: asset.sha256(),
         size: asset.size(),
         _lock: lock,
-    })
+    }
 }
 
 fn catalog_key() -> Result<&'static str, &'static str> {
@@ -218,16 +281,13 @@ async fn discover(
     report_for(&catalog, target, local, &seed, checked_at)
 }
 
-async fn load(
-    dir: &Path,
-    force: bool,
-    key: &str,
-    request: impl std::future::Future<Output = Result<String, &'static str>>,
-) -> Result<(Catalog, [u8; 32], u64, File), &'static str> {
-    fs::create_dir_all(dir).map_err(|_| "storage")?;
+fn read_locked(dir: &Path, create: bool) -> Result<(Option<State>, File), &'static str> {
+    if create {
+        fs::create_dir_all(dir).map_err(|_| "storage")?;
+    }
     // A separate inode keeps the lock across atomic replacement and process exits.
     let lock = File::options()
-        .create(true)
+        .create(create)
         .truncate(false)
         .read(true)
         .write(true)
@@ -246,6 +306,17 @@ async fn load(
         Err(err) if err.kind() == ErrorKind::NotFound => None,
         Err(_) => return Err("storage"),
     };
+    Ok((state, lock))
+}
+
+async fn load(
+    dir: &Path,
+    force: bool,
+    key: &str,
+    request: impl std::future::Future<Output = Result<String, &'static str>>,
+) -> Result<(Catalog, [u8; 32], u64, File), &'static str> {
+    let (state, lock) = read_locked(dir, true)?;
+    let path = dir.join("jbots-preview.json");
     let previous = state.as_ref().map(|s| &s.checkpoint);
     let seed = state.as_ref().map(|s| s.seed).unwrap_or_else(rand::random);
     let cached = state
@@ -439,7 +510,18 @@ mod tests {
         assert_eq!(offer.size, asset.size());
         let reload = || load(root, true, key, async { Ok(preview.clone()) });
         assert_eq!(reload().await.err(), Some("busy"));
+        let cached = || cached_offer_from(root, target, local, key);
+        assert_eq!(cached().unwrap_err(), "busy");
         drop(offer);
+        let restored = cached().unwrap().unwrap();
+        assert_eq!(restored.report.url.as_deref(), Some(url));
+        assert_eq!(restored.sha256, asset.sha256());
+        drop(restored);
+        assert!(cached_offer_from(root, target, Semver("99.0.0"), key)
+            .unwrap()
+            .is_none());
+        fs::write(root.join("jbots-desktop.json"), b"{}").unwrap();
+        assert!(cached().is_err());
         assert!(reload().await.is_ok());
     }
 

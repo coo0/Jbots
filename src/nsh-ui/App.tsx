@@ -317,6 +317,7 @@ import {
   pushToast,
   registerEscapeDismiss,
   type DropdownMenuItem,
+  type FloatingNoticeProps,
 } from "./src/ui/overlays";
 import {
   Badge,
@@ -340,8 +341,8 @@ import {
 } from "./src/ui/AccountAuthModal";
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
-import { AboutDialog, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
-import { jbotsDesktopProgress, startJbotsForegroundChecks, type UpdateDownload } from "./src/jbots/shared/product/localUpdates";
+import { AboutDialog, jbotsDesktopUpdateState, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
+import { startJbotsForegroundChecks, type UpdateDownload } from "./src/jbots/shared/product/localUpdates";
 import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
   clearNotifications,
@@ -1020,7 +1021,10 @@ function accountMenuItems(): DropdownMenuItem[] {
       onSelect: () => openLanWebUiDialog(),
     });
   }
-  if (updatePhase() === "ready") {
+  if (jbotsDesktopUpdater()) {
+    const update = jbotsDesktopUpdateState();
+    if (update) items.push(jbotsDesktopUpdateMenuItem(update));
+  } else if (updatePhase() === "ready") {
     items.push({
       id: "account-restart-update",
       label: tr("shell.restartToUpdate"),
@@ -1073,6 +1077,8 @@ function accountMenuItems(): DropdownMenuItem[] {
 
 /** "(B) Bob ⚙": the account menu, and Settings one press away. */
 function AccountRow() {
+  const update = () => jbotsDesktopUpdater() ? jbotsDesktopUpdateState() : aboutUpdateState();
+  const phase = () => update()?.phase;
   return (
     <View
       ref={el => accountMenuAnchor.set(el)}
@@ -1087,22 +1093,22 @@ function AccountRow() {
             </If>
           }
           actions={<>
-            <If when={isUpdateDownloading()}>
-              <UpdateProgress fraction={updateFraction()} accessibilityLabel={updateProgressLabel()} testID="app-update-progress" />
+            <If when={phase() === "downloading" || phase() === "verifying"}>
+              <UpdateProgress fraction={update()?.fraction} accessibilityLabel={updateProgressLabel(phase(), update()?.fraction)} testID="app-update-progress" />
             </If>
-            <If when={updatePhase() === "available"}>
+            <If when={phase() === "available"}>
               <UpdateAction
                 testID="account-update-download"
-                accessibilityLabel={tr("shell.updates.download", { version: updateVersion() })}
-                onPress={() => void downloadAppUpdate()} />
+                accessibilityLabel={tr("shell.updates.download", { version: update()?.version ?? "" })}
+                onPress={() => update()?.onDownload()} />
             </If>
-            <If when={updatePhase() === "ready"}>
+            <If when={phase() === "ready"}>
               <SidebarCapsule
                 label={tr("common.restart")}
                 testID="account-update-restart"
                 accessibilityLabel={tr("shell.restartToUpdate")}
                 tooltip={tr("shell.restartToUpdate")}
-                onPress={openAppUpdatePrompt} />
+                onPress={() => update()?.onInstall()} />
             </If>
           </>}>
           <NavigationLabel testID="sidebar-account-label">{accountLabel()}</NavigationLabel>
@@ -1478,10 +1484,10 @@ function isUpdateDownloading(): boolean {
   return updatePhase() === "downloading" || updatePhase() === "verifying";
 }
 
-function updateProgressLabel(download?: UpdateDownload | null): string {
-  if ((download?.phase ?? updatePhase()) === "verifying") return tr("shell.updates.verifying");
+function updateProgressLabel(phase = updatePhase(), fraction = updateFraction()): string {
+  if (phase === "verifying") return tr("shell.updates.verifying");
   const label = tr("shell.updates.downloading");
-  const percent = formatPercent(download ? download.fraction : updateFraction());
+  const percent = formatPercent(fraction);
   return percent ? `${label} ${percent}` : label;
 }
 
@@ -1652,6 +1658,28 @@ function aboutUpdateState(): AboutUpdateState {
     onDownload: () => void downloadAppUpdate(),
     onInstall: openAppUpdatePrompt,
   };
+}
+
+function jbotsDesktopUpdateMenuItem(update: NonNullable<ReturnType<typeof jbotsDesktopUpdateState>>): DropdownMenuItem {
+  const id = "footer-updates";
+  switch (update.phase) {
+    case "checking":
+      return { id, label: tr("shell.updates.checking"), icon: "refresh", disabled: true };
+    case "available":
+      return { id, label: tr("shell.updates.download", { version: update.version }), icon: "download",
+        accessibilityLabel: "footer-update-download", onSelect: update.onDownload };
+    case "downloading":
+    case "verifying":
+      return { id, label: updateProgressLabel(update.phase, update.fraction), icon: "download", disabled: true };
+    case "ready":
+      return { id: "account-restart-update", label: tr("shell.restartToUpdate"), icon: "refresh",
+        accessibilityLabel: "footer-update-install", onSelect: update.onInstall };
+    case "installing":
+      return { id, label: tr("shell.updates.installing"), icon: "refresh", disabled: true };
+    default:
+      return { id, label: tr("shell.updates.check"), icon: "refresh", accessibilityLabel: "footer-update-check",
+        disabled: update.rebootRequired, hint: update.rebootRequired ? update.error : undefined, onSelect: update.onCheck };
+  }
 }
 
 function updateMenuItem(): DropdownMenuItem {
@@ -3669,8 +3697,46 @@ function FleetUpdateNotice() {
 
 function AppUpdateProgressNotice() {
   return (
-    <If when={!drawerOpen() && (isUpdateDownloading() || Boolean(jbotsDesktopProgress()))}>
-      <FloatingNotice persistent icon="download" message={updateProgressLabel(jbotsDesktopProgress())} accessibilityLabel="app-update-progress-notice" />
+    <If when={!drawerOpen() && isUpdateDownloading()}>
+      <FloatingNotice persistent icon="download" message={updateProgressLabel()} accessibilityLabel="app-update-progress-notice" />
+    </If>
+  );
+}
+
+function JbotsDesktopUpdateNotice() {
+  const current = computed((): FloatingNoticeProps | undefined => {
+    const update = jbotsDesktopUpdateState();
+    if (!update) return;
+    const { phase, version, fraction, error, rebootRequired } = update;
+    if (error) {
+      const retry = rebootRequired ? undefined : phase === "ready" ? update.onInstall
+        : phase === "available" ? update.onDownload : phase === "idle" ? update.onCheck : undefined;
+      return { message: error, tone: "error", icon: "info", accessibilityLabel: "app-update-error-notice",
+        actionLabel: retry ? tr("common.retry") : undefined, onAction: retry };
+    }
+    if (phase === "installing") {
+      return { message: tr("shell.updates.installing"), icon: "refresh", accessibilityLabel: "app-update-installing-notice" };
+    }
+    if (drawerOpen()) return;
+    switch (phase) {
+      case "checking":
+        return { message: tr("shell.updates.checking"), icon: "refresh", accessibilityLabel: "app-update-checking-notice" };
+      case "downloading":
+      case "verifying":
+        return { message: updateProgressLabel(phase, fraction), icon: "download", accessibilityLabel: "app-update-progress-notice" };
+      case "available":
+        return { message: tr("shell.updates.available", { version }), icon: "download", accessibilityLabel: "app-update-available-notice",
+          actionLabel: update.downloadLabel, onAction: update.onDownload };
+      case "ready":
+        return { message: tr("shell.updates.readyVersion", { version }), icon: "refresh", accessibilityLabel: "app-update-ready-notice",
+          actionLabel: tr("shell.restartToUpdate"), onAction: update.onInstall };
+    }
+  });
+  return (
+    <If when={current()}>
+      {notice => <FloatingNotice persistent message={notice().message} icon={notice().icon}
+        accessibilityLabel={notice().accessibilityLabel} tone={notice().tone}
+        actionLabel={notice().actionLabel} onAction={notice().onAction} />}
     </If>
   );
 }
@@ -4233,7 +4299,7 @@ function StudioApp() {
       <CompactChatWebOverlay />
       <BackendConnectionBanner />
       <FleetUpdateNotice />
-      <AppUpdateProgressNotice />
+      {jbotsDesktopUpdater() ? <JbotsDesktopUpdateNotice /> : <AppUpdateProgressNotice />}
       <WebUiUpdateNotice />
       <ErrorBanner />
     </View>
@@ -4251,6 +4317,7 @@ function App() {
   if (jbotsDesktopUpdater() || mobileUpdates) startJbotsForegroundChecks();
   if (nasPhone) cleanup(startPhoneAlerts());
   const toastBottomOffset = computed(() => {
+    if (jbotsDesktopUpdater() && drawerOpen()) return layout.navItemHeight + space.sm;
     if (!compactShell()) return 0;
     if (auxPaneOpen() && auxFillsScene()) return 0;
     const scene = activeScene();

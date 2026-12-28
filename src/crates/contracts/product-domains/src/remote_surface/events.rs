@@ -50,10 +50,7 @@ pub const OWNER_ONLY_EVENT_PREFIXES: &[(&str, &str)] = &[
         "mesh://",
         "the backend machine's own device-mesh node (addresses, peers)",
     ),
-    (
-        "openbitfun-update-progress",
-        "download progress of the backend machine's updater",
-    ),
+    ("openbitfun-update-", "the backend machine's updater"),
     (
         "openbitfun://file-drop-preview",
         "native drag and drop on the backend machine's window",
@@ -99,6 +96,8 @@ mod tests {
             "updater://progress",
             "host://shell-request",
             "openbitfun-update-progress",
+            "openbitfun-update-ready",
+            "openbitfun-update-failed",
         ] {
             assert_eq!(event_stance(event), EventStance::OwnerOnly, "{event}");
         }

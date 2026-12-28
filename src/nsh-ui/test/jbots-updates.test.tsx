@@ -112,14 +112,17 @@ test("signed-out Android checks through its shell at launch, on demand and on re
 });
 
 const DESKTOP_OFFER = { ...MANUAL, interactive: true, build: null, url: URL.replace("JBots.apk", "JBots.AppImage") };
-const DESKTOP_READY = { ...DESKTOP_OFFER, status: "ready" };
+const DESKTOP_READY = { ...DESKTOP_OFFER, status: "ready" } as const;
 const DESKTOP_FAILURE = (error: string) => ({ ...DISABLED, status: "failed", error });
 
-async function openDesktopUpdate(invoke: (command: string, args: unknown) => unknown) {
+async function openDesktopUpdate(invoke: (command: string, args: unknown) => unknown, fleet = false) {
   return open("./fixtures/jbotsDesktopUpdatesApp.tsx", {
     width: 1280, height: 900, platform: "linux",
     host: { handlers: {
-      "openbitfun.wireReady": () => JSON.stringify({ version: "2.0.0", platform: "linux" }),
+      "openbitfun.wireReady": () => JSON.stringify({
+        version: "2.0.0", platform: "linux",
+        ...(fleet ? { fleet: { protocol: 1, cursorState: {}, deviceId: "local-desktop" } } : {}),
+      }),
       "openbitfun.wireInvoke": async (data: unknown) => {
         const { command, argsJson } = data as { command: string; argsJson: string };
         if (command === "get_system_info") return JSON.stringify({ platform: "linux" });
@@ -240,6 +243,144 @@ test("desktop cancels a download locally, waits for the result, and can retry", 
   await app.press("id:about-update-action");
   await app.waitFor("Installation requested. Follow the system prompts. If canceled, check for updates again.");
   expect(downloads).toBe(2);
+  expect(installs).toBe(1);
+});
+
+for (const cancelFails of [false, true]) {
+  test(`desktop never auto-installs when cancellation ${cancelFails ? "fails" : "arrives too late"}`, async () => {
+    let downloads = 0;
+    let cancellations = 0;
+    let installs = 0;
+    let finishDownload!: (value: unknown) => void;
+    let snapshot = { jbotsUpdate: DESKTOP_OFFER, pending: null as { version: string | null } | null, download: null };
+    const app = await openDesktopUpdate(command => {
+      if (command === "get_pending_update") return snapshot;
+      if (command === "download_update") {
+        downloads++;
+        return new Promise(resolve => { finishDownload = resolve; });
+      }
+      if (command === "cancel_app_update_download") {
+        cancellations++;
+        if (cancelFails) throw new Error("Cancellation state is unavailable");
+      }
+      if (command === "install_pending_update") {
+        installs++;
+        return { jbotsUpdate: { ...DESKTOP_READY, status: "submitted" } };
+      }
+    });
+    await app.press("id:open-about");
+    await app.waitFor("id:about-update-action");
+    const downloading = app.press("id:about-update-action");
+    await app.waitUntil(() => downloads === 1);
+    await app.host.send("openbitfun.wireEvents", JSON.stringify([
+      { seq: 1, event: "openbitfun-update-progress", payload: { version: DESKTOP_OFFER.version, phase: "downloading", fraction: 0.42 } },
+    ]));
+    await app.waitFor("id:about-update-cancel");
+    await app.press("id:about-update-cancel");
+    if (cancelFails) await app.waitFor("Cancellation state is unavailable");
+    snapshot = { jbotsUpdate: DESKTOP_READY, pending: { version: DESKTOP_READY.version }, download: null };
+    finishDownload({ jbotsUpdate: DESKTOP_READY });
+    await downloading;
+    await app.waitFor("id:about-update-action");
+    expect(cancellations).toBe(1);
+    expect(downloads).toBe(1);
+    expect(installs).toBe(0);
+    await app.press("id:about-close");
+    await app.press("id:open-about");
+    await app.press("id:about-update-action");
+    await app.waitFor("Installation requested. Follow the system prompts. If canceled, check for updates again.");
+    expect(installs).toBe(1);
+  });
+}
+
+test("desktop coalesces recovery reads, drops stale progress and ignores remote events", async () => {
+  let reads = 0;
+  let installs = 0;
+  let fleetPolling = false;
+  let finishRead!: (value: unknown) => void;
+  const progress = { version: DESKTOP_OFFER.version, phase: "verifying", fraction: 1 };
+  const app = await openDesktopUpdate(command => {
+    if (command === "fleet_events") {
+      fleetPolling = true;
+      return new Promise(() => undefined);
+    }
+    if (command === "get_pending_update") {
+      if (++reads === 1) return { jbotsUpdate: DESKTOP_OFFER, pending: null, download: null };
+      if (reads === 2) return new Promise(resolve => { finishRead = resolve; });
+      if (reads === 3) return { jbotsUpdate: DESKTOP_OFFER, pending: null, download: progress };
+      return { jbotsUpdate: null, pending: null, download: null };
+    }
+    if (command === "install_pending_update") installs++;
+  }, true);
+  await app.press("id:open-about");
+  await app.waitFor("id:about-update-action");
+  expect(fleetPolling).toBe(true);
+  // Let open() settle before holding a reply. Sending events also waits for the app to settle.
+  const recovering = app.host.send("openbitfun.wireEvents", JSON.stringify([
+    { seq: 1, event: "openbitfun-update-ready", payload: { version: DESKTOP_READY.version } },
+    { seq: 2, event: "backend://events-dropped", payload: null },
+  ]));
+  await app.waitUntil(() => reads >= 2);
+  const readsWhilePending = reads;
+  finishRead({ jbotsUpdate: DESKTOP_READY, pending: { version: DESKTOP_READY.version }, download: null });
+  await recovering;
+  expect(readsWhilePending).toBe(2);
+  await app.waitFor("id:about-update-progress");
+  expect(reads).toBe(3);
+  await app.host.send("openbitfun.wireEvents", JSON.stringify([
+    { seq: 3, event: "openbitfun-update-progress", payload: { ...progress, phase: "downloading", fraction: 0.2 } },
+    { seq: 4, origin: "remote-device", event: "openbitfun-update-failed", payload: { version: progress.version, error: "cancelled" } },
+    { seq: 5, origin: "remote-device", event: "backend://events-dropped", payload: null },
+  ]));
+  expect(app.shows("id:about-update-cancel")).toBe(false);
+  expect(app.shows("id:about-update-progress")).toBe(true);
+  expect(reads).toBe(3);
+  await app.host.send("openbitfun.wireEvents", JSON.stringify([
+    { seq: 6, event: "backend://events-dropped", payload: null },
+  ]));
+  await app.waitFor("No update result available");
+  await app.host.send("openbitfun.wireEvents", JSON.stringify([
+    { seq: 7, event: "openbitfun-update-progress", payload: progress },
+  ]));
+  expect(app.shows("id:about-update-progress")).toBe(false);
+  expect(app.shows("id:about-update-action")).toBe(false);
+  expect(reads).toBe(4);
+  expect(installs).toBe(0);
+});
+
+test("desktop restores pending install restrictions without submitting an install", async () => {
+  let installs = 0;
+  let snapshot: unknown = {
+    jbotsUpdate: DESKTOP_READY, pending: { version: DESKTOP_READY.version, rebootRequired: true }, download: null,
+  };
+  const app = await openDesktopUpdate(command => {
+    if (command === "get_pending_update") return snapshot;
+    if (command === "install_pending_update") {
+      installs++;
+      return { jbotsUpdate: { ...DESKTOP_READY, status: "submitted" } };
+    }
+  });
+  await app.press("id:open-about");
+  await app.waitFor("id:about-update-error");
+  await app.waitFor("id:about-update-panel >> text:Restart Windows before checking for updates again.");
+  expect(app.shows("id:about-update-action")).toBe(false);
+  expect(app.enabled("id:about-jbots-update-check")).toBe(false);
+  expect(installs).toBe(0);
+  snapshot = {
+    jbotsUpdate: { ...DESKTOP_READY, interactive: false },
+    pending: { version: DESKTOP_READY.version, installError: "repair" }, download: null,
+  };
+  await app.host.send("openbitfun.wireEvents", JSON.stringify([
+    { seq: 1, event: "openbitfun-update-ready", payload: { version: DESKTOP_READY.version } },
+  ]));
+  await app.waitFor("Installation did not finish. Repair JBots with the official installer.");
+  expect(app.shows("id:about-update-action")).toBe(false);
+  snapshot = { jbotsUpdate: DESKTOP_READY, pending: { version: "3.0.0", rebootRequired: true }, download: null };
+  await app.setLifecycle("background");
+  await app.setLifecycle("active");
+  await app.waitFor("id:about-update-action");
+  await app.press("id:about-update-action");
+  await app.waitFor("Installation requested. Follow the system prompts. If canceled, check for updates again.");
   expect(installs).toBe(1);
 });
 

@@ -51,8 +51,7 @@ pub(crate) struct PortableHandoff {
 #[cfg(any(target_os = "linux", windows))]
 impl PortableHandoff {
     pub(crate) fn cancel(mut self) -> Result<(), String> {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop_helper(&mut self.child).map_err(|error| error.to_string())?;
         #[cfg(target_os = "linux")]
         exchange_bundles(&self.target, &self.stage.join("OpenBitFun")).map_err(|error| {
             format!(
@@ -60,8 +59,29 @@ impl PortableHandoff {
                 self.stage.join("OpenBitFun").display()
             )
         })?;
-        std::fs::remove_dir_all(&self.stage).map_err(|error| error.to_string())
+        self.remove_stage()
     }
+
+    fn remove_stage(&self) -> Result<(), String> {
+        match std::fs::remove_dir_all(&self.stage) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn stop_helper(child: &mut std::process::Child) -> std::io::Result<()> {
+    if child.try_wait()?.is_none() {
+        if let Err(error) = child.kill() {
+            if child.try_wait()?.is_none() {
+                return Err(error);
+            }
+        }
+        child.wait()?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

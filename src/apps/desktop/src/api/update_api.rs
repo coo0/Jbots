@@ -8,6 +8,7 @@ use std::{io::Write, path::Path, sync::OnceLock};
 pub(crate) const PROGRESS_EVENT: &str = "openbitfun-update-progress";
 const RECORD_NAME: &str = "pending.json";
 pub(crate) const RECEIPT_NAME: &str = "install-result.json";
+const LEGACY_JBOTS_WINDOWS_RECEIPT: &str = "jbots-windows-receipt.json";
 
 // Serialize downloads and installs at the host, including calls from multiple windows.
 pub(crate) static UPDATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -128,45 +129,106 @@ pub(crate) fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct InstallationReceipt {
-    version: String,
-    success: bool,
+pub(crate) struct InstallationReceipt {
+    pub(crate) version: String,
+    pub(crate) success: bool,
     #[serde(default)]
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     #[serde(default)]
-    reboot_required: bool,
+    pub(crate) reboot_required: bool,
+    #[serde(default)]
+    pub(crate) error_code: Option<String>,
+    #[serde(default)]
+    pub(crate) backup: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl InstallationReceipt {
+    pub(crate) fn write(&self, dir: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        atomic_write(dir, RECEIPT_NAME, &bytes)
+    }
+}
+
+fn read_receipt(path: &Path) -> Result<Option<InstallationReceipt>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+            format!("Cannot read update installation result; preserved for repair: {error}")
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read update installation result: {error}")),
+    }
 }
 
 pub(crate) fn pending_response(
     dir: &Path,
     record: PendingUpdateRecord,
 ) -> Result<PendingUpdateResponse, String> {
+    pending_response_for_product(dir, record, crate::jbots::enabled())
+}
+
+fn pending_response_for_product(
+    dir: &Path,
+    record: PendingUpdateRecord,
+    jbots: bool,
+) -> Result<PendingUpdateResponse, String> {
     let mut response = record.response();
-    match std::fs::read(dir.join(RECEIPT_NAME)) {
-        Ok(bytes) => {
-            let receipt: InstallationReceipt = serde_json::from_slice(&bytes).map_err(|e| {
-                format!("Cannot read update installation result; preserved for repair: {e}")
-            })?;
-            // A matching pending record is offered only while the running
-            // version is older. Even exit code zero must not hide that fact.
-            if receipt.version == record.version {
-                response.reboot_required =
-                    (receipt.success && receipt.reboot_required).then_some(true);
-                response.install_error = Some(receipt.error.unwrap_or_else(|| {
-                    if receipt.reboot_required {
-                        "Restart Windows to finish installing the OpenBitFun update.".into()
-                    } else if receipt.success {
-                        "The installer finished, but the running version is still older; restart or repair the installation".into()
-                    } else {
-                        "The previous update installation failed; retry or reinstall manually".into()
+    let windows_jbots = jbots && record.platform.starts_with("windows-");
+    let receipt = match read_receipt(&dir.join(RECEIPT_NAME))? {
+        None if windows_jbots => read_receipt(&dir.join(LEGACY_JBOTS_WINDOWS_RECEIPT))?,
+        receipt => receipt,
+    };
+    // A pending record applies only while the running version is older. A
+    // successful handoff or short restart probe is not a version check.
+    if let Some(receipt) = receipt.filter(|receipt| receipt.version == record.version) {
+        if jbots {
+            let reboot = windows_jbots && receipt.success && receipt.reboot_required;
+            response.reboot_required = reboot.then_some(true);
+            response.install_error = Some(
+                if reboot {
+                    "rebootRequired"
+                } else if receipt.success {
+                    "repair"
+                } else {
+                    match receipt.error_code.as_deref() {
+                        Some("restartFailed") => "restartFailed",
+                        Some("repair") => "repair",
+                        Some("restoreBackup") => "restoreBackup",
+                        Some("installFailed") => "installFailed",
+                        // Older Windows helpers only emitted human-readable errors.
+                        _ if receipt.backup.is_some()
+                            || receipt.error.as_deref().is_some_and(|error| {
+                                error.contains("; recovery copy retained at ")
+                            }) =>
+                        {
+                            "restoreBackup"
+                        }
+                        _ if windows_jbots
+                            && receipt.error.as_deref().is_some_and(|error| {
+                                error.starts_with("The updated application exited with code ")
+                            }) =>
+                        {
+                            "restartFailed"
+                        }
+                        _ => "installFailed",
                     }
-                }));
-            }
+                }
+                .into(),
+            );
+        } else {
+            response.reboot_required = (receipt.success && receipt.reboot_required).then_some(true);
+            response.install_error = Some(receipt.error.unwrap_or_else(|| {
+                if receipt.reboot_required {
+                    "Restart Windows to finish installing the OpenBitFun update.".into()
+                } else if receipt.success {
+                    "The installer finished, but the running version is still older; restart or repair the installation".into()
+                } else {
+                    "The previous update installation failed; retry or reinstall manually".into()
+                }
+            }));
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("Cannot read update installation result: {error}")),
     }
     Ok(response)
 }
@@ -474,6 +536,97 @@ mod tests {
     }
 
     #[test]
+    fn jbots_receipts_map_outcomes_without_changing_upstream() {
+        let dir = tempfile::tempdir().unwrap();
+        for (platform, success, reboot, code, expected) in [
+            ("windows-x86_64", true, true, None, "rebootRequired"),
+            ("windows-x86_64", true, false, None, "repair"),
+            (
+                "windows-x86_64",
+                false,
+                false,
+                Some("installFailed"),
+                "installFailed",
+            ),
+            ("linux-x86_64", true, false, None, "repair"),
+            (
+                "linux-x86_64",
+                false,
+                false,
+                Some("restartFailed"),
+                "restartFailed",
+            ),
+            (
+                "linux-x86_64",
+                false,
+                false,
+                Some("restoreBackup"),
+                "restoreBackup",
+            ),
+            ("linux-x86_64", false, false, Some("repair"), "repair"),
+        ] {
+            let json = serde_json::json!({"version": "2.0.0", "success": success,
+                "rebootRequired": reboot, "errorCode": code, "error": "diagnostic detail"});
+            std::fs::write(dir.path().join(RECEIPT_NAME), json.to_string()).unwrap();
+            let mut pending = record(b"package");
+            pending.platform = platform.into();
+            let response = pending_response_for_product(dir.path(), pending, true).unwrap();
+            let response = serde_json::to_value(response).unwrap();
+            assert_eq!(response["installError"], expected);
+            assert_eq!(
+                response
+                    .get("rebootRequired")
+                    .and_then(|value| value.as_bool()),
+                reboot.then_some(true)
+            );
+            let upstream =
+                pending_response_for_product(dir.path(), record(b"package"), false).unwrap();
+            assert_eq!(upstream.install_error.as_deref(), Some("diagnostic detail"));
+        }
+    }
+
+    #[test]
+    fn jbots_windows_falls_back_to_legacy_receipt_only_when_the_shared_file_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join(LEGACY_JBOTS_WINDOWS_RECEIPT);
+        let reboot = br#"{"version":"2.0.0","success":true,"rebootRequired":true}"#;
+        std::fs::write(&legacy, reboot).unwrap();
+        let pending = || {
+            let mut record = record(b"package");
+            record.platform = "windows-x86_64".into();
+            record
+        };
+        let read = || pending_response_for_product(dir.path(), pending(), true);
+        assert_eq!(
+            read().unwrap().install_error.as_deref(),
+            Some("rebootRequired")
+        );
+        assert_eq!(read().unwrap().reboot_required, Some(true));
+        assert!(pending_response_for_product(dir.path(), pending(), false)
+            .unwrap()
+            .install_error
+            .is_none());
+        std::fs::write(&legacy, br#"{"version":"2.0.0","success":false,"error":"The updated application exited with code 0."}"#).unwrap();
+        assert_eq!(
+            read().unwrap().install_error.as_deref(),
+            Some("restartFailed")
+        );
+        std::fs::write(&legacy, reboot).unwrap();
+        let canonical = dir.path().join(RECEIPT_NAME);
+        std::fs::write(&canonical, br#"{"version":"2.0.0","success":false}"#).unwrap();
+        assert_eq!(
+            read().unwrap().install_error.as_deref(),
+            Some("installFailed")
+        );
+        std::fs::write(&canonical, br#"{"version":"1.0.0","success":false}"#).unwrap();
+        assert!(read().unwrap().install_error.is_none());
+        std::fs::write(&canonical, b"corrupt").unwrap();
+        assert!(read().is_err());
+        assert_eq!(std::fs::read(canonical).unwrap(), b"corrupt");
+        assert_eq!(std::fs::read(legacy).unwrap(), reboot);
+    }
+
+    #[test]
     fn successful_reboot_receipts_preserve_legacy_receipt_compatibility() {
         let dir = tempfile::tempdir().unwrap();
         for reboot in [false, true] {
@@ -486,7 +639,8 @@ mod tests {
                 serde_json::to_vec(&receipt).unwrap(),
             )
             .unwrap();
-            let response = pending_response(dir.path(), record(b"package")).unwrap();
+            let response =
+                pending_response_for_product(dir.path(), record(b"package"), false).unwrap();
             assert_eq!(response.reboot_required, reboot.then_some(true));
             if reboot {
                 assert!(response.install_error.unwrap().contains("Restart"));
@@ -504,22 +658,26 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            assert!(pending_response(dir.path(), record(b"package"))
-                .unwrap()
-                .install_error
-                .is_some());
+            assert!(
+                pending_response_for_product(dir.path(), record(b"package"), false)
+                    .unwrap()
+                    .install_error
+                    .is_some()
+            );
         }
         std::fs::write(
             dir.path().join(RECEIPT_NAME),
             br#"{"version":"1.5.0", "success":false,"error":"old failure"}"#,
         )
         .unwrap();
-        assert!(pending_response(dir.path(), record(b"package"))
-            .unwrap()
-            .install_error
-            .is_none());
+        assert!(
+            pending_response_for_product(dir.path(), record(b"package"), false)
+                .unwrap()
+                .install_error
+                .is_none()
+        );
         std::fs::write(dir.path().join(RECEIPT_NAME), b"invalid").unwrap();
-        assert!(pending_response(dir.path(), record(b"package")).is_err());
+        assert!(pending_response_for_product(dir.path(), record(b"package"), false).is_err());
         assert_eq!(
             std::fs::read(dir.path().join(RECEIPT_NAME)).unwrap(),
             b"invalid"

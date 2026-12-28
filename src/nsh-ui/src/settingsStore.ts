@@ -13,7 +13,7 @@ import { hasProductPolicy } from "./productLinks";
 
 import { batch, signal } from "nsh";
 import { getConfig, setConfig } from "./api";
-import { backendConnection, fleetDeviceContext, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
+import { backendConnection, jbotsDesktopUpdater, fleetDeviceContext, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
 import { fleetDeviceById } from "./fleetStore";
 import {
   appLocaleSaving,
@@ -216,7 +216,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
         id: "auto-update",
         label: "Check for updates automatically",
         labelKey: "settings.field.autoUpdate",
-        descriptionKey: "settings.field.autoUpdateDesc",
+        get descriptionKey() { return jbotsDesktopUpdater() ? "settings.field.jbotsAutoUpdateDesc" as const : "settings.field.autoUpdateDesc" as const; },
         path: "app.auto_update",
         kind: "boolean",
         optional: true,

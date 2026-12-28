@@ -1,11 +1,11 @@
 import { openUrl, signal, Text, View } from "nsh";
-import { controllerAppVersion, invokeCommand, jbotsDesktopUpdater, mobileJbotsUpdates, shellAppVersion } from "../bridge";
+import { controllerAppVersion, hasLocalDesktopConnection, invokeCommand, jbotsDesktopUpdater, mobileJbotsUpdates, shellAppVersion } from "../bridge";
 import { productLink } from "../productLinks";
 import { formatCount, formatPercent, formatTimestamp } from "../format";
 import {
   checkJbotsUpdate, hasJbotsAutoCheck, jbotsAutoCheck, jbotsAutoCheckBusy, jbotsAutoCheckError,
   canPrepareJbotsUpdate, cancelJbotsDesktopDownload, jbotsAwaitingInstall, jbotsDesktopActionError, jbotsDesktopCancelling,
-  jbotsDesktopProgress, jbotsDesktopUpdateError, jbotsManualUpdateUrl, jbotsUpdateAction, jbotsUpdateChecking,
+  jbotsDesktopProgress, jbotsDesktopRebootRequired, jbotsDesktopUpdateError, jbotsManualUpdateUrl, jbotsUpdateAction, jbotsUpdateChecking,
   jbotsUpdateReport, prepareJbotsUpdate, setJbotsAutoCheck,
 } from "../jbots/shared/product/localUpdates";
 import { localizeHostError, tr } from "../i18n";
@@ -124,7 +124,7 @@ function openLink(url: string): void {
 
 const UPDATE_DOT_SIZE = 6;
 
-function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean }) {
+function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean; errorTestID?: string }) {
   const state = () => props.update;
   const phase = () => state()?.phase ?? "idle";
   const version = () => state()?.version ?? "";
@@ -283,7 +283,7 @@ function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean }) {
 
         <If when={error()}>
           {message => (
-            <Text testID="about-update-error" style={{ ...textStyle("caption", { color: palette().danger }), numberOfLines: 2 }}>
+            <Text testID={props.errorTestID ?? "about-update-error"} style={{ ...textStyle("caption", { color: palette().danger }), numberOfLines: 2 }}>
               {message()}
             </Text>
           )}
@@ -291,6 +291,72 @@ function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean }) {
       </View>
     </If>
   );
+}
+
+function jbotsUpdateStatusLabel(): string {
+  if (jbotsUpdateAction() === "download") return tr("about.jbotsUpdate.downloading");
+  if (jbotsUpdateAction() === "install") return tr("shell.updates.installing");
+  if (jbotsUpdateChecking()) return tr("about.updateChecking");
+  switch (jbotsUpdateReport()?.status) {
+    case "disabled": return tr("about.jbotsUpdate.disabled");
+    case "current": return tr("about.updateUpToDate");
+    case "manual": return canPrepareJbotsUpdate() ? tr("about.updateAvailable") : tr("about.jbotsUpdate.manual");
+    case "ready": return tr("about.updateReady");
+    case "permission": return tr("about.jbotsUpdate.permission");
+    case "submitted": return tr("about.jbotsUpdate.submitted");
+    case "saved": return tr("about.jbotsUpdate.saved");
+    case "paused": return tr("about.jbotsUpdate.paused");
+    case "outsideRollout": return tr("about.jbotsUpdate.outsideRollout");
+    case "failed": return tr("about.jbotsUpdate.failed");
+    case "busy": return tr("about.updateChecking");
+    default: return tr("about.jbotsUpdate.noReport");
+  }
+}
+
+async function checkJbotsDesktopUpdate(): Promise<void> {
+  const state = jbotsDesktopUpdateState();
+  if (!state || state.rebootRequired || !["idle", "available", "ready"].includes(state.phase)) return;
+  await checkJbotsUpdate(true);
+  const result = jbotsDesktopUpdateState();
+  // Errors and collapsed-sidebar actions already have a global notice.
+  if (!result || result.error || result.phase === "checking" || result.phase === "available" || result.phase === "ready") return;
+  pushToast(jbotsUpdateStatusLabel(), result.upToDate ? "success" : "info");
+}
+
+function runJbotsDesktopUpdate(install: boolean): void {
+  const state = jbotsDesktopUpdateState();
+  if (state && !state.rebootRequired && state.phase === (install ? "ready" : "available")) {
+    void prepareJbotsUpdate(install);
+  }
+}
+
+/** Presentation only: the shared JBots updater owns the report, actions and progress. */
+export function jbotsDesktopUpdateState(): (AboutUpdateState & { rebootRequired: boolean }) | undefined {
+  if (!jbotsDesktopUpdater() || !hasLocalDesktopConnection()) return undefined;
+  const report = jbotsUpdateReport();
+  const progress = jbotsDesktopProgress();
+  const action = jbotsUpdateAction();
+  const actionError = jbotsDesktopActionError();
+  const rebootRequired = jbotsDesktopRebootRequired();
+  const interactive = actionError !== "manual" && report?.interactive === true
+    && Boolean(report.version && jbotsManualUpdateUrl(report)) && canPrepareJbotsUpdate();
+  const phase: AboutUpdatePhase = rebootRequired ? "idle" : action === "install" ? "installing"
+    : progress?.phase ?? (action === "download" ? "downloading" : jbotsUpdateChecking() ? "checking"
+      : interactive && report?.status === "manual" ? "available"
+      : interactive && report?.status === "ready" ? "ready" : "idle");
+  const error = rebootRequired ? jbotsDesktopUpdateError("rebootRequired") : jbotsDesktopUpdateError(actionError)
+    || (phase !== "checking" && report?.status === "failed"
+      ? jbotsDesktopUpdateError(report.error ?? "") || tr("about.jbotsUpdate.failed") : "");
+  return {
+    phase, version: progress?.version ?? report?.version ?? "", fraction: progress?.fraction ?? null,
+    error, rebootRequired, upToDate: report?.status === "current",
+    downloadLabel: tr("about.jbotsUpdate.updateNow"),
+    onCheck: () => void checkJbotsDesktopUpdate(),
+    onDownload: () => runJbotsDesktopUpdate(false),
+    onCancelDownload: progress?.phase === "downloading" ? () => void cancelJbotsDesktopDownload() : undefined,
+    cancellingDownload: jbotsDesktopCancelling(),
+    onInstall: () => runJbotsDesktopUpdate(true),
+  };
 }
 
 function JbotsUpdatePanel() {
@@ -303,59 +369,23 @@ function JbotsUpdatePanel() {
     return value == null ? "" : tr("about.jbotsUpdate.build", { build: formatCount(value) });
   };
   const desktop = jbotsDesktopUpdater() && !mobileJbotsUpdates();
-  const desktopUpdate = (): AboutUpdateState | undefined => {
-    if (!desktop) return undefined;
-    const report = jbotsUpdateReport();
-    const progress = jbotsDesktopProgress();
-    const interactive = jbotsDesktopActionError() !== "manual" && canPrepareJbotsUpdate()
-      && report?.interactive === true && Boolean(report.version && jbotsManualUpdateUrl(report));
-    const phase = jbotsUpdateAction() === "install" ? "installing"
-      : progress?.phase ?? (jbotsUpdateAction() === "download" && interactive ? "downloading"
-        : !jbotsUpdateChecking() && interactive && report?.status === "manual" ? "available"
-        : !jbotsUpdateChecking() && interactive && report?.status === "ready" ? "ready" : "idle");
-    return {
-      phase, version: progress?.version ?? report?.version ?? "", fraction: progress?.fraction ?? null,
-      error: jbotsDesktopUpdateError(jbotsDesktopActionError()),
-      downloadLabel: tr("about.jbotsUpdate.updateNow"),
-      onCheck: () => void checkJbotsUpdate(true),
-      onDownload: () => void prepareJbotsUpdate(false),
-      onCancelDownload: progress?.phase === "downloading" ? () => void cancelJbotsDesktopDownload() : undefined,
-      cancellingDownload: jbotsDesktopCancelling(),
-      onInstall: () => void prepareJbotsUpdate(true),
-    };
-  };
+  const desktopUpdate = jbotsDesktopUpdateState;
   const desktopPhase = () => desktopUpdate()?.phase ?? "idle";
+  const rebootRequired = () => desktopUpdate()?.rebootRequired === true;
   const busy = () => jbotsUpdateChecking() || jbotsUpdateAction() !== null || desktop && Boolean(jbotsDesktopProgress());
-  const status = () => {
-    if (jbotsUpdateAction() === "download") return tr("about.jbotsUpdate.downloading");
-    if (jbotsUpdateAction() === "install") return tr("shell.updates.installing");
-    if (jbotsUpdateChecking()) return tr("about.updateChecking");
-    switch (jbotsUpdateReport()?.status) {
-      case "disabled": return tr("about.jbotsUpdate.disabled");
-      case "current": return tr("about.updateUpToDate");
-      case "manual": return canPrepareJbotsUpdate() ? tr("about.updateAvailable") : tr("about.jbotsUpdate.manual");
-      case "ready": return tr("about.updateReady");
-      case "permission": return tr("about.jbotsUpdate.permission");
-      case "submitted": return tr("about.jbotsUpdate.submitted");
-      case "saved": return tr("about.jbotsUpdate.saved");
-      case "paused": return tr("about.jbotsUpdate.paused");
-      case "outsideRollout": return tr("about.jbotsUpdate.outsideRollout");
-      case "failed": return tr("about.jbotsUpdate.failed");
-      case "busy": return tr("about.updateChecking");
-      default: return tr("about.jbotsUpdate.noReport");
-    }
-  };
-  const manualUrl = () => busy() || desktopPhase() === "available" || desktopPhase() === "ready"
+  const manualUrl = () => (desktop && !desktopUpdate()) || busy() || rebootRequired() || desktopPhase() === "available" || desktopPhase() === "ready"
     ? "" : jbotsManualUpdateUrl(jbotsUpdateReport());
-  const canPrepare = () => Boolean((!desktop || jbotsDesktopActionError() !== "manual")
+  const canPrepare = () => Boolean((!desktop || (jbotsDesktopActionError() !== "manual" && jbotsUpdateReport()?.error !== "manual"))
     && manualUrl() && jbotsUpdateReport()?.version && canPrepareJbotsUpdate());
   return (
     <View testID="about-jbots-update" style={{ marginTop: space.lg, paddingTop: space.lg, borderTopWidth: 1,
       borderColor: palette().borderSubtle, gap: space.sm }}>
-      <If when={desktopPhase() === "idle"}>
-        <Text testID="about-jbots-update-status" style={textStyle("label")}>{status()}</Text>
+      <If when={desktopPhase() === "idle" || desktopPhase() === "checking"}>
+        <Text testID="about-jbots-update-status" style={textStyle("label")}>{jbotsUpdateStatusLabel()}</Text>
       </If>
-      {desktop && <AboutUpdatePanel update={desktopUpdate()} embedded />}
+      {desktop && <AboutUpdatePanel update={desktopUpdate()} embedded
+        errorTestID={jbotsUpdateReport()?.status === "failed" && !jbotsDesktopActionError() && !rebootRequired()
+          ? "about-jbots-update-error" : undefined} />}
       <If when={desktopPhase() === "available" || desktopPhase() === "ready"}>
         <Text style={textStyle("caption")}>{tr("about.jbotsUpdate.restartWarning")}</Text>
       </If>
@@ -374,9 +404,9 @@ function JbotsUpdatePanel() {
           {jbotsUpdateReport()?.notes}
         </Text>
       </If>
-      <If when={!jbotsUpdateChecking() && jbotsUpdateReport()?.status === "failed" && jbotsUpdateReport()?.error}>
+      <If when={!desktop && !jbotsUpdateChecking() && jbotsUpdateReport()?.status === "failed" && jbotsUpdateReport()?.error}>
         <Text testID="about-jbots-update-error" style={textStyle("caption", { color: palette().textSecondary })}>
-          {desktop ? jbotsDesktopUpdateError(jbotsUpdateReport()?.error ?? "") : localizeHostError(jbotsUpdateReport()?.error ?? "")}
+          {localizeHostError(jbotsUpdateReport()?.error ?? "")}
         </Text>
       </If>
       <If when={hasJbotsAutoCheck()}>
@@ -400,7 +430,8 @@ function JbotsUpdatePanel() {
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
         <Button testID="about-jbots-update-check" label={jbotsUpdateReport()?.status === "failed" ? tr("common.retry") : tr("shell.updates.check")}
-          variant="secondary" size="sm" disabled={busy()} onPress={() => void checkJbotsUpdate(true)} />
+          variant="secondary" size="sm" disabled={busy() || desktop && (!desktopUpdate() || rebootRequired())}
+          onPress={() => desktop ? desktopUpdate()?.onCheck() : void checkJbotsUpdate(true)} />
         <If when={canPrepare() && jbotsUpdateReport()?.status === "manual"}>
           <Button testID="about-jbots-update-download" label={tr("about.updateDownloadAction")} variant="primary" size="sm"
             onPress={() => void prepareJbotsUpdate(false)} />

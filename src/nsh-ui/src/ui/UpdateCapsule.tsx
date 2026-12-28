@@ -1,4 +1,5 @@
 import { Animated, Canvas, cleanup, computed, createAnimatedValue, Easing, effect, lifecycle, Text, View, type CompositeAnimation } from "nsh";
+import { jbotsDesktopUpdater } from "../bridge";
 import { controllerPort } from "../controller/controllerPort";
 import { formatPercent } from "../format";
 import { tr } from "../i18n";
@@ -6,7 +7,7 @@ import { palette, radii, space, textStyle, touchSlop } from "../theme";
 import { isHeadlessMotionSync, MOTION_DURATION, motionReduced } from "./motion";
 import { dismissAllTooltips, focusRingStyle, resolveTooltip } from "./primitives";
 
-const label = () => controllerPort()?.bindNas ? tr("device.update") : "Update";
+const label = () => controllerPort()?.bindNas || jbotsDesktopUpdater() ? tr("device.update") : "Update";
 
 export function SidebarCapsule(props: {
   label: string;

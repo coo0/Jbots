@@ -12,6 +12,7 @@ $receipt = $env:OBF_UPDATE_RECEIPT
 $installer = $env:OBF_UPDATE_INSTALLER
 $restartArguments = $env:OBF_UPDATE_ARGUMENTS
 $result = @{version = $env:OBF_UPDATE_VERSION; success = $false; error = $null; rebootRequired = $false}
+if ($jbots) { $result.errorCode = 'installFailed' }
 $parent = Get-Process -Id ([int]$env:OBF_UPDATE_PARENT)
 # Acquire the process handle before asking the application to exit.
 $null = $parent.Handle
@@ -154,11 +155,13 @@ try {
         $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
         if ($setup.ExitCode -eq 3010) {
             $result.rebootRequired = $true
+            if ($jbots) { $result.errorCode = 'rebootRequired' }
         } elseif ($setup.ExitCode -ne 0) {
             $name = if ($jbots) { 'JBots' } else { 'OpenBitFun' }
             throw "$name Setup exited with code $($setup.ExitCode)."
         } else {
             if ($jbots) {
+                $result.errorCode = 'repair'
                 if ((Get-JBotsInstallScope $env:OBF_UPDATE_VERSION) -ne $scope) {
                     throw 'JBots Setup did not preserve the installation scope.'
                 }
@@ -168,6 +171,7 @@ try {
                     throw 'OpenBitFun Setup completed without updating this installation.'
                 }
             }
+            if ($jbots) { $result.errorCode = 'restartFailed' }
             Start-UpdatedApplication
         }
     } else {
@@ -178,6 +182,7 @@ try {
         try {
             [System.IO.Directory]::Move($staged, $target)
             $published = $true
+            if ($jbots) { $result.errorCode = 'restartFailed' }
             Start-UpdatedApplication
             if ($jbots) { $result.backup = $backup }
         } catch {
@@ -190,10 +195,15 @@ try {
         }
     }
     $result.success = $true
+    if ($jbots -and -not $result.rebootRequired) { $result.Remove('errorCode') }
 } catch {
     $result.error = $_.Exception.Message
     if ([System.IO.Directory]::Exists($backup)) {
         $result.error += "; recovery copy retained at $backup"
+        if ($jbots) {
+            $result.errorCode = 'restoreBackup'
+            $result.backup = $backup
+        }
     }
 } finally {
     if ($installerHandle) { $installerHandle.Dispose() }

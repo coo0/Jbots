@@ -146,7 +146,7 @@ export const PEER_OWNER_ONLY_EVENT_PREFIXES: readonly string[] = [
   "desktop-card://",
   "host://",
   "mesh://",
-  "openbitfun-update-progress",
+  "openbitfun-update-",
   "openbitfun://file-drop-preview",
   "tray://",
   "update://",

@@ -64,6 +64,22 @@ fn jbots_installation() -> io::Result<(PathBuf, bool)> {
     Ok((target.into(), portable::is_setup_managed(target)?))
 }
 
+// Retain the installation lock until the desktop exits or cancels the handoff.
+static JBOTS_HANDOFF: std::sync::Mutex<Option<PortableHandoff>> = std::sync::Mutex::new(None);
+
+pub(super) fn jbots_cancel_handoff() -> Result<(), String> {
+    let mut active = JBOTS_HANDOFF
+        .lock()
+        .map_err(|_| "JBots handoff state is unavailable")?;
+    if let Some(handoff) = active.as_mut() {
+        // Never drop the lock or remove staging while the helper is still alive.
+        super::stop_helper(&mut handoff.child).map_err(|error| error.to_string())?;
+        handoff.remove_stage()?;
+        *active = None;
+    }
+    Ok(())
+}
+
 /// The caller holds the catalog lock and exits only after the helper is ready.
 pub(super) async fn jbots_install(path: &Path, version: &str, sha256: &str) -> Result<(), String> {
     if !path.is_absolute() || version.is_empty() {
@@ -72,11 +88,7 @@ pub(super) async fn jbots_install(path: &Path, version: &str, sha256: &str) -> R
     let (path, version, sha256) = (path.to_owned(), version.to_owned(), sha256.to_owned());
     tokio::task::spawn_blocking(move || {
         use sha2::{Digest, Sha256};
-        use std::sync::Mutex;
-        // Keep the installation lock until process exit. A helper which timed
-        // out waiting for a cancelled exit must not prevent a later retry.
-        static HANDOFF: Mutex<Option<PortableHandoff>> = Mutex::new(None);
-        let mut active = HANDOFF
+        let mut active = JBOTS_HANDOFF
             .try_lock()
             .map_err(|_| io::Error::other("Update busy"))?;
         if let Some(previous) = active.as_mut() {
@@ -96,7 +108,7 @@ pub(super) async fn jbots_install(path: &Path, version: &str, sha256: &str) -> R
             }
             Ok(handle)
         };
-        let receipt = path.with_file_name("jbots-windows-receipt.json");
+        let receipt = path.with_file_name(update_api::RECEIPT_NAME);
         *active = Some(if setup {
             let cache = receipt
                 .parent()
@@ -411,6 +423,7 @@ function Start-Process { return Get-Process }
     );
     let report: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
     assert_eq!(report["success"], false);
+    assert_eq!(report["errorCode"], "restartFailed");
     assert_eq!(
         report["error"],
         "The updated application exited with code 0."
@@ -517,6 +530,14 @@ function Start-Process($FilePath, $ArgumentList, $WorkingDirectory, [switch]$Wai
             correct_hash && (code == 0 || code == 3010)
         );
         assert_eq!(report["rebootRequired"], code == 3010);
+        assert_eq!(
+            report["errorCode"].as_str(),
+            match (correct_hash, code) {
+                (true, 0) => None,
+                (true, 3010) => Some("rebootRequired"),
+                _ => Some("installFailed"),
+            }
+        );
         assert_eq!(launch.is_file(), code != 3010);
         let expected = if correct_hash && code == 0 {
             "2.0.1"
@@ -543,4 +564,64 @@ function Start-Process($FilePath, $ArgumentList, $WorkingDirectory, [switch]$Wai
             );
         }
     }
+}
+
+#[test]
+fn jbots_cancel_stops_the_waiting_helper_before_removing_stage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let target = root.join("installed");
+    let stage = root.join("stage");
+    let archive = root.join("update.zip");
+    fs::create_dir(&target).unwrap();
+    fs::create_dir(&stage).unwrap();
+    fs::write(&archive, b"unused while waiting for exit").unwrap();
+    fs::write(target.join("jbots-desktop.exe"), b"previous").unwrap();
+    fs::write(
+        target.join("openbitfun-package.json"),
+        jbots_test_manifest("2.0.0"),
+    )
+    .unwrap();
+    let mock = r#"
+function Get-ItemProperty {}
+function Get-Process {
+    $p = [pscustomobject]@{Handle=1; HasExited=$false}
+    $p | Add-Member ScriptMethod WaitForExit { Start-Sleep -Seconds 60; return $false }
+    $p
+}
+"#;
+    let mut child = jbots_test_helper(root, mock)
+        .env("JBOTS_UPDATE_ARCHIVE", archive)
+        .env("JBOTS_UPDATE_SHA256", "0".repeat(64))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !stage.join("ready").is_file() {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            super::stop_helper(&mut child).unwrap();
+            panic!("JBots test helper did not reach the exit gate");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let lock = File::create(root.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    *JBOTS_HANDOFF.lock().unwrap() = Some(PortableHandoff {
+        child,
+        stage: stage.clone(),
+        _lock: lock,
+    });
+    jbots_cancel_handoff().unwrap();
+    jbots_cancel_handoff().unwrap();
+    assert!(!stage.exists());
+    assert!(!root.join("result.json").exists());
+    assert_eq!(
+        fs::read(target.join("jbots-desktop.exe")).unwrap(),
+        b"previous"
+    );
+    File::options()
+        .write(true)
+        .open(root.join("lock"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
 }

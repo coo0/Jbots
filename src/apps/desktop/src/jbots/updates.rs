@@ -2,9 +2,6 @@
 
 use openbitfun_services_core::jbots_updates::{self, InstalledVersion, Target};
 pub(crate) use openbitfun_services_core::jbots_updates::{configured, Report};
-use std::sync::Mutex;
-
-static LAST_REPORT: Mutex<Option<Report>> = Mutex::new(None);
 
 fn target_for(
     os: &str,
@@ -84,40 +81,16 @@ pub(crate) async fn check(force: bool) -> Report {
     if let Some(code) = report.error {
         log::warn!("JBots update check failed: {code}");
     }
-    remember(report)
-}
-
-pub(crate) fn remember(mut report: Report) -> Report {
-    // A concurrent request must not replace the last completed result.
-    if report.status != "busy" {
-        let mut last = LAST_REPORT
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(previous) = last.as_ref() {
-            if report.status == "manual"
-                && report.interactive
-                && previous.status == "ready"
-                && crate::update_maintenance::jbots::supported()
-                && previous.url == report.url
-                && previous.version == report.version
-            {
-                // Installation still re-verifies the package and current catalog.
-                report.status = "ready";
-            }
-        }
-        *last = Some(report.clone());
-    }
     report
 }
 
-pub(crate) fn last_report() -> Option<Report> {
-    if !configured() {
-        return Some(Report::disabled());
-    }
-    LAST_REPORT
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+/// Synchronous and offline; callers must use a blocking worker.
+pub(crate) fn cached_native_offer() -> Result<Option<jbots_updates::NativeOffer>, &'static str> {
+    jbots_updates::cached_native_offer(
+        &directory()?,
+        local_target().map_err(|_| "installed")?,
+        InstalledVersion::Semver(crate::VERSION),
+    )
 }
 
 /// Check current activity, not a persisted "running" flag left by an earlier process.

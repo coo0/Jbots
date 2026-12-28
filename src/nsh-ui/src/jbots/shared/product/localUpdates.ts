@@ -23,20 +23,30 @@ export const jbotsAutoCheck = signal<boolean | null>(null);
 export const jbotsAutoCheckBusy = signal(false);
 export const jbotsAutoCheckError = signal(false);
 let reportRevision = 0;
+let desktopReportReading = false;
 let desktopReportRefreshPending = false;
 
 export const jbotsUpdateAction = signal<"download" | "install" | null>(null);
 export const jbotsDesktopProgress = signal<UpdateDownload | null>(null);
 export const jbotsDesktopActionError = signal("");
 
-type DesktopUpdateReply = { jbotsUpdate?: JbotsUpdateReport };
+type DesktopUpdateReply = { jbotsUpdate?: JbotsUpdateReport | null };
 type DesktopUpdateSnapshot = DesktopUpdateReply & {
   download?: UpdateDownload | null;
-  pending?: { version?: string; installError?: string } | null;
+  pending?: { version: string; installError?: string; rebootRequired?: boolean } | null;
 };
 
 const localDesktopOnly = { localDesktopOnly: true };
 const desktopCancelRequest = signal<symbol | null>(null);
+const desktopRebootRequired = signal(false);
+let desktopCancelInFlight = false;
+let desktopCancelIntent = false;
+let desktopDownloadEnded = false;
+let desktopPendingError = "";
+
+export function jbotsDesktopRebootRequired(): boolean {
+  return desktopRebootRequired();
+}
 
 export function jbotsDesktopCancelling(): boolean {
   return desktopCancelRequest() !== null;
@@ -44,7 +54,10 @@ export function jbotsDesktopCancelling(): boolean {
 
 export async function cancelJbotsDesktopDownload(): Promise<void> {
   if (!jbotsDesktopUpdater() || mobileJbotsUpdates() || !hasLocalDesktopConnection()
-      || jbotsDesktopProgress()?.phase !== "downloading" || jbotsDesktopCancelling()) return;
+      || jbotsDesktopProgress()?.phase !== "downloading" || jbotsDesktopCancelling() || desktopCancelInFlight) return;
+  // Even a failed or late cancellation revokes auto-install for this download.
+  desktopCancelIntent = true;
+  desktopCancelInFlight = true;
   const request = Symbol();
   desktopCancelRequest.set(request);
   try {
@@ -54,6 +67,8 @@ export async function cancelJbotsDesktopDownload(): Promise<void> {
     if (desktopCancelRequest() !== request) return;
     desktopCancelRequest.set(null);
     if (jbotsDesktopProgress()) jbotsDesktopActionError.set(errorMessageOf(error));
+  } finally {
+    desktopCancelInFlight = false;
   }
 }
 
@@ -64,21 +79,39 @@ export function jbotsDesktopUpdateError(error: string): string {
     case "configuration": case "connections": case "install": case "installed": case "manual":
     case "network": case "package": case "restart": case "reveal": case "rollback":
     case "shell": case "signature": case "storage": case "tasks": case "time":
+    case "rebootRequired": case "installFailed": case "restartFailed": case "repair": case "restoreBackup":
       return tr(`about.jbotsUpdate.error.${error}`);
     default: return localizeHostError(error);
   }
 }
 
-function applyDesktopProgress(progress: UpdateDownload | null | undefined): void {
-  const action = jbotsUpdateAction();
-  if (!progress?.version || !["downloading", "verifying"].includes(progress.phase) || action === "install"
-      || (action === "download" && progress.version !== jbotsUpdateReport()?.version)) return;
-  reportRevision++;
+function applyDesktopProgress(progress: UpdateDownload): boolean {
+  if (!progress?.version || !["downloading", "verifying"].includes(progress.phase)) return false;
+  const previous = jbotsDesktopProgress();
+  if (previous?.version === progress.version && (
+    (previous.phase === "verifying" && progress.phase === "downloading")
+    || (previous.phase === progress.phase && previous.fraction !== null
+      && (progress.fraction === null || progress.fraction < previous.fraction))
+  )) return false;
+  if (previous?.version === progress.version && previous.phase === progress.phase
+      && previous.fraction === progress.fraction) return false;
   jbotsDesktopProgress.set(progress);
+  return true;
+}
+
+function setDesktopInstallError(error: string): void {
+  if (error === "rebootRequired") {
+    desktopPendingError = error;
+    desktopRebootRequired.set(true);
+  }
+  jbotsDesktopActionError.set(error);
 }
 
 async function prepareDesktopUpdate(report: JbotsUpdateReport, url: string, install: boolean): Promise<void> {
-  if (jbotsDesktopProgress() || (install && (report.status !== "ready" || report.interactive !== true))) return;
+  if (desktopCancelInFlight || jbotsDesktopProgress()
+      || (install && (report.status !== "ready" || report.interactive !== true || jbotsDesktopRebootRequired()))) return;
+  desktopCancelIntent = false;
+  desktopDownloadEnded = false;
   reportRevision++;
   jbotsDesktopActionError.set("");
   jbotsUpdateAction.set(install ? "install" : "download");
@@ -91,15 +124,17 @@ async function prepareDesktopUpdate(report: JbotsUpdateReport, url: string, inst
         return;
       }
       // Only the signed offer that initiated this download may trigger a restart.
-      if (result.status === "ready" && (report.interactive !== true || result.interactive !== true
-          || result.version !== report.version || jbotsManualUpdateUrl(result) !== url)) {
+      if (result.status === "ready" && (result.version !== report.version || jbotsManualUpdateUrl(result) !== url)) {
         jbotsUpdateReport.set(null);
         jbotsDesktopActionError.set("changed");
         return;
       }
       jbotsUpdateReport.set(result);
       // If cancellation raced with a verified package, keep it ready for explicit installation.
-      if (result.status !== "ready" || jbotsDesktopCancelling()) return;
+      if (result.status !== "ready" || report.interactive !== true || result.interactive !== true
+          || desktopCancelIntent || jbotsDesktopRebootRequired()
+          || !hasLocalDesktopConnection()) return;
+      reportRevision++;
       jbotsDesktopProgress.set(null);
       jbotsUpdateAction.set("install");
     }
@@ -108,19 +143,23 @@ async function prepareDesktopUpdate(report: JbotsUpdateReport, url: string, inst
     const result = (await invokeCommand<DesktopUpdateReply>("install_pending_update", { jbotsUrl: url }, localDesktopOnly))?.jbotsUpdate;
     if (!result || result.status === "failed") {
       const error = result?.error || "install";
-      jbotsDesktopActionError.set(error);
+      setDesktopInstallError(error);
       // A withdrawn or invalid package needs another check, not an install retry.
       if (["changed", "package", "storage"].includes(error)) jbotsUpdateReport.set(result ?? null);
     } else {
       jbotsUpdateReport.set(result);
     }
   } catch (error) {
-    jbotsDesktopActionError.set(errorMessageOf(error) || (jbotsUpdateAction() === "install" ? "install" : "network"));
+    const installing = jbotsUpdateAction() === "install";
+    const message = errorMessageOf(error) || (installing ? "install" : "network");
+    if (installing) setDesktopInstallError(message);
+    else jbotsDesktopActionError.set(message);
   } finally {
     reportRevision++;
     jbotsDesktopProgress.set(null);
     desktopCancelRequest.set(null);
     jbotsUpdateAction.set(null);
+    if (desktopReportRefreshPending) void readDesktopUpdateReport();
   }
 }
 
@@ -170,59 +209,82 @@ export async function checkJbotsUpdate(force: boolean): Promise<void> {
   if ((!mobile && (!(force && jbotsDesktopUpdater() && hasLocalDesktopConnection()) || jbotsDesktopProgress()))
       || jbotsUpdateChecking()) return;
   reportRevision++;
-  if (!mobile) jbotsDesktopActionError.set("");
+  if (!mobile) {
+    jbotsDesktopActionError.set("");
+    desktopPendingError = "";
+  }
   jbotsUpdateChecking.set(true);
   try {
     const report = mobile
       ? await mobile.check(force)
       : (await invokeCommand<DesktopUpdateReply>("check_for_updates", {}, localDesktopOnly))?.jbotsUpdate;
+    if (!mobile && (report?.status !== "ready" || report.version !== jbotsUpdateReport()?.version)) {
+      desktopRebootRequired.set(false);
+    }
     jbotsUpdateReport.set(report ?? null);
   } catch (error) {
+    if (!mobile) desktopRebootRequired.set(false);
     jbotsUpdateReport.set({ status: "failed", checkedAt: null, version: null, build: null,
       notes: null, url: null, error: errorMessageOf(error) || null });
   } finally {
     jbotsUpdateChecking.set(false);
-    if (!mobile && desktopReportRefreshPending) {
-      desktopReportRefreshPending = false;
-      void readDesktopUpdateReport();
-    }
+    if (!mobile && desktopReportRefreshPending) void readDesktopUpdateReport();
   }
 }
 
 async function readDesktopUpdateReport(): Promise<void> {
-  if (!hasLocalDesktopConnection() || jbotsUpdateAction() === "install") return;
-  if (jbotsUpdateChecking()) {
+  if (!hasLocalDesktopConnection()) return;
+  if (jbotsUpdateChecking() || desktopReportReading || jbotsUpdateAction() === "install") {
     desktopReportRefreshPending = true;
     return;
   }
-  const revision = ++reportRevision;
+  desktopReportRefreshPending = false;
+  desktopReportReading = true;
+  const revision = reportRevision;
   try {
     const status = await invokeCommand<DesktopUpdateSnapshot | null>(
       "get_pending_update", { includeDownload: true }, localDesktopOnly,
     );
-    if (revision !== reportRevision) return;
-    if (status?.download) applyDesktopProgress(status.download);
-    if (jbotsUpdateAction()) return;
-    if (!status?.download) {
+    if (revision !== reportRevision || desktopReportRefreshPending || !hasLocalDesktopConnection()) return;
+    const report = status?.jbotsUpdate ?? null;
+    const previous = jbotsUpdateReport();
+    const progress = status?.download;
+    if (jbotsUpdateAction() === "download") {
+      if (progress && progress.version === previous?.version && !desktopDownloadEnded) {
+        applyDesktopProgress(progress);
+      } else if (!progress && jbotsDesktopProgress()) {
+        desktopDownloadEnded = true;
+        jbotsDesktopProgress.set(null);
+      }
+      // The initiating command owns the outcome and any automatic installation.
+      return;
+    }
+    desktopDownloadEnded = false;
+    if (progress?.version && ["downloading", "verifying"].includes(progress.phase)) {
+      if (progress.version !== jbotsDesktopProgress()?.version) desktopCancelRequest.set(null);
+      applyDesktopProgress(progress);
+    } else {
       jbotsDesktopProgress.set(null);
       desktopCancelRequest.set(null);
     }
-    if (status?.jbotsUpdate) {
-      const report = status.jbotsUpdate;
-      const previous = jbotsUpdateReport();
-      if (!status.download && (report.version !== previous?.version || report.url !== previous?.url)) {
-        jbotsDesktopActionError.set("");
-      }
-      jbotsUpdateReport.set(report);
-      if (report.status === "ready" && status.pending?.version === report.version && status.pending?.installError) {
-        jbotsDesktopActionError.set(status.pending.installError);
-      }
+    const pending = report?.version && status?.pending?.version === report.version ? status.pending : null;
+    const installError = pending?.installError ?? "";
+    desktopRebootRequired.set(pending?.rebootRequired === true || installError === "rebootRequired");
+    if (installError || !report || report.version !== previous?.version || report.url !== previous?.url
+        || (desktopPendingError && jbotsDesktopActionError() === desktopPendingError)) {
+      jbotsDesktopActionError.set(installError);
     }
+    desktopPendingError = installError;
+    jbotsUpdateReport.set(report);
   } catch (error) {
     // Don't replace an actionable report or a more specific operation failure.
-    if (revision === reportRevision && !jbotsUpdateAction() && !jbotsUpdateReport()) {
+    if (revision === reportRevision && !desktopReportRefreshPending && hasLocalDesktopConnection()
+        && !jbotsUpdateAction() && !jbotsUpdateReport() && !jbotsDesktopActionError()) {
       jbotsDesktopActionError.set(errorMessageOf(error) || "activity");
     }
+  } finally {
+    desktopReportReading = false;
+    if (desktopReportRefreshPending) void readDesktopUpdateReport();
   }
 }
 
@@ -267,18 +329,29 @@ export function startJbotsForegroundChecks(): void {
     // the foreground only reads the cached report, without starting any network work.
     const local = (origin: string) => hasLocalDesktopConnection() && (!origin || origin === entryDeviceId());
     cleanup(listenEvent<UpdateDownload>("openbitfun-update-progress", (progress, meta) => {
-      if (local(meta.origin)) applyDesktopProgress(progress);
+      const action = jbotsUpdateAction();
+      const version = action === "download" ? jbotsUpdateReport()?.version : jbotsDesktopProgress()?.version;
+      if (!local(meta.origin) || !version || progress?.version !== version || jbotsUpdateChecking()
+          || action === "install" || desktopDownloadEnded) return;
+      if (applyDesktopProgress(progress)) reportRevision++;
     }));
     cleanup(listenEvent<{ version: string; error: string }>("openbitfun-update-failed", (failure, meta) => {
       const action = jbotsUpdateAction();
       const version = jbotsDesktopProgress()?.version ?? (action === "download" ? jbotsUpdateReport()?.version : null);
       if (!local(meta.origin) || !failure || action === "install" || failure.version !== version) return;
       reportRevision++;
+      if (action === "download") desktopDownloadEnded = true;
       jbotsDesktopProgress.set(null);
       if (!action) desktopCancelRequest.set(null);
       jbotsDesktopActionError.set(failure.error || "package");
     }));
-    for (const event of ["update://availability", "openbitfun-update-ready", "backend://events-dropped"]) {
+    cleanup(listenEvent<{ version: string }>("openbitfun-update-ready", (ready, meta) => {
+      if (!local(meta.origin)) return;
+      const version = jbotsDesktopProgress()?.version ?? (jbotsUpdateAction() === "download" ? jbotsUpdateReport()?.version : null);
+      if (version && ready?.version === version) desktopDownloadEnded = true;
+      void readDesktopUpdateReport();
+    }));
+    for (const event of ["update://availability", "backend://events-dropped"]) {
       cleanup(listenEvent(event, (_, meta) => {
         if (local(meta.origin)) void readDesktopUpdateReport();
       }));
