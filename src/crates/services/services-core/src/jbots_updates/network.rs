@@ -1,13 +1,17 @@
 use reqwest::{redirect::Policy, Client, Response, StatusCode};
 use std::{error::Error, io, time::Duration};
 
-pub(super) fn client(
+#[cfg(all(target_os = "linux", feature = "process-runtime"))]
+#[path = "proxy.rs"]
+mod proxy;
+
+pub(super) async fn client(
     resource: &'static str,
     redirects: Policy,
     total_secs: u64,
     read_secs: u64,
 ) -> Result<Client, &'static str> {
-    Client::builder()
+    let builder = Client::builder()
         .tls_backend_preconfigured(crate::tls_provider::bundled_tls_client_config(&[
             b"http/1.1",
         ]))
@@ -17,7 +21,13 @@ pub(super) fn client(
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(read_secs))
-        .timeout(Duration::from_secs(total_secs))
+        .timeout(Duration::from_secs(total_secs));
+    #[cfg(all(target_os = "linux", feature = "process-runtime"))]
+    let builder = match proxy::gnome_https().await {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    };
+    builder
         .build()
         .map_err(|error| Failure::transport("client", error, false).report(resource, 1, false))
 }

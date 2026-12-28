@@ -58,12 +58,13 @@ export function SidebarCapsule(props: {
 }
 
 export function UpdateAction(props: {
+  label?: string;
   accessibilityLabel: string;
   testID: string;
   tooltip?: string;
   onPress: () => void;
 }) {
-  return <SidebarCapsule label={label()} testID={props.testID} accessibilityLabel={props.accessibilityLabel}
+  return <SidebarCapsule label={props.label ?? label()} testID={props.testID} accessibilityLabel={props.accessibilityLabel}
     tooltip={props.tooltip} onPress={props.onPress} />;
 }
 

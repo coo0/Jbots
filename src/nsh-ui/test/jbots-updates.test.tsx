@@ -164,7 +164,7 @@ test("desktop Update now restores progress, waits for verified ready, then insta
   snapshot = { jbotsUpdate: DESKTOP_OFFER, download: { version: DESKTOP_OFFER.version, phase: "verifying", fraction: 1 } };
   await app.setLifecycle("background");
   await app.setLifecycle("active");
-  await app.waitFor("id:about-update-progress >> text:正在验证 2.0.1…");
+  await app.waitFor("id:about-update-progress >> text:正在验证更新…");
   expect(app.shows("id:about-update-cancel")).toBe(false);
   expect(calls).toEqual([{ command: "download_update", args }]);
   snapshot = { jbotsUpdate: DESKTOP_READY, download: null, pending: { version: DESKTOP_READY.version } };
@@ -224,14 +224,19 @@ test("desktop cancels a download locally, waits for the result, and can retry", 
   await app.press("id:about-update-cancel");
   await app.waitFor("Cancellation state is unavailable");
   await app.waitFor("id:about-update-progress >> text:42%");
+  await app.host.send("openbitfun.wireEvents", JSON.stringify([
+    { seq: 2, event: "openbitfun-update-progress", payload: { version: DESKTOP_OFFER.version, phase: "retrying", fraction: null } },
+  ]));
+  await app.waitFor("id:about-update-progress >> text:Retrying…");
   await app.press("id:about-update-cancel");
   await app.waitUntil(() => cancellations.length === 2);
+  await app.waitFor("id:about-update-progress >> text:Cancelling…");
   expect(cancellations).toEqual([{ request: {} }, { request: {} }]);
   expect(app.enabled("id:about-update-cancel")).toBe(false);
   expect(app.shows("id:about-update-progress")).toBe(true);
   expect(app.shows("id:about-update-action")).toBe(false);
   await app.host.send("openbitfun.wireEvents", JSON.stringify([
-    { seq: 2, event: "openbitfun-update-failed", payload: { version: DESKTOP_OFFER.version, error: "cancelled" } },
+    { seq: 3, event: "openbitfun-update-failed", payload: { version: DESKTOP_OFFER.version, error: "cancelled" } },
   ]));
   finishDownload({ jbotsUpdate: DESKTOP_FAILURE("cancelled") });
   await downloading;
@@ -400,7 +405,7 @@ test("desktop restores a ready package without restarting and reports local chec
   });
   await app.press("Use Chinese");
   await app.press("id:open-about");
-  await app.waitFor("id:about-update-progress >> text:正在验证 2.0.1…");
+  await app.waitFor("id:about-update-progress >> text:正在验证更新…");
   snapshot = { jbotsUpdate: DESKTOP_READY, download: null, pending: { version: DESKTOP_READY.version } };
   await app.host.send("openbitfun.wireEvents", JSON.stringify([
     { seq: 1, event: "backend://events-dropped", payload: { reason: "backend_restarted" } },

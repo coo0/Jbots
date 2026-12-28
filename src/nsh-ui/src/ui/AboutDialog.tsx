@@ -4,8 +4,8 @@ import { productLink } from "../productLinks";
 import { formatCount, formatPercent, formatTimestamp } from "../format";
 import {
   checkJbotsUpdate, hasJbotsAutoCheck, jbotsAutoCheck, jbotsAutoCheckBusy, jbotsAutoCheckError,
-  canPrepareJbotsUpdate, cancelJbotsDesktopDownload, jbotsAwaitingInstall, jbotsDesktopActionError, jbotsDesktopCancelling,
-  jbotsDesktopProgress, jbotsDesktopRebootRequired, jbotsDesktopUpdateError, jbotsManualUpdateUrl, jbotsUpdateAction, jbotsUpdateChecking,
+  canCancelJbotsDesktopDownload, canPrepareJbotsUpdate, cancelJbotsDesktopDownload, jbotsAwaitingInstall, jbotsDesktopActionError, jbotsDesktopCancelling,
+  jbotsDesktopCheckError, jbotsDesktopProgress, jbotsDesktopRebootRequired, jbotsDesktopUpdateError, jbotsManualUpdateUrl, jbotsUpdateAction, jbotsUpdateChecking,
   jbotsUpdateReport, prepareJbotsUpdate, setJbotsAutoCheck,
 } from "../jbots/shared/product/localUpdates";
 import { localizeHostError, tr } from "../i18n";
@@ -16,6 +16,7 @@ import { Button, IconButton, SkeletonBlock, StatusDot, ToggleSwitch } from "./pr
 import { controllerPort } from "../controller/controllerPort";
 import { desktopArtwork } from "../productArtwork";
 import { OpenBitFunLogoMark } from "./studio";
+import { SidebarCapsule } from "./UpdateCapsule";
 
 export const GITHUB_REPOSITORY_URL = "https://github.com/GCWing/OpenBitFun";
 const RELEASE_NOTES_URL = `${GITHUB_REPOSITORY_URL}/releases`;
@@ -29,7 +30,9 @@ export type AboutUpdatePhase =
   | "idle"
   | "checking"
   | "available"
+  | "connecting"
   | "downloading"
+  | "retrying"
   | "verifying"
   | "ready"
   | "installing";
@@ -39,6 +42,9 @@ export interface AboutUpdateState {
   version: string;
   fraction: number | null;
   downloadLabel?: string;
+  activityLabel?: string;
+  retryAction?: boolean;
+  checkFailed?: boolean;
   upToDate?: boolean;
   error?: string;
   onCheck: () => void;
@@ -189,7 +195,13 @@ function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean; errorT
           </View>
         </If>
 
-        <If when={phase() === "downloading" || phase() === "verifying"}>
+        <If when={props.embedded && Boolean(state()?.activityLabel)}>
+          <View style={{ alignItems: "flex-start" }}>
+            <JbotsUpdateCapsule update={state()} testID="about-update-progress" />
+          </View>
+        </If>
+
+        <If when={!props.embedded && (phase() === "downloading" || phase() === "verifying")}>
           <View
             role="progressbar"
             testID="about-update-progress"
@@ -234,7 +246,7 @@ function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean; errorT
           </View>
         </If>
 
-        <If when={phase() === "downloading" && Boolean(state()?.onCancelDownload)}>
+        <If when={(props.embedded || phase() === "downloading") && Boolean(state()?.onCancelDownload)}>
           <Button testID="about-update-cancel" label={tr("common.cancel")} variant="secondary" size="sm"
             style={{ alignSelf: "flex-end" }} disabled={state()?.cancellingDownload}
             onPress={() => state()?.onCancelDownload?.()} />
@@ -261,8 +273,8 @@ function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean; errorT
             </View>
             <Button
               testID="about-update-action"
-              label={tr("about.updateRestartAction")}
-              accessibilityLabel={tr("shell.updates.install", { version: version() })}
+              label={state()?.retryAction ? tr("common.retry") : tr("about.updateRestartAction")}
+              accessibilityLabel={state()?.retryAction ? tr("common.retry") : tr("shell.updates.install", { version: version() })}
               leadingIcon="refresh"
               variant="primary"
               size="sm"
@@ -272,7 +284,7 @@ function AboutUpdatePanel(props: AboutDialogProps & { embedded?: boolean; errorT
           </View>
         </If>
 
-        <If when={phase() === "installing"}>
+        <If when={!props.embedded && phase() === "installing"}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: controlHeight.sm }}>
             <Spinner size={12} color={palette().accent} />
             <Text style={{ ...textStyle("caption", { color: palette().text, tabular: true }), flexShrink: 1 }}>
@@ -330,6 +342,14 @@ function runJbotsDesktopUpdate(install: boolean): void {
   }
 }
 
+export function JbotsUpdateCapsule(props: { update?: AboutUpdateState; testID: string }) {
+  const fraction = () => props.update?.phase === "downloading" && !props.update.cancellingDownload
+    ? props.update.fraction : null;
+  return <SidebarCapsule testID={props.testID} label={formatPercent(fraction()) || props.update?.activityLabel || ""}
+    accessibilityLabel={props.update?.activityLabel} announce={fraction() === null}
+    fraction={props.update?.phase === "installing" ? undefined : fraction()} />;
+}
+
 /** Presentation only: the shared JBots updater owns the report, actions and progress. */
 export function jbotsDesktopUpdateState(): (AboutUpdateState & { rebootRequired: boolean }) | undefined {
   if (!jbotsDesktopUpdater() || !hasLocalDesktopConnection()) return undefined;
@@ -340,21 +360,36 @@ export function jbotsDesktopUpdateState(): (AboutUpdateState & { rebootRequired:
   const rebootRequired = jbotsDesktopRebootRequired();
   const interactive = actionError !== "manual" && report?.interactive === true
     && Boolean(report.version && jbotsManualUpdateUrl(report)) && canPrepareJbotsUpdate();
+  const ratio = progress?.fraction;
+  const boundedRatio = ratio != null && Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : null;
   const phase: AboutUpdatePhase = rebootRequired ? "idle" : action === "install" ? "installing"
-    : progress?.phase ?? (action === "download" ? "downloading" : jbotsUpdateChecking() ? "checking"
+    : progress?.phase === "downloading" && boundedRatio === null && !progress.downloaded ? "connecting"
+    : progress?.phase ?? (action === "download" ? "connecting" : jbotsUpdateChecking() ? "checking"
       : interactive && report?.status === "manual" ? "available"
       : interactive && report?.status === "ready" ? "ready" : "idle");
-  const error = rebootRequired ? jbotsDesktopUpdateError("rebootRequired") : jbotsDesktopUpdateError(actionError)
-    || (phase !== "checking" && report?.status === "failed"
-      ? jbotsDesktopUpdateError(report.error ?? "") || tr("about.jbotsUpdate.failed") : "");
+  const checkError = jbotsDesktopCheckError();
+  const error = rebootRequired ? jbotsDesktopUpdateError("rebootRequired") : phase === "checking" ? ""
+    : jbotsDesktopUpdateError(checkError || actionError)
+    || (report?.status === "failed" ? jbotsDesktopUpdateError(report.error ?? "") || tr("about.jbotsUpdate.failed") : "");
+  const canCancel = canCancelJbotsDesktopDownload();
+  const cancellingDownload = canCancel && jbotsDesktopCancelling();
+  const fraction = phase === "downloading" ? boundedRatio : null;
+  const activityLabel = cancellingDownload ? tr("about.jbotsUpdate.cancelling")
+    : phase === "connecting" ? tr("about.jbotsUpdate.connecting")
+    : phase === "retrying" ? tr("about.jbotsUpdate.retrying")
+    : phase === "verifying" ? tr("shell.updates.verifying")
+    : phase === "installing" ? tr("shell.updates.installing")
+    : phase === "downloading" ? [tr("shell.updates.downloading"), formatPercent(fraction)].filter(Boolean).join(" ") : undefined;
+  const retryAction = Boolean(actionError);
   return {
-    phase, version: progress?.version ?? report?.version ?? "", fraction: progress?.fraction ?? null,
-    error, rebootRequired, upToDate: report?.status === "current",
-    downloadLabel: tr("about.jbotsUpdate.updateNow"),
+    phase, version: progress?.version ?? report?.version ?? "", fraction,
+    error, rebootRequired, upToDate: report?.status === "current", activityLabel,
+    retryAction, checkFailed: Boolean(checkError),
+    downloadLabel: tr(retryAction ? "common.retry" : "about.jbotsUpdate.updateNow"),
     onCheck: () => void checkJbotsDesktopUpdate(),
     onDownload: () => runJbotsDesktopUpdate(false),
-    onCancelDownload: progress?.phase === "downloading" ? () => void cancelJbotsDesktopDownload() : undefined,
-    cancellingDownload: jbotsDesktopCancelling(),
+    onCancelDownload: canCancel ? () => void cancelJbotsDesktopDownload() : undefined,
+    cancellingDownload,
     onInstall: () => runJbotsDesktopUpdate(true),
   };
 }
@@ -429,7 +464,8 @@ function JbotsUpdatePanel() {
         </View>
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-        <Button testID="about-jbots-update-check" label={jbotsUpdateReport()?.status === "failed" ? tr("common.retry") : tr("shell.updates.check")}
+        <Button testID="about-jbots-update-check" label={jbotsUpdateReport()?.status === "failed" || desktopUpdate()?.checkFailed || desktopPhase() === "idle" && desktopUpdate()?.error
+            ? tr("common.retry") : tr("shell.updates.check")}
           variant="secondary" size="sm" disabled={busy() || desktop && (!desktopUpdate() || rebootRequired())}
           onPress={() => desktop ? desktopUpdate()?.onCheck() : void checkJbotsUpdate(true)} />
         <If when={canPrepare() && jbotsUpdateReport()?.status === "manual"}>

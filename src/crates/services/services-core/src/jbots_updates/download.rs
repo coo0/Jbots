@@ -32,7 +32,7 @@ fn asset_redirect(url: &reqwest::Url) -> bool {
 
 /// Uses HTTPS and allows at most one redirect to the release asset CDN.
 /// The caller must supply a URL already matched against the signed offer.
-pub fn native_download_client() -> Result<reqwest::Client, &'static str> {
+pub async fn native_download_client() -> Result<reqwest::Client, &'static str> {
     let redirects = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() == 1 && asset_redirect(attempt.url()) {
             attempt.follow()
@@ -40,14 +40,23 @@ pub fn native_download_client() -> Result<reqwest::Client, &'static str> {
             attempt.stop()
         }
     });
-    network::client("asset", redirects, 900, 45)
+    network::client("asset", redirects, 900, 45).await
 }
 
 /// Starts a download from a validated offer URL, retrying transient failures
 /// before returning the response. The caller owns body streaming and validation.
-pub async fn native_response(url: &str) -> Result<reqwest::Response, &'static str> {
-    let client = native_download_client()?;
-    network::retry("asset", |_| network::get(&client, url)).await
+pub async fn native_response(
+    url: &str,
+    retrying: impl Fn() + Send,
+) -> Result<reqwest::Response, &'static str> {
+    let client = native_download_client().await?;
+    network::retry("asset", |attempt| {
+        if attempt > 1 {
+            retrying();
+        }
+        network::get(&client, url)
+    })
+    .await
 }
 
 async fn transfer(
@@ -56,7 +65,7 @@ async fn transfer(
     size: u64,
     progress: &(impl Fn(u64, u64) + Sync),
 ) -> Result<tempfile::NamedTempFile, &'static str> {
-    let client = native_download_client()?;
+    let client = native_download_client().await?;
     transfer_from(&client, dir, url, size, progress).await
 }
 
@@ -247,6 +256,44 @@ mod tests {
             }
         });
         (url, worker)
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads the signed public Linux AppImage into a temporary directory"]
+    async fn live_linux_native_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = include_str!("../../../../../../products/jbots/preview.pub").trim();
+        let preview = fetch().await.unwrap();
+        let catalog = Catalog::verify(preview.as_bytes(), &[key], now(), None).unwrap();
+        let target = Target::LinuxX64;
+        let local = InstalledVersion::Semver("2.0.5");
+        let report = report_for(&catalog, target, local, &[0; 32], now()).unwrap();
+        let url = report.url.as_deref().unwrap();
+        let offer = native_offer_from(
+            dir.path(),
+            target,
+            local,
+            url,
+            key,
+            async { Ok(preview) },
+            fetch_envelope(DESKTOP_SOURCE, "desktop", &|| {}),
+        )
+        .await
+        .unwrap();
+        let mut response = native_response(url, || eprintln!("Retrying asset"))
+            .await
+            .unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        while let Some(chunk) = response.chunk().await.unwrap() {
+            assert!(file.as_file().metadata().unwrap().len() + chunk.len() as u64 <= offer.size);
+            file.write_all(&chunk).unwrap();
+        }
+        verify(&catalog, target, file.path()).unwrap();
+        eprintln!(
+            "Verified Linux {} ({} bytes)",
+            report.version.unwrap(),
+            offer.size
+        );
     }
 
     fn test_client() -> reqwest::Client {

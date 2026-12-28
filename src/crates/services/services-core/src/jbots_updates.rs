@@ -78,13 +78,21 @@ fn reason(error: Error) -> &'static str {
 }
 
 async fn fetch() -> Result<String, &'static str> {
-    fetch_envelope(SOURCE, "catalog").await
+    fetch_envelope(SOURCE, "catalog", &|| {}).await
 }
 
-async fn fetch_envelope(url: &str, resource: &'static str) -> Result<String, &'static str> {
-    let client = network::client(resource, reqwest::redirect::Policy::none(), 25, 15)?;
-    let data = network::retry(resource, |_| async {
-        let mut response = network::get(&client, url).await?;
+async fn fetch_envelope(
+    url: &str,
+    resource: &'static str,
+    retrying: &(impl Fn() + Sync),
+) -> Result<String, &'static str> {
+    let client = network::client(resource, reqwest::redirect::Policy::none(), 25, 15).await?;
+    let client = &client;
+    let data = network::retry(resource, |attempt| async move {
+        if attempt > 1 {
+            retrying();
+        }
+        let mut response = network::get(client, url).await?;
         let mut data = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -128,6 +136,7 @@ pub async fn native_offer(
     target: Target,
     local: InstalledVersion<'_>,
     expected_url: &str,
+    retrying: impl Fn() + Send + Sync,
 ) -> Result<NativeOffer, &'static str> {
     let key = catalog_key()?;
     native_offer_from(
@@ -136,8 +145,8 @@ pub async fn native_offer(
         local,
         expected_url,
         key,
-        fetch(),
-        fetch_envelope(DESKTOP_SOURCE, "desktop"),
+        fetch_envelope(SOURCE, "catalog", &retrying),
+        fetch_envelope(DESKTOP_SOURCE, "desktop", &retrying),
     )
     .await
 }

@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import type { JbotsUpdateReport, UpdateDownload } from "../src/jbots/shared/product/localUpdates";
+import type { JbotsDesktopDownload, JbotsUpdateReport } from "../src/jbots/shared/product/localUpdates";
 import { createBackend } from "./support";
 
 const VERSION = "2.0.2";
@@ -15,7 +15,7 @@ const updateRequest = { request: { jbotsUrl: OFFER.url } };
 type UpdateCommand = "check_for_updates" | "get_pending_update" | "download_update" | "install_pending_update";
 type Snapshot = {
   jbotsUpdate: JbotsUpdateReport;
-  download?: UpdateDownload | null;
+  download?: JbotsDesktopDownload | null;
   pending?: { version: string; rebootRequired?: boolean; installError?: string } | null;
 };
 
@@ -72,9 +72,11 @@ async function openDesktop(initial: Snapshot, language = "en-US") {
 test("JBots Chinese sidebar shows 更新, download percentage and 重启", async () => {
   const { app, send, setSnapshot, requests } = await openDesktop({ jbotsUpdate: OFFER }, "zh-CN");
   await app.waitFor("id:account-update-download >> text:更新");
-  setSnapshot({ jbotsUpdate: OFFER, download: { version: VERSION, phase: "downloading", fraction: 0 } });
+  setSnapshot({ jbotsUpdate: OFFER, download: { version: VERSION, phase: "retrying", fraction: null } });
   await send("backend://events-dropped", null);
-  await app.waitFor("id:app-update-progress");
+  await app.waitFor("id:app-update-progress >> text:重试中…");
+  await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: 0 });
+  await app.waitFor("id:app-update-progress >> text:0%");
   await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: 0.42 });
   await app.waitFor("id:app-update-progress >> text:42%");
   setSnapshot({ jbotsUpdate: READY, pending: { version: VERSION } });
@@ -95,6 +97,11 @@ test("JBots sidebar Update starts one local download and shares live progress wi
 
   const click = app.press("id:account-update-download");
   await app.waitUntil(() => requests("download_update").length === 1);
+  await app.waitFor("id:app-update-progress >> text:Connecting…");
+  await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: null });
+  await app.waitFor("id:app-update-progress >> text:Connecting…");
+  await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: 0 });
+  await app.waitFor("id:app-update-progress >> text:0%");
   await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: 0.42 });
   await app.waitFor("id:app-update-progress >> text:42%");
   await app.waitFor("id:account-update-download", { state: "gone" });
@@ -106,10 +113,19 @@ test("JBots sidebar Update starts one local download and shares live progress wi
   expect(app.shows("label:footer-update-check")).toBe(false);
   await app.press("label:footer-about");
   await app.waitFor("id:about-update-progress >> text:42%");
-  await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: 0.73 });
-  await app.waitFor("id:about-update-progress >> text:73%");
+  await send("openbitfun-update-progress", { version: VERSION, phase: "retrying", fraction: null });
+  await app.waitFor("id:about-update-progress >> text:Retrying…");
+  await app.waitFor("id:about-update-cancel");
+  await send("openbitfun-update-progress", { version: VERSION, phase: "downloading", fraction: 0.12 });
+  await app.waitFor("id:about-update-progress >> text:12%");
+  await send("openbitfun-update-progress", { version: VERSION, phase: "verifying", fraction: 1 });
+  await app.waitFor("id:about-update-progress >> text:Verifying update…");
+  await app.waitFor("id:about-update-cancel", { state: "gone" });
   await app.press("id:about-close");
-  await app.waitFor("id:app-update-progress >> text:73%");
+  await app.waitFor("id:app-update-progress >> text:Verifying update…");
+  await app.press("label:toggle-drawer");
+  await app.waitFor("label:app-update-progress-notice >> text:Verifying update…");
+  await app.press("label:toggle-drawer");
 
   const failure = { ...OFFER, status: "failed", error: "package" } as const;
   await send("openbitfun-update-failed", { version: VERSION, error: failure.error });
@@ -139,14 +155,18 @@ test("JBots restores a verified update as pending restart without installing on 
   await app.waitFor(`id:about-update-panel >> text:${VERSION}`);
   expect(requests("download_update")).toEqual([]);
   expect(requests("install_pending_update")).toEqual([]);
-  replies.install_pending_update = () => {
-    const jbotsUpdate = { ...READY, status: "submitted" } as const;
-    setSnapshot({ jbotsUpdate });
-    return { jbotsUpdate };
-  };
+  let finishInstall!: (reply: Snapshot) => void;
+  replies.install_pending_update = () => new Promise(resolve => { finishInstall = resolve; });
   await app.press("id:about-close");
-  await app.press("id:account-update-restart");
+  const installing = app.press("id:account-update-restart");
   await app.waitUntil(() => requests("install_pending_update").length === 1);
+  await app.waitFor("id:app-update-progress >> text:Installing update…");
+  await desktop.openAbout();
+  await app.waitFor("id:about-update-progress >> text:Installing update…");
+  const jbotsUpdate = { ...READY, status: "submitted" } as const;
+  setSnapshot({ jbotsUpdate });
+  finishInstall({ jbotsUpdate });
+  await installing;
   await app.waitFor("id:account-update-restart", { state: "gone" });
   expect(requests("install_pending_update")).toEqual([updateRequest]);
   desktop.assertNoFleetUpdate();
@@ -191,4 +211,38 @@ test("JBots account-menu checks share current and failed results with About with
   expect(requests("download_update")).toEqual([]);
   expect(requests("install_pending_update")).toEqual([]);
   desktop.assertNoFleetUpdate();
+});
+
+test("JBots preserves a verified update after failed network checks and clears it after a successful check", async () => {
+  const desktop = await openDesktop({ jbotsUpdate: READY, pending: { version: VERSION } });
+  const { app, replies, requests, send, setSnapshot } = desktop;
+  await app.waitFor("id:account-update-restart >> text:Restart");
+  const offline = { jbotsUpdate: { ...CURRENT, status: "failed", error: "network" } } as const;
+  replies.check_for_updates = () => offline;
+  await app.press("label:account-row");
+  // Ready normally offers installation in the menu; About still allows a forced check.
+  await app.press("label:footer-about");
+  await app.waitFor("id:about-jbots-update-check");
+  await app.press("id:about-jbots-update-check");
+  await app.waitFor("id:about-update-panel >> text:Could not reach the update server. Check your connection and try again.");
+  setSnapshot(offline);
+  await send("update://availability", null);
+  await app.waitFor("id:about-update-panel >> text:Ready to install");
+  await app.waitFor("id:about-update-action");
+  await app.waitFor("id:about-jbots-update-check >> text:Retry");
+  await app.press("id:about-close");
+  await app.press("label:toggle-drawer");
+  await app.waitFor("label:app-update-ready-notice");
+  await app.waitFor("label:app-update-error-notice");
+  await app.press("label:toggle-drawer");
+  await desktop.openAbout();
+  replies.check_for_updates = () => {
+    setSnapshot({ jbotsUpdate: CURRENT });
+    return { jbotsUpdate: CURRENT };
+  };
+  await app.press("id:about-jbots-update-check");
+  await app.waitFor("id:about-jbots-update >> text:Up to date");
+  await app.waitFor("id:about-update-error", { state: "gone" });
+  expect(app.shows("id:about-update-action")).toBe(false);
+  expect(requests("install_pending_update")).toEqual([]);
 });

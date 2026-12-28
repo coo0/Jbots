@@ -1,6 +1,6 @@
 {
   // JBots release metadata is separate from OpenBitFun's workspace version.
-  "version": "2.0.6",
+  "version": "2.0.7",
   "channel": "preview",
-  "notes": "用于验证从 2.0.5 升级至 2.0.6 的流程，包括桌面侧栏更新按钮、下载进度和安装重启。本次未修改业务功能。"
+  "notes": "修复 Linux 桌面更新未读取 GNOME 手动代理导致的下载超时。桌面版启用自动检查时，每次启动都会联网检查更新；侧栏、账号菜单和关于页同步显示连接、下载进度、重试、校验和安装状态。"
 }

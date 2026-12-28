@@ -37,12 +37,16 @@ fn directory() -> Result<std::path::PathBuf, &'static str> {
     Ok(paths.user_data_dir().join("jbots-update-discovery"))
 }
 
-pub(crate) async fn native_offer(url: &str) -> Result<jbots_updates::NativeOffer, &'static str> {
+pub(crate) async fn native_offer(
+    url: &str,
+    retrying: impl Fn() + Send + Sync,
+) -> Result<jbots_updates::NativeOffer, &'static str> {
     jbots_updates::native_offer(
         &directory()?,
         local_target().map_err(|_| "installed")?,
         InstalledVersion::Semver(crate::VERSION),
         url,
+        retrying,
     )
     .await
 }
@@ -63,21 +67,22 @@ pub(crate) async fn prepare(
     .await
 }
 
-async fn check_local(force: bool) -> Result<Report, &'static str> {
+async fn check_local() -> Result<Report, &'static str> {
     Ok(jbots_updates::check(
         &directory()?,
         local_target().map_err(|_| "installed")?,
         InstalledVersion::Semver(crate::VERSION),
-        force,
+        // The native desktop scheduler already enforces the six-hour interval.
+        true,
     )
     .await)
 }
 
-pub(crate) async fn check(force: bool) -> Report {
+pub(crate) async fn check() -> Report {
     if !configured() {
         return Report::disabled();
     }
-    let report = check_local(force).await.unwrap_or_else(Report::failed);
+    let report = check_local().await.unwrap_or_else(Report::failed);
     if let Some(code) = report.error {
         log::warn!("JBots update check failed: {code}");
     }

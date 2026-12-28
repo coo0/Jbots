@@ -663,18 +663,28 @@ fn jbots_checked_status(mut report: JBotsUpdateReport, recovered: JbotsStatus) -
     }
 }
 
-async fn jbots_check(host: &NativeHost, force: bool) -> JBotsUpdateReport {
+async fn jbots_check(host: &NativeHost, manual: bool) -> JBotsUpdateReport {
     let Ok(_operation) = UPDATE.get_or_init(Default::default).try_lock() else {
         return JBotsUpdateReport {
             status: "busy",
             ..Default::default()
         };
     };
-    let report = jbots_updates::check(force).await;
+    let report = jbots_updates::check().await;
     if report.status == "busy" {
         return report;
     }
-    let offline_fallback = !force && report.error == Some("network");
+    // Discovery failures never revoke a verified offer. Both download and
+    // install still require fresh authorization; keep the retry schedule.
+    if report.error == Some("network")
+        && jbots_status()
+            .report
+            .as_ref()
+            .is_some_and(|r| matches!(r.status, "manual" | "ready"))
+    {
+        return report;
+    }
+    let offline_fallback = !manual && report.error == Some("network");
     let recovered = if (report.status == "manual" && report.interactive) || offline_fallback {
         recover_jbots_status().await
     } else {
@@ -692,7 +702,7 @@ async fn jbots_check(host: &NativeHost, force: bool) -> JBotsUpdateReport {
     };
     let displayed = status.report.clone().unwrap_or_else(|| report.clone());
     *jbots_status() = status;
-    if !force {
+    if !manual {
         // Publish only after committing the snapshot, while still owning UPDATE.
         let _ = host.emit("update://availability", Value::Null);
     }
@@ -790,6 +800,7 @@ struct DownloadProgress {
 #[serde(rename_all = "camelCase")]
 enum DownloadPhase {
     Downloading,
+    Retrying,
     Verifying,
 }
 
@@ -931,9 +942,11 @@ async fn stage_download(
         use tokio::io::AsyncWriteExt;
 
         let response = if jbots_build() {
-            openbitfun_services_core::jbots_updates::native_response(&platform.url)
-                .await
-                .map_err(str::to_owned)?
+            openbitfun_services_core::jbots_updates::native_response(&platform.url, || {
+                activity.report(DownloadPhase::Retrying, 0, None)
+            })
+            .await
+            .map_err(str::to_owned)?
         } else {
             http_client()?
                 .get(&platform.url)
@@ -1251,13 +1264,18 @@ async fn jbots_native_transfer(
     let host = activity.host;
     // Reuse package bytes, never authorization. Installation always uses a fresh
     // dual-catalog offer and verifies the cached file against its exact asset.
-    let mut offer = jbots_updates::native_offer(url).await.map_err(|code| {
-        if code == "manual" {
-            "changed"
-        } else {
-            code
+    let mut offer = if install {
+        jbots_updates::native_offer(url, || {}).await
+    } else {
+        let (sender, cancelled) = tokio::sync::oneshot::channel();
+        *CANCEL_DOWNLOAD.get_or_init(Default::default).lock().map_err(|_| "busy")? = Some(sender);
+        let _cancellation = DownloadCancellation;
+        activity.report(DownloadPhase::Downloading, 0, None);
+        tokio::select! {
+            result = jbots_updates::native_offer(url, || activity.report(DownloadPhase::Retrying, 0, None)) => result,
+            _ = cancelled => Err("cancelled"),
         }
-    })?;
+    }.map_err(|code| if code == "manual" { "changed" } else { code })?;
     let version = activity.version.as_str();
     if offer.report.version.as_deref() != Some(version) {
         return Err("changed");

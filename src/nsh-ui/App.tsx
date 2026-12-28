@@ -341,7 +341,7 @@ import {
 } from "./src/ui/AccountAuthModal";
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
-import { AboutDialog, jbotsDesktopUpdateState, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
+import { AboutDialog, JbotsUpdateCapsule, jbotsDesktopUpdateState, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
 import { startJbotsForegroundChecks, type UpdateDownload } from "./src/jbots/shared/product/localUpdates";
 import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
@@ -1023,7 +1023,13 @@ function accountMenuItems(): DropdownMenuItem[] {
   }
   if (jbotsDesktopUpdater()) {
     const update = jbotsDesktopUpdateState();
-    if (update) items.push(jbotsDesktopUpdateMenuItem(update));
+    if (update) {
+      items.push(jbotsDesktopUpdateMenuItem(update));
+      if (update.onCancelDownload) items.push({
+        id: "footer-update-cancel", label: tr("common.cancel"), accessibilityLabel: "footer-update-cancel",
+        disabled: update.cancellingDownload, onSelect: update.onCancelDownload,
+      });
+    }
   } else if (updatePhase() === "ready") {
     items.push({
       id: "account-restart-update",
@@ -1093,20 +1099,25 @@ function AccountRow() {
             </If>
           }
           actions={<>
-            <If when={phase() === "downloading" || phase() === "verifying"}>
-              <UpdateProgress fraction={update()?.fraction} accessibilityLabel={updateProgressLabel(phase(), update()?.fraction)} testID="app-update-progress" />
+            <If when={jbotsDesktopUpdater() && Boolean(update()?.activityLabel)}>
+              <JbotsUpdateCapsule update={update()} testID="app-update-progress" />
+            </If>
+            <If when={!jbotsDesktopUpdater() && isUpdateDownloading()}>
+              <UpdateProgress fraction={updateFraction()} accessibilityLabel={updateProgressLabel()} testID="app-update-progress" />
             </If>
             <If when={phase() === "available"}>
               <UpdateAction
                 testID="account-update-download"
-                accessibilityLabel={tr("shell.updates.download", { version: update()?.version ?? "" })}
+                label={update()?.retryAction ? tr("common.retry") : undefined}
+                accessibilityLabel={update()?.retryAction ? tr("common.retry")
+                  : tr("shell.updates.download", { version: update()?.version ?? "" })}
                 onPress={() => update()?.onDownload()} />
             </If>
             <If when={phase() === "ready"}>
               <SidebarCapsule
-                label={tr("common.restart")}
+                label={tr(update()?.retryAction ? "common.retry" : "common.restart")}
                 testID="account-update-restart"
-                accessibilityLabel={tr("shell.restartToUpdate")}
+                accessibilityLabel={tr(update()?.retryAction ? "common.retry" : "shell.restartToUpdate")}
                 tooltip={tr("shell.restartToUpdate")}
                 onPress={() => update()?.onInstall()} />
             </If>
@@ -1666,19 +1677,22 @@ function jbotsDesktopUpdateMenuItem(update: NonNullable<ReturnType<typeof jbotsD
     case "checking":
       return { id, label: tr("shell.updates.checking"), icon: "refresh", disabled: true };
     case "available":
-      return { id, label: tr("shell.updates.download", { version: update.version }), icon: "download",
-        accessibilityLabel: "footer-update-download", onSelect: update.onDownload };
+      return { id, label: update.retryAction ? tr("common.retry") : tr("shell.updates.download", { version: update.version }), icon: "download",
+        accessibilityLabel: "footer-update-download", hint: update.error || undefined, onSelect: update.onDownload };
+    case "connecting":
     case "downloading":
+    case "retrying":
     case "verifying":
-      return { id, label: updateProgressLabel(update.phase, update.fraction), icon: "download", disabled: true };
+      return { id, label: update.activityLabel ?? "", icon: "download", disabled: true };
     case "ready":
-      return { id: "account-restart-update", label: tr("shell.restartToUpdate"), icon: "refresh",
-        accessibilityLabel: "footer-update-install", onSelect: update.onInstall };
+      return { id: "account-restart-update", label: tr(update.retryAction ? "common.retry" : "shell.restartToUpdate"), icon: "refresh",
+        accessibilityLabel: "footer-update-install", hint: update.error || undefined, onSelect: update.onInstall };
     case "installing":
-      return { id, label: tr("shell.updates.installing"), icon: "refresh", disabled: true };
+      return { id, label: update.activityLabel ?? "", icon: "refresh", disabled: true };
     default:
-      return { id, label: tr("shell.updates.check"), icon: "refresh", accessibilityLabel: "footer-update-check",
-        disabled: update.rebootRequired, hint: update.rebootRequired ? update.error : undefined, onSelect: update.onCheck };
+      return { id, label: tr(update.error && !update.rebootRequired ? "common.retry" : "shell.updates.check"),
+        icon: "refresh", accessibilityLabel: "footer-update-check", disabled: update.rebootRequired,
+        hint: update.error || undefined, onSelect: update.onCheck };
   }
 }
 
@@ -3704,26 +3718,37 @@ function AppUpdateProgressNotice() {
 }
 
 function JbotsDesktopUpdateNotice() {
+  const state = computed(jbotsDesktopUpdateState);
+  const retainedCheckError = () => {
+    const update = state();
+    return !drawerOpen() && update?.checkFailed && (update.phase === "available" || update.phase === "ready")
+      ? update.error : undefined;
+  };
   const current = computed((): FloatingNoticeProps | undefined => {
-    const update = jbotsDesktopUpdateState();
+    const update = state();
     if (!update) return;
-    const { phase, version, fraction, error, rebootRequired } = update;
-    if (error) {
-      const retry = rebootRequired ? undefined : phase === "ready" ? update.onInstall
-        : phase === "available" ? update.onDownload : phase === "idle" ? update.onCheck : undefined;
+    const { phase, version, activityLabel, error, rebootRequired } = update;
+    const cancel = update.cancellingDownload ? undefined : update.onCancelDownload;
+    if (error && !update.cancellingDownload && !retainedCheckError()) {
+      const retry = rebootRequired ? undefined : update.checkFailed || phase === "idle" ? update.onCheck
+        : phase === "ready" ? update.onInstall : phase === "available" ? update.onDownload : undefined;
       return { message: error, tone: "error", icon: "info", accessibilityLabel: "app-update-error-notice",
-        actionLabel: retry ? tr("common.retry") : undefined, onAction: retry };
+        actionLabel: retry ? tr("common.retry") : cancel && !drawerOpen() ? tr("common.cancel") : undefined,
+        onAction: retry ?? (!drawerOpen() ? cancel : undefined) };
     }
     if (phase === "installing") {
-      return { message: tr("shell.updates.installing"), icon: "refresh", accessibilityLabel: "app-update-installing-notice" };
+      return { message: activityLabel ?? "", icon: "refresh", accessibilityLabel: "app-update-installing-notice" };
     }
     if (drawerOpen()) return;
     switch (phase) {
       case "checking":
         return { message: tr("shell.updates.checking"), icon: "refresh", accessibilityLabel: "app-update-checking-notice" };
+      case "connecting":
       case "downloading":
+      case "retrying":
       case "verifying":
-        return { message: updateProgressLabel(phase, fraction), icon: "download", accessibilityLabel: "app-update-progress-notice" };
+        return { message: activityLabel ?? "", icon: "download", accessibilityLabel: "app-update-progress-notice",
+          actionLabel: cancel ? tr("common.cancel") : undefined, onAction: cancel };
       case "available":
         return { message: tr("shell.updates.available", { version }), icon: "download", accessibilityLabel: "app-update-available-notice",
           actionLabel: update.downloadLabel, onAction: update.onDownload };
@@ -3732,13 +3757,17 @@ function JbotsDesktopUpdateNotice() {
           actionLabel: tr("shell.restartToUpdate"), onAction: update.onInstall };
     }
   });
-  return (
+  return <>
     <If when={current()}>
       {notice => <FloatingNotice persistent message={notice().message} icon={notice().icon}
         accessibilityLabel={notice().accessibilityLabel} tone={notice().tone}
         actionLabel={notice().actionLabel} onAction={notice().onAction} />}
     </If>
-  );
+    <If when={retainedCheckError()}>
+      {error => <FloatingNotice persistent message={error()} icon="info" tone="error"
+        accessibilityLabel="app-update-error-notice" actionLabel={tr("common.retry")} onAction={() => state()?.onCheck()} />}
+    </If>
+  </>;
 }
 
 function AppUpdateRestartPrompt() {
