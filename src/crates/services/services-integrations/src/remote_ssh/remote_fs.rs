@@ -98,6 +98,34 @@ impl RemoteFileService {
             .await
     }
 
+    pub async fn create_empty_file(&self, connection_id: &str, path: &str) -> anyhow::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let mut writer = match self.open_write_new(connection_id, path).await {
+            Ok(writer) => writer,
+            Err(error) => return Err(self.destination_error(connection_id, path, error).await),
+        };
+        writer.shutdown().await?;
+        Ok(())
+    }
+
+    // SFTP v3 may report a generic failure for an existing entry. Only inspect
+    // it for diagnostics after an exclusive operation has failed.
+    async fn destination_error(
+        &self,
+        connection_id: &str,
+        path: &str,
+        error: anyhow::Error,
+    ) -> anyhow::Error {
+        if matches!(
+            self.workspace_metadata(connection_id, path, false).await,
+            Ok(Some(_))
+        ) {
+            anyhow!("FILE_ALREADY_EXISTS")
+        } else {
+            error
+        }
+    }
+
     pub async fn atomic_replace(
         &self,
         connection_id: &str,
@@ -188,7 +216,7 @@ impl RemoteFileService {
     }
 
     /// Get the SSH manager
-    async fn get_manager(
+    pub(super) async fn get_manager(
         &self,
         _connection_id: &str,
     ) -> anyhow::Result<crate::remote_ssh::manager::SSHConnectionManager> {
@@ -221,7 +249,15 @@ impl RemoteFileService {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut reader = self.open_read(connection_id, path).await?;
+        let manager = self.get_manager(connection_id).await?;
+        if manager.is_shell_workspace(connection_id).await {
+            return manager
+                .container_read_file_range(connection_id, path, offset, limit)
+                .await;
+        }
+        let mut reader = manager
+            .open_workspace_file_read(connection_id, path)
+            .await?;
         if offset > 0 {
             reader.seek(std::io::SeekFrom::Start(offset)).await?;
         }
@@ -582,13 +618,35 @@ impl RemoteFileService {
         })
     }
 
-    /// Create a directory on the remote server via SFTP
+    /// Explorer creates may include missing parents, but the final directory
+    /// must be new. Keep recursive=false and WorkspaceFileSystem::create_dir_new
+    /// strictly single-level, like the local provider.
+    pub async fn create_dir_with_parents(
+        &self,
+        connection_id: &str,
+        path: &str,
+    ) -> anyhow::Result<()> {
+        let trimmed = path.trim_end_matches('/');
+        if let Some((parent, _)) = trimmed.rsplit_once('/') {
+            if !parent.is_empty() && parent != "/" {
+                self.create_dir_all(connection_id, parent).await?;
+            }
+        }
+        self.create_dir(connection_id, path).await
+    }
+
+    /// Create one directory on the remote server without replacing an existing entry.
     pub async fn create_dir(&self, connection_id: &str, path: &str) -> anyhow::Result<()> {
         let manager = self.get_manager(connection_id).await?;
-        if manager.is_shell_workspace(connection_id).await {
-            return manager.container_mkdir(connection_id, path, false).await;
+        let result = if manager.is_shell_workspace(connection_id).await {
+            manager.container_mkdir(connection_id, path, false).await
+        } else {
+            manager.sftp_mkdir(connection_id, path).await
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.destination_error(connection_id, path, error).await),
         }
-        manager.sftp_mkdir(connection_id, path).await
     }
 
     /// Create directory and all parent directories via SFTP
@@ -627,9 +685,8 @@ impl RemoteFileService {
         }
     }
 
-    /// SFTP v3 standard RENAME fails if newpath exists. On shell workspaces
-    /// address the parent explicitly, so mv -n never nests into an existing
-    /// destination directory. A skipped move is a collision, not success.
+    /// SFTP v3 standard RENAME refuses existing destinations. Shell moves
+    /// must neither replace the entry nor nest it inside an existing directory.
     pub async fn rename_new(
         &self,
         connection_id: &str,
@@ -638,22 +695,35 @@ impl RemoteFileService {
     ) -> anyhow::Result<()> {
         let manager = self.get_manager(connection_id).await?;
         if !manager.is_shell_workspace(connection_id).await {
-            return manager.sftp_rename(connection_id, from, to).await;
+            return match manager.sftp_rename(connection_id, from, to).await {
+                Ok(()) => Ok(()),
+                Err(error) => Err(self.destination_error(connection_id, to, error).await),
+            };
         }
         let (parent, name) = to
             .rsplit_once('/')
             .ok_or_else(|| anyhow::anyhow!("Expected an absolute destination"))?;
-        if from.rsplit('/').next() != Some(name) {
-            anyhow::bail!("No-replace move requires matching entry names");
-        }
-        let source = crate::remote_ssh::shell::quote_arg(from);
-        let parent =
-            crate::remote_ssh::shell::quote_arg(if parent.is_empty() { "/" } else { parent });
-        let command =
-            format!("mv -n -- {source} {parent} && [ ! -e {source} ] && [ ! -L {source} ]");
+        use crate::remote_ssh::shell::quote_arg;
+        let source = quote_arg(from);
+        let move_entry = if from.rsplit('/').next() == Some(name) {
+            let parent = quote_arg(if parent.is_empty() { "/" } else { parent });
+            format!("mv -n -- {source} {parent}")
+        } else {
+            let target = quote_arg(to);
+            // GNU and BusyBox mv support -T. BSD uses -h to avoid following
+            // directory symlinks and needs an explicit directory check.
+            format!(
+                r#"case "$(uname -s)" in
+                Darwin|*BSD) [ ! -d {target} ] && mv -nh -- {source} {target} ;;
+                *) mv -nT -- {source} {target} ;;
+            esac"#
+            )
+        };
+        let command = format!("{move_entry} && [ ! -e {source} ] && [ ! -L {source} ]");
         let (_, stderr, code) = manager.execute_command(connection_id, &command).await?;
         if code != 0 {
-            anyhow::bail!("Container no-replace move failed: {stderr}");
+            let error = anyhow!("Container no-replace move failed: {stderr}");
+            return Err(self.destination_error(connection_id, to, error).await);
         }
         Ok(())
     }

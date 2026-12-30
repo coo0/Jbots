@@ -62,14 +62,7 @@ import {
 } from "../editorAiStore";
 import { windowShellId } from "../bridge";
 import { currentLocale, localizeHostError, tr } from "../i18n";
-import {
-  dispatchRichEditorKey,
-  effectiveKeystrokeById,
-  markdownVisualFocused,
-  nshKeystrokeToProseMirror,
-  richEditorForwardKeys,
-  shortcutRecording,
-} from "../shortcutsStore";
+import { bindShortcutById, markdownVisualFocused } from "../shortcutsStore";
 import {
   cjkTypography,
   controlHeight,
@@ -99,8 +92,8 @@ import {
   openMarkdownImageInLightbox,
   transformEmbeddedMediaMarkdown,
 } from "./markdownMedia";
-import { activeWorkspace, activeWorkspaceRoot, deviceContext, openInAuxPane } from "../state";
-import { isRemoteWorkspace } from "../shared/workspaceUtils";
+import { toolDeviceId, toolIsRemote, toolWorkspaceRoot } from "../auxScope";
+import { openInAuxPane } from "../state";
 import { Icon } from "./icons";
 import {
   createMarkdownCodeActions,
@@ -991,13 +984,17 @@ export interface MarkdownPreviewProps {
   accessibilityLabel?: string;
 }
 
-function openDefaultMarkdownUrl(url: string): void {
-  const isRemote = isRemoteWorkspace(activeWorkspace());
-  const resolved = resolveWorkspaceMarkdownLink(url, activeWorkspaceRoot(), isRemote);
+function openDefaultMarkdownUrl(
+  url: string,
+  owner?: { root?: string; isRemote?: boolean; pane?: 0 | 1 },
+): void {
+  const isRemote = owner?.isRemote ?? toolIsRemote();
+  const root = owner?.root ?? toolWorkspaceRoot();
+  const resolved = resolveWorkspaceMarkdownLink(url, root, isRemote);
   if (resolved.kind === "external") {
     void openUrl(resolved.url).catch(() => undefined);
   } else if (resolved.kind === "workspace") {
-    openInAuxPane("files", resolved.path);
+    openInAuxPane("files", resolved.path, owner?.pane);
   }
 }
 
@@ -1090,7 +1087,11 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
       }}
       contextMenu={props.contextMenu}
       onContextMenuSelect={props.onContextMenuSelect}
-      onLinkPress={props.onLinkPress ?? defaultPreviewLinkPress}
+      onLinkPress={props.onLinkPress ?? (event => openDefaultMarkdownUrl(event.url, {
+        root: props.mediaOwner?.root ?? props.workspaceRoot,
+        isRemote: props.mediaOwner?.isRemoteWorkspace,
+        pane: props.mediaOwner?.pane,
+      }))}
       renderCustom={node => {
         if (node.name === "mermaid") {
           return renderMarkdownDiagram(node);
@@ -1166,7 +1167,7 @@ export interface MarkdownDocumentEditorProps {
   renderImage?: (image: TextViewImage) => JSX.Element;
   /** Link opener for links clicked in the visual editor's link bubble. */
   onLinkPress?: (url: string) => void;
-  /** Optional save callback fired on `file.save` (`Mod-s`) even on targets where RichEditor precedes keymap. */
+  /** Save the focused document on `file.save` (`Mod-s`). */
   onSave?: () => void;
   /** Optional find callback fired on `search.inView` (`Mod-f`). */
   onFind?: () => void;
@@ -1549,7 +1550,7 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
   const owner = props.owner;
   const key = untracked(() => owner.documentKey);
   const aiOwner = untracked(() => typeof owner.ai === "object" ? owner.ai
-    : owner.ai ? { documentKey: key, target: deviceContext() || null } : undefined);
+    : owner.ai ? { documentKey: key, target: toolDeviceId() || null } : undefined);
   const aiKey = aiOwner?.documentKey;
   /** The text the document was last set from: an edit that returns to it reads as that text. */
   let baseline = untracked(() => owner.text);
@@ -1568,24 +1569,6 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
     return outer > 0 ? Math.max(1, outer - padding * 2) : 0;
   };
   const searchHighlight = new RichEditorPlugin(FILE_SEARCH_HIGHLIGHT);
-  // Forward non-formatting app shortcuts (`Mod-s`, `Mod-f`, `Mod-k`, `Mod-j`, `Mod-,`, `Ctrl-\``, ...)
-  // through RichEditor so NSH's catch-all `ctrl+`/`cmd+` binding table never swallows them while
-  // the visual Markdown editor is focused.
-  const docShortcutKeys = new RichEditorPlugin("doc-shortcuts");
-  const handleDocShortcutKey = (key: string) => {
-    if (!mounted || shortcutRecording()) return;
-    const saveKey = nshKeystrokeToProseMirror(effectiveKeystrokeById("file.save", "mod+s"));
-    if (saveKey && key === saveKey && owner.onSave) {
-      owner.onSave();
-      return;
-    }
-    const findKey = nshKeystrokeToProseMirror(effectiveKeystrokeById("search.inView", "mod+f"));
-    if (findKey && key === findKey && owner.onFind) {
-      owner.onFind();
-      return;
-    }
-    dispatchRichEditorKey(key, { preserveMarkdownFormatting: true });
-  };
   const session = createMarkdownSession(baselineSplit.body, undefined, node => <View style={{ gap: space.xs, maxWidth: "100%" }}>
     <If when={owner.imageWorkspace} else={owner.renderImage?.(imageAttributes(node)) ?? (
       <MarkdownImageView image={imageAttributes(node)} documentPath={owner.documentPath ?? key}
@@ -1596,24 +1579,22 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
     </If>
     <IconButton icon="edit" size="xs" tooltip={tr("doc.editImage")} accessibilityLabel="doc-edit-image"
       onPress={() => editingImage.set(node)} />
-  </View>, [searchHighlight, docShortcutKeys]);
+  </View>, [searchHighlight]);
+  // NSH passes unused keys to the app. Only the focused document overrides
+  // its scene's save and find actions, including native menu dispatch.
+  const focused = signal(false);
   effect(() => {
-    try {
-      docShortcutKeys.captureKeys(
-        richEditorForwardKeys({ preserveMarkdownFormatting: true }),
-        handleDocShortcutKey,
-      );
-    } catch (error) {
-      console.warn("Failed to update markdown RichEditor shortcut forwarding", error);
-    }
-  });
-  effect(() => {
-    docShortcutKeys.capturing = !shortcutRecording();
+    if (!focused()) return;
+    if (owner.onSave) bindShortcutById("file.save", owner.onSave);
+    if (owner.onFind) bindShortcutById("search.inView", owner.onFind);
   });
   cleanup(session.on("focus", () => {
-    if (mounted) markdownVisualFocused.set(true);
+    if (!mounted) return;
+    markdownVisualFocused.set(true);
+    focused.set(true);
   }));
   cleanup(session.on("blur", () => {
+    focused.set(false);
     markdownVisualFocused.set(false);
   }));
   let normalizedInitialBody = normalizeMarkdown(session.getMarkdown());
@@ -1700,7 +1681,7 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
   }
   cleanup(() => {
     mounted = false;
-    markdownVisualFocused.set(false);
+    if (focused()) markdownVisualFocused.set(false);
     if (aiPositionFrame !== undefined) cancelAnimationFrame(aiPositionFrame);
     clearTimeout(highlightTimer);
     if (aiKey && openMountedAi.get(aiKey) === openAi) {
@@ -1710,7 +1691,6 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
     }
     session.dispose();
     searchHighlight.dispose();
-    docShortcutKeys.dispose();
   });
 
   const syncSelectionState = (empty: boolean) => {
@@ -1964,6 +1944,7 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
                 <Input
                   value={frontmatterYaml()}
                   accessibilityLabel="doc-frontmatter-input"
+                  autoCorrect={false}
                   multiline={true}
                   submitBehavior="newline"
                   style={{

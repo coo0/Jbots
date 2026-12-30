@@ -97,7 +97,7 @@ fn pipe_name() -> io::Result<String> {
         .to_string_lossy()
         .to_lowercase()
         .hash(&mut key);
-    let development = std::env::var_os("NSH_APP_DIR").is_some()
+    let development = super::development::app_dir().is_some()
         || std::env::var("OPENBITFUN_DESKTOP_HOST_CHANNEL").as_deref() == Ok("development");
     development.hash(&mut key);
     Ok(format!(

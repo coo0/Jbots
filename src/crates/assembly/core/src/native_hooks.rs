@@ -803,11 +803,12 @@ fn registrations_for_source(
         .registrations()
         .into_iter()
         .filter(|entry| match source {
-            RuntimeHookSource::UserCommand => entry.plan.source() == RuntimeHookSource::UserCommand,
-            RuntimeHookSource::ProjectCommand => {
+            RuntimeHookSource::UserCommand | RuntimeHookSource::ImportedUserCommand => {
+                entry.plan.source() == RuntimeHookSource::UserCommand
+            }
+            RuntimeHookSource::ProjectCommand | RuntimeHookSource::ImportedCommand => {
                 entry.plan.source() == RuntimeHookSource::ProjectCommand
             }
-            RuntimeHookSource::ImportedCommand => true,
             _ => false,
         })
         .map(|mut entry| {
@@ -826,7 +827,7 @@ fn registrations_for_source(
         .collect()
 }
 
-fn publish_command_registrations(
+pub(crate) fn publish_command_registrations(
     registry: &RuntimeHookRegistry,
     workspace_scope: Option<&str>,
     manual_settings: AgentHookSettings,
@@ -861,13 +862,48 @@ fn publish_command_registrations(
             entry
         })
         .collect();
-    let imported_entries = registrations_for_source(
-        imported_settings,
-        RuntimeHookSource::ImportedCommand,
-        workspace_scope,
-    );
+    let imported = imported_settings.registrations();
+    let imported_user_entries = imported
+        .iter()
+        .filter(|entry| entry.plan.source() == RuntimeHookSource::UserCommand)
+        .cloned()
+        .map(|mut entry| {
+            let original_id = entry.plan.id().to_string();
+            entry.plan = entry
+                .plan
+                .with_source(RuntimeHookSource::ImportedUserCommand)
+                .with_id(command_registration_id(
+                    RuntimeHookSource::ImportedUserCommand,
+                    None,
+                    &original_id,
+                ));
+            entry
+        })
+        .collect();
+    let imported_project_entries = imported
+        .into_iter()
+        .filter(|entry| entry.plan.source() == RuntimeHookSource::ProjectCommand)
+        .map(|mut entry| {
+            let original_id = entry.plan.id().to_string();
+            entry.plan = entry
+                .plan
+                .with_source(RuntimeHookSource::ImportedCommand)
+                .with_id(command_registration_id(
+                    RuntimeHookSource::ImportedCommand,
+                    workspace_scope,
+                    &original_id,
+                ));
+            entry.workspace_scope = workspace_scope.map(str::to_string);
+            entry
+        })
+        .collect();
 
     registry.replace_command_source(RuntimeHookSource::UserCommand, None, user_entries)?;
+    registry.replace_command_source(
+        RuntimeHookSource::ImportedUserCommand,
+        None,
+        imported_user_entries,
+    )?;
     registry.replace_command_source(
         RuntimeHookSource::ProjectCommand,
         workspace_scope,
@@ -876,7 +912,7 @@ fn publish_command_registrations(
     registry.replace_command_source(
         RuntimeHookSource::ImportedCommand,
         workspace_scope,
-        imported_entries,
+        imported_project_entries,
     )
 }
 

@@ -29,6 +29,7 @@ export interface Entry extends Localized {
   categoryId: string;
   order: number;
   shortcut?: string;
+  agentControl?: { tool: string; workflowZh: string[]; workflowEn: string[] };
   options?: (Localized & { valueSchema?: Schema })[];
   operations?: Localized[];
 }

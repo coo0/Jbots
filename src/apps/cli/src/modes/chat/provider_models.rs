@@ -130,24 +130,7 @@ impl ChatMode {
                 if self.agent.is_remote_workspace() {
                     anyhow::bail!("Model management is unavailable for a Remote workspace")
                 }
-                if mutation.id != model_id {
-                    anyhow::bail!("Model update identity does not match the request target")
-                }
-                let config_owner =
-                    openbitfun_core::service::config::get_global_config_service().await?;
-                let existing = config_owner
-                    .get_ai_models()
-                    .await
-                    .map_err(|error| anyhow!(error.to_string()))?
-                    .into_iter()
-                    .find(|model| model.id == model_id)
-                    .ok_or_else(|| anyhow!("AI model '{model_id}' was not found"))?;
-                let model = crate::model_selection::model_from_mutation(mutation, Some(existing))?;
-                config_owner
-                    .update_ai_model(&model_id, model)
-                    .await
-                    .map_err(|error| anyhow!(error.to_string()))?;
-                Ok::<(), anyhow::Error>(())
+                crate::model_selection::update_model(&model_id, mutation).await
             })
         });
 

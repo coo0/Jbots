@@ -41,6 +41,44 @@ function settledTurn(request: Record<string, unknown>): TranscriptTurnView {
   };
 }
 
+test("typing and Escape follow activation between a side question and its parent", async () => {
+  const { backend, requests } = btwBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "/btw Show code");
+  await app.press("Send");
+  await app.waitFor("side-question-stop");
+  await app.press("primary-pane-focus");
+  await app.keyboard.press("p");
+  await app.keyboard.press("escape");
+  expect(app.shows("side-question-stop")).toBe(true);
+  await app.press("btw-pane-focus");
+  await app.keyboard.press("b");
+  await app.keyboard.press("escape");
+  await app.waitFor("Stopped.");
+  expect(requests.length).toBe(1);
+  expect(backend.actions()).not.toContain("stop_dialog_turn");
+  expect(composerValue(app)).toBe("p");
+  expect(composerValue(app, "side-question-input")).toBe("b");
+});
+
+test("Escape stops a running side question in its narrow sheet without dismissing it", async () => {
+  const { backend } = btwBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "/btw Check");
+  await app.press("Send");
+  await app.waitFor("side-question-stop");
+  await app.setViewport(390, 844);
+  await app.waitFor("side-question-compact-sheet");
+  await app.keyboard.press("b");
+  expect(composerValue(app, "side-question-input")).toBe("b");
+  await app.keyboard.press("escape");
+  await app.waitFor("Stopped.");
+  expect(app.shows("side-question-compact-sheet")).toBe(true);
+  expect(backend.actions()).not.toContain("stop_dialog_turn");
+});
+
 test("BTW shares thinking, tools, streamed answers and hover footer without persistent message actions", async () => {
   const fixture = btwBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: fixture.backend.handlers } });

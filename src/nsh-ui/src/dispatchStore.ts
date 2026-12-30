@@ -9,9 +9,10 @@
 
 import { signal } from "nsh";
 import { getConfig } from "./api";
-import { invokeCommand } from "./bridge";
-import { tr } from "./i18n";
-import { activeSessionId, activeWorkspaceId, activeWorkspaceRoot, agentTypeOf, runStep } from "./state";
+import { entryDeviceId, fleetActive, invokeCommand } from "./bridge";
+import { localizeHostError, tr } from "./i18n";
+import { isRemoteWorkspace } from "./shared/workspaceUtils";
+import { activeSessionId, activeWorkspace, agentTypeOf, deviceContext, runStep } from "./state";
 
 /** The targets the host can dispatch to, as `dispatch_list_targets` reports them. */
 export interface DispatchTarget {
@@ -43,10 +44,11 @@ export const dispatchSupported = signal<boolean | null>(null);
 export const dispatchNotice = signal("");
 /** The target the form submits to, by its key; the first target until one is picked. */
 export const dispatchTargetKey = signal<string | null>(null);
-export const dispatchWorkspacePath = signal("");
 export const dispatchPrompt = signal("");
 export const dispatchApprovalPolicy = signal("auto");
 export const dispatchFormOpen = signal(false);
+export const dispatchSubmitting = signal(false);
+let formRevision = 0;
 /** Per-job options `dispatch_submit` takes beside the prompt (the desktop's dialog offers the same). */
 export const dispatchIncludeUncommitted = signal(false);
 export const dispatchBaseRef = signal("HEAD");
@@ -88,18 +90,26 @@ export function targetKey(target: DispatchTarget): string {
 
 export function selectedTarget(): DispatchTarget | null {
   const key = dispatchTargetKey();
-  return dispatchTargets().find(target => targetKey(target) === key) ?? dispatchTargets()[0] ?? null;
+  return dispatchTargets().find(target => targetKey(target) === key) ?? null;
 }
 
-/** The `target` object `dispatch_submit` and `dispatch_list_jobs` take. */
+/** The controller can prepare the Git baseline only from a workspace it owns. */
+export function dispatchSourceWorkspace() {
+  const workspace = activeWorkspace();
+  if (!workspace?.rootPath || workspace.directoryUnavailable || isRemoteWorkspace(workspace)) return null;
+  if (fleetActive() && (!entryDeviceId() || deviceContext() !== entryDeviceId())) return null;
+  return workspace;
+}
+
+/** Both kinds provision their own worktree. Keep the legacy path on the wire empty. */
 export function targetRequest(target: DispatchTarget): Record<string, unknown> {
   if (target.kind === "ssh" && target.connectionId) {
-    return { kind: "ssh", connectionId: target.connectionId, workspacePath: dispatchWorkspacePath().trim() };
+    return { kind: "ssh", connectionId: target.connectionId, workspacePath: "" };
   }
   if (target.kind === "device" && target.deviceId) {
-    return { kind: "device", deviceId: target.deviceId, workspacePath: dispatchWorkspacePath().trim() };
+    return { kind: "device", deviceId: target.deviceId, workspacePath: "" };
   }
-  return { kind: "local" };
+  throw new Error(tr("devices.dispatchNoTarget"));
 }
 
 function readableJobs(value: unknown): DispatchJob[] {
@@ -138,12 +148,15 @@ export async function loadDispatchTargets(): Promise<void> {
   await runStep(async () => {
     try {
       const targets = await invokeCommand<DispatchTarget[]>("dispatch_list_targets", {});
-      const usable = (Array.isArray(targets) ? targets : []).filter(target => typeof target?.kind === "string");
+      // Older controllers advertised a local placeholder with no submit handler.
+      const usable = (Array.isArray(targets) ? targets : []).filter(target =>
+        (target?.kind === "ssh" && target.connectionId) || (target?.kind === "device" && target.deviceId));
       dispatchTargets.set(usable);
       dispatchSupported.set(true);
-      if (!dispatchTargetKey()) {
-        const first = usable.find(target => target.kind !== "local") ?? usable[0];
-        if (first) dispatchTargetKey.set(targetKey(first));
+      if (!selectedTarget()) {
+        const first = usable.find(target => target.online !== false) ?? usable[0];
+        dispatchTargetKey.set(first ? targetKey(first) : null);
+        if (dispatchFormOpen()) void probeDispatchTarget();
       }
     } catch {
       // A host without the dispatch commands keeps the panel out of the way.
@@ -166,9 +179,10 @@ export async function refreshDispatchJobs(): Promise<void> {
 }
 
 export function openDispatchForm(): void {
+  if (dispatchSubmitting()) return;
+  const revision = ++formRevision;
   dispatchFormOpen.set(true);
   dispatchNotice.set("");
-  if (!dispatchWorkspacePath()) dispatchWorkspacePath.set(activeWorkspaceRoot());
   dispatchBaseRef.set("HEAD");
   dispatchTitle.set("");
   dispatchModel.set("");
@@ -176,6 +190,7 @@ export function openDispatchForm(): void {
   // The baseline copies local changes the way the worktree setting says, as on the desktop.
   void getConfig("app.worktrees", true)
     .then(settings => {
+      if (revision !== formRevision || !dispatchFormOpen() || dispatchSubmitting()) return;
       const record = settings && typeof settings === "object" ? (settings as Record<string, unknown>) : {};
       dispatchIncludeUncommitted.set(record.copyLocalChanges === true);
     })
@@ -193,7 +208,7 @@ function stringList(value: unknown): string[] {
  * required capabilities) and answers `ready`, a `reason` code and the
  * `missingCapabilities`; this surface only words the verdict. A controller host
  * older than that verdict says it needs an update rather than being judged by a
- * copy of the contract kept here. A local target needs no probe; probe failures
+ * copy of the contract kept here. Probe failures
  * keep Submit off with the reason on screen.
  */
 export async function probeDispatchTarget(): Promise<void> {
@@ -204,17 +219,9 @@ export async function probeDispatchTarget(): Promise<void> {
     return;
   }
   const key = targetKey(target);
-  if (target.kind === "local") {
-    dispatchProbe.set({ key, status: "ready", message: "", availableModels: [], defaultModel: "" });
-    return;
-  }
   dispatchProbe.set({ key, status: "checking", message: "", availableModels: [], defaultModel: "" });
   try {
-    // The target checks out its own worktree, so the probe sends no path.
-    const request =
-      target.kind === "ssh"
-        ? { kind: "ssh", connectionId: target.connectionId ?? "", workspacePath: "" }
-        : { kind: "device", deviceId: target.deviceId ?? "", workspacePath: "" };
+    const request = targetRequest(target);
     const probe = await invokeCommand<Record<string, unknown>>("dispatch_probe_target", { target: request });
     if (generation !== probeGeneration) return;
     const record = probe && typeof probe === "object" ? probe : {};
@@ -240,7 +247,7 @@ export async function probeDispatchTarget(): Promise<void> {
           expected: String(record.expectedProtocolVersion ?? "?"),
         });
       } else {
-        message = protocolError || reason || tr("devices.dispatchHostUpdateRequired");
+        message = localizeHostError(protocolError || reason) || tr("devices.dispatchHostUpdateRequired");
       }
     }
     dispatchProbe.set({
@@ -255,7 +262,7 @@ export async function probeDispatchTarget(): Promise<void> {
     dispatchProbe.set({
       key,
       status: "failed",
-      message: error instanceof Error ? error.message : String(error),
+      message: localizeHostError(error),
       availableModels: [],
       defaultModel: "",
     });
@@ -264,7 +271,9 @@ export async function probeDispatchTarget(): Promise<void> {
 
 /** Selects a target and checks it again. */
 export function chooseDispatchTarget(key: string): void {
+  if (dispatchSubmitting() || key === dispatchTargetKey()) return;
   dispatchTargetKey.set(key);
+  dispatchNotice.set("");
   dispatchModel.set("");
   void probeDispatchTarget();
 }
@@ -282,6 +291,7 @@ function mintId(prefix: string): string {
 }
 
 export async function submitDispatch(): Promise<void> {
+  if (dispatchSubmitting()) return;
   const target = selectedTarget();
   const prompt = dispatchPrompt().trim();
   if (!target) {
@@ -292,8 +302,9 @@ export async function submitDispatch(): Promise<void> {
     dispatchNotice.set(dispatchProbe()?.message || tr("devices.dispatchNotReady"));
     return;
   }
-  if (target.kind !== "local" && !dispatchWorkspacePath().trim()) {
-    dispatchNotice.set(tr("devices.dispatchNeedsPath"));
+  const source = dispatchSourceWorkspace();
+  if (!source) {
+    dispatchNotice.set(tr("deviceJobs.needsSource"));
     return;
   }
   if (!prompt) {
@@ -302,7 +313,8 @@ export async function submitDispatch(): Promise<void> {
   }
   const title = dispatchTitle().trim();
   const model = dispatchModel().trim();
-  const workspaceId = activeWorkspaceId();
+  dispatchSubmitting.set(true);
+  dispatchNotice.set("");
   await runStep(async () => {
     try {
       await invokeCommand<unknown>("dispatch_submit", {
@@ -317,19 +329,18 @@ export async function submitDispatch(): Promise<void> {
         includeUncommitted: dispatchIncludeUncommitted(),
         ...(title ? { title } : {}),
         ...(model ? { model } : {}),
-        ...(activeWorkspaceRoot() ? { sourceWorkspacePath: activeWorkspaceRoot() } : {}),
-        ...(workspaceId ? { sourceWorkspaceId: workspaceId } : {}),
+        sourceWorkspacePath: source.rootPath,
+        sourceWorkspaceId: source.id,
       });
       dispatchPrompt.set("");
       dispatchTitle.set("");
       dispatchNotice.set(tr("devices.dispatchSubmitted", { name: target.displayName }));
       await refreshDispatchJobs();
-      // A local job is not detached, so this is the only place it shows up.
       dispatchFormOpen.set(false);
     } catch (error) {
       dispatchNotice.set(error instanceof Error ? error.message : String(error));
     }
-  });
+  }).finally(() => dispatchSubmitting.set(false));
 }
 
 export async function cancelDispatch(jobId: string): Promise<void> {

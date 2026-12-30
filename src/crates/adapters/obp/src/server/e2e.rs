@@ -503,6 +503,7 @@ pub(crate) async fn serve(server: Arc<ObpServer>, mut stream: Box<dyn MeshIo>, p
 
     let context = ConnectionContext {
         backend: Arc::clone(&server.backend),
+        direct_loopback: false,
         scope,
         instance_id: server.instance_id.clone(),
         registry_digest: server.registry_digest.clone(),

@@ -11,6 +11,7 @@
 //!   - Published Page assets are managed via `WebAssetStore`
 
 mod identity;
+pub use identity::nas_server_config;
 pub mod jbots;
 #[path = "jbots/admin/mod.rs"]
 pub mod jbots_admin;

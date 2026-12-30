@@ -66,7 +66,7 @@ Choose a device and time range to see token counts, requests, trends and usage b
 4. 如需分析工作习惯，切换到「会话洞察」。
    Open Insights to analyze your conversations.
 
-入口 / Entry: 设置 → 设备 → 活动与用量 / Settings → Device → Activity & usage (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 活动与用量 / Settings (⌘, / Ctrl+,) → Device → Activity & usage (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -83,10 +83,10 @@ Choose a device and time range to see token counts, requests, trends and usage b
 
 ## 可以直接对智能体说 / Try saying
 
-- “打开调用统计看看这周的 Token 用量”
+- “打开活动与用量看看这周的 Token 消耗”
   - “Open Activity & usage so I can check this week’s tokens”
-- “带我查看各模型的调用统计”
-  - “Take me to model call statistics”
+- “带我查看各模型的用量分布和缓存命中率”
+  - “Show me token usage by model and cache hit rates”
 
 ## 实用贴士 / Good to know
 

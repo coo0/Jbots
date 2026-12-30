@@ -30,6 +30,43 @@ pub fn create_instance_on_current_runtime(
     )
 }
 
+/// Kernel buffer wanted for UDP sockets that carry media bursts: about 1500
+/// full datagrams, where Windows defaults to 64 KiB (under 50) and Linux to 208 KiB.
+const UDP_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+const UDP_BUFFER_MIN_BYTES: usize = 256 * 1024;
+
+/// Raises the kernel send and receive buffers of a UDP socket, best effort: a
+/// keyframe arrives as hundreds of back-to-back datagrams, and whatever does not
+/// fit while the receiving task is scheduled out is lost. Never shrinks a
+/// buffer; the system may grant less than asked.
+pub fn enlarge_udp_buffers(socket: &tokio::net::UdpSocket) {
+    enlarge_socket_buffers(&socket2::SockRef::from(socket));
+}
+
+pub(crate) fn enlarge_socket_buffers(socket: &socket2::Socket) {
+    raise_buffer(socket.recv_buffer_size(), |size| {
+        socket.set_recv_buffer_size(size)
+    });
+    raise_buffer(socket.send_buffer_size(), |size| {
+        socket.set_send_buffer_size(size)
+    });
+}
+
+fn raise_buffer(
+    current: std::io::Result<usize>,
+    mut set: impl FnMut(usize) -> std::io::Result<()>,
+) {
+    let current = current.unwrap_or(0);
+    let mut size = UDP_BUFFER_BYTES;
+    // Some systems reject a size above their limit instead of clamping it.
+    while size >= UDP_BUFFER_MIN_BYTES && size > current {
+        if set(size).is_ok() {
+            return;
+        }
+        size /= 2;
+    }
+}
+
 /// Public resolvers for `txt:` STUN entries in builds without the
 /// `dns-resolver` feature: mainland China first (AliDNS, DNSPod,
 /// Volcengine), Cloudflare for everyone else. Queried in parallel; the
@@ -166,6 +203,25 @@ fn parse_txt_answer(id: u16, packet: &[u8]) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_buffers_grow_to_what_the_system_allows_and_never_shrink() {
+        let run = |current: usize, limit: usize| {
+            let mut granted = None;
+            raise_buffer(Ok(current), |size| {
+                if size > limit {
+                    return Err(std::io::ErrorKind::InvalidInput.into());
+                }
+                granted = Some(size);
+                Ok(())
+            });
+            granted
+        };
+        assert_eq!(run(65_536, usize::MAX), Some(UDP_BUFFER_BYTES));
+        assert_eq!(run(65_536, 1_000_000), Some(UDP_BUFFER_BYTES / 4));
+        assert_eq!(run(786_432, 1_000_000), None);
+        assert_eq!(run(4 * UDP_BUFFER_BYTES, usize::MAX), None);
+    }
 
     #[test]
     fn builds_a_txt_query_and_parses_a_compressed_answer() {

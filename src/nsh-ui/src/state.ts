@@ -21,7 +21,7 @@ import {
   type FileAttachment,
   type ImageAttachment,
 } from "./attachmentStore";
-import { forgetComposerDraft, primaryComposerDraft, stageComposerChange } from "./composerDraftStore";
+import { forgetComposerDraft, primaryComposerDraft, stageComposerChange, type ComposerDraftTarget } from "./composerDraftStore";
 import { clearAcceptedHandoff, handoffBlockReason, handoffMetadata } from "./acpHandoff";
 import { messageWithSessionReferences, type SessionReferenceCandidate, type SessionReferenceDraft } from "./sessionReferences";
 import {
@@ -35,6 +35,7 @@ import {
   settleFleetHandshake,
 } from "./bridge";
 import {
+  appliedFleetWorkspaceSort,
   fleetDeviceById,
   fleetNavigator,
   fleetSessionOwner,
@@ -46,6 +47,7 @@ import {
   reconcileLiveSessionTitle,
   refreshFleetNavigator,
   startFleetStore,
+  workspaceSort, workspaceSortOptions, type WorkspaceSort,
 } from "./fleetStore";
 import type { FleetNavigator, FleetSession, FleetWorkspace, WorkspaceKey } from "./fleetTypes";
 import {
@@ -85,8 +87,6 @@ import {
   openWorkspaceById,
   removeRecentWorkspace,
   type BlankSessionPreference,
-  saveSessionName,
-  sessionMetadataForSave,
   setActiveWorkspace,
   startDialogTurn,
   stopDialogTurn,
@@ -96,6 +96,7 @@ import {
   updateSessionMode,
   updateWorkspaceInfo,
   type ExternalCommandSubmission,
+  type ExternalTranscriptHistory,
   type SessionPage,
   type SessionSummary,
   type SessionTranscriptView,
@@ -239,6 +240,8 @@ export function closeSceneTab(scene: SceneId): void {
 export const LIBRARY_TABS = ["assistants", "agents", "skills", "spaces"] as const;
 export type LibraryTab = typeof LIBRARY_TABS[number];
 export const libraryTab = signal<LibraryTab>("assistants");
+/** A workspace creation can target an already mounted Library tab. */
+export const assistantSetupRequest = signal<{ deviceId: string; id: string } | null>(null);
 
 /**
  * The device the session tree unfolds and brings into view next (a device
@@ -246,15 +249,12 @@ export const libraryTab = signal<LibraryTab>("assistants");
  */
 export const revealedDevice = signal<string | null>(null);
 
-/**
- * Where the account's sessions are listed: the sidebar's device tree on a wide
- * window, the session list scene (`all-sessions`) on a phone. `device` and
- * `devices` are older ids of the same place.
- */
-function sessionListScene(): SceneId {
-  if (compactLayout()) return "all-sessions";
-  drawerOpen.set(true);
-  return "sessions";
+/** A session-list navigation can reveal the tree even on the current scene.
+ * The shell chooses the docked sidebar or the temporary drawer. */
+export const sessionTreeRequest = signal(0);
+
+function isSessionListAlias(scene: SceneId): boolean {
+  return scene === "all-sessions" || scene === "device" || scene === "devices";
 }
 
 /**
@@ -265,6 +265,7 @@ function sessionListScene(): SceneId {
  * session list, the desktop's sidebar).
  */
 export function resolveSceneAlias(scene: SceneId): SceneId {
+  if (isSessionListAlias(scene)) return compactLayout() ? "all-sessions" : "sessions";
   switch (scene) {
     case "openbitfun":
       // The Super Agent scene is gated off (`productGates.ts`): its links land on the session view.
@@ -279,10 +280,6 @@ export function resolveSceneAlias(scene: SceneId): SceneId {
       return "library";
     case "routines":
       return "task-board";
-    case "devices":
-    case "device":
-    case "all-sessions":
-      return sessionListScene();
     default:
       return scene;
   }
@@ -317,6 +314,7 @@ function commitSceneNavigation(requested: SceneId): void {
   const scene = resolveSceneAlias(requested);
   batch(() => {
     openSceneTab(scene);
+    if (scene === "sessions" && isSessionListAlias(requested)) sessionTreeRequest.update(n => n + 1);
     const history = navHistory();
     const idx = navIndex();
     if (history[idx] === scene) return;
@@ -390,6 +388,8 @@ export const auxPaneSide = signal<AuxPaneSide>("right");
 export const auxFileRequest = signal<{ path: string; line?: number } | null>(null);
 /** Which split pane (0 = primary/left, 1 = secondary/right) AuxPane is currently pinned to. */
 export const auxOwnerPane = signal<0 | 1>(0);
+/** Shell layout: an open inspector would cover the session split rather than sit beside it. */
+export const auxPaneBlocksSessionSplit = signal(false);
 
 export function setAuxOwnerPane(pane: 0 | 1): void {
   const next: 0 | 1 = splitPaneOpen() && pane === 1 && Boolean(secondarySessionId()) ? 1 : 0;
@@ -445,6 +445,23 @@ export function toggleAuxPane(ownerPane?: 0 | 1): void {
     }
     auxPaneOpen.set(next);
   });
+}
+
+export function isAuxPaneTabVisible(tab: AuxPaneTab, ownerPane?: 0 | 1): boolean {
+  return auxPaneOpen() && auxPaneTab() === tab && (ownerPane === undefined || auxOwnerPane() === ownerPane);
+}
+
+export function toggleTerminalPanel(ownerPane?: 0 | 1): void {
+  if (isAuxPaneTabVisible("terminal", ownerPane)) {
+    toggleAuxPane();
+    return;
+  }
+  if (ownerPane === undefined && activeScene() === "terminal") {
+    if (canGoBack()) goBackScene();
+    else navigateScene("sessions");
+    return;
+  }
+  openInAuxPane("terminal", undefined, ownerPane);
 }
 
 export function setAuxPaneMaximized(maximized?: boolean): void {
@@ -503,6 +520,7 @@ export function focusPane(pane: 0 | 1): void {
 export const SHELL_LAYOUT_STORAGE_KEY = "openbitfun.nsh.shell-layout.v1";
 const PANE_DISPLAY_MODE_KEY = "openbitfun:sessionPaneDisplayMode";
 const PANE_OVERLAY_WIDTH_KEY = "openbitfun:sessionOverlayWidth";
+export const sessionToolbarRatio = signal<number | undefined>(undefined);
 let shellLayoutLoaded = false;
 
 export async function loadShellLayout(): Promise<void> {
@@ -515,6 +533,8 @@ export async function loadShellLayout(): Promise<void> {
     if (overlayWidth && Number(overlayWidth) > 0) setAuxPaneOverlayWidth(Number(overlayWidth));
     if (raw) {
       const doc = JSON.parse(raw) as Record<string, unknown>;
+      const ratio = doc.sessionToolbarRatio;
+      if (typeof ratio === "number" && ratio >= 0 && ratio <= 1) sessionToolbarRatio.set(ratio);
       if (typeof doc.drawerOpen === "boolean") drawerOpen.set(doc.drawerOpen);
       if (typeof doc.navWidth === "number" && Number.isFinite(doc.navWidth)) setNavWidth(doc.navWidth);
       if (typeof doc.auxPaneWidth === "number" && Number.isFinite(doc.auxPaneWidth)) {
@@ -525,6 +545,11 @@ export async function loadShellLayout(): Promise<void> {
       }
       if (doc.auxPaneSide === "left" || doc.auxPaneSide === "right" || doc.auxPaneSide === "bottom") {
         auxPaneSide.set(doc.auxPaneSide);
+      }
+      const sort = workspaceSortOptions.find(value => value === doc.workspaceSort);
+      if (sort && sort !== workspaceSort()) {
+        workspaceSort.set(sort);
+        if (appliedWorkspaceSort() !== null) refreshWorkspaceOrder();
       }
       if (doc.sessionGrouping === "grouped" || doc.sessionGrouping === "flat") {
         sessionGrouping.set(doc.sessionGrouping);
@@ -564,12 +589,14 @@ let shellLayoutWrites = Promise.resolve();
  */
 export function persistShellLayout(): void {
   const geometry = {
+    sessionToolbarRatio: sessionToolbarRatio(),
     drawerOpen: drawerOpen(),
     navWidth: navWidth(),
     auxPaneWidth: auxPaneWidth(),
     auxPaneHeight: auxPaneHeight(),
     auxPaneSide: auxPaneSide(),
     sessionGrouping: sessionGrouping(),
+    workspaceSort: workspaceSort(),
     collapsedWorkspaces: collapsedWorkspaces(),
   };
   const displayMode = auxPaneDisplayMode();
@@ -770,8 +797,12 @@ export function deviceOfSession(sessionId: string | null | undefined): string {
 function setActiveSession(sessionId: string | null, deviceId?: string): void {
   const device = sessionId ? (deviceId ?? deviceOfSession(sessionId)) : "";
   if (sessionId !== activeSessionId() || device !== activeSessionDevice()) primaryExternalHistory.clear();
-  activeSessionDevice.set(device);
-  activeSessionId.set(sessionId);
+  // An owner and its session ID form a single identity. Publishing half of
+  // it can open a new, ownerless workbench tab as the current tab is deleted.
+  batch(() => {
+    activeSessionDevice.set(device);
+    activeSessionId.set(sessionId);
+  });
 }
 
 function setActiveWorkspaceKey(workspaceId: string | null, deviceId?: string): void {
@@ -1432,6 +1463,28 @@ export const workspacesLoaded = signal(false);
  */
 export const workspaceNavigatorOutdated = signal(false);
 
+const singleHostSort = signal<{ connection: ReturnType<typeof backendConnection>; sort: WorkspaceSort } | null>(null);
+
+/** The order confirmed by the current navigator. Older hosts offer no choice. */
+export const appliedWorkspaceSort = computed(() => {
+  if (fleetActive()) return appliedFleetWorkspaceSort();
+  const held = singleHostSort();
+  return held?.connection === backendConnection() ? held.sort : null;
+});
+
+function refreshWorkspaceOrder(): void {
+  // A preference change does not advance the fleet revision.
+  if (fleetActive()) void refreshFleetNavigator({ full: true });
+  else void loadWorkspaces();
+}
+
+export function setWorkspaceSort(sort: WorkspaceSort): void {
+  const applied = appliedWorkspaceSort();
+  if (applied === null || (workspaceSort() === sort && applied === sort)) return;
+  workspaceSort.set(sort);
+  refreshWorkspaceOrder();
+}
+
 /**
  * Reads the host's workspace navigator. The host deduplicates the opened and
  * recent lists and decides the selection: this surface's own while it is still
@@ -1446,13 +1499,26 @@ export async function loadWorkspaces(options?: { autoOpenRecent?: boolean }): Pr
     return;
   }
   let reopen: WorkspaceRecord | null = null;
+  let restoreOrder = false;
+  const connection = backendConnection();
   await runStep(async () => {
     try {
       let view;
       try {
-        view = await getWorkspaceNavigator(activeWorkspaceId());
+        const sort = appliedWorkspaceSort() === null ? "recent" : workspaceSort();
+        view = await getWorkspaceNavigator(activeWorkspaceId(), sort);
+        if (connection !== backendConnection() || fleetActive()) return;
+        // Keep a usable first view even if the follow-up sort request fails.
+        // Later preference changes already have their own request in flight.
+        if (view?.supportsWorkspaceSort && sort !== workspaceSort()) {
+          restoreOrder = appliedWorkspaceSort() === null;
+          if (!restoreOrder && !(options?.autoOpenRecent && view.reopenCandidateId)) return;
+        }
+        singleHostSort.set(view?.supportsWorkspaceSort ? { connection, sort } : null);
       } catch (error) {
+        if (connection !== backendConnection() || fleetActive()) return;
         if (!isMissingCommand(error, "get_workspace_navigator")) throw error;
+        singleHostSort.set(null);
         workspaceNavigatorOutdated.set(true);
         workspaces.set([]);
         recentWorkspaces.set([]);
@@ -1486,6 +1552,7 @@ export async function loadWorkspaces(options?: { autoOpenRecent?: boolean }): Pr
     }
   });
   if (reopen) await openRecentWorkspace(reopen);
+  else if (restoreOrder && connection === backendConnection() && !fleetActive()) await loadWorkspaces();
 }
 
 function clearWorkspaceSelection(): void {
@@ -1503,6 +1570,21 @@ function clearWorkspaceSelection(): void {
     clearPendingTurn();
     clearStreamedText();
     notifyWorkspaceChanged();
+  });
+}
+
+/** Invalidate only the removed owner's views. A workspace ID may be shared by two devices. */
+export function forgetWorkspaceView(deviceId: string, workspaceId: string): void {
+  batch(() => {
+    secondaryPaneBridge?.clearIfMatches({ workspaceId, deviceId });
+    const current = activeWorkspaceKey();
+    if (current?.deviceId === deviceId && current.workspaceId === workspaceId) {
+      if (deviceId) selectedDevice.set(deviceId);
+      clearWorkspaceSelection();
+    }
+    workbenchTabs.update(tabs => tabs.filter(tab =>
+      tab.scene !== "sessions" || tab.deviceId !== deviceId || tab.workspaceId !== workspaceId,
+    ));
   });
 }
 
@@ -2392,83 +2474,138 @@ export function registerMiniAppSendInterceptor(interceptor: MiniAppSendIntercept
  * an idle session; during a turn it is told to update rather than this surface
  * guessing the policy.
  */
-export async function sendTurn(
+export interface QueuedTurnSubmission {
+  sessionId: string;
+  deviceId: string;
+  turnId: string;
+  content: string;
+  attachmentCount: number;
+  attachments: ImageAttachment[];
+  referenceDraft?: SessionReferenceDraft;
+}
+
+const turnQueuedHandlers = new Set<(info: QueuedTurnSubmission) => void>();
+
+export function onTurnQueued(handler: (info: QueuedTurnSubmission) => void): () => void {
+  turnQueuedHandlers.add(handler);
+  return () => turnQueuedHandlers.delete(handler);
+}
+
+export interface SendTurnOptions {
+  /** Explicit attachments for retry / edit-and-rerun; when omitted, composer `imageAttachments()` are used. */
+  attachments?: ImageAttachment[];
+  /** Explicit file attachments; when omitted, composer `fileAttachments()` are used. */
+  files?: FileAttachment[];
+  references?: SessionReferenceCandidate[];
+  externalCommand?: ExternalCommandSubmission;
+  /** Only the visible composer can send a reviewed handoff, never a retry or MiniApp action. */
+  useAcpHandoff?: boolean;
+  /** Explicit user-visible message text when `text` wraps additional domain prompt/context. */
+  displayText?: string;
+  /** Skip MiniApp `onUserMessage` interception (used when a MiniApp itself submits via `app.chat.sendMessage`). */
+  bypassMiniAppHook?: boolean;
+  /** A feature can reserve the turn ID before sending to correlate its host events. */
+  turnId?: string;
+  onResult?: (result: SubmitUserMessageResult) => void;
+  onQueued?: (info: QueuedTurnSubmission) => void;
+}
+
+export interface SessionTurnSlot {
+  pane: 0 | 1;
+  getSessionId: () => string | null;
+  getSessionKey: () => string | null;
+  getDeviceId: () => string;
+  getWorkspaceId: (sessionId: string, device: string) => string | undefined;
+  getFallbackWorkspaceId: () => string;
+  getWorkspaceRecord: () => WorkspaceRecord | null;
+  captureDraft: () => ComposerDraftTarget;
+  getExternalHistory: () => ExternalTranscriptHistory | null;
+  getTurnsLoading: () => boolean;
+  getPendingTurn: () => PendingTurnState | null;
+  setPendingTurn: (
+    sessionId: string,
+    userText: string,
+    turnId?: string,
+    images?: ImageAttachment[],
+    referenceDraft?: SessionReferenceDraft,
+    agentType?: string,
+  ) => void;
+  bindPendingTurnId: (sessionId: string, turnId: string, userText?: string, images?: ImageAttachment[]) => void;
+  clearPendingTurn: (sessionId?: string, key?: string, expectedTurnId?: string) => void;
+  getRunningTurnId: () => string | null;
+  clearRunningTurnId?: (key: string, turnId: string | null) => void;
+  setTurnError: (message: string) => void;
+  setSendNotice: (message: string) => void;
+  clearAttachmentNotice?: () => void;
+  allowMiniAppIntercept?: boolean;
+  selectSession: (sessionId: string, deviceId?: string, workspaceId?: string | null) => void;
+  loadTurns: (sessionId: string, options?: { silent?: boolean }) => Promise<TranscriptTurnView[] | null>;
+  clearStreamedText: () => void;
+  stopping: Signal<boolean>;
+}
+
+/**
+ * Single unified turn-submission engine shared by every session pane (Primary
+ * and Split), guaranteeing identical draft staging, steering, host-queue
+ * recording, ACP handoff, and external-history continuation.
+ */
+export async function submitSessionTurn(
+  slot: SessionTurnSlot,
   text: string,
   /** The user's explicit "Steer" / "Queue" press; omitted, the host's setting applies. */
   sendDuringTurn?: "immediate" | "queue",
-  options?: {
-    /** Explicit attachments for retry / edit-and-rerun; when omitted, composer `imageAttachments()` are used. */
-    attachments?: ImageAttachment[];
-    /** Explicit file attachments; when omitted, composer `fileAttachments()` are used. */
-    files?: FileAttachment[];
-    references?: SessionReferenceCandidate[];
-    externalCommand?: ExternalCommandSubmission;
-    /** Only the visible composer can send a reviewed handoff, never a retry or MiniApp action. */
-    useAcpHandoff?: boolean;
-    /** Explicit user-visible message text when `text` wraps additional domain prompt/context. */
-    displayText?: string;
-    /** Skip MiniApp `onUserMessage` interception (used when a MiniApp itself submits via `app.chat.sendMessage`). */
-    bypassMiniAppHook?: boolean;
-    /** A feature can reserve the turn ID before sending to correlate its host events. */
-    turnId?: string;
-    onResult?: (result: SubmitUserMessageResult) => void;
-    onQueued?: (info: {
-      sessionId: string;
-      turnId: string;
-      content: string;
-      attachmentCount: number;
-      attachments: ImageAttachment[];
-      referenceDraft?: SessionReferenceDraft;
-    }) => void;
-  },
+  options?: SendTurnOptions,
 ): Promise<SubmitUserMessageResult["outcome"] | null> {
-  const sessionId = activeSessionId();
-  const origin = activeSessionKey();
-  const device = activeSessionDevice();
+  const sessionId = slot.getSessionId();
+  const origin = slot.getSessionKey();
+  const device = slot.getDeviceId();
   const route = fleetActive() && device ? { target: device } : undefined;
-  const target = primaryComposerDraft.capture();
+  const target = slot.captureDraft();
   const draft = target.read();
   const usesExplicitAttachments = options?.attachments !== undefined;
   const usesExplicitFiles = options?.files !== undefined;
   const outgoingImages = options?.attachments ?? draft.images;
-  const outgoingFiles = options?.files ?? draft.files;
+  const outgoingFiles = options?.files ?? (usesExplicitAttachments || options?.references !== undefined ? [] : draft.files);
   const external = options?.externalCommand;
-  const fromComposer = draft.text === (external?.invocation ?? text) && !usesExplicitAttachments && !usesExplicitFiles && options?.references === undefined;
+  const fromComposer =
+    draft.text === (external?.invocation ?? text) &&
+    !usesExplicitAttachments &&
+    !usesExplicitFiles &&
+    options?.references === undefined;
   if (external && !fromComposer) return null;
   const references = options?.references ?? (fromComposer ? draft.references : []);
   const { message, displayBody } = composerMessage(text, outgoingFiles, references, external?.invocation);
   const explicitDisplayText = options?.displayText?.trim() || "";
   const effectiveDisplayText = explicitDisplayText || message.displayText;
   if (!sessionId || !origin || (!message.text && outgoingImages.length === 0)) return null;
-  // The row says which workspace owns the session. A session open in a tab whose
-  // workspace is no longer listed is sent without one, so the host restores it
-  // from its own binding instead of the workspace this window shows now.
   const row = sessionSummaryOnDevice(sessionId, device);
-  const workspaceId = row ? row.workspaceId || activeWorkspaceId() || undefined
-    : fleetActive() ? fleetSessionRow(device, sessionId)?.workspaceId : undefined;
-  const fallbackWorkspaceId = workspaceId ?? activeWorkspaceId() ?? "";
-  const history = primaryExternalHistory.history();
+  const workspaceId = slot.getWorkspaceId(sessionId, device);
+  const fallbackWorkspaceId = workspaceId ?? slot.getFallbackWorkspaceId();
+  const history = slot.getExternalHistory();
   const source = history?.kind === "source" ? history : null;
   const awaitingHistory = !history && (
-    row?.customMetadata?.externalHistoryMode === "follow" || (row?.importedSource && turnsLoading())
+    row?.customMetadata?.externalHistoryMode === "follow" || (row?.importedSource && slot.getTurnsLoading())
   );
   if (awaitingHistory || (source && (!source.viewedTurnId || external))) {
-    turnError.set(tr("sessions.externalHistoryOpenBeforeSend"));
+    slot.setTurnError(tr("sessions.externalHistoryOpenBeforeSend"));
     return null;
   }
   const owner = agentTypeOf(sessionId, device);
   const handoff = options?.useAcpHandoff ? draft.acpHandoff : undefined;
   if (handoff) {
     const reason = handoffBlockReason(handoff, sessionId, device, workspaceId, owner,
-      Boolean(pendingTurnState() || runningTurnId() || source || external?.execution));
+      Boolean(slot.getPendingTurn() || slot.getRunningTurnId() || source || external?.execution));
     if (reason) {
-      sendNotice.set(reason);
+      slot.setSendNotice(reason);
       return null;
     }
   }
   const agentType = handoff ? "acp:" + handoff.toClientId : owner;
-  const attachments = buildAttachmentContexts(outgoingImages);
-  if (!source && !handoff && !options?.bypassMiniAppHook && !external && miniAppSendInterceptor) {
+  const attachments = buildAttachmentContexts(outgoingImages, {
+    deviceId: device,
+    workspace: slot.getWorkspaceRecord(),
+  });
+  if (slot.allowMiniAppIntercept && !source && !handoff && !options?.bypassMiniAppHook && !external && miniAppSendInterceptor) {
     const restoreForIntercept = stageComposerChange(target, {
       ...(fromComposer ? { text: "", references: [] } : {}),
       ...(!usesExplicitAttachments && draft.images.length ? { images: [] } : {}),
@@ -2487,24 +2624,28 @@ export async function sendTurn(
       if (handled) return "started";
     } catch (error) {
       restoreForIntercept();
-      turnError.set(error instanceof Error ? error.message : String(error));
+      slot.setTurnError(error instanceof Error ? error.message : String(error));
       return null;
     }
     restoreForIntercept();
   }
-  const running = Boolean(runningTurnId());
-  if (external?.execution && (running || pendingTurnState())) {
-    sendNotice.set(tr("chat.externalSlash.freshBusy"));
+  const running = Boolean(slot.getRunningTurnId());
+  if (external?.execution && (running || slot.getPendingTurn())) {
+    slot.setSendNotice(tr("chat.externalSlash.freshBusy"));
     return null;
   }
   if (external?.execution && (outgoingFiles.length || outgoingImages.length || references.length)) {
-    sendNotice.set(tr("chat.externalSlash.freshContext"));
+    slot.setSendNotice(tr("chat.externalSlash.freshContext"));
     return null;
   }
   const continueFromTurnId = source?.viewedTurnId;
   const finishContinuation = continueFromTurnId ? beginExternalContinuation(origin) : undefined;
   if (finishContinuation === null) return null;
-  const clientTurnId = continueFromTurnId ? externalSubmissionId(draft, continueFromTurnId, createClientTurnId) : !external?.execution ? (options?.turnId || createClientTurnId()) : options?.turnId;
+  const clientTurnId = continueFromTurnId
+    ? externalSubmissionId(draft, continueFromTurnId, createClientTurnId)
+    : !external?.execution
+      ? (options?.turnId || createClientTurnId())
+      : options?.turnId;
   const pendingRefDraft = message.userMessageMetadata && references.length
     ? { text: displayBody, references }
     : undefined;
@@ -2516,21 +2657,18 @@ export async function sendTurn(
   // Clear the text and attachments as one revision, even if the view switches
   // panes before the runtime accepts or refuses it.
   batch(() => {
-    turnError.set("");
-    sendNotice.set("");
-    clearPromptSuggestion(sessionId, activeSessionDevice());
+    slot.setTurnError("");
+    slot.setSendNotice("");
+    clearPromptSuggestion(sessionId, device);
     restoreDraft = stageComposerChange(target, {
       ...(fromComposer ? { text: "", references: [] } : {}),
       ...(!usesExplicitAttachments && draft.images.length ? { images: [] } : {}),
       ...(!usesExplicitFiles && draft.files.length ? { files: [] } : {}),
     });
-    if (!usesExplicitAttachments) attachmentNotice.set("");
+    if (!usesExplicitAttachments) slot.clearAttachmentNotice?.();
     if (previewSteering) showSteeringBubble(followup);
     if (!running && !source) {
-      // Optimistic: the pending bubble (with its images & pre-minted turnId) stays
-      // seamlessly across TTFT, `dialog-turn-started`, and settlement with zero key change,
-      // and never wipes an earlier settling turn that has not committed from disk yet.
-      setPendingTurn(sessionId, effectiveDisplayText, clientTurnId, outgoingImages, pendingRefDraft, agentType);
+      slot.setPendingTurn(sessionId, effectiveDisplayText, clientTurnId, outgoingImages, pendingRefDraft, agentType);
     }
   });
   let outcome: SubmitUserMessageResult["outcome"] | null = null;
@@ -2549,7 +2687,7 @@ export async function sendTurn(
         outcome = "started";
         return;
       }
-      let metadata = await boardTurnMetadata()?.(0, origin, message.userMessageMetadata) ?? message.userMessageMetadata;
+      let metadata = await boardTurnMetadata()?.(slot.pane, origin, message.userMessageMetadata) ?? message.userMessageMetadata;
       if (handoff) metadata = await handoffMetadata(handoff, effectiveDisplayText, target, metadata);
       const result = await submitUserMessage({
         sessionId,
@@ -2581,14 +2719,14 @@ export async function sendTurn(
           if (result.outcome === "started" && result.turnId) {
             runningTurns.update(current => ({ ...current, [forkedKey]: result.turnId }));
           }
-          selectSession(result.forkedSessionId, device, workspaceId ?? fallbackWorkspaceId);
+          slot.selectSession(result.forkedSessionId, device, workspaceId ?? fallbackWorkspaceId);
           if (result.outcome === "started" && result.turnId) {
-            setPendingTurn(result.forkedSessionId, effectiveDisplayText, result.turnId, outgoingImages, pendingRefDraft);
+            slot.setPendingTurn(result.forkedSessionId, effectiveDisplayText, result.turnId, outgoingImages, pendingRefDraft);
           }
           void refreshSessionsSilently();
           if (result.outcome === "failed") {
-            transferComposerDraft(target, primaryComposerDraft.capture(), draft);
-            turnError.set(result.error || tr("sessions.externalHistorySendFailed"));
+            transferComposerDraft(target, slot.captureDraft(), draft);
+            slot.setTurnError(result.error || tr("sessions.externalHistorySendFailed"));
           }
         }
         return;
@@ -2596,34 +2734,40 @@ export async function sendTurn(
       outcome = result.outcome;
       if (followup && applySteeringReceipt(followup, result, Boolean(previewSteering), runningTurns()[origin])) return;
       if (result.outcome === "failed") throw new Error(result.error || tr("genui.sendFailed"));
+      if (result.outcome === "queued" && result.turnId) {
+        const queuedInfo: QueuedTurnSubmission = {
+          sessionId,
+          deviceId: device,
+          turnId: result.turnId,
+          content: effectiveDisplayText,
+          attachmentCount: attachments.length,
+          attachments: outgoingImages,
+          ...(pendingRefDraft ? { referenceDraft: pendingRefDraft } : {}),
+        };
+        if (options?.onQueued) options.onQueued(queuedInfo);
+        else for (const handler of turnQueuedHandlers) handler(queuedInfo);
+      }
       if (!target.isVisible()) return;
       if (result.outcome === "started") {
-        bindPendingTurnId(sessionId, result.turnId, effectiveDisplayText, outgoingImages);
+        slot.bindPendingTurnId(sessionId, result.turnId, effectiveDisplayText, outgoingImages);
       } else {
         // Steered into the running turn or waiting in the host queue: only drop
         // the optimistic pending bubble if it is still OUR pre-minted turn and
         // has not already been promoted to running by `dialog-turn-started`.
-        if (!running && runningTurnId() !== result.turnId) {
-          clearPendingTurn(sessionId, origin, clientTurnId);
+        if (!running && slot.getRunningTurnId() !== result.turnId) {
+          slot.clearPendingTurn(sessionId, origin, clientTurnId);
         }
-        if (result.outcome === "queued" && result.turnId) {
-          options?.onQueued?.({
-            sessionId,
-            turnId: result.turnId,
-            content: effectiveDisplayText,
-            attachmentCount: attachments.length,
-            attachments: outgoingImages,
-            ...(pendingRefDraft ? { referenceDraft: pendingRefDraft } : {}),
-          });
+        if (result.outcome === "queued" && references.length && slot.getSessionKey() === origin) {
+          slot.setSendNotice(tr("sessions.sessionReferenceQueues"));
         }
-        if (result.outcome === "steered" && !result.queueItemId) void loadTurns(sessionId, { silent: true });
+        if (result.outcome === "steered" && !result.queueItemId) void slot.loadTurns(sessionId, { silent: true });
       }
     } catch (error) {
       if (followup) dismissSteeringBubble(origin, followup.turnId);
-      if (!running) clearPendingTurn(sessionId, origin, clientTurnId);
+      if (!running) slot.clearPendingTurn(sessionId, origin, clientTurnId);
       restoreDraft();
       if (target.isVisible()) {
-        turnError.set(error instanceof Error ? error.message : String(error));
+        slot.setTurnError(error instanceof Error ? error.message : String(error));
       }
     } finally {
       finishContinuation?.();
@@ -2634,7 +2778,7 @@ export async function sendTurn(
 
 /**
  * Stops the turn the host reported as running (`stop_dialog_turn` interrupts
- * when it can and cancels otherwise, so every client stops the same way).
+ * when it can and cancels otherwise, so every client and pane stops identically).
  */
 export const stoppingPrimaryTurn = signal<boolean>(false);
 
@@ -2643,28 +2787,26 @@ function isNoRunningTurnError(error: unknown): boolean {
   return /no running turn to stop/i.test(message);
 }
 
-export async function stopRunningTurn(): Promise<void> {
-  if (stoppingPrimaryTurn()) return;
-  const sessionId = activeSessionId();
+export async function stopSessionTurn(slot: SessionTurnSlot): Promise<void> {
+  if (slot.stopping()) return;
+  const sessionId = slot.getSessionId();
   if (!sessionId) return;
-  const key = activeSessionKey() ?? sessionKey(sessionId);
-  const device = activeSessionDevice();
+  const key = slot.getSessionKey() ?? sessionKey(sessionId, slot.getDeviceId());
+  const device = slot.getDeviceId();
   const fleetRunning = fleetActive() && fleetSessionRow(device, sessionId)?.status === "running";
-  const turnId = runningTurnId() ?? runningTurns()[key] ?? null;
+  const turnId = slot.getRunningTurnId() ?? runningTurns()[key] ?? null;
   if (!turnId && !fleetRunning) return;
 
-  stoppingPrimaryTurn.set(true);
+  slot.stopping.set(true);
   try {
     await runStep(async () => {
       try {
-        await stopDialogTurn(sessionId, turnId ?? undefined, { target: device });
+        await stopDialogTurn(sessionId, turnId ?? undefined, fleetActive() && device ? { target: device } : undefined);
       } catch (error) {
         if (!isNoRunningTurnError(error)) throw error;
       }
       if (turnId && runningTurns()[key] && runningTurns()[key] !== turnId) return;
-      if (activeSessionKey() === key && (!turnId || runningTurnId() === turnId)) {
-        runningTurnId.set(null);
-      }
+      slot.clearRunningTurnId?.(key, turnId);
       clearQuestionsForSession(sessionId, device);
       clearPermissionsForSession(sessionId, device);
       runningTurns.update(current => {
@@ -2675,18 +2817,74 @@ export async function stopRunningTurn(): Promise<void> {
         return next;
       });
       void refreshSessionsSilently();
-      if (activeSessionKey() !== key) return;
-      void loadTurns(sessionId, { silent: true }).then(loaded => {
-        if (!loaded || activeSessionKey() !== key || (runningTurnId() && (!turnId || runningTurnId() !== turnId))) return;
-        const pending = pendingTurnState();
-        if (pending?.turnId && turnId && pending.turnId !== turnId && matchesPendingSession(pending, sessionId, key)) return;
-        clearStreamedText();
-        clearPendingTurn(sessionId, key, turnId ?? undefined);
+      if (slot.getSessionKey() !== key) return;
+      void slot.loadTurns(sessionId, { silent: true }).then(loaded => {
+        if (!loaded || slot.getSessionKey() !== key || (slot.getRunningTurnId() && (!turnId || slot.getRunningTurnId() !== turnId))) {
+          return;
+        }
+        const pending = slot.getPendingTurn();
+        if (pending?.turnId && turnId && pending.turnId !== turnId &&
+          (!pending.sessionKey ? pending.sessionId === sessionId : pending.sessionKey === key)) {
+          return;
+        }
+        slot.clearStreamedText();
+        slot.clearPendingTurn(sessionId, key, turnId ?? undefined);
       });
     });
   } finally {
-    stoppingPrimaryTurn.set(false);
+    slot.stopping.set(false);
   }
+}
+
+const primaryTurnSlot: SessionTurnSlot = {
+  pane: 0,
+  getSessionId: activeSessionId,
+  getSessionKey: activeSessionKey,
+  getDeviceId: activeSessionDevice,
+  getWorkspaceId: (sessionId, device) => {
+    const row = sessionSummaryOnDevice(sessionId, device);
+    return row
+      ? row.workspaceId || activeWorkspaceId() || undefined
+      : fleetActive()
+        ? fleetSessionRow(device, sessionId)?.workspaceId
+        : undefined;
+  },
+  getFallbackWorkspaceId: () => activeWorkspaceId() ?? "",
+  getWorkspaceRecord: activeWorkspace,
+  captureDraft: () => primaryComposerDraft.capture(),
+  getExternalHistory: () => primaryExternalHistory.history(),
+  getTurnsLoading: turnsLoading,
+  getPendingTurn: pendingTurnState,
+  setPendingTurn,
+  bindPendingTurnId,
+  clearPendingTurn,
+  getRunningTurnId: runningTurnId,
+  clearRunningTurnId: (key, turnId) => {
+    if (activeSessionKey() === key && (!turnId || runningTurnId() === turnId)) {
+      runningTurnId.set(null);
+    }
+  },
+  setTurnError: message => turnError.set(message),
+  setSendNotice: message => sendNotice.set(message),
+  clearAttachmentNotice: () => attachmentNotice.set(""),
+  allowMiniAppIntercept: true,
+  selectSession: (sessionId, deviceId, workspaceId) => selectSession(sessionId, deviceId, workspaceId ?? undefined),
+  loadTurns: (sessionId, options) => loadTurns(sessionId, options),
+  clearStreamedText,
+  stopping: stoppingPrimaryTurn,
+};
+
+export async function sendTurn(
+  text: string,
+  /** The user's explicit "Steer" / "Queue" press; omitted, the host's setting applies. */
+  sendDuringTurn?: "immediate" | "queue",
+  options?: SendTurnOptions,
+): Promise<SubmitUserMessageResult["outcome"] | null> {
+  return submitSessionTurn(primaryTurnSlot, text, sendDuringTurn, options);
+}
+
+export async function stopRunningTurn(): Promise<void> {
+  return stopSessionTurn(primaryTurnSlot);
 }
 
 /** The agent a new session starts as when nothing else was chosen here. */
@@ -2858,31 +3056,6 @@ async function runSessionMutation(mutate: () => Promise<void>): Promise<boolean>
   return succeeded;
 }
 
-export async function renameSession(sessionId: string, name: string): Promise<boolean> {
-  const workspaceId = activeWorkspaceId();
-  const workspace = activeWorkspaceKey();
-  if (!workspaceId) return false;
-  return runSessionMutation(async () => {
-    const row = sessions().find(item => item.sessionId === sessionId);
-    await saveSessionName(
-      sessionMetadataForSave(row as (SessionSummary & Record<string, unknown>) | undefined, {
-        sessionId,
-        sessionName: name,
-        agentType: agentTypeOf(sessionId, workspace?.deviceId),
-      }),
-      workspaceId,
-      { target: workspace?.deviceId },
-    );
-    if (activeWorkspaceKey() === workspace) {
-      catalogueGeneration++;
-      patchSessionTitle(sessionId, name, workspace?.deviceId, workspaceId);
-    }
-    if (fleetActive()) {
-      void refreshFleetNavigator();
-    }
-  });
-}
-
 /** Apply an owner-confirmed archive or restore to any pane showing that session. */
 export function applySessionArchive(sessionId: string, workspace: WorkspaceKey, archived: boolean): void {
   const device = fleetActive() ? workspace.deviceId : "";
@@ -2972,22 +3145,39 @@ export async function forkActiveSession(atTurnId?: string, pane: 0 | 1 = 0): Pro
   });
 }
 
+/** Copies one session and its transcript on its owning device, then opens the copy in the caller's pane. */
+export async function copySessionForPane(
+  target: { sessionId: string; deviceId: string; workspaceId: string },
+  options: { isStillViewing: () => boolean; onOpenCopy: (copiedId: string, deviceId: string, workspaceId: string) => void },
+): Promise<void> {
+  const { sessionId, deviceId, workspaceId } = target;
+  if (!workspaceId || !sessionId) return;
+  const route = fleetActive() && deviceId ? { target: deviceId } : undefined;
+  await runStep(async () => {
+    const copied = await copySession(sessionId, workspaceId, route);
+    const copiedId = lineageSessionIdOf(copied);
+    refreshCreatedSessionRow(workspaceId, deviceId, copiedId);
+    if (copiedId && options.isStillViewing()) {
+      options.onOpenCopy(copiedId, deviceId, workspaceId);
+    }
+  });
+}
+
 /** Copies the active session and its transcript, then selects the copy. */
 export async function copyActiveSession(): Promise<void> {
   const workspaceId = activeWorkspaceId();
   const sessionId = activeSessionId();
   if (!workspaceId || !sessionId) return;
-  const device = fleetActive() ? deviceContext() : "";
+  const device = fleetActive() ? (activeSessionDevice() || deviceContext()) : "";
   const workspace = activeWorkspaceKey();
   const source = activeSessionKey();
-  await runStep(async () => {
-    const copied = await copySession(sessionId, workspaceId, { target: device });
-    const copiedId = lineageSessionIdOf(copied);
-    refreshCreatedSessionRow(workspaceId, device, copiedId);
-    if (copiedId && activeWorkspaceKey() === workspace && activeSessionKey() === source) {
-      selectSession(copiedId, device, workspaceId);
-    }
-  });
+  await copySessionForPane(
+    { sessionId, deviceId: device, workspaceId },
+    {
+      isStillViewing: () => activeWorkspaceKey() === workspace && activeSessionKey() === source,
+      onOpenCopy: (copiedId, dev, wsId) => selectSession(copiedId, dev, wsId),
+    },
+  );
 }
 
 /**
@@ -3159,6 +3349,19 @@ function followFleetRows(): void {
       }
       if (view === appliedFleetNavigator) return;
       const previous = workspaces();
+      // Only an online owner's new index can establish removal. A missing
+      // peer, stale snapshot or newly opened, not-yet-indexed folder cannot.
+      const prior = appliedFleetNavigator;
+      const selection = activeWorkspaceKey();
+      for (const device of view.devices) {
+        if (device.state !== "online") continue;
+        const before = prior?.devices.find(old => old.deviceId === device.deviceId);
+        if (!before || before.workspaces === device.workspaces) continue;
+        const present = new Set(device.workspaces.map(row => row.workspaceId));
+        for (const row of before.workspaces) {
+          if (!present.has(row.workspaceId)) forgetWorkspaceView(device.deviceId, row.workspaceId);
+        }
+      }
       const hadOnlyUnavailableWorkspaces = previous.length > 0 && previous.every(row => row.directoryUnavailable);
       if (reconcileStaleFleetDevice(view)) {
         clearUnavailableSecondaryWorkspace();
@@ -3167,7 +3370,9 @@ function followFleetRows(): void {
       applyFleetWorkspaceRows();
       clearUnavailableSecondaryWorkspace();
       const key = activeWorkspaceKey();
-      const selectionInvalidated = key && workspaceDirectoryUnavailable(key.workspaceId, key.deviceId);
+      const selectionInvalidated = key
+        ? workspaceDirectoryUnavailable(key.workspaceId, key.deviceId)
+        : Boolean(selection);
       // The initial workspace selection belongs to `loadFleetWorkspaces`.
       if (!selectionInvalidated && (key || !hadOnlyUnavailableWorkspaces)) return;
       const deviceId = key?.deviceId ?? deviceContext();

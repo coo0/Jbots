@@ -16,7 +16,7 @@
 | `OPENBITFUN_E2E_LOG_DIR` | `<tmp>/logs` | `<timestamp>/app.log` |
 | `OPENBITFUN_OBP_PORT` | 空闲回环端口 | 不与运行在 47610 的应用冲突 |
 | `HOME`、`XDG_*`（Windows 上为 `USERPROFILE`、`APPDATA`、`LOCALAPPDATA`） | `<tmp>/os-home` | NSH UI 存储及其他系统主目录路径 |
-| `NSH_APP_DIR` | NSH 包（仅 profile 构建） | 打包应用使用自身的 `Resources/nsh` |
+| `NSH_APP_DIR` | NSH 包（仅 `debug` 和 `desktop-dev`） | 打包应用使用自身的 `Resources/nsh`；release 类 profile 不读取该变量，测试会把 NSH 包链接到其 runner 读取的位置，结束时移除 |
 
 继承环境中的 `OPENBITFUN_USER_ROOT`、`OPENBITFUN_HOME`、`OPENBITFUN_LOG_DIR`、
 `OPENBITFUN_OBP_LISTENER` 和 `OPENBITFUN_WEBDRIVER_PORT` 会被移除。若请求的端口被占用，

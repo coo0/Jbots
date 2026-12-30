@@ -12,7 +12,7 @@
 // Display only: titles, reasons and answerability come from the backend; the
 // only enum mapping here is a permission action to its verb.
 
-import { Text, View, cleanup, signal, type JSX } from "nsh";
+import { Scroll, Text, View, cleanup, signal, windowSize, type JSX } from "nsh";
 import {
   ANSWERED_HOLD_MS,
   answerPrompt,
@@ -102,6 +102,31 @@ export function attentionControlHeight(): number {
 }
 
 function MonoWell(props: { text: string; muted?: boolean }) {
+  const expanded = signal(false);
+  const height = signal(0);
+  const lineHeight = () => textLineHeight(13, 20 / 13);
+  const previewHeight = () => lineHeight() * 5;
+  const toggleLabel = () => expanded() ? tr("common.showLess") : tr("inbox.showAll");
+  const command = () => (
+    <Text
+      testID="permission-command"
+      onLayout={event => height.set(event.bounds.size.height)}
+      style={{
+        flexShrink: 0,
+        color: props.muted ? palette().textMuted : palette().text,
+        fontFamily: fontMono(),
+        fontSize: textSize(13),
+        lineHeight: lineHeight(),
+        fontVariant: ["tabular-nums"],
+        userSelect: "text",
+        transitionProperty: "color",
+        transitionDuration: MOTION_DURATION.popover,
+        transitionTimingFunction: MOTION_LINEAR,
+      }}
+    >
+      {props.text}
+    </Text>
+  );
   return (
     <View
       style={{
@@ -114,21 +139,22 @@ function MonoWell(props: { text: string; muted?: boolean }) {
         backgroundColor: palette().surfaceTertiary,
       }}
     >
-      <Text
-        style={{
-          color: props.muted ? palette().textMuted : palette().text,
-          fontFamily: fontMono(),
-          fontSize: textSize(13),
-          lineHeight: textLineHeight(13, 20 / 13),
-          fontVariant: ["tabular-nums"],
-          userSelect: "text",
-          transitionProperty: "color",
-          transitionDuration: MOTION_DURATION.popover,
-          transitionTimingFunction: MOTION_LINEAR,
-        }}
-      >
-        {props.text}
-      </Text>
+      <If when={expanded()} else={
+        <View testID="permission-command-preview" style={{ maxHeight: previewHeight(), overflow: "hidden" }}>{command()}</View>
+      }>
+        <Scroll style={{ maxHeight: Math.min(320, windowSize().height / 3) }}>
+          {command()}
+        </Scroll>
+      </If>
+      <If when={height() > previewHeight()}>
+        <Button
+          variant="ghost"
+          size="sm"
+          label={toggleLabel()}
+          accessibilityLabel={toggleLabel()}
+          onPress={() => expanded.set(!expanded())}
+        />
+      </If>
     </View>
   );
 }

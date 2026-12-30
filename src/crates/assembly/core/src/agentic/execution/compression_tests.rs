@@ -77,6 +77,7 @@ fn prefetch_job(
         128_000,
         recent,
         CompressionModelSummaryInput {
+            model_config_id: "test-model",
             ai_client: server.client(),
             model_request_context: &ModelRequestContext::default(),
             runtime_messages: messages,
@@ -86,6 +87,8 @@ fn prefetch_job(
             tool_definitions: &None,
             prepended_prompt_reminders: &PrependedPromptReminders::default(),
             primary_supports_image_understanding: false,
+            omit_replayed_uploads: false,
+            view_image_unavailable: false,
             trace_config: None,
         },
     )
@@ -136,11 +139,14 @@ async fn apply_prefetch(
             "auto",
             messages.to_vec(),
             pressure,
+            "test-model",
             server.client(),
             &ModelRequestContext::default(),
             &None,
             messages[0].clone(),
             &PrependedPromptReminders::default(),
+            false,
+            false,
             false,
             None,
             None,
@@ -192,7 +198,10 @@ async fn compression_summary_projects_images_using_the_full_conversation() {
     ]
     .map(|message| message.with_turn_id("turn".into()));
     let observed_answer_tokens = messages[3].estimate_tokens_with_reasoning(true);
-    for (history, recent_tokens) in [(&messages[..], observed_answer_tokens), (&messages[..3], 0)] {
+    for (history, recent_tokens, pending) in [
+        (&messages[..], observed_answer_tokens, false),
+        (&messages[..3], 0, true),
+    ] {
         let server = RetryTestServer::new(vec![retry_test_success()]);
         let job = CompressionJob::new(
             engine.context_compressor.clone(),
@@ -200,6 +209,7 @@ async fn compression_summary_projects_images_using_the_full_conversation() {
             128_000,
             recent_tokens,
             CompressionModelSummaryInput {
+                model_config_id: "test-model",
                 ai_client: server.client(),
                 model_request_context: &ModelRequestContext::default(),
                 runtime_messages: history,
@@ -209,6 +219,8 @@ async fn compression_summary_projects_images_using_the_full_conversation() {
                 tool_definitions: &None,
                 prepended_prompt_reminders: &PrependedPromptReminders::default(),
                 primary_supports_image_understanding: true,
+                omit_replayed_uploads: false,
+                view_image_unavailable: false,
                 trace_config: None,
             },
         );
@@ -220,8 +232,9 @@ async fn compression_summary_projects_images_using_the_full_conversation() {
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         let wire = requests[0]["messages"].to_string();
-        assert!(wire.contains(&url));
-        assert!(!wire.contains("Earlier image pixels omitted"));
+        assert_eq!(wire.contains(&url), pending);
+        assert_eq!(wire.contains("Earlier image pixels omitted"), !pending);
+        assert!(wire.contains("screenshot.png"));
     }
 
     let tail_tokens = messages[1..]
@@ -715,10 +728,13 @@ async fn compression_overflow_replans_with_smaller_input() {
             &messages(),
             128_000,
             None,
+            "test-model",
             server.client(),
             &ModelRequestContext::default(),
             &None,
             &PrependedPromptReminders::default(),
+            false,
+            false,
             false,
             None,
             None,
@@ -750,10 +766,13 @@ async fn compression_overflow_exhausts_four_plans_without_local_summary() {
             &messages(),
             128_000,
             None,
+            "test-model",
             server.client(),
             &ModelRequestContext::default(),
             &None,
             &PrependedPromptReminders::default(),
+            false,
+            false,
             false,
             None,
             None,
@@ -822,11 +841,14 @@ async fn compression_failure_preserves_context_and_success_count() {
             "auto",
             messages,
             pressure,
+            "test-model",
             server.client(),
             &ModelRequestContext::default(),
             &None,
             Message::system("system".into()),
             &PrependedPromptReminders::default(),
+            false,
+            false,
             false,
             None,
             None,
@@ -866,4 +888,84 @@ async fn compression_failure_preserves_context_and_success_count() {
         event.event,
         AgenticEvent::ContextCompressionCompleted { .. }
     )));
+}
+
+#[tokio::test]
+async fn compression_keeps_replayed_user_uploads_on_first_attempt_and_strips_on_overflow() {
+    let (_temp, engine) = engine();
+    let upload = crate::agentic::image_analysis::attachments::test_image();
+    let url = upload.data_url.clone().unwrap();
+    let messages = [
+        Message::system("system".into()),
+        Message::user_multimodal("Explain this diagram".into(), vec![upload]),
+        Message::assistant("It is a sequence diagram.".into()),
+        Message::user("Continue with details".into()),
+        Message::assistant("Here are the details.".into()),
+    ]
+    .map(|message| message.with_turn_id("turn".into()));
+
+    // Attempt 1 preserves inline user uploads so the summary request hits KV cache.
+    let server = RetryTestServer::new(vec![retry_test_success()]);
+    let job = CompressionJob::new(
+        engine.context_compressor.clone(),
+        "session",
+        128_000,
+        0,
+        CompressionModelSummaryInput {
+            model_config_id: "test-model",
+            ai_client: server.client(),
+            model_request_context: &ModelRequestContext::default(),
+            runtime_messages: &messages,
+            dialog_turn_id: "turn",
+            workspace: None,
+            workspace_services: None,
+            tool_definitions: &None,
+            prepended_prompt_reminders: &PrependedPromptReminders::default(),
+            primary_supports_image_understanding: true,
+            omit_replayed_uploads: false,
+            view_image_unavailable: false,
+            trace_config: None,
+        },
+    );
+    let _ = job.run_manual().await.unwrap();
+    {
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]["messages"].to_string().contains(&url),
+            "compression attempt 1 must preserve inline user uploads to hit KV cache"
+        );
+    }
+
+    // On recoverable context overflow, retry strips replayed uploads before shrinking the plan.
+    let overflow_server = RetryTestServer::new(vec![overflow(), retry_test_success()]);
+    let overflow_job = CompressionJob::new(
+        engine.context_compressor.clone(),
+        "session",
+        128_000,
+        0,
+        CompressionModelSummaryInput {
+            model_config_id: "test-model",
+            ai_client: overflow_server.client(),
+            model_request_context: &ModelRequestContext::default(),
+            runtime_messages: &messages,
+            dialog_turn_id: "turn",
+            workspace: None,
+            workspace_services: None,
+            tool_definitions: &None,
+            prepended_prompt_reminders: &PrependedPromptReminders::default(),
+            primary_supports_image_understanding: true,
+            omit_replayed_uploads: false,
+            view_image_unavailable: false,
+            trace_config: None,
+        },
+    );
+    let _ = overflow_job.run_manual().await.unwrap();
+    let requests = overflow_server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0]["messages"].to_string().contains(&url));
+    assert!(
+        !requests[1]["messages"].to_string().contains(&url),
+        "overflow retry must strip replayed uploads"
+    );
 }

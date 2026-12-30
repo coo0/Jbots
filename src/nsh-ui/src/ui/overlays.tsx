@@ -21,7 +21,7 @@ import { openPhoneActionSheet } from "./phone/PhoneActionSheet";
 import { nativeIOSPhone } from "./phone/phoneTokens";
 import { TooltipBubble } from "./primitives";
 
-export { registerEscapeDismiss } from "../../../../design-system/packages/nsh-ui/src/overlayStack";
+export { hasEscapeDismiss, registerEscapeDismiss } from "../../../../design-system/packages/nsh-ui/src/overlayStack";
 export type { ModalSize } from "../../../../design-system/packages/nsh-ui/src/modalDialog";
 export type { SelectDropdownOption, SelectDropdownSize, SelectDropdownVariant } from "../../../../design-system/packages/nsh-ui/src/selectDropdown";
 export { DEFAULT_TOAST_DURATION_MS, FloatingNotice, dismissToast, pushToast,
@@ -90,7 +90,7 @@ export type DropdownMenuProps = Omit<SharedDropdownMenuProps,
 export function DropdownMenu(props: DropdownMenuProps) {
   const nativePresented = signal(false);
   const useNativeSheet = () =>
-    props.open && nativeIOSPhone() && !props.items.some(item => item.header || item.confirmDelete || item.keepOpenOnSelect);
+    props.open && nativeIOSPhone() && !props.items.some(item => item.header || item.submenu || item.confirmDelete || item.keepOpenOnSelect);
   effect(() => {
     if (!useNativeSheet() || !props.open || props.anchor == null || nativePresented()) return;
     nativePresented.set(true);

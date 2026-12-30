@@ -71,7 +71,11 @@ impl ObpBackend for BackendService {
     }
 
     fn mesh_capabilities(&self) -> Vec<&'static str> {
-        mesh_verbs::capabilities()
+        let mut capabilities = mesh_verbs::capabilities();
+        if crate::jbots::enabled() {
+            capabilities.push(crate::api::jbots_usage_api::CAPABILITY);
+        }
+        capabilities
     }
 
     fn fleet_mux(&self) -> Option<Arc<openbitfun_obp::fleet::mux::FleetMux>> {
@@ -112,6 +116,10 @@ pub fn default_web_root() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = std::env::var_os("OPENBITFUN_WEB_UI_DIR") {
         candidates.push(PathBuf::from(dir));
+    }
+    #[cfg(target_env = "ohos")]
+    if let Some(dirs) = openbitfun_services_core::ohos::DIRECTORIES.get() {
+        candidates.push(dirs.resources.join("nsh-web"));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(contents) = exe.parent().and_then(|dir| dir.parent()) {

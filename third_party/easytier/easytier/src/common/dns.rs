@@ -7,19 +7,15 @@ use async_trait::async_trait;
 use easytier_core::host::dns::{DnsQuery, DnsRecordResolver, DnsResolver, DnsSrvRecord};
 use easytier_core::socket::SocketContext;
 #[cfg(feature = "dns-resolver")]
-use hickory_proto::runtime::{RuntimeProvider, TokioRuntimeProvider, iocompat::AsyncIoTokioAsStd};
+use hickory_resolver::{
+    ConnectionProvider, Resolver, TokioResolver,
+    config::{LookupIpStrategy, NameServerConfig, ResolverConfig, ResolverOpts},
+    net::runtime::{RuntimeProvider, TokioRuntimeProvider, iocompat::AsyncIoTokioAsStd},
+    proto::rr::RData,
+    system_conf::read_system_conf,
+};
 #[cfg(feature = "dns-resolver")]
-use hickory_proto::xfer::Protocol;
-#[cfg(feature = "dns-resolver")]
-use hickory_resolver::config::{LookupIpStrategy, NameServerConfig, ResolverConfig, ResolverOpts};
-#[cfg(feature = "dns-resolver")]
-use hickory_resolver::name_server::{GenericConnector, TokioConnectionProvider};
-#[cfg(feature = "dns-resolver")]
-use hickory_resolver::system_conf::read_system_conf;
-#[cfg(feature = "dns-resolver")]
-use hickory_resolver::{Resolver, TokioResolver};
-#[cfg(feature = "dns-resolver")]
-use once_cell::sync::Lazy;
+use once_cell::sync::OnceCell;
 use tokio::net::lookup_host;
 #[cfg(feature = "dns-resolver")]
 use tokio::net::{TcpStream, UdpSocket};
@@ -38,16 +34,10 @@ use easytier_core::socket::{NetNamespace, tcp::TcpBindOptions, udp::UdpBindOptio
 
 #[cfg(feature = "dns-resolver")]
 pub fn get_default_resolver_config() -> ResolverConfig {
-    let mut default_resolve_config = ResolverConfig::new();
-    default_resolve_config.add_name_server(NameServerConfig::new(
-        "223.5.5.5:53".parse().unwrap(),
-        Protocol::Udp,
-    ));
-    default_resolve_config.add_name_server(NameServerConfig::new(
-        "180.184.1.1:53".parse().unwrap(),
-        Protocol::Udp,
-    ));
-    default_resolve_config
+    ResolverConfig::from_name_servers(vec![
+        NameServerConfig::udp([223, 5, 5, 5].into()),
+        NameServerConfig::udp([180, 184, 1, 1].into()),
+    ])
 }
 
 #[cfg(feature = "dns-resolver")]
@@ -66,12 +56,17 @@ fn resolver_config() -> (ResolverConfig, ResolverOpts) {
 }
 
 #[cfg(feature = "dns-resolver")]
-static RESOLVER: Lazy<Arc<Resolver<GenericConnector<TokioRuntimeProvider>>>> = Lazy::new(|| {
-    let (config, options) = resolver_config();
-    let builder = TokioResolver::builder_with_config(config, TokioConnectionProvider::default())
-        .with_options(options);
-    Arc::new(builder.build())
-});
+// OpenBitFun: Hickory 0.26 builds a resolver directly from its runtime provider.
+fn process_resolver() -> anyhow::Result<&'static TokioResolver> {
+    static RESOLVER: OnceCell<TokioResolver> = OnceCell::new();
+    RESOLVER.get_or_try_init(|| {
+        let (config, options) = resolver_config();
+        TokioResolver::builder_with_config(config, TokioRuntimeProvider::new())
+            .with_options(options)
+            .build()
+            .context("failed to build process DNS resolver")
+    })
+}
 
 #[cfg(feature = "dns-resolver")]
 const SYSTEM_DNS_LOOKUP_TIMEOUT: Duration = Duration::from_millis(800);
@@ -252,7 +247,7 @@ impl RuntimeProvider for RuntimeDnsIoProvider {
 }
 
 #[cfg(feature = "dns-resolver")]
-type ContextualResolver = Resolver<GenericConnector<RuntimeDnsIoProvider>>;
+type ContextualResolver = Resolver<RuntimeDnsIoProvider>;
 
 #[derive(Debug, Default)]
 pub(crate) struct RuntimeDnsResolver {
@@ -268,12 +263,12 @@ impl RuntimeDnsResolver {
     // A netns token can be deleted and recreated. Keep contextual resolvers
     // request-scoped so pooled DNS sockets cannot outlive that namespace.
     #[cfg(feature = "dns-resolver")]
-    fn contextual_resolver(context: RuntimeDnsIoContext) -> ContextualResolver {
+    fn contextual_resolver(context: RuntimeDnsIoContext) -> anyhow::Result<ContextualResolver> {
         let (config, options) = resolver_config();
-        let provider = GenericConnector::new(RuntimeDnsIoProvider::new(context));
-        Resolver::builder_with_config(config, provider)
+        Resolver::builder_with_config(config, RuntimeDnsIoProvider::new(context))
             .with_options(options)
             .build()
+            .context("failed to build contextual DNS resolver")
     }
 
     #[cfg(feature = "dns-resolver")]
@@ -281,7 +276,7 @@ impl RuntimeDnsResolver {
         context: RuntimeDnsIoContext,
         host: String,
     ) -> anyhow::Result<Vec<IpAddr>> {
-        let resolver = Self::contextual_resolver(context);
+        let resolver = Self::contextual_resolver(context)?;
         let response = resolver
             .lookup_ip(&host)
             .await
@@ -302,7 +297,7 @@ impl RuntimeDnsResolver {
                     Ok(addresses)
                 },
                 async {
-                    let response = RESOLVER
+                    let response = process_resolver()?
                         .lookup_ip(host)
                         .await
                         .with_context(|| format!("hickory dns lookup_ip failed, host: {host}"))?;
@@ -389,42 +384,37 @@ impl DnsResolver for RuntimeDnsResolver {
 impl DnsRecordResolver for RuntimeDnsResolver {
     async fn resolve_txt(&self, query: DnsQuery) -> anyhow::Result<String> {
         let context = RuntimeDnsIoContext::from_socket_context(&query.context);
-        if context.is_process_default() {
-            return Ok(resolve_txt_record(&query.host).await?);
-        }
-
-        let resolver = Self::contextual_resolver(context);
-        let response = resolver
-            .txt_lookup(&query.host)
-            .await
-            .with_context(|| format!("txt_lookup failed, domain_name: {}", query.host))?;
-        let record = response
-            .iter()
-            .next()
-            .with_context(|| format!("no txt record found, domain_name: {}", query.host))?;
-        let data = record
-            .txt_data()
+        let records = if context.is_process_default() {
+            resolve_txt_all(&query.host).await?
+        } else {
+            lookup_txt_all(&Self::contextual_resolver(context)?, &query.host).await?
+        };
+        let record = records
             .first()
-            .with_context(|| format!("empty txt record, domain_name: {}", query.host))?;
-        Ok(String::from_utf8_lossy(data).into_owned())
+            .with_context(|| format!("no txt record found, domain_name: {}", query.host))?;
+        Ok(String::from_utf8_lossy(record).into_owned())
     }
 
     async fn resolve_srv(&self, query: DnsQuery) -> anyhow::Result<Vec<DnsSrvRecord>> {
         let context = RuntimeDnsIoContext::from_socket_context(&query.context);
         let response = if context.is_process_default() {
-            RESOLVER.srv_lookup(&query.host).await?
+            process_resolver()?.srv_lookup(&query.host).await?
         } else {
-            Self::contextual_resolver(context)
+            Self::contextual_resolver(context)?
                 .srv_lookup(&query.host)
                 .await?
         };
         Ok(response
+            .answers()
             .iter()
-            .map(|record| DnsSrvRecord {
-                priority: record.priority(),
-                weight: record.weight(),
-                port: record.port(),
-                target: record.target().to_utf8(),
+            .filter_map(|answer| match &answer.data {
+                RData::SRV(record) => Some(DnsSrvRecord {
+                    priority: record.priority,
+                    weight: record.weight,
+                    port: record.port,
+                    target: record.target.to_utf8(),
+                }),
+                _ => None,
             })
             .collect())
     }
@@ -444,23 +434,43 @@ impl DnsRecordResolver for RuntimeDnsResolver {
     }
 }
 
+/// Joins the `<character-string>` chunks of one TXT record in order.
+///
+/// A TXT RDATA is a list of strings of at most 255 bytes each; values longer than that
+/// are split by the publisher and must be re-joined by the consumer.
 #[cfg(feature = "dns-resolver")]
-async fn resolve_txt_record(domain_name: &str) -> Result<String, Error> {
-    let r = RESOLVER.clone();
-    let response = r
+pub fn concat_txt_chunks<T: AsRef<[u8]>>(chunks: &[T]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(chunks.iter().map(|c| c.as_ref().len()).sum());
+    for chunk in chunks {
+        out.extend_from_slice(chunk.as_ref());
+    }
+    out
+}
+
+/// Returns every TXT record of `domain_name` (system config + default servers), each with
+/// its multi-string chunks concatenated in order.
+#[cfg(feature = "dns-resolver")]
+pub async fn resolve_txt_all(domain_name: &str) -> Result<Vec<Vec<u8>>, Error> {
+    lookup_txt_all(process_resolver()?, domain_name).await
+}
+
+#[cfg(feature = "dns-resolver")]
+async fn lookup_txt_all<C: ConnectionProvider>(
+    resolver: &Resolver<C>,
+    domain_name: &str,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let response = resolver
         .txt_lookup(domain_name)
         .await
-        .with_context(|| format!("txt_lookup failed, domain_name: {}", domain_name))?;
-
-    let txt_record = response
+        .with_context(|| format!("txt_lookup failed, domain_name: {domain_name}"))?;
+    Ok(response
+        .answers()
         .iter()
-        .next()
-        .with_context(|| format!("no txt record found, domain_name: {}", domain_name))?;
-
-    let txt_data = String::from_utf8_lossy(&txt_record.txt_data()[0]);
-    tracing::info!(?txt_data, ?domain_name, "get txt record");
-
-    Ok(txt_data.to_string())
+        .filter_map(|answer| match &answer.data {
+            RData::TXT(record) => Some(concat_txt_chunks(&record.txt_data)),
+            _ => None,
+        })
+        .collect())
 }
 
 pub async fn socket_addrs(
@@ -508,12 +518,15 @@ async fn socket_addrs_with_system_resolver(
     // use hickory_resolver
     #[cfg(feature = "dns-resolver")]
     {
-        let ret = RESOLVER.lookup_ip(&host).await.with_context(|| {
-            format!(
-                "hickory dns lookup_ip failed, host: {}, port: {}",
-                host, port
-            )
-        })?;
+        let ret = process_resolver()?
+            .lookup_ip(&host)
+            .await
+            .with_context(|| {
+                format!(
+                    "hickory dns lookup_ip failed, host: {}, port: {}",
+                    host, port
+                )
+            })?;
         Ok(ret
             .iter()
             .map(|ip| SocketAddr::new(ip, port))
@@ -613,6 +626,20 @@ mod tests {
                 socket_mark: Some(0),
             }
         );
+    }
+
+    #[cfg(feature = "dns-resolver")]
+    #[test]
+    fn txt_chunks_are_concatenated_in_order() {
+        let chunks: Vec<Box<[u8]>> = vec![
+            vec![b'a'; 255].into_boxed_slice(),
+            b"bc".to_vec().into_boxed_slice(),
+            Box::new([]),
+            b"d".to_vec().into_boxed_slice(),
+        ];
+        let joined = concat_txt_chunks(&chunks);
+        assert_eq!(joined.len(), 258);
+        assert_eq!(&joined[254..], b"abcd");
     }
 
     #[tokio::test]

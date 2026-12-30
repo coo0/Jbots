@@ -8,11 +8,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { packageNshWebSurface } from '../../scripts/package-nsh-web-surface.mjs';
+import { docs, documentationUrl } from '../src/links.js';
+import { normalizePlaybookCatalog } from '../src/playbook-data.js';
+import { escapeHtml, reader } from './playbook-reader.mjs';
 
 const websiteRoot = path.resolve(import.meta.dirname, '..');
 const repositoryRoot = path.resolve(websiteRoot, '..');
 const sourceRoot = path.join(websiteRoot, 'src');
-const outputRoot = path.join(websiteRoot, 'dist');
+const docsOnly = process.argv.includes('--docs');
+const outputRoot = path.join(websiteRoot, docsOnly ? 'docs/dist' : 'dist');
 const stagingRoot = path.join(repositoryRoot, 'target', 'playbook');
 const catalogPath = path.join(repositoryRoot, 'docs/interactive-capabilities/capabilities.json');
 const run = promisify(execFile);
@@ -26,23 +30,14 @@ async function buildThemeContracts() {
   }
 }
 
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
-}
-
 function embeddedJson(value) {
   return JSON.stringify(value).replaceAll('<', '\\u003c');
 }
 
-function renderPage(shell, { title, heading, description, url, pageData, assetVersion, origin }) {
+function renderPage(shell, catalog, { title, description, url, pageData, assetVersion, origin, entry }) {
   const metadata = [
     ['name', 'description', description],
-    ['property', 'og:type', 'website'],
+    ['property', 'og:type', entry ? 'article' : 'website'],
     ['property', 'og:site_name', 'OpenBitFun Playbook'],
     ['property', 'og:title', title],
     ['property', 'og:description', description],
@@ -53,10 +48,13 @@ function renderPage(shell, { title, heading, description, url, pageData, assetVe
   return shell
     .replace('<html lang="en">', '<html lang="zh-CN" data-openbitfun-design-system-root data-color-scheme="light">')
     .replace('<head>', '<head>\n<base href="/assets/nsh/' + assetVersion + '/">')
-    .replace(/<title>[^<]*<\/title>/u, '<title>' + escapeHtml(title) + '</title>')
-    .replace('</head>', [
+    .replace(/<title>[^<]*<\/title>/u, () => '<title>' + escapeHtml(title) + '</title>')
+    .replace('</head>', () => [
       ...metadata,
       '<link rel="canonical" href="' + escapeHtml(url) + '">',
+      ...[['zh', 'zh-CN'], ['en', 'en']].map(([language, lang]) =>
+        '<link rel="alternate" type="text/markdown" hreflang="' + lang + '" href="' + documentationUrl(language, entry?.id) + 'index.md">'),
+      '<link rel="describedby" href="' + docs + '/llms.txt">',
       '<link rel="icon" href="/assets/openbitfun.png">',
       '<link rel="stylesheet" href="/assets/design-tokens.css?v=' + assetVersion + '">',
       '<link rel="stylesheet" href="/assets/theme.css?v=' + assetVersion + '">',
@@ -67,7 +65,7 @@ function renderPage(shell, { title, heading, description, url, pageData, assetVe
       '<script id="page-data" type="application/json">' + embeddedJson(pageData) + '</script>',
       '<div id="app"></div>',
     ].join('\n'))
-    .replace(/<noscript>[\s\S]*?<\/noscript>/u, '<noscript><h1>' + escapeHtml(heading) + '</h1><p>' + escapeHtml(description) + '</p></noscript>');
+    .replace(/<noscript>[\s\S]*?<\/noscript>/u, () => reader(catalog, entry));
 }
 
 async function publish(staged, temporary) {
@@ -95,22 +93,30 @@ async function main() {
   let published = false;
   try {
     const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+    const output = path.join(temporary, 'site');
+    if (docsOnly) {
+      const { buildDocs } = await import('../docs/build.mjs');
+      await buildDocs(output, catalog);
+      await publish(output, temporary);
+      published = true;
+      return;
+    }
     const logo = await readFile(path.join(repositoryRoot, 'src/apps/desktop/icons/openbitfun-app-icon.png'));
     const social = await readFile(path.join(sourceRoot, 'og.png'));
     const generatedAssets = path.join(sourceRoot, 'nsh', '.nsh');
     await mkdir(generatedAssets, { recursive: true });
     await writeFile(path.join(generatedAssets, 'playbook-logo.png'), logo);
+    const pageSources = [import.meta.url, './playbook-reader.mjs', '../src/links.js', '../src/playbook-data.js'];
     const [designTokens, theme, buildSource, shell] = await Promise.all([
       readFile(fileURLToPath(import.meta.resolve('@openbitfun/design-tokens/tokens.css'))),
       readFile(fileURLToPath(import.meta.resolve('@openbitfun/theme-openbitfun/themes.css'))),
-      readFile(fileURLToPath(import.meta.url)),
+      Promise.all(pageSources.map(file => readFile(new URL(file, import.meta.url)))).then(files => Buffer.concat(files)),
       readFile(path.join(sourceRoot, 'shell.css')),
     ]);
     const app = await packageNshWebSurface(path.join(sourceRoot, 'nsh'), path.join(temporary, 'package'), websiteRoot);
     const assetVersion = createHash('sha256')
       .update(catalog.digest).update(app.html).update(designTokens).update(theme).update(buildSource).update(shell).update(logo).update(social)
       .digest('hex').slice(0, 12);
-    const output = path.join(temporary, 'site');
     const runtime = path.join(output, 'assets', 'nsh', assetVersion);
     await mkdir(runtime, { recursive: true });
     await cp(app.files, runtime, {
@@ -130,23 +136,21 @@ async function main() {
       }, null, 2) + '\n'),
     ]);
 
-    const page = args => renderPage(app.html, { assetVersion, origin: catalog.origin, ...args });
-    const homeDescription = catalog.playbook?.hero?.subtitleZh
-      || 'OpenBitFun 实用使用指南：涵盖功能与设置的上手步骤、常见场景与智能体协作指令。';
+    const normalized = normalizePlaybookCatalog(catalog);
+    const page = args => renderPage(app.html, normalized, { assetVersion, origin: catalog.origin, ...args });
     await writeFile(path.join(output, 'index.html'), page({
       title: 'OpenBitFun 使用指南 · Playbook — 功能目录、上手步骤与设置参考',
-      heading: 'OpenBitFun Playbook',
-      description: homeDescription,
+      description: normalized.playbook.hero.subtitleZh,
       url: catalog.origin + '/',
       pageData: { kind: 'index', digest: catalog.digest },
     }));
 
-    for (const capability of catalog.capabilities) {
+    for (const capability of normalized.capabilities) {
       const directory = path.join(output, 'capabilities', capability.id);
       await mkdir(directory, { recursive: true });
       await writeFile(path.join(directory, 'index.html'), page({
+        entry: capability,
         title: capability.titleZh + ' / ' + capability.titleEn + ' — OpenBitFun Playbook',
-        heading: capability.titleZh + ' · ' + capability.titleEn,
         description: capability.summaryZh + ' ' + capability.summaryEn,
         url: capability.docsUrl,
         pageData: { kind: 'capability', capabilityId: capability.id, digest: catalog.digest },

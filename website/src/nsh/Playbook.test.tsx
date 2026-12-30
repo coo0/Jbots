@@ -78,3 +78,22 @@ test("guide opens a documented item and copies its real capability prompt", asyn
   expect(host.copies[0]).toBe(entry.agentExamplesEn[0]);
   await app.waitFor("text:Copied ✓");
 });
+
+test("boot failure renders bilingual fallback and retries cleanly", async () => {
+  const host = fixture();
+  let attempts = 0;
+  const handlers = {
+    ...host.handlers,
+    "playbook.load": () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("Simulated catalog load failure");
+      return host.handlers["playbook.load"]();
+    },
+  };
+  const app = await open("./App.tsx", { width: 1440, height: 900, host: { handlers } });
+  await app.waitFor("id:playbook-retry");
+  expect(app.shows("text:无法加载使用指南目录 / The Playbook catalog could not be loaded.")).toBe(true);
+  await app.press("id:playbook-retry");
+  await app.waitFor("id:capability-search");
+  expect(attempts).toBe(2);
+});

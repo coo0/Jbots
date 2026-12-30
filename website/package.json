@@ -8,9 +8,14 @@
     "@openbitfun/theme-openbitfun": "workspace:^"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && node scripts/build.mjs --docs",
+    "docs:build": "node scripts/build.mjs --docs",
+    "docs:preview": "node scripts/serve.mjs --docs --port 4175",
     "dev": "node scripts/serve.mjs --watch --port 4174",
     "preview": "node scripts/serve.mjs --port 4174",
-    "test": "node --test scripts/site-ui.test.mjs"
+    "test": "node --test scripts/site-ui.test.mjs && node --test docs/site.test.mjs"
+  },
+  "devDependencies": {
+    "marked": "16.4.2"
   }
 }

@@ -98,11 +98,17 @@ where
 }
 
 pub(crate) fn product_home_dir() -> Option<PathBuf> {
-    std::env::var_os("OPENBITFUN_HOME")
+    let home = std::env::var_os("OPENBITFUN_HOME")
         .or_else(|| std::env::var_os("OPENBITFUN_E2E_HOME"))
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| dirs::home_dir().map(|home| home.join(hidden_data_directory())))
+        .filter(|path| !path.as_os_str().is_empty());
+    #[cfg(target_env = "ohos")]
+    let home = home.or_else(|| {
+        openbitfun_services_core::ohos::DIRECTORIES
+            .get()
+            .map(|dirs| dirs.files.join(hidden_data_directory()))
+    });
+    home.or_else(|| dirs::home_dir().map(|home| home.join(hidden_data_directory())))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,20 +655,12 @@ fn is_remote_absolute_workspace_path(path: &str) -> bool {
 
 pub fn resolve_remote_workspace_path(raw: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
     let stripped = strip_remote_workspace_path_prefix(raw);
+    if is_remote_absolute_workspace_path(stripped) {
+        return std::fs::canonicalize(PathBuf::from(stripped)).ok();
+    }
     let workspace_root = workspace_root?;
     let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
-    let candidate = if is_remote_absolute_workspace_path(stripped) {
-        PathBuf::from(stripped)
-    } else {
-        canonical_root.join(stripped)
-    };
-    let canonical_candidate = std::fs::canonicalize(candidate).ok()?;
-
-    if canonical_candidate.starts_with(&canonical_root) {
-        Some(canonical_candidate)
-    } else {
-        None
-    }
+    std::fs::canonicalize(canonical_root.join(stripped)).ok()
 }
 
 pub fn detect_remote_mime_type(path: &Path) -> &'static str {

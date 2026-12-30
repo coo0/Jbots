@@ -1,0 +1,1509 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d34b707..71b1ef3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1349,6 +1349,12 @@ dependencies = [
+  "simd-adler32",
+ ]
+
++[[package]]
++name = "fearless_simd"
++version = "1.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
++
+ [[package]]
+ name = "ff"
+ version = "0.14.0"
+@@ -1375,6 +1381,43 @@ dependencies = [
+  "libc",
+ ]
+
++[[package]]
++name = "filtra"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
++dependencies = [
++ "filtra_core",
++ "filtra_kernels",
++ "filtra_types",
++]
++
++[[package]]
++name = "filtra_core"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
++dependencies = [
++ "filtra_types",
++]
++
++[[package]]
++name = "filtra_kernels"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
++dependencies = [
++ "fearless_simd",
++ "filtra_core",
++ "filtra_types",
++]
++
++[[package]]
++name = "filtra_types"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
++
+ [[package]]
+ name = "find-msvc-tools"
+ version = "0.1.15"
+@@ -1778,14 +1821,15 @@ dependencies = [
+
+ [[package]]
+ name = "harfrust"
+-version = "0.12.0"
++version = "0.16.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
++checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+ dependencies = [
+  "bitflags 2.13.2",
+  "bytemuck",
+  "read-fonts",
+  "smallvec",
++ "yoke",
+ ]
+
+ [[package]]
+@@ -2874,9 +2918,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-base"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d5e582977347326a1ef67b09d8311a6fe4473e10c4163370d74d6add97eb5867"
++checksum = "aa9df7e436cbb6cb4ba8bef798e2c69849de18793b73f0754cc801ee5dc2ed04"
+ dependencies = [
+  "chrono",
+  "html5ever",
+@@ -2908,9 +2952,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-bundler"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3e6f706f85074883125bb8a39bda925ae5ed30ad7efc47c66783420d04bee7d0"
++checksum = "8843dc309680e638810c13a8bb8a4aeb478d3fc4da6659681a15da64d936d4a1"
+ dependencies = [
+  "anyhow",
+  "dunce",
+@@ -2940,12 +2984,13 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-core"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e2a258a017920ed63a90526a589d1e6623241469dc7a0820b21a0141696b1252"
++checksum = "e4d67e37929a39f877afe51cf99d043e509ae82d3b77518abf923c895255fdac"
+ dependencies = [
+  "cap-std",
+  "crc32fast",
++ "filtra",
+  "flate2",
+  "futures-util",
+  "gif",
+@@ -2959,6 +3004,7 @@ dependencies = [
+  "ordered-float",
+  "percent-encoding",
+  "resvg",
++ "roxmltree 0.21.2",
+  "rust-i18n",
+  "rustc-hash 2.1.3",
+  "rustls",
+@@ -2981,9 +3027,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-dev"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3928d00248499170333a52ca42b0376e0405dd6b9a3f8fd581dbf730803f058a"
++checksum = "4233858d1be8682164247ee82993309dcb8f8c1f36d6bad15b6914f6f99d7d7e"
+ dependencies = [
+  "axum",
+  "base64 0.22.1",
+@@ -2999,9 +3045,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-engine"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "61828048a67014c0ff854e3ec5ea7d4abffba072f3269fab69490428047a93e5"
++checksum = "f9154cf6b78569057173bb8b08c7d66e9a798b7e344ef4ba2e9128c2cf7e5dc1"
+ dependencies = [
+  "crossbeam-channel",
+  "env_filter",
+@@ -3023,9 +3069,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-extra"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0f6cbbe929acd115514c2fec4fb2dc323f6346716444c2775683988fc0ef835d"
++checksum = "78432060202d5ba4550e82b8ba8d3aa49426f0127b4e47877ad4d79166eca066"
+ dependencies = [
+  "block2",
+  "dispatch2",
+@@ -3049,9 +3095,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-gpu"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "dfde59a6b5efea8ccfa242c3aa3f38b167018be7b68c6d18cabe60948aa58834"
++checksum = "c62e2d4f64d392f19a3064107adf4c46abd58a63dbac3e5cbfb99ae03c943ca5"
+ dependencies = [
+  "js-sys",
+  "log",
+@@ -3065,9 +3111,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-i18n"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c9852e21a7af22ebdc73f257317619771831aa7a55ea482cbf0326ae2139853f"
++checksum = "e5ba63a0fae666ac73f4555e7aa253e562839bc7ebd00e12c880175c98a1ac0b"
+ dependencies = [
+  "jiff-tzdb",
+  "rust-i18n-support",
+@@ -3076,9 +3122,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-js"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "13cfc48f6fbb7205d3c336a8403be5d063bd728ae9b2140b52cc63a8bfb4b2b8"
++checksum = "1a21d4ff07de43cb50bd5947fa835fa5809664f42355e28626d7bd81876c0421"
+ dependencies = [
+  "futures-util",
+  "getrandom 0.4.4",
+@@ -3103,9 +3149,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-macros"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cc4b36a34613dc181cca4d455e55d4fc0d8cf7b6558e8447eabe577e1392c7dc"
++checksum = "5623fef8f1d49ccb10a542ea2746dea491f16c9c280d4cff0f893d98a59e385a"
+ dependencies = [
+  "imagesize",
+  "proc-macro2",
+@@ -3117,9 +3163,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-package"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "81bde635ca16e0b5608ece0655fa967f59f8818547dde82c9f74894d7252e6f8"
++checksum = "6816d8ef03adde1ae2950d6e76f57139d5050da926cd959c426a916a82c848c0"
+ dependencies = [
+  "base64 0.22.1",
+  "ed25519-dalek",
+@@ -3128,13 +3174,14 @@ dependencies = [
+  "serde_json",
+  "sha2",
+  "thiserror 2.0.21",
++ "zstd",
+ ]
+
+ [[package]]
+ name = "nsh-platform-android"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4844eb040fb900164233868a46f8759fbc2efed2aba20357db82accf27131b47"
++checksum = "de6a606f961bc06f9a8843468a9698bb6fb9c5236557f7ce41c70f6231060a0c"
+ dependencies = [
+  "jni 0.21.1",
+  "libc",
+@@ -3151,9 +3198,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-platform-apple"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8f8ced4daca02662b9cdf66aa681cd88ba939dd8d393c25e91b0b4baacd7b0b1"
++checksum = "d461373cb53d74d049e0f74833217d8b8ec6b502a6d5e8b02f9b316b222e46b5"
+ dependencies = [
+  "block2",
+  "cc",
+@@ -3178,7 +3225,7 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-platform-harmonyos"
+-version = "0.10.0"
++version = "0.11.1"
+ dependencies = [
+  "anyhow",
+  "ash",
+@@ -3239,9 +3286,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-platform-ios"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e654fac4b029529d3d92dad76b934c04ebbc4f2e20bc925ab2b3d6d097454992"
++checksum = "bd1ef29817bf1f99b75e12a64416fc71b11005c0ea6d19f936a5d97165c4f22c"
+ dependencies = [
+  "block2",
+  "dispatch2",
+@@ -3268,9 +3315,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-testing"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e93c640a505f83cb7af6afeee7329da714c4e863763924937fe7eecba587e811"
++checksum = "7d91be98c4157fdef93430f861ebd5281373f4871461f788e1e701db7ec3c77d"
+ dependencies = [
+  "base64 0.22.1",
+  "crossbeam-channel",
+@@ -3292,9 +3339,9 @@ dependencies = [
+
+ [[package]]
+ name = "nsh-updater"
+-version = "0.10.0"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "46b3384cda632ff44cccb57bc855ea8d7b1a3aad38a640b8647926dde02f07d9"
++checksum = "7e1ecf351c33f2673d833f1b8c98dcea8c4cce543b549181a427fec1cd148843"
+ dependencies = [
+  "base64 0.22.1",
+  "ed25519-dalek",
+@@ -5002,9 +5049,9 @@ dependencies = [
+
+ [[package]]
+ name = "quickjs-jit"
+-version = "0.15.0"
++version = "0.15.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5552f951bcbb65b91b5ce8f417bd7b59cdd054d9c1d7fda33016eadcb90de8ae"
++checksum = "01581d3951cc9cedf06010a2eefd706bec0f3982c4a716858f8702d9b6950c3b"
+ dependencies = [
+  "quickjs-jit-core",
+  "quickjs-jit-macro",
+@@ -5012,9 +5059,9 @@ dependencies = [
+
+ [[package]]
+ name = "quickjs-jit-core"
+-version = "0.15.0"
++version = "0.15.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1f6659e545b5e5b0b8d5d14599d5dadc6d7f95bba9e9ae86ace8eedde771a783"
++checksum = "0fa65319e1ac5bdd978a7f43182dd7159a41360bc5b99641dd37230ec45847b9"
+ dependencies = [
+  "async-lock",
+  "half",
+@@ -5025,9 +5072,9 @@ dependencies = [
+
+ [[package]]
+ name = "quickjs-jit-macro"
+-version = "0.15.0"
++version = "0.15.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "07229f54b3272ecd782c96f6a125ce5b280e9e808b937f1eb588b347076f6b5c"
++checksum = "aa1c2cbf41c04874d54796c7bbc0d3128dc4e41d9035c8ef40659287d6a99939"
+ dependencies = [
+  "convert_case 0.12.0",
+  "indexmap",
+@@ -5040,9 +5087,9 @@ dependencies = [
+
+ [[package]]
+ name = "quickjs-jit-stdlib"
+-version = "0.15.0"
++version = "0.15.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "57eff8e2f3fae473d957dff1bd7655cf492fb21bcc195abcf680493d135b4ea7"
++checksum = "194636e38eda3b4142c65a263b6f4a3f513decf8badd7a583e95df812dca5055"
+ dependencies = [
+  "aes",
+  "aes-gcm",
+@@ -5099,9 +5146,9 @@ dependencies = [
+
+ [[package]]
+ name = "quickjs-jit-sys"
+-version = "0.15.0"
++version = "0.15.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7eb4d437ca0d3bc01479e085358e0498ecf42b07c33bc55c0d9007a04dafce23"
++checksum = "799b2000a4ae845191d883d37cc64d2a4b359243e6a6801ff1d90b4918e5981d"
+ dependencies = [
+  "bindgen",
+  "cc",
+@@ -5305,13 +5352,16 @@ dependencies = [
+
+ [[package]]
+ name = "read-fonts"
+-version = "0.41.0"
++version = "0.47.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
++checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+ dependencies = [
+  "bytemuck",
++ "foldhash 0.2.0",
+  "font-types",
+  "once_cell",
++ "smallvec",
++ "yoke",
+ ]
+
+ [[package]]
+@@ -5417,11 +5467,11 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+ [[package]]
+ name = "resvg"
+-version = "0.48.1"
++version = "0.51.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "67e3803f97b999e80cbf7c6ecdd07a8102204d92e1633cf48783720c521196bd"
++checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
+ dependencies = [
+- "bytemuck",
++ "filtra",
+  "gif",
+  "image-webp",
+  "log",
+@@ -6415,12 +6465,15 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+
+ [[package]]
+ name = "skrifa"
+-version = "0.44.0"
++version = "0.50.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
++checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+ dependencies = [
+  "bytemuck",
++ "once_cell",
+  "read-fonts",
++ "smallvec",
++ "yoke",
+ ]
+
+ [[package]]
+@@ -6640,9 +6693,9 @@ dependencies = [
+
+ [[package]]
+ name = "taffy"
+-version = "0.16.0"
++version = "0.17.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cae92eb1b204bfd239b5c463e1bd2c3ce4913d2d3abfb5c64f5cfee9d65e5c68"
++checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
+ dependencies = [
+  "serde",
+  "slotmap",
+@@ -7255,12 +7308,13 @@ dependencies = [
+
+ [[package]]
+ name = "usvg"
+-version = "0.48.1"
++version = "0.51.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
++checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
+ dependencies = [
+  "base64 0.23.1",
+  "data-url",
++ "filtra_types",
+  "fontdb",
+  "harfrust",
+  "imagesize",
+diff --git a/Cargo.toml b/Cargo.toml
+index 8454fd7..e33d354 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "nsh-platform-harmonyos"
+ description = "The `harmonyos` target of Native Shell, as a platform nshm: `nsh add nsh-platform-harmonyos`, then `nsh run --target harmonyos`."
+-version = "0.10.0"
++version = "0.11.1"
+ keywords = ["nshm", "harmonyos", "openharmony", "nsh"]
+ edition.workspace = true
+ license.workspace = true
+@@ -222,16 +222,16 @@ missing_docs = "warn"
+ unreachable_pub = "deny"
+
+ [workspace.dependencies]
+-nsh-core = "0.10"
+-nsh-engine = { version = "0.10", default-features = false }
+-nsh-base = { version = "0.10", default-features = false }
+-nsh-bundler = { version = "0.10", default-features = false }
+-nsh-package = "0.10"
+-nsh-updater = "0.10"
+-nsh-dev = "0.10"
+-nsh-testing = { version = "0.10", default-features = false }
+-nsh-extra = { version = "0.10", default-features = false }
+-nsh-gpu = "0.10"
++nsh-core = "=0.11.1"
++nsh-engine = { version = "=0.11.1", default-features = false }
++nsh-base = { version = "=0.11.1", default-features = false }
++nsh-bundler = { version = "=0.11.1", default-features = false }
++nsh-package = "=0.11.1"
++nsh-updater = "=0.11.1"
++nsh-dev = "=0.11.1"
++nsh-testing = { version = "=0.11.1", default-features = false }
++nsh-extra = { version = "=0.11.1", default-features = false }
++nsh-gpu = "=0.11.1"
+ ash = { version = "0.38", default-features = false, features = ["loaded"] }
+ serde = { version = "1", features = ["derive"] }
+ image = { version = "0.25", default-features = false, features = ["png"] }
+diff --git a/arkts/src/main/ets/core/NshHost.ets b/arkts/src/main/ets/core/NshHost.ets
+index 5145442..31b0c19 100644
+--- a/arkts/src/main/ets/core/NshHost.ets
++++ b/arkts/src/main/ets/core/NshHost.ets
+@@ -1327,6 +1327,7 @@ class HostSession {
+           ).visible;
+         }
+         if (command.kind === "video-fullscreen") {
++          this.abilityContext.eventHub.emit("nsh.videoFullscreen", command.enabled === true);
+           await this.mainWindow.setSpecificSystemBarEnabled(
+             "status",
+             command.enabled ? false : this.savedStatusVisible,
+@@ -1342,6 +1343,7 @@ class HostSession {
+             command.animated ?? false,
+           );
+           await this.mainWindow.setWindowSystemBarProperties({
++            navigationBarContentColor: command.lightContent ? "#FFFFFFFF" : "#FF000000",
+             statusBarContentColor: command.lightContent ? "#FFFFFFFF" : "#FF000000",
+           });
+         }
+diff --git a/arkts/src/main/module.json5 b/arkts/src/main/module.json5
+index e358a89..64a67f0 100644
+--- a/arkts/src/main/module.json5
++++ b/arkts/src/main/module.json5
+@@ -1 +1 @@
+-{ "module": { "name": "nsh_harmonyos", "type": "har", "deviceTypes": ["default", "tablet", "2in1"] } }
++{ "module": { "name": "nsh_harmonyos", "type": "har", "deviceTypes": ["phone", "tablet"] } }
+diff --git a/src/app/session.rs b/src/app/session.rs
+index e57b3fe..069ee76 100644
+--- a/src/app/session.rs
++++ b/src/app/session.rs
+@@ -1518,11 +1518,6 @@ impl Services {
+                 limit: Some(r.limit),
+                 ..Default::default()
+             },
+-            nsh_core::picker::Pick::Files(r) if r.folder => HostCommand {
+-                kind: "pick-folder".into(),
+-                open_id: Some(pick_id),
+-                ..Default::default()
+-            },
+             nsh_core::picker::Pick::Files(r) => {
+                 let filters = crate::services::system::format_ohos_open_filters(&r.filters);
+                 HostCommand {
+diff --git a/src/input/events.rs b/src/input/events.rs
+index c18b7a5..54a6090 100644
+--- a/src/input/events.rs
++++ b/src/input/events.rs
+@@ -141,12 +141,12 @@ impl Interaction {
+     pub(crate) fn hit_region(&self, owner: &Node) -> Result<()> {
+         let frame = owner.frame.get();
+         let slop = self.props.borrow().hit_slop;
+-        let clip_path = owner.style.borrow().clip_path().copied();
++        let clip_path = owner.style.borrow().clip_path().cloned();
+         let region = crate::input::intercept::response_region_percent(
+             frame.width,
+             frame.height,
+             slop,
+-            clip_path,
++            clip_path.as_ref(),
+         );
+         // ArkUI visits the children of an unclipped node even outside its own
+         // response region. Extending the parent to their bounding box lets a
+diff --git a/src/input/intercept.rs b/src/input/intercept.rs
+index 883ab8d..47d813e 100644
+--- a/src/input/intercept.rs
++++ b/src/input/intercept.rs
+@@ -240,7 +240,7 @@ pub(crate) fn response_region_percent(
+     frame_width: f32,
+     frame_height: f32,
+     slop: nsh_core::EdgeInsets,
+-    clip_path: Option<nsh_core::ClipInset>,
++    clip_path: Option<&nsh_core::ClipPath>,
+ ) -> Option<[f32; 4]> {
+     let has_area = frame_width > 0.0 && frame_height > 0.0;
+     if !has_area {
+@@ -254,7 +254,7 @@ pub(crate) fn response_region_percent(
+     let mut x1 = frame_width + slop.right.0;
+     let mut y1 = frame_height + slop.bottom.0;
+     if let Some(clip) = clip_path {
+-        let (rect, _) = clip.resolve(nsh_core::geometry::size(
++        let rect = clip.bounds(nsh_core::geometry::size(
+             nsh_core::Points(frame_width),
+             nsh_core::Points(frame_height),
+         ));
+@@ -604,9 +604,9 @@ mod tests {
+         assert!((slop_region[1] - (-10.0)).abs() < 1e-3);
+         assert!((slop_region[2] - 120.0).abs() < 1e-3);
+         assert!((slop_region[3] - 140.0).abs() < 1e-3);
+-        let right_only = ClipInset::new().left(Percentage(0.65));
++        let right_only = ClipInset::new().left(Percentage(0.65)).into();
+         let region =
+-            response_region_percent(260.0, 68.0, EdgeInsets::default(), Some(right_only)).unwrap();
++            response_region_percent(260.0, 68.0, EdgeInsets::default(), Some(&right_only)).unwrap();
+         assert!((region[0] - 169.0).abs() < 1e-3);
+         assert!((region[1] - 0.0).abs() < 1e-3);
+         assert!((region[2] - 35.0).abs() < 1e-3);
+@@ -616,18 +616,24 @@ mod tests {
+             .top(Points(24.0))
+             .right(Points(40.0))
+             .bottom(Points(24.0))
+-            .left(Points(40.0));
++            .left(Points(40.0))
++            .into();
+         assert_eq!(
+-            response_region_percent(200.0, 100.0, EdgeInsets::all(Points(12.0)), Some(inset_box)),
++            response_region_percent(
++                200.0,
++                100.0,
++                EdgeInsets::all(Points(12.0)),
++                Some(&inset_box)
++            ),
+             Some([40.0, 24.0, 60.0, 52.0])
+         );
+
+-        let collapsed = ClipInset::new().left(Percentage(1.0));
++        let collapsed = ClipInset::new().left(Percentage(1.0)).into();
+         let empty =
+-            response_region_percent(200.0, 100.0, EdgeInsets::default(), Some(collapsed)).unwrap();
++            response_region_percent(200.0, 100.0, EdgeInsets::default(), Some(&collapsed)).unwrap();
+         assert_eq!(empty[2], 0.0);
+         assert_eq!(
+-            response_region_percent(0.0, 0.0, EdgeInsets::default(), Some(inset_box)),
++            response_region_percent(0.0, 0.0, EdgeInsets::default(), Some(&inset_box)),
+             Some([0.0, 0.0, 0.0, 0.0])
+         );
+     }
+diff --git a/src/input/touch.rs b/src/input/touch.rs
+index 0993c3c..ff34386 100644
+--- a/src/input/touch.rs
++++ b/src/input/touch.rs
+@@ -1538,7 +1538,7 @@ pub(crate) fn pointer_rects(root: &Rc<Node>) -> Result<Vec<crate::services::desk
+                 nsh_core::Points(frame.width),
+                 nsh_core::Points(frame.height),
+             );
+-            let b = clip.resolve(size).0;
++            let b = clip.bounds(size);
+             let Some(mapped) = mapped_rect(world, Rect::from(b)) else {
+                 return Ok(());
+             };
+diff --git a/src/media/video/player.rs b/src/media/video/player.rs
+index 9cac6d7..8edafdb 100644
+--- a/src/media/video/player.rs
++++ b/src/media/video/player.rs
+@@ -828,6 +828,21 @@ fn read_source_task(
+             .map(|file| (Some(file), None))
+             .map_err(|e| e.to_string());
+     }
++    // Workspace previews carry the media bytes in a base64 data URL.
++    if let Some((header, encoded)) = source
++        .strip_prefix("data:")
++        .and_then(|uri| uri.split_once(','))
++        && header.ends_with(";base64")
++    {
++        let reader = base64::read::DecoderReader::new(
++            encoded.as_bytes(),
++            &base64::engine::general_purpose::STANDARD,
++        );
++        let directory = host.video_cache_directory().map_err(|e| e.to_string())?;
++        return SourceFile::copy(&directory, reader, &is_live)
++            .map(|file| (Some(file), None))
++            .map_err(|e| e.to_string());
++    }
+     if source.starts_with("asset:/") {
+         if let Some(file) = assets.open_file(source) {
+             let file = file?;
+diff --git a/src/project.rs b/src/project.rs
+index 720c150..b7c1259 100644
+--- a/src/project.rs
++++ b/src/project.rs
+@@ -1459,7 +1459,7 @@ fn stage_app_icon(icon: Option<&AppIcon>) -> anyhow::Result<StagedIcon> {
+                 })
+             } else {
+                 Ok(StagedIcon {
+-                    app_icon_ref: "$media:app_icon",
++                    app_icon_ref: "$media:layered_icon",
+                     files: vec![("app_icon.png", bytes)],
+                 })
+             }
+@@ -3462,7 +3462,7 @@ mod tests {
+         let index = join_relative(&out, "entry/src/main/ets/pages/Index.ets");
+         let index_source = fs::read_to_string(&index).unwrap();
+         assert!(!index_source.contains("prepareWebEngine"), "{index_source}");
+-        assert!(index_source.contains("KeyboardAvoidMode.NONE"));
++        assert!(index_source.contains("KeyboardAvoidMode.RESIZE"));
+         let entry_ability = fs::read_to_string(join_relative(
+             &out,
+             "entry/src/main/ets/entryability/EntryAbility.ets",
+@@ -3530,7 +3530,10 @@ mod tests {
+         assert!(profile.contains("\"targetSdkVersion\": \"6.0.0(20)\","));
+         let module =
+             fs::read_to_string(join_all(&out, ["entry", "src", "main", "module.json5"])).unwrap();
+-        assert!(module.contains("\"default\","), "{module}");
++        assert!(
++            module.contains(r#""deviceTypes": ["phone", "tablet"]"#),
++            "{module}"
++        );
+         assert!(!module.contains("ohos.permission.MICROPHONE"), "{module}");
+         assert!(module.contains("ohos.permission.VIBRATE"), "{module}");
+         assert!(
+@@ -5080,7 +5083,7 @@ mod tests {
+         assert!(media.join("app_icon.svg").is_file());
+         assert!(!media.join("layered_image.json").exists());
+
+-        // Mode B: Transparent-corner single PNG (`icon.harmonyos` string) -> flat `$media:app_icon`.
++        // Mode B: Transparent-corner single PNG (`icon.harmonyos` string) -> the layers of `$media:layered_icon`.
+         let transparent_cfg = AppConfig::from_json(
+             &app_dir,
+             &json!({
+@@ -5097,7 +5100,7 @@ mod tests {
+         let app_json: Value =
+             serde_json::from_str(&fs::read_to_string(out.join("AppScope/app.json5")).unwrap())
+                 .unwrap();
+-        assert_eq!(app_json["app"]["icon"], "$media:app_icon");
++        assert_eq!(app_json["app"]["icon"], "$media:layered_icon");
+
+         // Mode C: Full-bleed opaque single PNG (`icon.default` fallback) -> automatic `$media:layered_image`.
+         let opaque_cfg = AppConfig::from_json(
+diff --git a/src/render/canvas.rs b/src/render/canvas.rs
+index 500fa53..0dcc311 100644
+--- a/src/render/canvas.rs
++++ b/src/render/canvas.rs
+@@ -1357,7 +1357,7 @@ impl Geometry {
+         }
+     }
+ }
+-fn fill_rule(rule: FillRule) -> PathFillType {
++pub(crate) fn fill_rule(rule: FillRule) -> PathFillType {
+     match rule {
+         FillRule::NonZero => PathFillType::Winding,
+         FillRule::EvenOdd => PathFillType::EvenOdd,
+diff --git a/src/render/composition/draw.rs b/src/render/composition/draw.rs
+index 485aec0..bb2517f 100644
+--- a/src/render/composition/draw.rs
++++ b/src/render/composition/draw.rs
+@@ -1,7 +1,7 @@
+ //! Worker-owned native paint planes, ordered backdrop roots and group effects.
+ use std::sync::Arc;
+
+-use nsh_core::{BlendMode, ClipInset, Matrix as Transform, ViewStyle, shape::Segment};
++use nsh_core::{BlendMode, ClipPath, Matrix as Transform, ViewStyle, shape::Segment};
+ use ohos_drawing_binding::{Bitmap, BitmapFormat, Brush, Canvas, ClipOperation, Matrix, Path};
+
+ use crate::render::{
+@@ -137,7 +137,7 @@ impl<S: Sources> Renderer<'_, S> {
+         destination.save();
+         destination.concat(&pixel_matrix(node.transform, self.scale));
+         if let Some(clip_path) = node.style.clip_path() {
+-            let path = clip_inset_drawing_path(clip_path, node.size.into(), self.scale);
++            let path = clip_drawing_path(clip_path, node.size.into(), self.scale);
+             destination.clip_path(&path, ClipOperation::Intersect, true);
+         }
+         let effects = node.style.effects.as_ref();
+@@ -379,12 +379,9 @@ fn pixel_matrix(matrix: Transform, scale: f32) -> Matrix {
+     ])
+ }
+
+-fn clip_inset_drawing_path(
+-    clip: &ClipInset,
+-    size: nsh_core::Size<nsh_core::Points>,
+-    scale: f32,
+-) -> Path {
++fn clip_drawing_path(clip: &ClipPath, size: nsh_core::Size<nsh_core::Points>, scale: f32) -> Path {
+     let mut path = Path::new();
++    path.set_fill_type(crate::render::canvas::fill_rule(clip.fill_rule()));
+     clip.outline(size, &mut |segment| match segment {
+         Segment::Move(p) => path.move_to(p.x.0 * scale, p.y.0 * scale),
+         Segment::Line(p) => path.line_to(p.x.0 * scale, p.y.0 * scale),
+diff --git a/src/render/composition/gles.rs b/src/render/composition/gles.rs
+index 60e6e11..177a5a4 100644
+--- a/src/render/composition/gles.rs
++++ b/src/render/composition/gles.rs
+@@ -713,6 +713,14 @@ impl Drop for Program {
+     }
+ }
+
++/// When a transition of `duration` that began at `start` (`None`: not drawn
++/// yet) would have begun to be where it is now, running the other way.
++/// `None`: it is over.
++fn turned_start(start: Option<Duration>, now: Duration, duration: Duration) -> Option<Duration> {
++    let elapsed = now.saturating_sub(start.unwrap_or(now));
++    (elapsed < duration).then(|| now.saturating_sub(duration - elapsed))
++}
++
+ struct Effect {
+     id: NodeId,
+     layer: Arc<ShaderLayer>,
+@@ -726,6 +734,11 @@ struct Effect {
+     pending: Option<(Duration, bool)>,
+     navigation: bool,
+     reverse_inputs: bool,
++    /// A transition that turned around keeps `input` as its `to` picture: the
++    /// children have gone back already.
++    to_held: bool,
++    /// `input` misses what the children drew while it was held.
++    input_stale: bool,
+     from: Option<Target>,
+     from_coverage: Option<Coverage>,
+     coverage: Option<Coverage>,
+@@ -891,6 +904,8 @@ impl Effects {
+                         pending: None,
+                         navigation: false,
+                         reverse_inputs: false,
++                        to_held: false,
++                        input_stale: false,
+                         from: None,
+                         from_coverage: None,
+                         coverage: None,
+@@ -917,8 +932,27 @@ impl Effects {
+             view.dirty = true;
+         }
+     }
+-    pub(super) fn transition(&mut self, id: NodeId, duration: Duration) -> Result<()> {
++    /// Starts a transition from what shows, or with `reverse` turns the
++    /// running one around from where it is, at its pace.
++    pub(super) fn transition(
++        &mut self,
++        id: NodeId,
++        duration: Duration,
++        reverse: bool,
++    ) -> Result<()> {
+         if let Some(view) = self.views.iter_mut().find(|v| v.id == id) {
++            if reverse
++                && !view.navigation
++                && view.pending.is_none()
++                && view.input.is_some()
++                && let Some((start, duration, backwards)) = view.transition
++                && let Some(turned) = turned_start(start, self.time, duration)
++            {
++                view.transition = Some((Some(turned), duration, !backwards));
++                view.to_held = !view.to_held;
++                view.dirty = true;
++                return Ok(());
++            }
+             let source = if view.transition.is_some() {
+                 view.output.as_ref()
+             } else {
+@@ -929,6 +963,7 @@ impl Effects {
+                 view.from_coverage = view.coverage;
+             }
+             view.pending = Some((duration, false));
++            view.input_stale |= std::mem::take(&mut view.to_held);
+             view.dirty = true;
+         }
+         Ok(())
+@@ -1088,13 +1123,24 @@ impl Effects {
+                 ShaderRole::Fill | ShaderRole::Effect | ShaderRole::Screen
+             ) || transitioning
+                 || view.navigation;
+-            if changed
++            if view.to_held {
++                view.input_stale |= changed;
++                // The held picture follows the layer's size, as `from` does.
++                if let (Some(input), Some(input_coverage)) = (&view.input, view.coverage)
++                    && (input.width, input.height) != layer_size
++                {
++                    let target = Target::new(&self.gpu, layer_size.0, layer_size.1)?;
++                    target.reframe(input.picture(), input_coverage, layer_coverage)?;
++                    view.input = Some(target);
++                }
++            } else if (changed || view.input_stale)
+                 && !view.navigation
+                 && matches!(
+                     view.layer.role,
+                     ShaderRole::Transition | ShaderRole::ScreenTransition
+                 )
+             {
++                view.input_stale = false;
+                 if view
+                     .input
+                     .as_ref()
+@@ -1152,7 +1198,11 @@ impl Effects {
+                 } else if view.reverse_inputs {
+                     (Some(current), view.from.as_ref().map(Target::picture))
+                 } else {
+-                    (view.from.as_ref().map(Target::picture), Some(current))
++                    let held = view.input.as_ref().filter(|_| view.to_held);
++                    (
++                        view.from.as_ref().map(Target::picture),
++                        Some(held.map_or(current, Target::picture)),
++                    )
+                 };
+                 view.program.draw(
+                     output,
+@@ -1193,6 +1243,13 @@ impl Effects {
+                 if !view.navigation {
+                     view.from = None;
+                 }
++                if std::mem::take(&mut view.to_held)
++                    && std::mem::take(&mut view.input_stale)
++                    && let Some(input) = &view.input
++                {
++                    // The next transition starts from what shows now.
++                    input.blit(current)?;
++                }
+             }
+             view.coverage = Some(layer_coverage);
+             view.dirty = false;
+@@ -1240,3 +1297,29 @@ impl Effects {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::turned_start;
++    use std::time::Duration;
++
++    #[test]
++    fn a_transition_turns_around_where_it_is() {
++        let ms = Duration::from_millis;
++        // 100 ms into 400: the way back takes 100 ms more.
++        assert_eq!(
++            turned_start(Some(ms(1000)), ms(1100), ms(400)),
++            Some(ms(800))
++        );
++        // Turned around again at once, it is where it was.
++        assert_eq!(
++            turned_start(Some(ms(800)), ms(1100), ms(400)),
++            Some(ms(1000))
++        );
++        // Not drawn yet: nothing to go back.
++        assert_eq!(turned_start(None, ms(1100), ms(400)), Some(ms(700)));
++        // Over.
++        assert_eq!(turned_start(Some(ms(1000)), ms(1400), ms(400)), None);
++        assert_eq!(turned_start(None, ms(1100), Duration::ZERO), None);
++    }
++}
+diff --git a/src/render/composition/worker.rs b/src/render/composition/worker.rs
+index a3574da..0317163 100644
+--- a/src/render/composition/worker.rs
++++ b/src/render/composition/worker.rs
+@@ -123,7 +123,7 @@ enum Task {
+     Resume,
+     Wake(Key, Weak<Shared>),
+     Slot(Key, NodeId, u16, AnimationValue),
+-    Transition(Key, NodeId, std::time::Duration),
++    Transition(Key, NodeId, std::time::Duration, bool),
+     Capture {
+         key: crate::render::shader::navigation::Key,
+         source: Key,
+@@ -936,7 +936,7 @@ impl Worker {
+                                 }
+                             }
+                         }
+-                        Task::Transition(key, id, duration) => {
++                        Task::Transition(key, id, duration, reverse) => {
+                             if let Some(entry) = entries
+                                 .get_mut(&key.slot())
+                                 .filter(|entry| entry.key == key)
+@@ -956,12 +956,12 @@ impl Worker {
+                                         && entry.needs_shader_warmup(&shaders, precompiler.as_ref()))
+                                 {
+                                     entry.waiting_for_shader = true;
+-                                    entry.pending_transitions.push((id, duration));
++                                    entry.pending_transitions.push((id, duration, reverse));
+                                 } else {
+                                     if let Err(error) = entry
+                                         .shaders
+                                         .layers(&shaders)
+-                                        .and_then(|()| entry.shaders.transition(id, duration))
++                                        .and_then(|()| entry.shaders.transition(id, duration, reverse))
+                                     {
+                                         if let Some(route) = route.upgrade() {
+                                             for (id, revision) in entry.shaders.take_refused_frames()
+@@ -1542,7 +1542,7 @@ struct Entry {
+     window_dirty: bool,
+     waiting_for_shader: bool,
+     pending_slots: Vec<(NodeId, u16, AnimationValue)>,
+-    pending_transitions: Vec<(NodeId, std::time::Duration)>,
++    pending_transitions: Vec<(NodeId, std::time::Duration, bool)>,
+     pending_readback_bytes: u64,
+     navigation: Option<Navigation<Option<Snapshot>>>,
+     completed: Option<crate::render::shader::navigation::Key>,
+@@ -1685,8 +1685,8 @@ impl Entry {
+             self.shaders.slot(id, slot, value);
+             changed = true;
+         }
+-        for (id, duration) in self.pending_transitions.drain(..) {
+-            if let Err(error) = self.shaders.transition(id, duration) {
++        for (id, duration, reverse) in self.pending_transitions.drain(..) {
++            if let Err(error) = self.shaders.transition(id, duration, reverse) {
+                 log::warn!("shader transition: {error}");
+             }
+             changed = true;
+@@ -2389,11 +2389,16 @@ impl Composite {
+     pub(crate) fn shader_slot(&self, id: NodeId, slot: u16, value: AnimationValue) {
+         let _ = self.worker.send.send(Task::Slot(self.key, id, slot, value));
+     }
+-    pub(crate) fn shader_transition(&self, id: NodeId, duration: std::time::Duration) {
++    pub(crate) fn shader_transition(
++        &self,
++        id: NodeId,
++        duration: std::time::Duration,
++        reverse: bool,
++    ) {
+         let _ = self
+             .worker
+             .send
+-            .send(Task::Transition(self.key, id, duration));
++            .send(Task::Transition(self.key, id, duration, reverse));
+     }
+     pub(crate) fn capture(&self, key: crate::render::shader::navigation::Key, before_screen: bool) {
+         let _ = self.worker.send.send(Task::Capture {
+diff --git a/src/render/effects.rs b/src/render/effects.rs
+index 3453347..f621348 100644
+--- a/src/render/effects.rs
++++ b/src/render/effects.rs
+@@ -3,16 +3,13 @@
+
+ use std::fmt::Write as _;
+
+-use nsh_core::{BlendMode, ClipInset, Filter, ViewStyle, geometry::size, shape::Segment};
++use nsh_core::{BlendMode, ClipPath, Filter, ViewStyle, geometry::size, shape::Segment};
+
+ /// Formats `clip` as an SVG path string in physical pixels for ArkUI's
+-/// `NODE_CLIP_SHAPE` (`ARKUI_CLIP_TYPE_PATH`), matching [`ClipInset::outline`].
+-pub(crate) fn clip_inset_svg_path(
+-    clip: &ClipInset,
+-    width_vp: f32,
+-    height_vp: f32,
+-    scale: f32,
+-) -> String {
++/// `NODE_CLIP_SHAPE` (`ARKUI_CLIP_TYPE_PATH`), matching [`ClipPath::outline`].
++/// That node attribute has no fill rule: a polygon whose edges cross is filled
++/// nonzero there (its hits, and a `Scene`, follow its own rule).
++pub(crate) fn clip_svg_path(clip: &ClipPath, width_vp: f32, height_vp: f32, scale: f32) -> String {
+     let px = |v: f32| {
+         let scaled = v * scale;
+         if scaled == 0.0 { 0.0 } else { scaled }
+@@ -570,18 +567,20 @@ mod tests {
+     }
+
+     #[test]
+-    fn clip_inset_svg_path_scales_to_pixels_and_closes() {
++    fn clip_svg_path_scales_to_pixels_and_closes() {
++        use nsh_core::ClipInset;
++
+         let clip = ClipInset::new()
+             .inset(nsh_core::Points(4.0))
+             .rounded(nsh_core::Points(8.0));
+-        let path = clip_inset_svg_path(&clip, 100.0, 60.0, 2.0);
++        let path = clip_svg_path(&clip.into(), 100.0, 60.0, 2.0);
+         assert!(path.starts_with("M "));
+         assert!(path.ends_with(" Z"));
+         // Left edge at 4vp * 2 = 8px, plus 8vp * 2 = 16px corner radius => M 24 8.
+         assert!(path.starts_with("M 24 8 L 176 8 "));
+         // Percentage inset resolves against box dimensions before pixel scaling.
+         let half = ClipInset::new().left(nsh_core::geometry::Percentage(0.5));
+-        let half_path = clip_inset_svg_path(&half, 100.0, 40.0, 3.0);
++        let half_path = clip_svg_path(&half.into(), 100.0, 40.0, 3.0);
+         assert!(half_path.starts_with("M 150 0 L 300 0 "));
+     }
+ }
+diff --git a/src/render/mount.rs b/src/render/mount.rs
+index 029f073..f8092fa 100644
+--- a/src/render/mount.rs
++++ b/src/render/mount.rs
+@@ -3476,9 +3476,16 @@ impl Mounter {
+                             self.shaders.set(self.node(id)?, layer)?;
+                         }
+                     }
+-                    MountItem::ShaderTransition { id, duration } => {
++                    // A shared element's content is laid out at the ends of its
++                    // move, unclipped and unscaled while its frame animates.
++                    MountItem::FrameContent { .. } => {}
++                    MountItem::ShaderTransition {
++                        id,
++                        duration,
++                        reverse,
++                    } => {
+                         if motion.is_created_in_batch(id) || !self.frozen(id) {
+-                            self.shaders.transition(id, duration);
++                            self.shaders.transition(id, duration, reverse);
+                         }
+                     }
+                     // Core content changes invalidate enclosing shader pictures.
+@@ -3759,7 +3766,12 @@ impl Mounter {
+                                 focused.interaction.command_focus(&focused, false)?;
+                             }
+                         }
+-                        Command::Focus | Command::Blur => {
++                        // A focus never scrolls here.
++                        Command::Focus | Command::FocusInPlace | Command::Blur => {
++                            let command = match command {
++                                Command::FocusInPlace => Command::Focus,
++                                command => command,
++                            };
+                             if let Some(web) = self.node(id)?.web.borrow().as_ref() {
+                                 web.command(command)?;
+                             } else if let Some(input) = self.node(id)?.input.borrow().as_ref() {
+@@ -3938,7 +3950,12 @@ impl Mounter {
+                                 route.send(crate::app::runtime::Message::PerfMonitor(monitor));
+                             }
+                         }
++                        // The caret stays where the focus put it.
++                        Command::SetSelectionAt(_) => {}
++                        // Not advertised (`Environment::media_session`).
++                        Command::MediaSession(_) => {}
+                         Command::ScrollToIndex { .. }
++                        | Command::ScrollBy { .. }
+                         | Command::ScrollToEnd { .. }
+                         | Command::Reveal(_)
+                         | Command::MeasureScrollPosition { .. }
+diff --git a/src/render/node.rs b/src/render/node.rs
+index 9c60f1b..5f8662d 100644
+--- a/src/render/node.rs
++++ b/src/render/node.rs
+@@ -65,7 +65,6 @@ struct AppliedStyle {
+     shadow: Option<(f32, f32, f32, u32)>,
+     ink_outset: f32,
+     clip: bool,
+-    clip_path: Option<(f32, f32, f32, nsh_core::ClipInset)>,
+     backdrop_blur: f32,
+     visibility: i32,
+     transform: Option<[f32; 16]>,
+@@ -90,7 +89,6 @@ impl Default for AppliedStyle {
+             shadow: None,
+             ink_outset: 0.0,
+             clip: false,
+-            clip_path: None,
+             backdrop_blur: 0.0,
+             visibility: 0,
+             transform: None,
+@@ -157,6 +155,8 @@ pub(crate) struct Node {
+     pub(crate) style: RefCell<Box<ViewStyle>>,
+     pub(crate) animated_opacity: Cell<Option<f32>>,
+     applied: Cell<AppliedStyle>,
++    /// The size, scale and shape of the clip path applied.
++    applied_clip_path: RefCell<Option<(f32, f32, f32, nsh_core::ClipPath)>>,
+     styled: Cell<bool>,
+     pub(crate) live: RefCell<Option<Box<crate::render::transition::Live>>>,
+     /// Leaving (an exit transition, a popped screen): changed only through
+diff --git a/src/render/node/lifecycle.rs b/src/render/node/lifecycle.rs
+index 3a60c47..c452402 100644
+--- a/src/render/node/lifecycle.rs
++++ b/src/render/node/lifecycle.rs
+@@ -77,6 +77,7 @@ impl Node {
+             interaction: Interaction::default(),
+             style: RefCell::new(Box::default()),
+             animated_opacity: Cell::new(None),
++            applied_clip_path: RefCell::default(),
+             applied: Cell::new(AppliedStyle {
+                 visual_ptr,
+                 ..AppliedStyle::default()
+diff --git a/src/render/node/style.rs b/src/render/node/style.rs
+index 9f72405..a5a7c9c 100644
+--- a/src/render/node/style.rs
++++ b/src/render/node/style.rs
+@@ -255,7 +255,7 @@ impl Node {
+         let mut applied = self.applied.get();
+         if applied.visual_ptr != ptr {
+             applied.visual_ptr = ptr;
+-            applied.clip_path = None;
++            *self.applied_clip_path.borrow_mut() = None;
+             applied.visibility = 0;
+             applied.transform = None;
+             applied.transform_center = [f32::NAN; 3];
+@@ -755,7 +755,7 @@ impl Node {
+                 self.invalidate_paint()?;
+             }
+         }
+-        let next_clip_path = self.style.borrow().clip_path().copied().map(|clip_path| {
++        let next_clip_path = self.style.borrow().clip_path().cloned().map(|clip_path| {
+             let frame = self.frame.get();
+             (
+                 frame.width.max(0.0),
+@@ -764,11 +764,10 @@ impl Node {
+                 clip_path,
+             )
+         });
+-        if applied.clip_path != next_clip_path {
++        if *self.applied_clip_path.borrow() != next_clip_path {
+             let native = visual.borrow();
+             if let Some((width, height, scale, ref clip_path)) = next_clip_path {
+-                let svg =
+-                    crate::render::effects::clip_inset_svg_path(clip_path, width, height, scale);
++                let svg = crate::render::effects::clip_svg_path(clip_path, width, height, scale);
+                 native.set_clip_shape(ArkUINodeAttributeItem::Composite(
+                     ArkUINodeCompositeAttributeItem::new()
+                         .with_number_values(vec![
+@@ -782,8 +781,7 @@ impl Node {
+                 native.reset_attribute(Attribute::ClipShape)?;
+             }
+             drop(native);
+-            applied.clip_path = next_clip_path;
+-            self.applied.set(applied);
++            *self.applied_clip_path.borrow_mut() = next_clip_path;
+             self.interaction.hit_region(self)?;
+             self.interaction.sync_clip_intercept(self)?;
+         }
+diff --git a/src/render/shader/effects.rs b/src/render/shader/effects.rs
+index 60fa0a4..698d0cf 100644
+--- a/src/render/shader/effects.rs
++++ b/src/render/shader/effects.rs
+@@ -1154,7 +1154,7 @@ impl Effects {
+         }
+     }
+
+-    pub(super) fn transition(&self, id: NodeId, duration: Duration) {
++    pub(super) fn transition(&self, id: NodeId, duration: Duration, reverse: bool) {
+         let views = self.views.borrow();
+         let Some(state) = views.get(&id) else {
+             return;
+@@ -1170,7 +1170,7 @@ impl Effects {
+             if !duration.is_zero() {
+                 state.transition_until.set(Some(Instant::now() + duration));
+             }
+-            composite.shader_transition(id, duration);
++            composite.shader_transition(id, duration, reverse);
+             for modal in self.modals.borrow().iter().filter_map(Weak::upgrade) {
+                 if modal
+                     .modal_screen_layers
+@@ -1180,7 +1180,7 @@ impl Effects {
+                     && let Some(wrapper) = modal.wrapper.borrow().as_ref()
+                     && let Some(output) = wrapper.composite.borrow().as_ref()
+                 {
+-                    output.shader_transition(id, duration);
++                    output.shader_transition(id, duration, reverse);
+                 }
+             }
+             drop(views);
+diff --git a/src/render/shader/mod.rs b/src/render/shader/mod.rs
+index d495dec..c29bb6d 100644
+--- a/src/render/shader/mod.rs
++++ b/src/render/shader/mod.rs
+@@ -231,8 +231,8 @@ impl Shaders {
+     pub(crate) fn root(&self, root: &Rc<Node>) {
+         self.effects.root(root);
+     }
+-    pub(crate) fn transition(&self, id: NodeId, duration: Duration) {
+-        self.effects.transition(id, duration);
++    pub(crate) fn transition(&self, id: NodeId, duration: Duration, reverse: bool) {
++        self.effects.transition(id, duration, reverse);
+     }
+     pub(crate) fn begin_navigation(
+         &self,
+diff --git a/src/runner.rs b/src/runner.rs
+index 5c8c3f2..d5e4bcd 100644
+--- a/src/runner.rs
++++ b/src/runner.rs
+@@ -2068,11 +2068,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+     #[test]
+     fn earlier_nsh_requirement_is_detected_and_retargeted_with_metadata_preserved() {
+         let target = target_nsh_version();
+-        assert!(version_req_needs_retarget("0.9", &target));
++        assert!(version_req_needs_retarget("0.10", &target));
+         assert!(version_req_needs_retarget("^0.7.2", &target));
+-        assert!(version_req_needs_retarget("~0.9.1", &target));
+-        assert!(!version_req_needs_retarget("0.10", &target));
+-        assert!(!version_req_needs_retarget("^0.10.0", &target));
++        assert!(version_req_needs_retarget("~0.10.1", &target));
++        assert!(!version_req_needs_retarget("0.11", &target));
++        assert!(!version_req_needs_retarget("=0.11.1", &target));
+         assert!(!version_req_needs_retarget(">=0.7", &target));
+         assert!(!version_req_needs_retarget("*", &target));
+
+@@ -2090,7 +2090,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+         ));
+         assert!(!package_needs_retarget(
+             &serde_json::json!({
+-                "dependencies": [{ "name": "nsh-core", "req": "^0.10", "kind": null, "path": null }]
++                "dependencies": [{ "name": "nsh-core", "req": "^0.11", "kind": null, "path": null }]
+             }),
+             &target,
+         ));
+@@ -2140,7 +2140,7 @@ serde = "1"
+
+         let generated = fs::read_to_string(expected_dir.join("Cargo.toml")).unwrap();
+         assert!(
+-            generated.contains("version = \"0.10\", package = \"nsh-core\""),
++            generated.contains("version = \"0.11\", package = \"nsh-core\""),
+             "generated:\n{generated}"
+         );
+         assert!(
+diff --git a/src/services/system/core.rs b/src/services/system/core.rs
+index 272cdaa..2270dd7 100644
+--- a/src/services/system/core.rs
++++ b/src/services/system/core.rs
+@@ -345,11 +345,9 @@ pub(crate) fn read_picked_with(
+     use nsh_core::picker::Pick;
+     match (picked, request) {
+         (Picked::Files(handles), Pick::Images(r)) => read_picked_images_with(handles, r, prepare),
+-        (Picked::Files(handles), Pick::Files(r)) if !r.folder => read_picked_files(handles, r),
+-        (Picked::Folder(Some(path)), Pick::Files(r)) if r.folder && path.is_absolute() => {
+-            nsh_core::picker::read_picked_files(&[path], r)
+-        }
+-        _ => Vec::new(),
++        (Picked::Files(handles), Pick::Files(r)) => read_picked_files(handles, r),
++        // NSH 0.11 picks folders by path, with a file dialog.
++        (Picked::Folder(_), _) => Vec::new(),
+     }
+ }
+
+@@ -500,29 +498,15 @@ mod tests {
+
+     #[cfg(unix)]
+     #[test]
+-    fn picked_folder_uses_relative_paths_and_respects_request_limits() {
+-        use nsh_core::picker::{FilePickRequest, Pick, PickedStatus};
+-        let dir = std::env::temp_dir().join(format!("nsh-picked-folder-{}", std::process::id()));
+-        let root = dir.join("project");
+-        std::fs::create_dir_all(root.join("sub")).unwrap();
+-        std::fs::write(root.join("sub/a.txt"), b"text").unwrap();
+-        std::fs::write(root.join("sub/b.txt"), b"large").unwrap();
+-        let read = |path, request| {
+-            read_picked_with(
+-                Picked::Folder(path),
+-                &Pick::Files(request),
+-                |_, _, _| unreachable!(),
+-            )
+-        };
+-        let request = FilePickRequest::folder(1).max_size(3);
+-        let files = read(Some(root.clone()), request.clone());
+-        assert_eq!(files.len(), 1);
+-        assert_eq!(files[0].relative_path, "project/sub/a.txt");
+-        assert_eq!(files[0].status, PickedStatus::TooLarge);
+-        assert!(read(Some(root), FilePickRequest::default()).is_empty());
++    fn a_picked_folder_answers_no_files() {
++        use nsh_core::picker::{FilePickRequest, Pick};
+         assert!(Picked::Folder(None).is_empty());
+-        assert!(read(None, request).is_empty());
+-        std::fs::remove_dir_all(dir).unwrap();
++        let files = read_picked_with(
++            Picked::Folder(Some(std::env::temp_dir())),
++            &Pick::Files(FilePickRequest::default()),
++            |_, _, _| unreachable!(),
++        );
++        assert!(files.is_empty());
+     }
+
+     #[test]
+diff --git a/src/services/system/mod.rs b/src/services/system/mod.rs
+index a58863c..8a403f3 100644
+--- a/src/services/system/mod.rs
++++ b/src/services/system/mod.rs
+@@ -238,7 +238,6 @@ impl System {
+             F::OpenDialog(dialog) => {
+                 let mode = match dialog.kind {
+                     nsh_core::file_dialog::OpenDialogKind::Folders => "folders",
+-                    nsh_core::file_dialog::OpenDialogKind::FilesAndFolders => "both",
+                     _ => "files",
+                 };
+                 let filters = format_ohos_open_filters(&dialog.filters);
+diff --git a/src/test.rs b/src/test.rs
+index 043c750..9c54ffa 100644
+--- a/src/test.rs
++++ b/src/test.rs
+@@ -167,7 +167,10 @@ impl<'a> Runner<'a> {
+             ui_sets: sets.clone(),
+             compile: nsh_testing::compiler(sets),
+             work_dir: self.plan.work.join("files"),
+-            filter: self.options.test.filter.clone(),
++            filters: self.options.test.filter.iter().cloned().collect(),
++            only_tests: None,
++            bail: None,
++            retry: 0,
+             trace: self
+                 .options
+                 .test
+diff --git a/src/test/host.rs b/src/test/host.rs
+index 632d682..f70bbee 100644
+--- a/src/test/host.rs
++++ b/src/test/host.rs
+@@ -8,7 +8,8 @@ use anyhow::{Context, bail};
+ use nsh_dev::{
+     AppInfo, ClientEvent, DevServer,
+     protocol::{
+-        AccessibilityNode, PickTarget, SpanStyle, StepOutcome, TestStep, ViewLayout, ViewStyle,
++        AccessibilityNode, LayoutNode, PickTarget, SpanStyle, StepOutcome, TestStep, ViewLayout,
++        ViewStyle,
+     },
+ };
+ use nsh_testing::{
+@@ -428,8 +429,8 @@ impl Scene for HarmonyScene {
+     fn horizontal(&self, id: nsh_core::NodeId) -> Result<bool, String> {
+         self.inner.horizontal(id)
+     }
+-    fn texts(&self) -> Result<Vec<String>, String> {
+-        self.inner.texts()
++    fn texts(&self, selector: Option<&str>) -> Result<Vec<String>, String> {
++        self.inner.texts(selector)
+     }
+     fn count(&self, selector: &str) -> Result<usize, String> {
+         self.inner.count(selector)
+@@ -449,6 +450,9 @@ impl Scene for HarmonyScene {
+     fn layout(&self, selector: &str) -> Result<Option<ViewLayout>, String> {
+         self.inner.layout(selector)
+     }
++    fn layout_nodes(&self) -> Result<Vec<LayoutNode>, String> {
++        self.inner.layout_nodes()
++    }
+     fn accessibility(&self, selector: Option<&str>) -> Result<Option<AccessibilityNode>, String> {
+         self.inner.accessibility(selector)
+     }
+diff --git a/src/test/report.rs b/src/test/report.rs
+index 0d4a08f..d9b214a 100644
+--- a/src/test/report.rs
++++ b/src/test/report.rs
+@@ -366,17 +366,16 @@ mod tests {
+             ),
+             &work,
+         );
++        let mut failure = Failure::new("expected \"a&b\"");
++        failure.stack = Some("suite.test.tsx:10:5".into());
++        failure.screen = Some(vec!["<Button>".into()]);
+         report.record(
+             file,
+             &TestResult::new(
+                 "fails <View>",
+                 Duration::from_millis(500),
+                 TestStatus::Failed,
+-                Some(Failure {
+-                    message: "expected \"a&b\"".into(),
+-                    stack: Some("suite.test.tsx:10:5".into()),
+-                    screen: Some(vec!["<Button>".into()]),
+-                }),
++                Some(failure),
+             ),
+             &work,
+         );
+diff --git a/template/entry/hvigorfile.ts b/template/entry/hvigorfile.ts
+index 53d55bb..18a530a 100644
+--- a/template/entry/hvigorfile.ts
++++ b/template/entry/hvigorfile.ts
+@@ -1,2 +1,25 @@
+-import { hapTasks } from "@ohos/hvigor-ohos-plugin";
++import { hvigor } from "@ohos/hvigor";
++import { hapTasks, OhosHapContext, OhosPluginId } from "@ohos/hvigor-ohos-plugin";
++import { copyFileSync } from "node:fs";
++import { join } from "node:path";
++
++hvigor.afterNodeEvaluate(node => {
++  const context = node.getContext(OhosPluginId.OHOS_HAP_PLUGIN) as OhosHapContext;
++  context.targets(target => {
++    const name = target.getTargetName();
++    node.registerTask({
++      name: name + "@PreserveLauncherLayers",
++      dependencies: [name + "@CompileResource"],
++      postDependencies: [name + "@ProcessCompiledResources"],
++      run() {
++        // restool downscales launcher PNGs to 512px. Package the two original layers.
++        const output = target.getModulePathDetails().getIntermediatesRes();
++        for (const layer of ["icon_foreground.png", "icon_background.png"]) {
++          copyFileSync(join(__dirname, "../AppScope/resources/base/media", layer),
++            join(output, "resources/base/media", layer));
++        }
++      },
++    });
++  });
++});
+ export default { system: hapTasks, plugins: [] };
+diff --git a/template/entry/src/main/ets/pages/Index.ets b/template/entry/src/main/ets/pages/Index.ets
+index 4521b73..ea4b1aa 100644
+--- a/template/entry/src/main/ets/pages/Index.ets
++++ b/template/entry/src/main/ets/pages/Index.ets
+@@ -1,5 +1,5 @@
+ import { common } from "@kit.AbilityKit";
+-import { KeyboardAvoidMode } from "@kit.ArkUI";
++import { KeyboardAvoidMode, window } from "@kit.ArkUI";
+ import { bindLaunchSurface, NshSurface{{webViewImport}} } from "@nsh/harmonyos";
+
+ // The app fills the window: written in Rust, it is linked into the native
+@@ -8,6 +8,11 @@ import { bindLaunchSurface, NshSurface{{webViewImport}} } from "@nsh/harmonyos";
+ @Component
+ struct Index {
+   private surface: NshSurface = new NshSurface(this.getUIContext());
++  private surfaceHeight: number = 0;
++  private videoFullscreen: boolean = false;
++  private readonly onVideoFullscreen = (enabled: boolean): void => {
++    this.videoFullscreen = enabled;
++  };
+   private unbindLaunch?: () => void;
+   private readonly onOpenUrl = (url: string): void => {
+     this.surface.openUrl(url);
+@@ -18,10 +23,11 @@ struct Index {
+
+   aboutToAppear(): void {
+     try {
+-      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);
++      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+     } catch {}
+     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+     host?.eventHub.on("nsh.devUrl", this.onDevUrl);
++    host?.eventHub.on("nsh.videoFullscreen", this.onVideoFullscreen);
+     this.unbindLaunch = host ? bindLaunchSurface(host, this.onOpenUrl) : undefined;
+     const devUrl = AppStorage.get<string>("nsh.devUrl");
+     if (typeof devUrl === "string" && devUrl.length > 0) {
+@@ -36,6 +42,7 @@ struct Index {
+   aboutToDisappear(): void {
+     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+     host?.eventHub.off("nsh.devUrl", this.onDevUrl);
++    host?.eventHub.off("nsh.videoFullscreen", this.onVideoFullscreen);
+     this.unbindLaunch?.();
+     this.unbindLaunch = undefined;
+     this.surface.dispose();
+@@ -50,6 +57,18 @@ struct Index {
+       ContentSlot(this.surface.content)
+     }
+     .width("100%")
+-    .height("100%")
++    .height(LayoutPolicy.matchParent)
++    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
++    .onAreaChange((_old, area) => { this.surfaceHeight = Number(area.height); })
++    .parallelGesture(PanGesture({ direction: PanDirection.Up, distance: 12 })
++      .onActionStart(event => {
++        if (!this.videoFullscreen || !event || !event.fingerList.length) return;
++        const startY = event.fingerList[0].localY - event.offsetY;
++        if (startY < this.surfaceHeight - 48) return;
++        const win = window.findWindow(this.getUIContext().getWindowName());
++        win.setSpecificSystemBarEnabled("navigationIndicator", true).catch((error: Error) => {
++          console.warn(`[NSH] Cannot reveal the navigation indicator: ${error.message}`);
++        });
++      }))
+   }
+ }
+diff --git a/template/entry/src/main/module.json5 b/template/entry/src/main/module.json5
+index 7f389c0..e2e3468 100644
+--- a/template/entry/src/main/module.json5
++++ b/template/entry/src/main/module.json5
+@@ -3,11 +3,7 @@
+     "name": "entry",
+     "type": "entry",
+     "mainElement": "EntryAbility",
+-    "deviceTypes": [
+-      "default",
+-      "tablet",
+-      "2in1"
+-    ],
++    "deviceTypes": ["phone", "tablet"],
+     "deliveryWithInstall": true,
+     "installationFree": false,
+     "requestPermissions": {{requestPermissions}},

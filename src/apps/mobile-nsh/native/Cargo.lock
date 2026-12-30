@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "easytier"
-version = "2.7.1"
+version = "2.7.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "easytier-core"
-version = "2.7.1"
+version = "2.7.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "easytier-proto"
-version = "2.7.1"
+version = "2.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1206,18 +1206,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fba3fe847045ecff794b9c138293a80db914678c453ad63fbf0c6a9eb6e00b22"
 dependencies = [
  "encoding_rs",
-]
-
-[[package]]
-name = "enum-as-inner"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -1648,21 +1636,16 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hickory-proto"
-version = "0.25.2"
+version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8a6fe56c0038198998a6f217ca4e7ef3a5e51f46163bd6dd60b5c71ca6c6502"
+checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
 dependencies = [
- "async-trait",
- "cfg-if",
  "data-encoding",
- "enum-as-inner",
- "futures-channel",
- "futures-io",
- "futures-util",
  "idna",
  "ipnet",
+ "jni 0.22.4",
  "once_cell",
- "rand 0.9.5",
+ "rand 0.10.4",
  "ring",
  "thiserror 2.0.21",
  "tinyvec",
@@ -2437,9 +2420,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.10.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2a258a017920ed63a90526a589d1e6623241469dc7a0820b21a0141696b1252"
+checksum = "e4d67e37929a39f877afe51cf99d043e509ae82d3b77518abf923c895255fdac"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2467,9 +2450,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-macros"
-version = "0.10.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4b36a34613dc181cca4d455e55d4fc0d8cf7b6558e8447eabe577e1392c7dc"
+checksum = "5623fef8f1d49ccb10a542ea2746dea491f16c9c280d4cff0f893d98a59e385a"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -2601,6 +2584,7 @@ dependencies = [
  "openbitfun-link",
  "openbitfun-obp",
  "openbitfun-product-domains",
+ "openbitfun-remote-desktop",
  "openbitfun-services-core",
  "rand 0.8.8",
  "rcgen",
@@ -2660,6 +2644,22 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "openbitfun-remote-desktop"
+version = "2.0.0"
+dependencies = [
+ "dirs",
+ "log",
+ "openbitfun-link",
+ "openbitfun-product-domains",
+ "openbitfun-services-core",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -3098,13 +3098,16 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.41.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
+ "foldhash 0.2.0",
  "font-types",
  "once_cell",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -3637,12 +3640,15 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skrifa"
-version = "0.44.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
+ "once_cell",
  "read-fonts",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -3872,9 +3878,9 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cae92eb1b204bfd239b5c463e1bd2c3ce4913d2d3abfb5c64f5cfee9d65e5c68"
+checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
 dependencies = [
  "serde",
  "slotmap",
@@ -3894,10 +3900,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

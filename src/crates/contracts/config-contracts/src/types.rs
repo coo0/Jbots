@@ -304,7 +304,7 @@ pub struct SkillMarketConfig {
     pub sources: Vec<SkillMarketSource>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SkillMarketSource {
     pub id: String,

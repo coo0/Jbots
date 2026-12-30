@@ -105,6 +105,23 @@ pub(super) async fn dispatch(
             )
             .await?,
         ),
+        "get_skill_market_settings" => {
+            let config = get_global_config_service()
+                .await
+                .map_err(|e| e.to_string())?;
+            encode(config.skill_market_settings().await)
+        }
+        "set_skill_market_sources" => {
+            let config = get_global_config_service()
+                .await
+                .map_err(|e| e.to_string())?;
+            encode(
+                config
+                    .set_skill_market_sources(decode(request)?)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            )
+        }
         "list_skill_market" => {
             let config = get_global_config_service()
                 .await
@@ -182,7 +199,7 @@ pub(super) async fn dispatch(
         "save_merged_diff_content" => {
             encode(merge::save_merged_diff_content(decode(request)?).await?)
         }
-        "paste_files" => encode(local_copy::paste_files(decode(request)?).await?),
+        "paste_files" => encode(crate::fleet_host::paste_files_with_fleet(decode(request)?).await?),
         "export_local_file_to_path" => {
             encode(local_copy::export_local_file_to_path(decode(request)?).await?)
         }

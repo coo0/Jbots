@@ -368,6 +368,70 @@ fn imported_layers_share_the_existing_engine_in_the_documented_scope_order() {
 }
 
 #[test]
+fn published_command_registrations_preserve_documented_four_layer_and_declaration_order() {
+    let layer = |scope, source: &str, commands: &[&str]| {
+        let hooks = commands
+            .iter()
+            .map(|cmd| format!(r#"{{"type":"command","command":"{cmd}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        AgentHookSettingsLayer {
+            scope,
+            source: source.to_string(),
+            bytes: format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{hooks}]}}]}}}}"#).into_bytes(),
+        }
+    };
+    let (manual_settings, manual_issues) =
+        openbitfun_agent_runtime::native_hooks::AgentHookSettings::from_layers(&[
+            layer(AgentHookScope::User, "manual-user", &["u1", "u2"]),
+            layer(AgentHookScope::Project, "manual-project", &["p1", "p2"]),
+        ]);
+    let (imported_settings, imported_issues) =
+        openbitfun_agent_runtime::native_hooks::AgentHookSettings::from_layers(&[
+            layer(AgentHookScope::User, "imported-user-a", &["iu-a1", "iu-a2"]),
+            layer(AgentHookScope::User, "imported-user-b", &["iu-b1"]),
+            layer(
+                AgentHookScope::Project,
+                "imported-project-a",
+                &["ip-a1", "ip-a2"],
+            ),
+            layer(AgentHookScope::Project, "imported-project-b", &["ip-b1"]),
+        ]);
+    assert!(manual_issues.is_empty());
+    assert!(imported_issues.is_empty());
+
+    let registry = openbitfun_agent_runtime::native_hooks::RuntimeHookRegistry::default();
+    crate::native_hooks::publish_command_registrations(
+        &registry,
+        Some("ws-1"),
+        manual_settings,
+        imported_settings,
+    )
+    .expect("command registrations should publish");
+
+    let resolved = registry.registrations_for_session(
+        openbitfun_agent_runtime::native_hooks::RuntimeHookKind::Lifecycle(
+            openbitfun_agent_runtime::native_hooks::AgentHookEvent::Stop,
+        ),
+        Some("ws-1"),
+        "session-1",
+    );
+    let commands = resolved
+        .iter()
+        .filter_map(|entry| match &entry.handler {
+            openbitfun_agent_runtime::native_hooks::HookHandler::Command(handler) => {
+                Some(handler.command.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        commands,
+        vec!["u1", "u2", "iu-a1", "iu-a2", "iu-b1", "p1", "p2", "ip-a1", "ip-a2", "ip-b1"]
+    );
+}
+
+#[test]
 fn imported_project_layers_do_not_depend_on_the_manual_project_file_gate() {
     let imported = AgentHookSettingsLayer {
         scope: AgentHookScope::Project,

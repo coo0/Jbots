@@ -31,12 +31,15 @@ creation only; omitting it preserves ordinary runtime write semantics. Conflict
 errors retain the editor buffer. The lock serializes participating runtime
 writes; it is not a filesystem transaction against unrelated external editors.
 
-Terminal output is retained by the PTY owner and read by monotonic byte cursor.
-Relay notifications announce that output is available; controllers catch up
-through bounded pages, detect evicted cursors explicitly, and do not repeatedly
-transfer a complete terminal buffer while idle. Desktop and CLI expose the same
-product operations; lack of a desktop window is not a reason to disable a
-portable runtime capability.
+Terminal output is retained by the PTY owner. On CLI peer hosts (which
+advertise `terminal_cursor_replay_v1`), output is read by monotonic byte cursor
+through bounded `terminal_get_history` pages after `terminal-output` notices on
+the `terminal-<id>` OBP host stream; controllers catch up through bounded pages,
+detect evicted cursors explicitly, and do not repeatedly transfer a complete
+terminal buffer while idle. Desktop hosts omit `terminal_cursor_replay_v1` and
+fan out `terminal_event` frames over OBP directly (`src/nsh-ui/src/terminalStore.ts`).
+Desktop and CLI expose the same portable product operations; lack of a desktop
+window is not a reason to disable a portable runtime capability.
 
 ## Goals
 
@@ -108,12 +111,13 @@ configured default shell, with a POSIX cwd. Non-TTY commands share Docker's
 in-target PID/process-group supervision and separate signal channel.
 
 WSL uses shell filesystem operations, never SFTP or Windows-local path IO.
-The host advertises `wsl_workspaces_v1`; controllers reject WSL discovery and
-profile mutations before RPC if the peer lacks that capability. Discovery then
-reports the executing host's platform support. CLI peer setup is explicitly
-unsupported by the Product Operation Registry. Existing Remote Control sessions
-reuse the bound workspace providers, and Detached Dispatch does not create WSL
-profiles. Native WSL has no SSH transport for port forwarding.
+Both Desktop and CLI peer hosts handle WSL profile setup and discovery (`ssh_*`
+commands are `HANDLED` in the Product Operation Registry and advertise
+`wsl_workspaces_v1`); controllers reject WSL discovery and profile mutations
+before RPC if a peer lacks that capability. Discovery then reports the
+executing host's OS platform support. Existing Remote Control sessions reuse the
+bound workspace providers, and Detached Dispatch does not create WSL profiles.
+Native WSL has no SSH transport for port forwarding.
 
 ## ProxyCommand
 
@@ -149,10 +153,10 @@ block that names the host exactly. `ProxyCommand` is kept verbatim (`none`
 disables it), and ProxyJump and ProxyCommand compete: whichever is obtained
 first wins.
 
-The host advertises `ssh_proxy_command_v1`. Older hosts ignore the unknown
-field and would dial directly, so a future controller UI must not send
-`proxyCommand` to a peer that lacks the capability. CLI peer setup is
-unsupported, as for WSL.
+Both Desktop and CLI peer hosts handle SSH `proxyCommand` profile setup and
+advertise `ssh_proxy_command_v1`. Older hosts ignore the unknown field and would
+dial directly, so a future controller UI must not send `proxyCommand` to a peer
+that lacks the capability.
 
 ## ProxyJump
 
@@ -236,13 +240,14 @@ distinguishes a transfer from a workspace tool write above. A hard kill between
 staging and commit can leave one orphaned temporary, which the container
 commands sweep by age and the SFTP path leaves to the user.
 
-The desktop upload and download commands opt out of the shared 30-second
-controller deadline when their caller provides a progress and stop surface.
-Every SFTP request retains its own response timeout, the SSH transport drops a
-stalled connection, and the transfer ends when it completes, fails, or is
-stopped. File reads, writes, listings, and transfers without a stop surface keep
-the default controller deadline. A short deadline on a stoppable transfer only
-reported a slow-but-healthy operation as failed while the host kept working.
+In the NSH UI (`src/nsh-ui/src/bridge.ts`), OBP command calls do not impose a
+shared 30-second frontend RPC deadline (only the initial connection handshake
+waits up to `HANDSHAKE_WAIT_MS = 30_000`). The file transfer actions
+(`remote_upload_from_local_path` and `remote_download_to_local_path` in
+`src/nsh-ui/src/ui/workspaceActions.tsx`) stream progress events keyed by
+`transferId` and cancel via `cancel_transfer`. Every SFTP request retains its
+own response timeout, the SSH transport drops a stalled connection, and the
+transfer ends when it completes, fails, or is cancelled.
 
 Directory and stat records use NUL-separated fields. File names containing
 newlines or the delimiters used by older implementations remain round-trippable.
@@ -333,22 +338,24 @@ selection, or cache ownership. UI events retain workspace IDs through every
 adapter; session operations recover their workspace from the session's stored ID.
 Across devices, IDs are interpreted only by the selected owning host.
 
-Request ownership also includes the device activation epoch. In the Web UI,
-`invokePrepared` captures `SurfaceScope` before asynchronous parameter preparation
-(including legacy capability negotiation), checks it before dispatch, and preserves
-`SurfaceChangedError` through service error translation. `ApiClient` retains the
-same activation through middleware, transport, retries and response handling.
-Pending reads belong to one epoch through scoped keys or activation-owned caches;
-returning to the same device does not revive an earlier activation's pending work.
-Settled caches are keyed by the rendered device as well as the workspace ID,
-because same-path local workspaces hash to the same ID on every device.
-Multi-step preparation must
-check the captured scope before starting another host request. Stream listeners
-are detached on activation change and must never send cancellation to the newly
-selected host for a search started elsewhere. Controller-local commands keep
-their authority across activation in `invokePrepared` exactly as in `ApiClient`.
-The Web UI lint configuration rejects `await` inside `api.invoke(...)`
-arguments, because the activation would be captured after they resolve.
+Request ownership in `src/nsh-ui` is enforced by device/fleet routing and
+explicit freshness guards (`src/nsh-ui/src/bridge.ts`,
+`src/nsh-ui/src/peerRouting.ts`, `src/nsh-ui/src/sshRemoteStore.ts`). On a fleet
+connection, `fleetRouteFor` wraps non-plain commands in `fleet_call { target,
+command, args }` using the caller's explicit `target`, else the device owning
+the session/workspace/terminal ID (`FLEET_OWNER_KEYS`), else the active device
+context (`fleetDeviceContext()`). Controller-local commands
+(`PEER_CONTROLLER_LOCAL_COMMANDS`) and fleet entry verbs
+(`FLEET_ENTRY_COMMANDS`) remain plain calls, and native host operations pin the
+`BackendConnection` instance that started them. Multi-step asynchronous flows
+pass `InvokeCommandOptions` (`target`, `requireFleet`, `requireTarget`, and
+`isCurrent`, which aborts with `entry_lost` if the active context changed),
+per-query tickets/generations (for example in `globalSearchStore.ts`), and
+device-scoped cache keys (such as `connectionKey(deviceId, connectionId)` in
+`sshRemoteStore.ts`), because same-path local workspaces hash to the same ID on
+every device. Event listeners filter by `meta.origin`, and replacing the active
+connection (`installBackendConnection`) tears down prior event subscriptions so
+stale handlers never route cancellation or updates to a newly selected host.
 
 `CoreSessionStorePort` owns session storage resolution. The temporary path adapter
 converts a legacy selector to a catalog ID once, then uses the same ID resolver as
@@ -368,11 +375,25 @@ admission they resolve from the session's workspace configuration, and a pending
 claim for a different location makes them fail instead of following an
 uncommitted index entry.
 
-The supported SSH history layout remains host plus remote root for upgrade
-compatibility, so two saved connections to one host and root share a workspace
-record and session mirror. Activation never rejects such records: imported or
-persisted records for each connection stay listed and activatable, and session
-identity verification, not workspace activation, keeps their histories apart.
+The SSH port is part of a connection's identity (`ssh_port_scoped_identity_v1`,
+implemented by `ssh_workspace_identity_host` and
+`remote_workspace_stable_id_for_connection` in
+`third_party/agent-sdk/src/crates/runtime/src/local/workspace_identity.rs`).
+Default-port (22) profiles keep the `ssh-user@host` connection ID and host-only
+workspace identity (`ssh_host` plus remote root), leaving existing workspace IDs
+and on-disk runtime/session paths unchanged. New profiles on non-default ports
+use `ssh-user@host#port` and receive distinct port-scoped workspace records,
+runtime keys, and session mirrors (`{ssh_host}#{scope}`). Existing workspace
+records previously written under the host-only identity (and legacy profiles
+saved by earlier builds whose port is edited) stay pinned to the host-only
+identity on upgrade so their history remains intact; saving a profile for
+another port never overwrites them. Against an older peer that does not
+advertise `ssh_port_scoped_identity_v1`, the controller keeps legacy IDs and
+refuses to add a second port for the same host and user instead of replacing the
+existing profile. Where two saved connections still share one host-only identity
+(for example two users on default port 22 or pinned legacy records), activation
+keeps their records listed and activatable, and session identity verification
+keeps their histories apart.
 
 Reopening an existing remote record with a different connection rebinds the
 record only for an allowed reason:
@@ -383,14 +404,13 @@ record only for an allowed reason:
 - the user confirmed the rebind, sent as `rebindConnection` on
   `open_remote_workspace` by Desktop and the CLI peer host.
 
-Otherwise the open fails with the stable code
-`remote_workspace_connection_conflict` as the whole error message, so remote
-controllers can match it. The interactive Web UI asks the user and retries with
-`rebindConnection`; startup restore defers with a localized notification instead
-of rebinding silently. Older hosts ignore the field and keep their previous
-behavior. Supporting multiple simultaneous endpoints for one host and root
-requires a versioned storage-identity migration covering sessions and mirrors;
-changing the directory hash alone is not a safe migration.
+Otherwise the open fails with an error prefixed by the stable code
+`remote_workspace_connection_conflict:` followed by diagnostic details (such as
+the workspace ID and bound connection ID), so remote controllers can match on
+that prefix (`src/nsh-ui/src/sshRemoteStore.ts`). The interactive NSH UI asks
+the user to confirm and retries with `rebindConnection: true` instead of
+rebinding silently. Older hosts ignore the field and keep their previous
+behavior.
 
 Persisted IDs are opaque. Catalog validation checks record/map-key agreement and
 reference integrity; it must not recompute IDs from paths or require a working
@@ -466,10 +486,12 @@ matches. Workspace job execution refreshes its binding from the catalog, and the
 editor requires explicit reselection for an unresolved target. HTML preview also
 resolves its root and SSH provider by ID; file paths remain IO operands.
 
-The private Shared TUI protocol advertises `workspace_id_references` in version 19.
-Current clients can read version 18 discovery and handshake responses; absent
-capability means the adapter emits the legacy payload using the selected object's
-root. `legacy_workspace_operation` is an outbound part of this temporary boundary,
+The private Shared TUI protocol introduced `workspace_id_references` in version
+19 and is currently at version 20 (`PROTOCOL_VERSION = 20` in
+`src/crates/adapters/agent-runtime-ipc/src/protocol.rs`). Current clients can
+still read version 18 (`LEGACY_WORKSPACE_PATH_PROTOCOL_VERSION`) discovery and
+handshake responses; absent capability means the adapter emits the legacy
+payload using the selected object's root. `legacy_workspace_operation` is an outbound part of this temporary boundary,
 not a path lookup API. Its sunset is removal of private protocol 18 support. The
 Shared Runtime list and restore handlers compare workspace IDs; the predecessor payload is
 accepted only at legacy ingress.
@@ -744,9 +766,10 @@ Workspace file uploads use `workspace_file_upload` with `begin`, `append`,
 workspace provider and binds the transfer to its account, connection identity,
 and workspace root. A caller-generated 32-byte random transfer ID makes begin
 idempotent; acknowledged offsets and duplicate-last-chunk hashes allow recovery
-without blindly replaying a mutation. Each chunk is at most 3 MiB and uses the
-existing encrypted relay bulk transport. Relay never receives plaintext file
-content.
+without blindly replaying a mutation. Each chunk is at most 3 MiB (`MAX_UPLOAD_CHUNK`) and travels over authenticated
+OBP — locally via in-process FFI, across devices via `fleet_call` over
+end-to-end encrypted OpenBitFun Link, or from browsers over the HTTPS E2E
+gateway (`/app/`). OpenBitFun 2.0 has no 1.x relay bulk transport.
 
 The services-core upload owner writes an exclusive temporary file beside the
 destination, hashes incrementally, and publishes only after final length/digest

@@ -236,12 +236,14 @@ pub async fn execute_capability_op(
         }
         ProductCapabilityOpRequest::InstallMarketSkill {
             package,
+            source_id,
             level,
             workspace_id,
             workspace_path,
         } => {
             let mut req = serde_json::Map::new();
             req.insert("package".into(), Value::String(package));
+            insert_optional_str(&mut req, "sourceId", source_id);
             insert_optional_str(&mut req, "level", level);
             insert_optional_str(&mut req, "workspaceId", workspace_id);
             insert_optional_str(&mut req, "workspacePath", workspace_path);
@@ -1383,6 +1385,7 @@ mod tests {
                     Ok(json!({"provider":"openbitfun_search_http"}))
                 }
                 "open_workspace"
+                | "download_skill_market"
                 | "set_global_skill_disabled"
                 | "get_ai_model_catalog"
                 | "get_model_routing_status" => Ok(json!({})),
@@ -1411,6 +1414,28 @@ mod tests {
         .unwrap();
         let stored = execute_capability_op(&dispatcher, change).await.unwrap();
         assert_eq!(stored["result"]["provider"], "openbitfun_search_http");
+    }
+
+    #[tokio::test]
+    async fn market_install_forwards_the_selected_source_with_the_package() {
+        let dispatcher = RecordingDispatcher {
+            calls: Mutex::new(Vec::new()),
+        };
+        let selection = json!({"package": "skillhub:https://corp.example#team--review", "sourceId": "account-two"});
+        let request = ProductCapabilityOpRequest::from_provider_operation(
+            SKILLS_OPS_PROVIDER,
+            "install-market-skill",
+            Some(&selection),
+        )
+        .unwrap();
+        execute_capability_op(&dispatcher, request).await.unwrap();
+        assert_eq!(
+            dispatcher.calls.lock().unwrap().as_slice(),
+            &[(
+                "download_skill_market".into(),
+                json!({"request": selection})
+            )]
+        );
     }
 
     #[tokio::test]

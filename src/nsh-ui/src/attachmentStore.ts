@@ -470,7 +470,7 @@ export async function stageFileBytesToTarget(
 
   if (isImageMimeOrPath(mimeType, name)) {
     if (bytes.byteLength > REMOTE_IMAGE_MAX_BYTES) {
-      reportTargetNotice(target, tr("files.downloadTooLarge", { size: formatBytes(bytes.byteLength) }), "error");
+      reportTargetNotice(target, tr("files.uploadLimit", { limit: formatBytes(REMOTE_IMAGE_MAX_BYTES) }), "error");
       return false;
     }
     const contentType = mimeType || mimeOfPath(name);
@@ -487,7 +487,7 @@ export async function stageFileBytesToTarget(
   }
 
   if (bytes.byteLength > REMOTE_ATTACHMENT_MAX_BYTES) {
-    reportTargetNotice(target, tr("files.downloadTooLarge", { size: formatBytes(bytes.byteLength) }), "error");
+    reportTargetNotice(target, tr("files.uploadLimit", { limit: formatBytes(REMOTE_ATTACHMENT_MAX_BYTES) }), "error");
     return false;
   }
 
@@ -615,7 +615,7 @@ export async function attachFilesFromPicker(target: ComposerAttachmentTarget): P
     if (entry.status === "tooLarge" || !entry.file) {
       reportTargetNotice(
         target,
-        tr("files.downloadTooLarge", { size: formatBytes(REMOTE_ATTACHMENT_MAX_BYTES) }),
+        tr("files.uploadLimit", { limit: formatBytes(REMOTE_ATTACHMENT_MAX_BYTES) }),
         "error",
       );
       continue;
@@ -786,7 +786,7 @@ export function intakeComposerDrop(
       } else if (entry.status === "tooLarge" || !entry.file) {
         reportTargetNotice(
           target,
-          tr("files.downloadTooLarge", { size: formatBytes(REMOTE_ATTACHMENT_MAX_BYTES) }),
+          tr("files.uploadLimit", { limit: formatBytes(REMOTE_ATTACHMENT_MAX_BYTES) }),
           "error",
         );
       } else {

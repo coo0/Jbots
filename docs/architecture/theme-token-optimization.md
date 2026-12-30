@@ -33,18 +33,22 @@
 ```mermaid
 flowchart LR
   System["@openbitfun/design-tokens<br/>命名与系统尺度"] --> Theme["@openbitfun/theme-openbitfun<br/>默认语义值"]
-  System --> UI["@openbitfun/ui"]
+  System --> UI["@openbitfun/ui & @openbitfun/nsh-ui"]
   Theme --> UI
-  Theme --> Surfaces["Web surfaces / Desktop bootstrap / MiniApp projection"]
-  Mobile["Native mobile contract"] --> Native["HarmonyOS / Android / iOS"]
+  Theme --> Surfaces["Web surfaces / NSH token projection / MiniApp projection"]
 ```
 
-这里没有 compatibility projection。组件、生成产物、Desktop bootstrap 和产品前端不能反向定义公共主题值。
+这里没有 compatibility projection。组件、生成产物和产品前端不能反向定义公共主题值。
 
 React 桌面 UI（`src/web-ui`）及其 Appearance 运行时（schema v2 `theme-tokens` adapter、v1 读取迁移、
-内置主题工作区层级、`appearanceTokenContract.ts` 登记的 component/domain Token）已随该目录退休，
-颜色审计不再扫描该 surface，也不再保留它专属的 specialized color domain、动态变量族和 near-pair 决策。
-原生桌面客户端 `src/nsh-ui` 不使用 CSS，其主题由 `src/nsh-ui/src/theme.ts` 承载，不在本文的 CSS 审计范围内。
+内置主题工作区层级、`appearanceTokenContract.ts` 登记的 component/domain Token），以及已退休的
+`OpenBitFun-Installer`、`src/apps/data-tools`、`src/mobile-web` 和 `openbitfun-miniapp-shell` 均已随对应
+应用移出本仓库，颜色审计不再扫描这些退休 surface。
+原生桌面/移动 UI `src/nsh-ui` 虽然本身不使用 CSS（其运行时主题表由 `src/nsh-ui/src/theme.ts` 承载），
+但共享 NSH 组件库 `@openbitfun/nsh-ui`（`design-system/packages/nsh-ui`，注册为 `nsh-design-system`，策略
+`canonical-ui-zero`）以及生成的 NSH 设计 Token 投影（`src/nsh-ui/src/generated/designTokens.ts`，通过
+`generatedChecks.nsh-design-tokens` 运行 `node scripts/generate-nsh-design-tokens.mjs --check` 校核）均纳入
+`scripts/frontend-color-surface-registry.json` 与 `pnpm run theme:color-audit:all` 治理范围。
 
 ## Canonical Token 分层
 
@@ -75,7 +79,7 @@ Primitive/reference 色值只存在于主题 authoring、明确的主题 preset 
 - 三个新增 emphasis Token（info/success/danger）由 Icon、Alert、ConfirmDialog、StatusPill 和工具卡状态图标
   消费；它们区分图形强调与可读文本，不能用于重新建立局部色板。
 - 状态源文件保留 Token 引用和混色关系，主题构建将它们解析为 hex/RGBA，以便 CSS 与专用 renderer
-  使用同一结果。内置主题和 Installer 只选取这些状态值，不再接受私有状态色覆盖；Git 增删、暂存和
+  使用同一结果。内置主题只选取这些状态值，不再接受私有状态色覆盖；Git 增删、暂存和
   变更状态也由相同源色派生。历史 Appearance 数据的 Token 名称与存储格式保持可读。
 
 新增颜色按以下顺序判断：
@@ -110,16 +114,17 @@ Primitive/reference 色值只存在于主题 authoring、明确的主题 preset 
 登记稳定 `id`、源码 root、颜色 owner 和审计引擎；新增目录不能依赖维护者再给 `package.json` 手写一段命令。
 当前注册表覆盖：
 
-- `@openbitfun/ui`、FlowChat presentation、Design Lab、Website、Mini App Market、Mobile Web、Installer、
-  Data Tools、MiniApp chrome 与 MiniApp Shell。
-- Desktop JavaScript 启动前页面、Native Mobile 比较预览、CLI/TUI。
-- HarmonyOS、Android、iOS 三端原生源码。
-- 全部 builtin/Demo MiniApp 及其内置 Skill reference mirror。
-- `@openbitfun/design-tokens` 与 `@openbitfun/theme-openbitfun` 的 authoring owner。
+- `@openbitfun/design-tokens` 与 `@openbitfun/theme-openbitfun` 的 authoring owner（`design-system-token-owner`，并联动 `generatedChecks.nsh-design-tokens` 检查 `src/nsh-ui/src/generated/designTokens.ts`）。
+- `@openbitfun/ui`（`design-system-ui`，联动 `generatedChecks.subagent-avatar-artwork`）、`@openbitfun/nsh-ui`（`nsh-design-system`，`canonical-ui-zero`）、FlowChat presentation（`flow-chat-presentation`，`canonical-ui-zero`）。
+- Design Lab（`design-lab`）、Mini App Market（`miniapp-market`）、Website（`website`）。
+- CLI/TUI（`cli`）。
+- 全部 9 个 builtin/Demo MiniApp 及其内置 Skill reference mirror（联动 `generatedChecks.miniapp-appearance-projection`）。
 
-`scripts/audit-frontend-colors.mjs` 只从该注册表编排检查：普通 Web surface 复用 CSS/Token 审计，CLI 复用终端
-主题审计，Native Mobile 与 MiniApp 使用各自的源码契约检查。MiniApp discovery 会从三个登记的父目录查找
-所有带 `meta.json` 的应用；发现未登记应用、登记路径消失或 reference mirror 不再 byte-equal 都直接失败。
+`scripts/audit-frontend-colors.mjs` 只从该注册表编排检查：Web surface 与 `@openbitfun/nsh-ui` 复用主题/Token
+审计，CLI 复用终端主题审计，MiniApp 使用专属源码与公共投影契约检查，并执行登记的 `generatedChecks`
+（`nsh-design-tokens`、`subagent-avatar-artwork`、`miniapp-appearance-projection`）。MiniApp discovery 会从三个
+登记的父目录查找所有带 `meta.json` 的应用；发现未登记应用、登记路径消失或 reference mirror 不再 byte-equal
+都直接失败。
 
 注册表不是兼容表。surface 被下线时删除条目，owner 被迁移时原子更新唯一条目；不得同时登记新旧 root、双写
 变量或用另一个命令继续扫描退休实现。
@@ -132,53 +137,30 @@ Design Lab、Website 与 Mini App Market 直接加载 `@openbitfun/theme-openbit
 `data-openbitfun-design-system-root`、`data-color-scheme`、`data-contrast` 和 `data-density` 选择已发布主题。
 它们可以拥有布局和产品交互，但不得再维护本地 light/dark palette。
 
-### Mobile Web / Remote Control
+### NSH（桌面、移动端与浏览器远控）
 
-Mobile Web 直接消费 `@openbitfun/theme-openbitfun`。`ThemeProvider` 与首屏 bootstrap 只负责选择 light/dark、
-写设计系统 root 属性和同步浏览器 `theme-color`；已退休的本地 preset/ramp 不得恢复。Relay 中的 Mobile
-静态包必须由这一源码重新构建，不能保留旧 Vite 产物作为隐式第二套主题实现。
+OpenBitFun 2.0 已退休 1.x `src/mobile-web` 及其 Relay 静态 Vite 包；浏览器远控现直接加载设备的 NSH Web
+bundle，2.0 原生移动端使用 `src/apps/mobile-nsh`，与桌面端共享 `src/nsh-ui`。
 
-### Desktop bootstrap 与 Native Mobile 预览
+- 共享 NSH 控件归属 `@openbitfun/nsh-ui`（`design-system/packages/nsh-ui`），在注册表中以
+  `nsh-design-system`（`canonical-ui-zero`）受治理。
+- 默认浅/深色值、语义字号、间距与控件尺寸由 `node scripts/generate-nsh-design-tokens.mjs` 从设计系统源码
+  投影到 `src/nsh-ui/src/generated/designTokens.ts`，并由 `generatedChecks.nsh-design-tokens` 防止漂移。
 
-Data Tools 的独立静态界面直接消费设计系统公开的字体、间距、控件和语义颜色 Token。
-`generate-data-tools-theme.mjs` 构建设计系统的 Token/主题包，并将公开 CSS 入口及其依赖打包为
-`src/apps/data-tools/ui/generated/design-system.css`，随迁移程序离线交付。原生控件只使用 canonical
-Token；`theme.js` 在首屏绘制前选择系统浅色/深色和高对比模式，并监听系统设置变化。
-仅独立迁移器打包刷新该资源，开发者也可显式运行生成命令；Desktop 开发和打包不依赖迁移器。
-统一颜色审计同时检查源码和生成物漂移。
+### Desktop 冻结引导数据
 
-Desktop 的更新确认页和启动页只消费 `src/apps/desktop/src/generated/bootstrap_theme.css` 发布的 canonical
-`--openbitfun-*`，不得内联另一套启动色。该 CSS 与 `startup_appearance_bootstrap.json` 原由
-`generate-startup-appearance-bootstrap.mjs` 从 React 桌面 UI 的 Appearance 源生成；该生成器随 `src/web-ui`
-退休，两个文件现为冻结数据（在 surface registry 中登记为排除项），由桌面宿主决定保留或删除，不得手工新增色值。
+原由 `generate-startup-appearance-bootstrap.mjs` 从 React 桌面 UI 生成的 `bootstrap_theme.css` 已随 Tauri
+桌面壳和 `src/web-ui` 删除；目前 `src/apps/desktop/src/generated/` 仅保留 `startup_appearance_bootstrap.json`
+作为冻结数据（在 surface registry 中登记为 `desktop-bootstrap-generated` 排除项），供
+`src/apps/desktop/src/appearance.rs` 为 MiniApp 窗口读取浅/深色启动外观，待桌面宿主改为直接读取共享设计
+Token 后移除，期间不得手工新增色值。
 
-Native Mobile 预览的工具 chrome 消费 canonical `--openbitfun-*`；设备画布消费 `--mobile-*` 这一受登记的 scoped
-动态变量族，其值只来自生成的 mobile contract data。二者不互相 alias。预览不得直接解释 ARGB 字符串为 Web
-颜色，必须在投影边界显式转换；generated data 不作为普通 UI 源码重复计数，但必须通过生成物漂移检查。
+### 1.x 原生移动端（已迁出至 OpenBitFun-Mobile）
 
-### HarmonyOS / Android / iOS
-
-原生移动端不加载 Web CSS，也不复制 `@openbitfun/theme-openbitfun`。它们的唯一跨平台视觉事实 owner 是
-[src/apps/mobile/design-system/tokens/mobile-tokens.json](https://github.com/openBitFun/OpenBitFun-Mobile/tree/main/src/apps/mobile/design-system/tokens/mobile-tokens.json)：
-
-- 颜色名称按语义登记，例如 content、surface、status、scrim、media control 和 shadow；不得使用 `green`、
-  `red`、`white` 之类数值或外观名称充当公共 API。
-- `mobile-ui-design-system.mjs` 从同一 contract 生成 ArkTS/Kotlin/Swift 常量与预览数据；组件契约引用不存在的
-  token 或任一生成物漂移都会失败。
-- 三端非 generated 源码不得出现 `Color.White` / `.black` / `.clear`、颜色构造器、hex 字符串或同类平台
-  raw color。system bar 等平台桥接读取生成的 light/dark pair，不在 entrypoint 重建 palette。
-- Android vector、iOS asset catalog 与 HarmonyOS template media 是可 tint 的平台资产 owner，不是普通 UI
-  颜色来源；渲染时仍必须由 semantic token 控制。
-
-### Installer
-
-Installer 首屏和普通流程组件加载设计系统默认主题并只消费 canonical Token。主题选择器保留六个明确的
-自定义安装器 preset；这些 preset 的身份色是唯一允许的 installer raw-color owner，并由 Installer 专属
-baseline 约束。运行时只把选中 preset 投影到 canonical `--openbitfun-color-*` 子集。
-
-Installer 不再拥有 `src/styles/variables.css`，也不得让页面直接读取 preset 对象或建立页面级变量。新增
-preset 必须同时说明用户可见差异、相邻状态对比、所需 canonical 投影和 baseline 变化，不能借新增 preset
-扩大普通 UI 的 raw-color 预算。
+1.x 的 HarmonyOS / Android / iOS 原生应用（含 `mobile-tokens.json` 与 `mobile-ui-design-system.mjs`）已整体
+迁出至独立仓库 [`OpenBitFun-Mobile`](https://github.com/openBitFun/OpenBitFun-Mobile)，不再存在于本仓库，也不再
+纳入本仓库的 `scripts/frontend-color-surface-registry.json`。本仓库中的 2.0 移动端为 `src/apps/mobile-nsh`，
+随 `src/nsh-ui` 与 `@openbitfun/nsh-ui` 遵循上述 NSH Token 投影契约。
 
 ### MiniApp 公共投影
 
@@ -199,7 +181,7 @@ MiniApp 不能读取宿主内部变量全集。公开边界只有 `src/shared/mi
 | Gomoku | `game-renderer` | 黑白棋子填充与对比描边变量 |
 | Daily Divination | `bespoke-theme` | 塔罗场景本身的完整插画 light/dark 主题 |
 | PPT Live | `slide-renderer` | 幻灯片内容、导出器和 renderer fixture；编辑器 chrome 仍为零 raw color |
-| Regex Playground / Icon Design System | 无 | 全部视觉消费宿主投影 |
+| Regex Playground / Icon Design System / Background Remover / Icon Studio V2 | 无 | 全部视觉消费宿主投影 |
 
 ### 专用 renderer 和资产
 
@@ -216,12 +198,12 @@ colors 必须先相对编辑器背景合成为不透明 hex。
 
 ### 显式排除不是 allowlist
 
-Relay static、E2E fixture、诊断报表 HTML、PPT 内容 renderer、native template icons 和
-generated outputs 不属于普通应用 UI 扫描。每个边界都必须在 surface registry 中用现存路径、唯一 owner、
-artifact kind 和具体理由登记；路径消失或只写模糊理由会使 registry contract test 失败。
+Subagent 插画母稿、Relay static、诊断报表 HTML、PPT 内容 renderer 与 generated outputs 不属于普通应用 UI
+扫描。每个边界都必须在 surface registry 中用现存路径、唯一 owner、artifact kind 和具体理由登记；路径消失或
+只写模糊理由会使 registry contract test 失败。
 
-这些条目不会允许同名颜色进入其他目录，也不能用 glob 把普通组件一起隐藏。PPT、native asset 等专用 owner
-仍由各自的 renderer、生成器或平台 tint 契约验证；“不计入普通 UI raw color”不等于“不受治理”。
+这些条目不会允许同名颜色进入其他目录，也不能用 glob 把普通组件一起隐藏。PPT、subagent 矢量资产等专用 owner
+仍由各自的 renderer、资产检查或生成器契约验证；“不计入普通 UI raw color”不等于“不受治理”。
 
 ## 防回退契约
 
@@ -241,7 +223,7 @@ artifact kind 和具体理由登记；路径消失或只写模糊理由会使 re
 - 为通过 CI 上调 baseline 或 fixture 期望。
 - 把普通组件路径加入 renderer/asset exception allowlist。
 - 新增与现有 Token 等价的字面量、fallback 或 alias。
-- 在 Mobile、Installer、Website、Market、Rust 或生成产物中复制公共 palette。
+- 在 NSH（桌面/移动端）、Website、Market、Rust 或生成产物中复制公共 palette。
 - 同时写 canonical 与旧变量，或保留两个 adapter 让调用方任选。
 - 用生成文件、产品定制或静态 Vite 产物绕过当前主题 owner。
 
@@ -264,7 +246,6 @@ baseline 只允许两类变更：实际债务下降时同步下调；或确有�
 pnpm run theme:color-audit:test
 pnpm run theme:color-audit:all
 pnpm run theme:color-audit:miniapps
-pnpm run theme:color-audit:native-mobile
 pnpm run theme:visual-contract
 pnpm run appearance:contract-audit
 pnpm run typography:audit
@@ -281,7 +262,7 @@ pnpm run design-system:check
 
 - 普通 UI 的每个颜色都能追溯到一个 canonical semantic/component Token。
 - 每个专用色值都能追溯到一个 theme preset、domain、renderer 或 asset metadata owner。
-- Mobile、Website、Market、Installer 和 Design Lab 不复制公共 palette。
+- NSH（桌面/移动端）、Website、Market 和 Design Lab 不复制公共 palette。
 - v1 只在读取时迁移，正向源码、样式、产物与导出中不存在旧名称。
 - baseline 默认只下降，新增语义必须有真实消费方和明确审查证据。
 

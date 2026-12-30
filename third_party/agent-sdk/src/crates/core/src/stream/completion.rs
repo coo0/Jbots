@@ -19,6 +19,27 @@ pub enum ToolCallCompletion {
 }
 
 impl ToolCallCompletion {
+    /// A provider rejection remains terminal even if the stream ends with a
+    /// normal trailer or a transport failure.
+    pub fn is_rejected(self) -> bool {
+        matches!(self, Self::Failed | Self::ContentFiltered)
+    }
+
+    /// Both streaming and one-shot consumers must resolve multiple completion
+    /// markers identically. Never let a trailing marker enable JSON repair
+    /// after an abnormal completion.
+    pub fn observe(self, current: &mut Option<Self>) {
+        let replace = match *current {
+            None | Some(Self::NormalToolUse | Self::NormalNoToolUse) => true,
+            Some(Self::Failed | Self::ContentFiltered) => false,
+            Some(Self::Unknown) if self == Self::OutputLimit => true,
+            _ => self.is_rejected(),
+        };
+        if replace {
+            *current = Some(self);
+        }
+    }
+
     pub fn permits_normal_tool_json_repair(self) -> bool {
         matches!(self, Self::NormalToolUse)
     }

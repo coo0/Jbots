@@ -28,6 +28,7 @@ import {
   type DesktopCard,
 } from "../desktopCardsStore";
 import { fleetDeviceById } from "../fleetStore";
+import { unnamedHostInline } from "../shared/deviceScope";
 import { formatDate, formatRelativeTime, formatTime } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { navigateScene, showDevice, selectSession } from "../state";
@@ -38,7 +39,7 @@ import { ChoiceIndicator } from "./ChoiceIndicator";
 import { DesktopCardChart } from "./DesktopCardChart";
 import { documentWebViewsAvailable } from "./markdownEditor";
 import { pressTransition, Spinner, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
-import { Button, focusRingStyle, IconButton, InlineConfirmBar, SkeletonBlock } from "./primitives";
+import { Button, focusRingStyle, IconButton, InlineConfirmBar, LoadingSpinner } from "./primitives";
 import { ProgressBar } from "./ProgressBar";
 import { GalleryGrid, galleryCardStyle, MoreMenu, StudioEmpty, StudioSection } from "./studio";
 import { FloatingNotice, type DropdownMenuItem } from "./overlays";
@@ -306,7 +307,7 @@ function Custom(props: { card: DesktopCard }) {
   return (
     <View style={{ flex: 1, minHeight: CUSTOM_MIN_HEIGHT }}>
       <If when={documentWebViewsAvailable() === null}>
-        <SkeletonBlock width="100%" height={CUSTOM_MIN_HEIGHT} borderRadius={radii.sm} />
+        <LoadingSpinner style={{ flex: 1 }} />
       </If>
       <If when={documentWebViewsAvailable() === true && !failed()}>
         <WebView
@@ -704,17 +705,14 @@ export function CardsSection(props: { deviceId: string; hideHeader?: boolean }) 
   });
   const problem = () => deviceCardsProblems()[props.deviceId];
   const list = () => deviceCards()[props.deviceId];
-  const device = () => deviceName(props.deviceId) || tr("cards.thisDevice");
+  const device = () => deviceName(props.deviceId) || unnamedHostInline();
   return (
     <StudioSection title={props.hideHeader ? undefined : tr("cards.title")} accessibilityLabel="cards-section">
       <If when={cardActionError()}>
         {error => <FloatingNotice tone="danger" message={localizeHostError(error())} onDismiss={() => cardActionError.set("")} />}
       </If>
       <If when={list() === undefined && !problem()}>
-        <GalleryGrid minColumn={CARD_COLUMN} gap={space.md}>
-          <SkeletonBlock width="100%" height={INLINE_CARD_MIN_HEIGHT} borderRadius={radii.lg} />
-          <SkeletonBlock width="100%" height={INLINE_CARD_MIN_HEIGHT} borderRadius={radii.lg} />
-        </GalleryGrid>
+        <LoadingSpinner />
       </If>
       <If when={problem()?.kind === "unsupported"}>
         <StudioEmpty

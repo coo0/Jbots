@@ -74,7 +74,15 @@ function checkWindowsTar(buildEnv) {
   }
 }
 
+function rejectRemoteDesktop(app) {
+  for (const entry of ['remote-desktop', 'openbitfun-rd-service.exe', 'Contents/Resources/remote-desktop',
+    'Contents/Helpers/openbitfun-rustdesk', 'Contents/Helpers/openbitfun-rd.app', 'Contents/Helpers/RustDesk.app']) {
+    requireThat(!existsSync(join(app, entry)), `Unexpected remote desktop component: ${entry}`);
+  }
+}
+
 function verifyMacApp(app, desktop, arch) {
+  rejectRemoteDesktop(app);
   const contents = join(app, 'Contents');
   for (const [key, expected] of [['CFBundleIdentifier', desktop.bundleId], ['CFBundleShortVersionString', version], ['CFBundleVersion', version]]) {
     requireThat(capture('/usr/libexec/PlistBuddy', '-c', `Print :${key}`, join(contents, 'Info.plist')) === expected,
@@ -123,6 +131,7 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
   mkdirSync(stage, { recursive: true });
   if (linux) {
     const app = join(desktop.output, 'linux', desktop.fileStem);
+    rejectRemoteDesktop(app);
     // The Linux packager compares the extracted AppImage against this directory.
     for (const file of ['openbitfun-nsh', 'libopenbitfun_desktop_lib.so']) verifyElf(join(app, file));
     verifyElf(join('dist/jbots', files[0]));
@@ -132,6 +141,7 @@ exec bash "$@"`, 'jbots-ci-package', script, ...args], { env: buildEnv });
     // Inno's bootstrapper can be x86 even when it wraps an x64-only app.
     verifyPe(installer, [0x014c, 0x8664]);
     const app = join(desktop.output, 'windows', desktop.fileStem);
+    rejectRemoteDesktop(app);
     // The existing installer wraps this same directory with Inno's x64compatible mode.
     const binaries = [`${desktop.binaryName}.exe`, 'openbitfun_desktop_lib.dll'];
     copyFileSync(installer, join(stage, files[0]));

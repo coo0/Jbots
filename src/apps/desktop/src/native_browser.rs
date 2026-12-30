@@ -298,21 +298,41 @@ const SNAPSHOT_SCRIPT: &str = r#"(() => {
   const scroll = document.createElement('style');
   scroll.textContent = 'html{margin-top:' + (-Math.round(window.scrollY || 0)) + 'px!important;margin-left:' + (-Math.round(window.scrollX || 0)) + 'px!important}';
   head.appendChild(scroll);
-  const serialize = () => '<!DOCTYPE html>' + doc.outerHTML;
-  let html = serialize();
-  if (html.length > MAX) {
-    doc.querySelectorAll('img[src^="data:"], source[srcset*="data:"], image[href^="data:"]').forEach(node => node.remove());
-    html = serialize();
+  // NSH limits the entire UTF-8 JSON result, including escaped HTML.
+  const url = location.href;
+  const title = document.title || '';
+  const fits = value => {
+    const envelope = JSON.stringify({ status: 'ok', value });
+    return envelope.length <= MAX && new TextEncoder().encode(envelope).byteLength <= MAX;
+  };
+  const snapshot = () => {
+    const html = '<!DOCTYPE html>' + doc.outerHTML;
+    const reply = { html, url, title, width, height };
+    return html.length <= MAX && fits(reply) ? reply : null;
+  };
+  let reply = snapshot();
+  if (reply) return reply;
+  const images = doc.querySelectorAll('img[src^="data:"], source[srcset*="data:"], image[href^="data:"]');
+  if (images.length) {
+    images.forEach(node => node.remove());
+    reply = snapshot();
+    if (reply) return reply;
   }
-  if (html.length > MAX) {
-    doc.querySelectorAll('svg').forEach(node => { if (node.outerHTML.length > 16384) node.remove(); });
-    html = serialize();
+  const graphics = Array.from(doc.querySelectorAll('svg')).filter(node => node.outerHTML.length > 16384);
+  if (graphics.length) {
+    graphics.forEach(node => node.remove());
+    reply = snapshot();
+    if (reply) return reply;
   }
-  return { html, url: location.href, title: document.title || '', width, height };
+  // Fall back to the registered page metadata if the URL or title alone is too large.
+  const oversized = { tooLarge: true, url, title };
+  return fits(oversized) ? oversized : { tooLarge: true };
 })()"#;
 
 #[derive(Deserialize)]
 struct SnapshotReply {
+    #[serde(default, rename = "tooLarge")]
+    too_large: bool,
     #[serde(default)]
     html: String,
     #[serde(default)]
@@ -394,7 +414,10 @@ pub(crate) async fn capture_preview(
         (reply.url, reply.title)
     };
     // The page is untrusted: its own size check is advisory.
-    if reply.html.len() > SNAPSHOT_MAX_BYTES || !reply.html.starts_with("<!DOCTYPE html>") {
+    if reply.too_large
+        || reply.html.len() > SNAPSHOT_MAX_BYTES
+        || !reply.html.starts_with("<!DOCTYPE html>")
+    {
         return to_value(browser_api::WebviewPreviewResponse::TooLarge { label, url, title });
     }
     let dimension = |value: f64| {
@@ -1077,7 +1100,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_live_view_finds_the_conversation_page_and_degrades_loudly() {
-        let host = host();
+        let unattached = host();
         let request = |conversation: &str| browser_api::WebviewPreviewRequest {
             label: None,
             conversation_id: Some(conversation.into()),
@@ -1091,40 +1114,42 @@ mod tests {
             Some("conversation-live-view".into()),
         );
         assert_eq!(
-            capture_preview(&host, request("conversation-live-view"))
+            capture_preview(&unattached, request("conversation-live-view"))
                 .await
                 .unwrap(),
             json!({ "status": "unsupported", "reason": LIVE_VIEW_UNSUPPORTED_REASON })
         );
         // Another conversation's page is never shown for this one.
         assert_eq!(
-            capture_preview(&host, request("conversation-live-view-other"))
+            capture_preview(&unattached, request("conversation-live-view-other"))
                 .await
                 .unwrap(),
             json!({ "status": "noPage" })
         );
 
-        let huge = format!("<!DOCTYPE html>{}", "x".repeat(SNAPSHOT_MAX_BYTES));
-        let seen = play_shell(&host, move |op, _| match op {
-            ops::EVALUATE => Ok(json!({ "ok": true, "value": {
-                "html": huge.clone(),
-                "url": "https://example.com/live",
-                "title": "Live",
-                "width": 1024.0,
-                "height": 768.0,
-            } })),
-            _ => Ok(Value::Null),
-        });
-        // The page is untrusted: an oversized copy is not passed on.
-        assert_eq!(
-            capture_preview(&host, request("conversation-live-view"))
-                .await
-                .unwrap(),
-            json!({ "status": "tooLarge", "label": label, "url": "https://example.com/live", "title": "Live" })
-        );
-        let evaluated = seen.lock().unwrap().clone();
-        assert_eq!(evaluated.len(), 1);
-        assert_eq!(evaluated[0].1["label"], label);
+        // A page can report the native JSON limit or send an oversized copy
+        // anyway. Neither case should discard the current page's metadata.
+        for mut value in [
+            json!({ "tooLarge": true }),
+            json!({ "html": format!("<!DOCTYPE html>{}", "x".repeat(SNAPSHOT_MAX_BYTES)) }),
+        ] {
+            let host = host();
+            value["url"] = json!("https://example.com/updated");
+            value["title"] = json!("Live");
+            let seen = play_shell(&host, move |op, _| match op {
+                ops::EVALUATE => Ok(json!({ "ok": true, "value": value })),
+                _ => Ok(Value::Null),
+            });
+            assert_eq!(
+                capture_preview(&host, request("conversation-live-view"))
+                    .await
+                    .unwrap(),
+                json!({ "status": "tooLarge", "label": label, "url": "https://example.com/updated", "title": "Live" })
+            );
+            let evaluated = seen.lock().unwrap().clone();
+            assert_eq!(evaluated.len(), 1);
+            assert_eq!(evaluated[0].1["label"], label);
+        }
         browser_api::unregister_browser_target(label);
     }
 

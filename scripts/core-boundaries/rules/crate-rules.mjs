@@ -578,6 +578,7 @@ export const dependencyProfileRules = [
       'globset',
       'ignore',
       'libc',
+      'log',
       'regex',
       'rusqlite',
       'serde_yaml',

@@ -26,6 +26,14 @@ export function releaseNotes({ repo, tag, version, assets, body = '', partial = 
     const archive = platform.os === 'windows' ? 'CLI (.zip)' : 'CLI (.tar.gz)';
     rows.push(`| ${platform.label} | ${download(installer, format)} | ${download(cli, archive)} |`);
   }
+  const harmony = `OpenBitFun-PC-${version}-arm64-signed.app.zip`;
+  if (names.has(harmony)) {
+    rows.push(`| HarmonyOS PC · ARM64 | ${download(harmony, 'Signed installer (.zip)')} · Extract the ZIP and install the .app manually | — |`);
+  }
+  const android = `OpenBitFun-Mobile-${version}-android.apk`;
+  if (names.has(android)) {
+    rows.push(`| Android · ARM64 / ARMv7 | ${download(android, 'APK')} | — |`);
+  }
   if (!rows.length) throw new Error('No release downloads found');
 
   // Replace only the managed section. Recognize the hand-written beta.5
@@ -41,13 +49,19 @@ export function releaseNotes({ repo, tag, version, assets, body = '', partial = 
   }
   const section = [
     start, '## Downloads', '',
-    '| System | Desktop app | Command line (CLI) |',
+    `| System | ${names.has(android) ? 'App' : 'Desktop app'} | Command line (CLI) |`,
     '| --- | --- | --- |',
     ...rows,
   ];
+  if (names.has(android) && version === '2.0.0-preview.2') {
+    section.push('', '**Android Beta.1 users** · This APK uses a new release certificate. ' +
+      'Back up any local app data before uninstalling Beta.1. Uninstalling clears local data. ' +
+      'Then install the new APK and sign in again.');
+  }
   const links = [`[Verify downloads](https://github.com/${repo}/blob/${tag}/docs/verify-downloads.md)`];
   if (!notes.includes('<!-- openbitfun-mobile-release -->')) {
-    links.push('[Mobile releases](https://github.com/openBitFun/OpenBitFun-Mobile/releases)');
+    const label = names.has(android) ? 'Legacy mobile releases (1.x)' : 'Mobile releases';
+    links.push(`[${label}](https://github.com/openBitFun/OpenBitFun-Mobile/releases)`);
   }
   section.push('', links.join(' · '), end);
   if (notes) section.push('', notes);

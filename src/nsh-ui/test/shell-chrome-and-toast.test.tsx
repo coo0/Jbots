@@ -13,14 +13,17 @@ test("a failed turn sends one system notification for both terminal events", asy
   backend.handlers["openbitfun.windowFocused"] = () => ({ ok: true, value: false });
   const app = await open("../App.tsx", { ...DESKTOP, platform: "windows", host: { handlers: backend.handlers } });
   await openSession(app, "NSH skeleton");
-  const send = (event: string, turnId: string, success?: boolean) => app.host.send("openbitfun.event", {
+  const send = (event: string, turnId: string, success?: boolean, backgroundDelivery?: { disposition: string }) => app.host.send("openbitfun.event", {
     event: `agentic://dialog-turn-${event}`,
-    payload: { sessionId: "session-1", turnId, success },
+    payload: { sessionId: "session-1", turnId, success, ...(backgroundDelivery ? { backgroundDelivery } : {}) },
   });
   await send("failed", "turn-a");
   await send("completed", "turn-a", false);
   await send("completed", "turn-b", false);
   await send("failed", "turn-b");
+  // Quiet / pending background deliveries stay silent, while failures still notify.
+  await send("completed", "turn-quiet", true, { disposition: "quiet" });
+  await send("completed", "turn-pending", true, { disposition: "pending" });
   // A following successful turn still notifies, including on hosts that omit success.
   await send("completed", "turn-c");
 
@@ -101,6 +104,23 @@ test("ToastHost follows the selected appearance after mounting", async () => {
   expect(app.viewStyle(modalToast)?.backgroundColor).toBe(lightOverlay);
   await app.setColorScheme("dark");
   expect(app.viewStyle(modalToast)?.backgroundColor).toBe(darkOverlay);
+});
+
+test("toast reflow stops visiting dismissed cards and their empty stacks", async () => {
+  const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
+  const cycle = async () => {
+    const before = app.workCounts().ops;
+    await app.press("show-scoped");
+    await app.waitFor("scoped-notice");
+    await app.press("Resolve");
+    await app.waitFor("scoped-notice", { state: "gone" });
+    return app.workCounts().ops - before;
+  };
+  // Each leaked reference sends an extra layout command on the next reflow.
+  // Compare identical cycles after warm-up without pinning an engine op count.
+  await cycle();
+  const baseline = await cycle();
+  expect(await cycle()).toBe(baseline);
 });
 
 test("ToastHost appears at the bottom-left on desktop and auto-dismisses all notifications after 10s", async () => {

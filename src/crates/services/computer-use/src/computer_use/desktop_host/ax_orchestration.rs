@@ -508,7 +508,7 @@ impl NativeComputerUseHost {
             .await
             .map_err(|e| OpenBitFunError::tool(e.to_string()))?
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let pid = app.pid.or_else(|| {
                 crate::computer_use::linux_control_ax::bound_app_selector()
@@ -521,7 +521,11 @@ impl NativeComputerUseHost {
             };
             crate::computer_use::linux_control_ax::set_value(&app, native_idx, &value).await
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         {
             let _ = (app, idx, value);
             Err(OpenBitFunError::tool(
@@ -581,7 +585,7 @@ impl NativeComputerUseHost {
             .await
             .map_err(|e| OpenBitFunError::tool(e.to_string()))?
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let pid = app.pid.or_else(|| {
                 crate::computer_use::linux_control_ax::bound_app_selector()
@@ -602,7 +606,11 @@ impl NativeComputerUseHost {
             )
             .await
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         {
             let _ = (app, idx, text, prefix, suffix, selection_type);
             Err(OpenBitFunError::tool(
@@ -661,7 +669,7 @@ impl NativeComputerUseHost {
             .await
             .map_err(|e| OpenBitFunError::tool(e.to_string()))?
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let pid = app.pid.or_else(|| {
                 crate::computer_use::linux_control_ax::bound_app_selector()
@@ -677,7 +685,11 @@ impl NativeComputerUseHost {
             )
             .await
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         {
             let _ = (app, idx, ax_action);
             Err(OpenBitFunError::tool(
@@ -1060,7 +1072,14 @@ impl NativeComputerUseHost {
             }
             Ok(())
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(target_env = "ohos")]
+        {
+            let _ = params;
+            Err(OpenBitFunError::tool(
+                "[FOREGROUND_REQUIRED] HarmonyOS input requires a shared foreground desktop",
+            ))
+        }
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             if params.click_count != 1
                 || params.mouse_button != "left"
@@ -1289,7 +1308,14 @@ impl NativeComputerUseHost {
             .map_err(|e| OpenBitFunError::tool(e.to_string()))??;
             Ok(())
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(target_env = "ohos")]
+        {
+            let _ = (app, text, focus);
+            Err(OpenBitFunError::tool(
+                "[FOREGROUND_REQUIRED] HarmonyOS input requires a shared foreground desktop",
+            ))
+        }
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let Some(ClickTarget::NodeIdx { idx }) = focus else {
                 return Err(OpenBitFunError::tool("[BACKGROUND_TEXT_UNAVAILABLE] Linux background text insertion requires an explicit observed EditableText node; implicit system focus is not used."));

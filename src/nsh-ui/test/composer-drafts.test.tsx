@@ -1,5 +1,19 @@
 import { expect, open, test } from "nsh/test";
 import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession } from "./support";
+import { captureSessionDraft, forgetComposerDraft, hasComposerDrafts } from "../src/composerDraftStore";
+
+test("navigation guard counts inactive drafts and clears when the last draft is sent", () => {
+  const one = captureSessionDraft("test/one");
+  const two = captureSessionDraft("test/two");
+  expect(hasComposerDrafts()).toBe(false);
+  one.update(draft => ({ ...draft, text: "unsent" }));
+  two.update(draft => ({ ...draft, text: "draft" }));
+  expect(hasComposerDrafts()).toBe(true);
+  one.update(draft => ({ ...draft, text: "" }));
+  expect(hasComposerDrafts()).toBe(true);
+  forgetComposerDraft("test/two");
+  expect(hasComposerDrafts()).toBe(false);
+});
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 

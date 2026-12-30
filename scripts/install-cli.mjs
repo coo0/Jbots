@@ -33,6 +33,7 @@ function main() {
   const result = spawnSync(installer.command, [...installer.args, ...process.argv.slice(2)], {
     cwd: repoRoot,
     stdio: 'inherit',
+    windowsHide: true,
   });
 
   if (result.error) {

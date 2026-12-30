@@ -218,7 +218,7 @@ mod tests {
             "Desktop session creation must validate remote facts through the shared application scope resolver"
         );
         assert!(
-            create_session.contains("crate::fleet::refresh_local_now().await"),
+            create_session.matches("crate::fleet::refresh_workspace_now(request.workspace_id.as_deref())").count() == 2,
             "Desktop session creation must refresh the local fleet index immediately so the sidebar reflects new sessions without waiting for coalesce timers"
         );
 
@@ -259,7 +259,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing Desktop session mutation boundary: {end}"))
                 .0;
             assert!(
-                body.contains("crate::fleet::refresh_local_now().await"),
+                if mutation == "pub async fn delete_persisted_session" {
+                    body.contains("crate::fleet::refresh_workspace_now(request.workspace_id.as_deref())")
+                } else {
+                    body.contains("crate::fleet::refresh_local_now().await")
+                },
                 "Desktop session mutation {mutation} must refresh the local fleet index immediately so the sidebar updates without waiting for coalesce timers"
             );
         }

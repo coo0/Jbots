@@ -22,6 +22,9 @@ fn target_for(
 }
 
 fn local_target() -> Result<Target, String> {
+    if cfg!(target_env = "ohos") {
+        return Err("HarmonyOS updates are managed by the system".into());
+    }
     target_for(std::env::consts::OS, std::env::consts::ARCH, || {
         #[cfg(windows)]
         return crate::update_maintenance::windows_setup_managed();
@@ -55,14 +58,16 @@ pub(crate) async fn prepare(
     url: &str,
     install: bool,
     progress: impl Fn(u64, u64) + Send + Sync,
+    before_persist: impl FnOnce() -> Result<(), &'static str> + Send,
 ) -> Result<jbots_updates::Prepared, &'static str> {
-    jbots_updates::prepare_with_progress(
+    jbots_updates::prepare_with_commit(
         &directory()?,
         local_target().map_err(|_| "installed")?,
         InstalledVersion::Semver(crate::VERSION),
         url,
         install,
         progress,
+        before_persist,
     )
     .await
 }

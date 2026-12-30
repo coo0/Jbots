@@ -12,11 +12,34 @@ const LEGACY_JBOTS_WINDOWS_RECEIPT: &str = "jbots-windows-receipt.json";
 
 // Serialize downloads and installs at the host, including calls from multiple windows.
 pub(crate) static UPDATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-pub(crate) static CANCEL_DOWNLOAD: OnceLock<
-    std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-> = OnceLock::new();
+static CANCEL_DOWNLOAD: OnceLock<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
+    OnceLock::new();
 
 pub(crate) struct DownloadCancellation;
+
+impl DownloadCancellation {
+    // The caller owns UPDATE until the guard is dropped.
+    pub(crate) fn start() -> Result<(Self, tokio::sync::oneshot::Receiver<()>), &'static str> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        *CANCEL_DOWNLOAD
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "busy")? = Some(sender);
+        Ok((Self, receiver))
+    }
+
+    // Race cancellation for ownership of the sender before committing a package.
+    pub(crate) fn finish(self) -> Result<(), &'static str> {
+        CANCEL_DOWNLOAD
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "busy")?
+            .take()
+            .map(|_| ())
+            .ok_or("cancelled")
+    }
+}
+
 impl Drop for DownloadCancellation {
     fn drop(&mut self) {
         if let Ok(mut sender) = CANCEL_DOWNLOAD.get_or_init(Default::default).lock() {
@@ -126,7 +149,12 @@ impl PendingUpdateRecord {
 }
 
 pub(crate) fn platform() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    let os = if cfg!(target_env = "ohos") {
+        "harmonyos"
+    } else {
+        std::env::consts::OS
+    };
+    format!("{os}-{}", std::env::consts::ARCH)
 }
 
 #[derive(Deserialize, Serialize)]

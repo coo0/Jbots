@@ -4,8 +4,8 @@
 //! account-level capabilities hosted on any online runtime device (Desktop or
 //! CLI daemon):
 //!
-//! - One runtime device may host multiple channels simultaneously (e.g. WeChat
-//!   + Feishu + Telegram on an always-on server), and different devices may
+//! - One runtime device may host multiple channels simultaneously (e.g. WeChat,
+//!   Feishu, and Telegram on an always-on server), and different devices may
 //!   host different channels at the same time.
 //! - Each runtime host publishes its local channel states (never credentials)
 //!   in `FleetDigest::bots`; non-secret ownership records also travel in the
@@ -30,6 +30,37 @@ pub const FLEET_BOTS_V1_CAPABILITY: &str = "fleet_bots_v1";
 
 /// Canonical IM channels in stable display order.
 pub const CANONICAL_BOT_TYPES: &[&str] = &["telegram", "feishu", "weixin"];
+
+/// One short notification fits in a single provider message even in UTF-8.
+pub const MAX_IM_NOTIFICATION_CHARS: usize = 500;
+
+pub fn valid_im_notification(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().nth(MAX_IM_NOTIFICATION_CHARS).is_none()
+}
+
+/// Live opt-in to the one-shot payload. A cached digest can outlive the
+/// WeChat window, so both the caller and the owner check the same timestamp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum BotNotificationAvailability {
+    Ready,
+    WeixinWindow {
+        last_inbound_ms: i64,
+    },
+    WeixinUnavailable,
+    #[default]
+    #[serde(other)]
+    Unsupported,
+}
+
+pub fn weixin_notification_window_open(last_inbound_ms: i64, now_ms: i64) -> bool {
+    const WINDOW_MS: i64 = 12 * 60 * 60 * 1000;
+    (0..WINDOW_MS).contains(&now_ms.saturating_sub(last_inbound_ms))
+}
 
 /// Hard cap on bot channel rows one device may publish in its digest.
 pub const MAX_BOTS_PER_DEVICE: usize = 8;
@@ -99,6 +130,8 @@ pub struct FleetBotChannel {
     pub enabled: bool,
     #[serde(deserialize_with = "null_default")]
     pub listener_running: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub agent_notification: BotNotificationAvailability,
     #[serde(deserialize_with = "null_default")]
     pub login_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,6 +238,8 @@ pub struct FleetBotChannelView {
     #[serde(deserialize_with = "null_default")]
     pub listener_running: bool,
     #[serde(deserialize_with = "null_default")]
+    pub agent_notification: BotNotificationAvailability,
+    #[serde(deserialize_with = "null_default")]
     pub login_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
@@ -287,6 +322,79 @@ pub struct FleetBotsResponse {
     pub legacy_unreported_devices: Vec<String>,
 }
 
+/// The same decision drives both channel selection and the reason shown to an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationReadiness {
+    Ready,
+    Unpaired,
+    HostOffline,
+    LiveStatusMissing,
+    LoginRequired,
+    Disabled,
+    ListenerStopped,
+    Unsupported,
+    WeixinUnavailable,
+    WeixinWindowExpired,
+}
+
+impl FleetBotChannelView {
+    pub fn notification_readiness(&self, now_ms: i64) -> NotificationReadiness {
+        use NotificationReadiness as Status;
+        if !self.paired {
+            return Status::Unpaired;
+        }
+        if !self.owner_online {
+            return Status::HostOffline;
+        }
+        if self.source != FleetBotSource::Live {
+            return Status::LiveStatusMissing;
+        }
+        if self.login_required || self.state == FleetBotState::LoginRequired {
+            return Status::LoginRequired;
+        }
+        if !self.enabled {
+            return Status::Disabled;
+        }
+        if !self.listener_running || self.state != FleetBotState::Listening {
+            return Status::ListenerStopped;
+        }
+        if !self.owner_supports_bots_v1 {
+            return Status::Unsupported;
+        }
+        match (self.bot_type.as_str(), self.agent_notification) {
+            ("feishu" | "telegram", BotNotificationAvailability::Ready) => Status::Ready,
+            ("weixin", BotNotificationAvailability::WeixinWindow { last_inbound_ms }) => {
+                if weixin_notification_window_open(last_inbound_ms, now_ms) {
+                    Status::Ready
+                } else {
+                    Status::WeixinWindowExpired
+                }
+            }
+            ("weixin", BotNotificationAvailability::WeixinUnavailable) => Status::WeixinUnavailable,
+            _ => Status::Unsupported,
+        }
+    }
+
+    pub fn can_notify_user(&self, now_ms: i64) -> bool {
+        self.notification_readiness(now_ms) == NotificationReadiness::Ready
+    }
+}
+
+impl FleetBotsResponse {
+    /// Select once across the entire account. The chat's currently selected
+    /// device and session are unrelated to an explicit user notification.
+    pub fn notification_target(&self, now_ms: i64) -> Option<&FleetBotChannelView> {
+        ["feishu", "weixin", "telegram"]
+            .into_iter()
+            .find_map(|kind| {
+                self.channels
+                    .iter()
+                    .find(|ch| ch.bot_type == kind && ch.can_notify_user(now_ms))
+            })
+    }
+}
+
 /// Request for `fleet_bot_migrate`: E2E live handoff of one bot channel from
 /// `fromDeviceId` to `toDeviceId` with no credentials stored on any server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +465,9 @@ pub struct FleetBotSetVerboseResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BotChannelDeliveryPayload {
+    /// One notification to the paired user. Never creates a turn, changes
+    /// the selected session, or enters the deferred reply queue.
+    AgentNotification { text: String },
     /// One completed mid-turn plain-text process message (subject to WeChat's
     /// 8-message counter and reply-`1` continuation prompt).
     #[serde(rename_all = "camelCase")]
@@ -638,6 +749,7 @@ pub fn project_fleet_bots(
                 paired: ch.paired,
                 enabled: ch.enabled,
                 listener_running: ch.listener_running,
+                agent_notification: ch.agent_notification,
                 login_required: ch.login_required,
                 chat_id: ch.chat_id.clone(),
                 bot_account_id: ch.bot_account_id.clone(),
@@ -708,6 +820,7 @@ pub fn project_fleet_bots(
                 paired: rec.paired,
                 enabled: rec.enabled,
                 listener_running: owner_online && rec.enabled,
+                agent_notification: BotNotificationAvailability::Unsupported,
                 login_required: false,
                 chat_id: rec.chat_id.clone(),
                 bot_account_id: rec.bot_account_id.clone(),
@@ -824,10 +937,41 @@ mod tests {
             paired: true,
             enabled: true,
             listener_running: true,
+            agent_notification: if bot_type == "weixin" {
+                BotNotificationAvailability::WeixinWindow {
+                    last_inbound_ms: 1000,
+                }
+            } else {
+                BotNotificationAvailability::Ready
+            },
             chat_id: Some(chat_id.into()),
             connected_at: Some(100),
             ..FleetBotChannel::default()
         }
+    }
+
+    #[test]
+    fn notification_requires_a_live_opt_in_and_preserves_legacy_payloads() {
+        let legacy: FleetBotChannel = serde_json::from_value(serde_json::json!({
+            "botType":"feishu", "state":"listening", "paired":true, "enabled":true,
+            "listenerRunning":true
+        }))
+        .unwrap();
+        assert_eq!(
+            legacy.agent_notification,
+            BotNotificationAvailability::Unsupported
+        );
+        let old_notice = serde_json::json!({"kind":"system_notice","turnId":"t","text":"hello"});
+        let payload: BotChannelDeliveryPayload =
+            serde_json::from_value(old_notice.clone()).unwrap();
+        assert_eq!(serde_json::to_value(payload).unwrap(), old_notice);
+        assert!(valid_im_notification(
+            &"字".repeat(MAX_IM_NOTIFICATION_CHARS)
+        ));
+        assert!(!valid_im_notification(
+            &"字".repeat(MAX_IM_NOTIFICATION_CHARS + 1)
+        ));
+        assert!(!valid_im_notification("  \n"));
     }
 
     #[test]
@@ -915,6 +1059,30 @@ mod tests {
         assert_eq!(wx.owner_device_id.as_deref(), Some("ubuntu"));
         assert_eq!(wx.state, FleetBotState::Listening);
         assert!(wx.can_migrate);
+
+        // Prefer a remote Feishu binding over local Telegram, even though the
+        // channel list is in display order and no session has been selected.
+        assert_eq!(view.notification_target(1000), Some(fs));
+        let mut changed = view.clone();
+        changed
+            .channels
+            .iter_mut()
+            .find(|ch| ch.bot_type == "feishu")
+            .unwrap()
+            .paired = false;
+        let cutoff = 1000 + 12 * 60 * 60 * 1000;
+        assert_eq!(changed.notification_target(1000), Some(wx));
+        assert_eq!(changed.notification_target(cutoff - 1), Some(wx));
+        // The same digest expires without a new event from the owner.
+        assert_eq!(changed.notification_target(cutoff), Some(tg));
+        assert_eq!(changed.notification_target(999), Some(tg));
+        changed
+            .channels
+            .iter_mut()
+            .find(|ch| ch.bot_type == "telegram")
+            .unwrap()
+            .owner_online = false;
+        assert!(changed.notification_target(cutoff).is_none());
 
         // Cloud node is excluded; online CLI server ranks ahead of Desktop.
         assert_eq!(view.host_candidates.len(), 2);

@@ -15,12 +15,14 @@ pub mod html_preview;
 pub mod jbots_updates;
 pub mod mcp;
 pub mod native_hooks;
+pub mod permission_guide;
 pub mod product_capability_ops;
 pub mod product_control;
 pub mod product_control_owner_registry;
 pub mod product_release;
 pub use openbitfun_core_types::product_search;
 pub mod remote_control;
+pub mod remote_desktop;
 pub mod remote_surface;
 pub mod research_display;
 #[cfg(feature = "external-sources")]

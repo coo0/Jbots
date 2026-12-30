@@ -63,10 +63,10 @@ const CATALOG: Record<string, Record<string, unknown>> = {
   },
 };
 
-async function openFleet(fleetModels?: Record<string, Record<string, unknown>>, options?: BackendOptions) {
+async function openFleet(fleetModels?: Record<string, Record<string, unknown>>, options?: BackendOptions, viewer = "desktop") {
   const backend = createBackend(options);
   const host = fleetObpHost(backend, { fleet: ENTRY, navigator: navigator(), ...(fleetModels ? { fleetModels } : {}) });
-  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers, params: { viewer } } });
   await app.waitFor("nav-library");
   return { app, host, backend };
 }
@@ -137,9 +137,19 @@ test("a session on another device reads the catalog relative to that device", as
   await openSession(app, "Build release");
   await app.waitFor("composer");
   await app.press("bot-capsule-trigger");
-  await app.waitFor("text:linux-box · This device");
+  await app.waitFor("id:model-device-dev-b >> text:linux-box");
+  // "This device" is the machine in front of the user, not the session's owner.
+  expect(app.shows("text:linux-box · This device")).toBe(false);
+  expect(app.shows("text:MacBook · This device")).toBe(true);
   expect(fleetModelsRequests(host).some(request => request.deviceId === "dev-b")).toBe(true);
-  expect(app.shows("id:model-device-dev-a >> text:MacBook")).toBe(true);
+});
+
+test("a browser names every device in the model picker and calls none of them this device", async () => {
+  const { app } = await openFleet(CATALOG, undefined, "browser");
+  await openSession(app, "Fix flaky test");
+  await app.press("bot-capsule-trigger");
+  await app.waitFor("id:model-device-dev-a >> text:MacBook");
+  expect(app.shows("text:MacBook · This device")).toBe(false);
 });
 
 test("the reasoning settings in a remote session model menu update the session's owner", async () => {
@@ -234,6 +244,33 @@ test("a saved model removed from the fleet catalog is not labelled from a stale 
   await app.type("model-picker-search", "Primary model");
   await app.waitFor("No matching models");
   expect(host.fleetCalls.some(call => call.command === "update_session_model")).toBe(false);
+});
+
+test("a long provider name stays inside the model picker before and after selection", async () => {
+  const provider = "partner-us-east-primary-proxy-long-route-channel-custom-enterprise-llm-01";
+  const catalog = { "": { revision: 4, devices: [
+    { deviceId: "dev-a", name: "MacBook", state: "online", online: true, isThisDevice: true,
+      models: [{ ...model("cfg-primary", "Test", "cfg-primary", true, true), label: "test", detail: provider }] },
+  ] } };
+  const { app } = await openFleet(catalog);
+  await openSession(app, "Fix flaky test");
+  await app.press("bot-capsule-trigger");
+  await app.press("model-picker-provider-filter");
+  const option = `model-provider-${provider}`;
+  await app.waitFor(option);
+  const picker = app.layout("id:model-picker")!;
+  const row = app.layout(option)!;
+  const label = app.layout(`label:${option} >> text:${provider}`)!;
+  expect(row.x + row.width).toBeLessThanOrEqual(picker.x + picker.width);
+  expect(label.x + label.width).toBeLessThanOrEqual(row.x + row.width);
+  expect(row.height).toBeLessThanOrEqual(app.layout("model-provider-all")!.height + 1);
+
+  await app.press(option);
+  const selected = `label:model-picker-provider-filter >> text:${provider}`;
+  await app.waitFor(selected);
+  const trigger = app.layout("model-picker-provider-filter")!;
+  const selectedLabel = app.layout(selected)!;
+  expect(selectedLabel.x + selectedLabel.width).toBeLessThanOrEqual(trigger.x + trigger.width);
 });
 
 test("model search combines device and model terms, filters providers and selects a qualified result with the keyboard", async () => {
@@ -652,5 +689,22 @@ test("the model search field stays put as a phone or desktop query narrows to no
     await app.clear("model-picker-search");
     await app.waitFor("label:model-option-cfg-primary");
     expect(Math.abs(fieldY() - original)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("the open model picker stays attached when the composer changes its layout", async () => {
+  const { app } = await openFleet(CATALOG);
+  await openSession(app, "Fix flaky test");
+  await app.press("bot-capsule-trigger");
+  await app.waitFor("model-picker-search");
+  for (const [width, height] of [[390, 844], [1280, 720]]) {
+    await app.setViewport(width, height);
+    await app.waitFor("bot-capsule-trigger");
+    const search = app.layout("model-picker-search")!;
+    const trigger = app.layout("bot-capsule-trigger")!;
+    expect(search.y).toBeGreaterThan(20);
+    expect(search.y + search.height).toBeLessThan(trigger.y);
+    expect(search.x).toBeLessThan(trigger.x + trigger.width);
+    expect(search.x + search.width).toBeGreaterThan(trigger.x);
   }
 });

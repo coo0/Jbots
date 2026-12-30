@@ -5,6 +5,8 @@
 // backend would send back; pushed frames arrive as `openbitfun.obpFrames`.
 
 import { host } from "nsh";
+import { createMobileShell } from "../../../apps/mobile-nsh/src/mobileShell";
+import { installWindowShell } from "../../src/bridge";
 import { installWebSocketBackend } from "../../src/servedBackend";
 import type { ObpSocket } from "../../src/webSocketConnection";
 
@@ -38,4 +40,10 @@ function createHostSocket(url: string): ObpSocket {
   return socket;
 }
 
-installWebSocketBackend("ws://127.0.0.1:47610/obp", { createSocket: createHostSocket });
+installWebSocketBackend("ws://127.0.0.1:47610/obp", {
+  createSocket: createHostSocket,
+  // Who looks at the host: a browser tab (default), `viewer: "desktop"` for the
+  // host's own window, or `viewer: "phone"` for the phone app.
+  browserShell: host.params.viewer !== "desktop",
+});
+if (host.params.viewer === "phone") installWindowShell(createMobileShell());

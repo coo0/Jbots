@@ -1,7 +1,7 @@
 ; The 1.x supervisor waits for shutdown and relaunches the original executable.
 Unicode true
-Name "OpenBitFun 1.x to 2.0.0 Preview"
-OutFile "OpenBitFun-Desktop-2.0.0-preview-windows-x64-from-v1.exe"
+Name "OpenBitFun 1.x to 2.0.0 Preview 2"
+OutFile "OpenBitFun-Desktop-2.0.0-preview.2-windows-x64-from-v1.exe"
 RequestExecutionLevel user
 SilentInstall silent
 SetCompress off
@@ -32,7 +32,7 @@ Section
   ${EndIf}
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
-  File /oname=preview.exe "OpenBitFun-Desktop-2.0.0-preview-windows-x64.exe"
+  File /oname=preview.exe "OpenBitFun-Desktop-2.0.0-preview.2-windows-x64.exe"
   ClearErrors
   ExecWait '"$PLUGINSDIR\preview.exe" /SP- $5 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="$INSTDIR"' $4
   IfErrors invalid

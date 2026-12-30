@@ -1,4 +1,4 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { formatCount } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { isSkillDisabled, type SkillRecord } from "../skillsCatalogStore";
@@ -7,6 +7,7 @@ import { compactLayout, layout, palette, space, textStyle, uiFontWeight } from "
 import { ChoiceCheckbox } from "../ui/ChoiceIndicator";
 import { FloatingNotice, ModalDialog } from "../ui/overlays";
 import { Button, InlineBanner, InlineConfirmBar, InputBox, SearchField } from "../ui/primitives";
+import { desktopWheelLineHeight } from "../ui/motion";
 import { InsetGroup } from "../ui/studio";
 import { LibraryModalField, LibraryPresetChip } from "./LibraryChrome";
 
@@ -70,6 +71,8 @@ export function SkillGroupEditor(props: {
       open
       title={props.draft.readOnly ? initial.name : tr(props.draft.original ? "skills.groups.edit" : "skills.groups.create")}
       size="lg"
+      height={690}
+      scrollable={false}
       accessibilityLabel="skill-group-editor"
       onClose={close}
       onSubmit={props.draft.readOnly ? undefined : () => void save()}
@@ -124,7 +127,7 @@ export function SkillGroupEditor(props: {
         </If>
       }
     >
-      <View style={{ gap: space.lg }}>
+      <View style={{ gap: space.lg, flex: 1, minHeight: 0 }}>
         <If when={!props.draft.readOnly}>
           <LibraryModalField label={tr("skills.groups.name")}>
             <InputBox
@@ -142,6 +145,7 @@ export function SkillGroupEditor(props: {
         </If>
         <LibraryModalField
           label={tr("skills.title")}
+          style={{ flex: 1, minHeight: 0 }}
           right={
             <Text style={textStyle("caption", { tabular: true })}>
               {tr("skills.groups.selectedProgress", {
@@ -151,7 +155,7 @@ export function SkillGroupEditor(props: {
             </Text>
           }
         >
-          <View style={{ gap: space.sm }}>
+          <View style={{ gap: space.sm, flex: 1, minHeight: 0 }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
               <SearchField
                 size="sm"
@@ -175,64 +179,66 @@ export function SkillGroupEditor(props: {
               <InlineBanner tone="neutral" message={tr("skills.groups.catalogUnavailable")} />
             </If>
             <If when={error()}>{message => <FloatingNotice tone="warning" message={message()} />}</If>
-            <If when={visible().length === 0}>
-              <Text style={textStyle("caption")}>{tr("skills.groups.noMatchingSkills")}</Text>
-            </If>
-            <If when={visible().length > 0}>
-              <InsetGroup>
-                <Each of={visible()} key={item => item.key}>
-                  {(item, index) => {
-                    const title = () => item().skill?.name ?? item().key;
-                    const detail = () => {
-                      const { skill, key } = item();
-                      if (!skill) return tr(props.catalogComplete ? "skills.groups.unavailableMember" : "skills.groups.unresolvedMember");
-                      return [skill.sourceLabel, skill.description, isSkillDisabled(key) ? tr("skills.groups.globalDisabled") : ""]
-                        .filter(Boolean).join(" · ");
-                    };
-                    const content = () => (
-                      <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-                        <Text style={{ ...textStyle("label"), fontWeight: uiFontWeight("500"), numberOfLines: 1, textOverflow: "ellipsis" }}>
-                          {title()}
-                        </Text>
-                        <Text style={{ ...textStyle("caption"), numberOfLines: 1, textOverflow: "ellipsis" }}>
-                          {detail()}
-                        </Text>
-                      </View>
-                    );
-                    const rowStyle = () => ({
-                      minHeight: compactLayout() ? layout.touchTarget : 44,
-                      paddingVertical: space.sm,
-                      paddingHorizontal: space.md,
-                      borderTopWidth: index() > 0 ? 1 : 0,
-                      borderColor: palette().borderSubtle,
-                    });
-                    return (
-                      <If
-                        when={props.draft.readOnly}
-                        else={
-                          <ChoiceCheckbox
-                            checked={selected().has(item().key)}
-                            disabled={props.saving}
-                            accessibilityLabel={`${title()}. ${detail()}`}
-                            testID={`skill-group-editor-member-${item().key}`}
-                            style={rowStyle()}
-                            onChange={checked => {
-                              const key = item().key;
-                              keys.update(current => checked ? [...new Set([...current, key])] : current.filter(member => member !== key));
-                              error.set("");
-                            }}
-                          >
-                            {content()}
-                          </ChoiceCheckbox>
-                        }
-                      >
-                        <View style={rowStyle()}>{content()}</View>
-                      </If>
-                    );
-                  }}
-                </Each>
-              </InsetGroup>
-            </If>
+            <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
+              <If when={visible().length === 0}>
+                <Text style={textStyle("caption")}>{tr("skills.groups.noMatchingSkills")}</Text>
+              </If>
+              <If when={visible().length > 0}>
+                <InsetGroup>
+                  <Each of={visible()} key={item => item.key}>
+                    {(item, index) => {
+                      const title = () => item().skill?.name ?? item().key;
+                      const detail = () => {
+                        const { skill, key } = item();
+                        if (!skill) return tr(props.catalogComplete ? "skills.groups.unavailableMember" : "skills.groups.unresolvedMember");
+                        return [skill.sourceLabel, skill.description, isSkillDisabled(key) ? tr("skills.groups.globalDisabled") : ""]
+                          .filter(Boolean).join(" · ");
+                      };
+                      const content = () => (
+                        <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
+                          <Text style={{ ...textStyle("label"), fontWeight: uiFontWeight("500"), numberOfLines: 1, textOverflow: "ellipsis" }}>
+                            {title()}
+                          </Text>
+                          <Text style={{ ...textStyle("caption"), numberOfLines: 1, textOverflow: "ellipsis" }}>
+                            {detail()}
+                          </Text>
+                        </View>
+                      );
+                      const rowStyle = () => ({
+                        minHeight: compactLayout() ? layout.touchTarget : 44,
+                        paddingVertical: space.sm,
+                        paddingHorizontal: space.md,
+                        borderTopWidth: index() > 0 ? 1 : 0,
+                        borderColor: palette().borderSubtle,
+                      });
+                      return (
+                        <If
+                          when={props.draft.readOnly}
+                          else={
+                            <ChoiceCheckbox
+                              checked={selected().has(item().key)}
+                              disabled={props.saving}
+                              accessibilityLabel={`${title()}. ${detail()}`}
+                              testID={`skill-group-editor-member-${item().key}`}
+                              style={rowStyle()}
+                              onChange={checked => {
+                                const key = item().key;
+                                keys.update(current => checked ? [...new Set([...current, key])] : current.filter(member => member !== key));
+                                error.set("");
+                              }}
+                            >
+                              {content()}
+                            </ChoiceCheckbox>
+                          }
+                        >
+                          <View style={rowStyle()}>{content()}</View>
+                        </If>
+                      );
+                    }}
+                  </Each>
+                </InsetGroup>
+              </If>
+            </Scroll>
           </View>
         </LibraryModalField>
       </View>

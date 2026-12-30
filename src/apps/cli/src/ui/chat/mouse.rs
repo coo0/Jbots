@@ -25,6 +25,10 @@ impl ChatView {
         self.pending_agent_action.take()
     }
 
+    pub(crate) fn take_pending_session_switch(&mut self) -> Option<String> {
+        self.pending_session_switch.take()
+    }
+
     pub(crate) fn take_pending_subagent_action(&mut self) -> Option<SubagentSelectorAction> {
         self.pending_subagent_action.take()
     }
@@ -56,7 +60,9 @@ impl ChatView {
             return true;
         }
         if self.session_selector.captures_mouse(mouse) {
-            self.session_selector.handle_mouse_event(mouse);
+            if let SessionAction::Switch(item) = self.session_selector.handle_mouse_event(mouse) {
+                self.pending_session_switch = Some(item.session_id);
+            }
             return true;
         }
         if self.skill_selector.captures_mouse(mouse) {

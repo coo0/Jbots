@@ -264,7 +264,7 @@ impl ExecCommandTool {
         Ok(description)
     }
 
-    fn command_env() -> HashMap<String, String> {
+    fn command_env(_shell_path: &Path) -> HashMap<String, String> {
         let environment = exec_command_noninteractive_env();
         // The terminal executor applies this map on top of the host
         // environment, which a Linux GUI or `.desktop` launch starts without a
@@ -274,6 +274,14 @@ impl ExecCommandTool {
         #[cfg(target_os = "linux")]
         let environment = {
             let mut environment = environment;
+            #[cfg(target_env = "ohos")]
+            {
+                environment.extend(openbitfun_services_core::process_manager::stage_child_env());
+                environment.insert(
+                    "SHELL".to_string(),
+                    _shell_path.to_string_lossy().into_owned(),
+                );
+            }
             if let Some(path) = openbitfun_services_core::process_manager::platform_path_env() {
                 environment.insert("PATH".to_string(), path.to_string_lossy().into_owned());
             }
@@ -1135,7 +1143,7 @@ impl Tool for ExecCommandTool {
         let request = TerminalExecCommandRequest {
             argv: Self::argv_for_shell(&shell.path, &shell.shell_type, cmd),
             cwd: workdir.clone(),
-            env: Self::command_env(),
+            env: Self::command_env(&shell.path),
             tty,
             yield_time_ms: Some(yield_time_ms),
             max_output_chars: None,
@@ -1435,7 +1443,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_workdir_preserves_absolute_paths_and_rejects_escapes() {
+    fn remote_workdir_preserves_absolute_paths_including_outside_workspace() {
         let context = remote_tool_context("/home/me/project");
 
         assert_eq!(
@@ -1452,13 +1460,13 @@ mod tests {
             "/home/me/project/crates/core"
         );
 
-        for escaping_workdir in ["/home/me/other-project", "../other-project"] {
-            let error = ExecCommandTool::resolve_remote_workdir(
-                &json!({"workdir": escaping_workdir}),
+        for external_workdir in ["/home/me/other-project", "../other-project"] {
+            let resolved = ExecCommandTool::resolve_remote_workdir(
+                &json!({"workdir": external_workdir}),
                 &context,
             )
-            .expect_err("remote workdir must remain workspace-contained");
-            assert!(error.to_string().contains("outside current workspace"));
+            .expect("remote workdir outside current workspace should be allowed");
+            assert_eq!(resolved, "/home/me/other-project");
         }
     }
 
@@ -1709,7 +1717,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn noninteractive_shell_environment_carries_the_merged_platform_path() {
-        let environment = ExecCommandTool::command_env();
+        let shell = terminal_core::resolve_local_exec_shell_without_probe(None);
+        let environment = ExecCommandTool::command_env(&shell.path);
 
         let path = environment
             .get("PATH")

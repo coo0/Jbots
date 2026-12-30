@@ -1,4 +1,5 @@
 // Live session title synchronization across workbench tabs, header, and sidebar:
+// - a manual rename survives a turn save and a tool question;
 // - stale in-flight `fleet_navigator` snapshots or late `agentic://session-created`
 //   events never revert a generated title back to "新会话";
 // - background session tabs and peer-device sessions update immediately on
@@ -6,7 +7,7 @@
 // - non-fleet in-flight session catalog reads cannot revert a generated title.
 
 import { expect, open, test } from "nsh/test";
-import { createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow } from "./support";
+import { type BackendCall, createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 const ZH_LOCALE_STORAGE = { "openbitfun.nsh.locale.v1": "zh-CN" };
@@ -53,6 +54,75 @@ function fleetNav(
     ],
   };
 }
+
+test("a manual rename survives the next turn and the Fleet refresh for a tool question", async () => {
+  let runtimeTitle = "NSH skeleton";
+  const row = fleetSessionRow("dev-a", "workspace-1", "session-1", runtimeTitle);
+  const nav = fleetNav(1, [row, fleetSessionRow("dev-a", "workspace-1", "session-2", "Terminal migration")], []);
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"]!;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as BackendCall;
+    if (action === "list_pending_permission_requests") return { ok: true, value: [] };
+    if (action === "fleet_attention") return { ok: true, value: { revision: nav.revision, groups: [], badge: 0 } };
+    const reply = invoke(data);
+    // The next turn persists the runtime's title, even if a client has
+    // independently edited the catalogue through save_session_metadata.
+    if (action === "save_session_metadata") row.title = (request as { metadata: { sessionName: string } }).metadata.sessionName;
+    if (action === "update_session_title") {
+      runtimeTitle = (request as { title: string }).title;
+      row.title = runtimeTitle;
+    }
+    if (action === "submit_user_message") row.title = runtimeTitle;
+    return reply;
+  };
+  const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
+  const app = await open("./fixtures/obpApp.tsx", {
+    ...DESKTOP, platform: "windows", host: { handlers: host.handlers },
+  });
+  // Open a second session so the desktop workbench shows the tabs.
+  await app.waitFor("id:sidebar-session-session-2");
+  await app.press("id:sidebar-session-session-2");
+  await app.press("id:sidebar-session-session-1");
+  await app.waitFor("id:workbench-session-dev-a/session-1 >> text:NSH skeleton");
+  await app.press("thread-actions-trigger");
+  await app.press("Rename");
+  await app.clear("session-rename");
+  await app.type("session-rename", "Landscape");
+  await app.submit("session-rename");
+  await app.waitFor("id:sidebar-session-session-1 >> text:Landscape");
+
+  await app.type("composer", "Draw a mountain lake");
+  await app.press("Send");
+  await app.waitUntil(() => backend.userMessages.length === 1);
+  row.status = "waiting";
+  row.needsAttention = true;
+  nav.revision++;
+  await app.host.send("openbitfun.obpFrames", [
+    JSON.stringify({ jsonrpc: "2.0", method: "event", params: {
+      seq: 1, origin: "dev-a", event: "backend-event-toolawaitinguserinput",
+      payload: {
+        type: "ToolAwaitingUserInput",
+        value: {
+          session_id: "session-1",
+          tool_id: "ask-style",
+          questions: { questions: [{
+            question: "Which style?", header: "Style", multiSelect: false,
+            options: [{ label: "Ink", description: "Ink wash" }, { label: "Oil", description: "Oil painting" }],
+          }] },
+        },
+      },
+    } }),
+    JSON.stringify({ jsonrpc: "2.0", method: "event", params: {
+      seq: 2, origin: "dev-a", event: "fleet://index-changed", payload: { revision: nav.revision },
+    } }),
+  ]);
+  await app.waitFor("Which style?");
+  await app.waitFor("id:sidebar-session-session-1 >> label:Needs you");
+  expect(app.shows("id:session-header >> text:Landscape")).toBe(true);
+  expect(app.shows("id:sidebar-session-session-1 >> text:Landscape")).toBe(true);
+  expect(app.shows("id:workbench-session-dev-a/session-1 >> text:Landscape")).toBe(true);
+});
 
 test("fleet mode: stale fleet_navigator and late session-created never revert a generated title back to 新会话", async () => {
   let navRevision = 2;

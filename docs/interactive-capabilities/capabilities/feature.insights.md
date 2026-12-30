@@ -60,7 +60,7 @@ Distill your recent conversations, project activity, and model usage into an eng
 3. 点击「生成报告」，也可以打开已有的报告。
    Generate a report or open a previous report.
 
-入口 / Entry: 设置 → 设备 → 活动与用量 → 会话洞察 / Settings → Device → Activity & usage → Insights (`⌘K / Ctrl+K`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 活动与用量 → 会话洞察（或按 ⌘K / Ctrl+K 搜索「洞察」） / Settings (⌘, / Ctrl+,) → Device → Activity & usage → Insights (or press ⌘K / Ctrl+K and search "Insights") (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -90,8 +90,8 @@ Distill your recent conversations, project activity, and model usage into an eng
   - Press ⌘K / Ctrl+K and search for Insights to open it.
 - 刚装好还没数据时：需要先积累一定量的真实会话互动，Insights 才能提炼出有价值的模式分析。
   - New install? Run a few real coding or assistant sessions first so Insights has meaningful activity to analyze.
-- 和「调用统计」怎么配合看？查账单级 Token 明细去「设置 → 数据与维护 → 调用统计」；看工作内容总结与提效建议来「洞察」。
-  - Insights vs Call Statistics: visit Settings → Data & Maintenance → Call Statistics for raw token charts, and Insights for narrative retrospectives and workflow coaching.
+- 和用量图表在同一页：前往「设置 → 设备 → 活动与用量」即可在「用量统计 / 活动日历」与「会话洞察」之间随时切换对照。
+  - Right beside usage charts: open Settings → Device → Activity & usage to switch seamlessly between token/calendar metrics and narrative Insights.
 
 关联条目 / Related: `setting.data.usage`, `setting.application.appearance`, `feature.ai-assistant`
 

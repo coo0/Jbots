@@ -2994,6 +2994,12 @@ impl serde::Serialize for PeerFeatureFlag {
         if self.ipv6_public_addr_provider {
             len += 1;
         }
+        if self.overlay_owner_peer_id.is_some() {
+            len += 1;
+        }
+        if self.disable_relay_data {
+            len += 1;
+        }
         if self.obf_controller {
             len += 1;
         }
@@ -3031,6 +3037,12 @@ impl serde::Serialize for PeerFeatureFlag {
         if self.ipv6_public_addr_provider {
             struct_ser.serialize_field("ipv6_public_addr_provider", &self.ipv6_public_addr_provider)?;
         }
+        if let Some(v) = self.overlay_owner_peer_id.as_ref() {
+            struct_ser.serialize_field("overlay_owner_peer_id", v)?;
+        }
+        if self.disable_relay_data {
+            struct_ser.serialize_field("disable_relay_data", &self.disable_relay_data)?;
+        }
         if self.obf_controller {
             struct_ser.serialize_field("obf_controller", &self.obf_controller)?;
         }
@@ -3066,6 +3078,10 @@ impl<'de> serde::Deserialize<'de> for PeerFeatureFlag {
             "disableP2p",
             "ipv6_public_addr_provider",
             "ipv6PublicAddrProvider",
+            "overlay_owner_peer_id",
+            "overlayOwnerPeerId",
+            "disable_relay_data",
+            "disableRelayData",
             "obf_controller",
             "obfController",
         ];
@@ -3083,6 +3099,8 @@ impl<'de> serde::Deserialize<'de> for PeerFeatureFlag {
             NeedP2p,
             DisableP2p,
             Ipv6PublicAddrProvider,
+            OverlayOwnerPeerId,
+            DisableRelayData,
             ObfController,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
@@ -3116,6 +3134,8 @@ impl<'de> serde::Deserialize<'de> for PeerFeatureFlag {
                             "needP2p" | "need_p2p" => Ok(GeneratedField::NeedP2p),
                             "disableP2p" | "disable_p2p" => Ok(GeneratedField::DisableP2p),
                             "ipv6PublicAddrProvider" | "ipv6_public_addr_provider" => Ok(GeneratedField::Ipv6PublicAddrProvider),
+                            "overlayOwnerPeerId" | "overlay_owner_peer_id" => Ok(GeneratedField::OverlayOwnerPeerId),
+                            "disableRelayData" | "disable_relay_data" => Ok(GeneratedField::DisableRelayData),
                             "obfController" | "obf_controller" => Ok(GeneratedField::ObfController),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
@@ -3147,6 +3167,8 @@ impl<'de> serde::Deserialize<'de> for PeerFeatureFlag {
                 let mut need_p2p__ = None;
                 let mut disable_p2p__ = None;
                 let mut ipv6_public_addr_provider__ = None;
+                let mut overlay_owner_peer_id__ = None;
+                let mut disable_relay_data__ = None;
                 let mut obf_controller__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
@@ -3216,6 +3238,20 @@ impl<'de> serde::Deserialize<'de> for PeerFeatureFlag {
                             }
                             ipv6_public_addr_provider__ = Some(map_.next_value()?);
                         }
+                        GeneratedField::OverlayOwnerPeerId => {
+                            if overlay_owner_peer_id__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("overlayOwnerPeerId"));
+                            }
+                            overlay_owner_peer_id__ =
+                                map_.next_value::<::std::option::Option<::pbjson::private::NumberDeserialize<_>>>()?.map(|x| x.0)
+                            ;
+                        }
+                        GeneratedField::DisableRelayData => {
+                            if disable_relay_data__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("disableRelayData"));
+                            }
+                            disable_relay_data__ = Some(map_.next_value()?);
+                        }
                         GeneratedField::ObfController => {
                             if obf_controller__.is_some() {
                                 return Err(serde::de::Error::duplicate_field("obfController"));
@@ -3236,6 +3272,8 @@ impl<'de> serde::Deserialize<'de> for PeerFeatureFlag {
                     need_p2p: need_p2p__.unwrap_or_default(),
                     disable_p2p: disable_p2p__.unwrap_or_default(),
                     ipv6_public_addr_provider: ipv6_public_addr_provider__.unwrap_or_default(),
+                    overlay_owner_peer_id: overlay_owner_peer_id__,
+                    disable_relay_data: disable_relay_data__.unwrap_or_default(),
                     obf_controller: obf_controller__.unwrap_or_default(),
                 })
             }
@@ -3260,6 +3298,15 @@ impl serde::Serialize for PortForwardConfigPb {
         if self.socket_type != 0 {
             len += 1;
         }
+        if self.comment.is_some() {
+            len += 1;
+        }
+        if self.bind_scope_id != 0 {
+            len += 1;
+        }
+        if self.dst_scope_id != 0 {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("common.PortForwardConfigPb", len)?;
         if let Some(v) = self.bind_addr.as_ref() {
             struct_ser.serialize_field("bind_addr", v)?;
@@ -3271,6 +3318,15 @@ impl serde::Serialize for PortForwardConfigPb {
             let v = SocketType::try_from(self.socket_type)
                 .map_err(|_| serde::ser::Error::custom(format!("Invalid variant {}", self.socket_type)))?;
             struct_ser.serialize_field("socket_type", &v)?;
+        }
+        if let Some(v) = self.comment.as_ref() {
+            struct_ser.serialize_field("comment", v)?;
+        }
+        if self.bind_scope_id != 0 {
+            struct_ser.serialize_field("bind_scope_id", &self.bind_scope_id)?;
+        }
+        if self.dst_scope_id != 0 {
+            struct_ser.serialize_field("dst_scope_id", &self.dst_scope_id)?;
         }
         struct_ser.end()
     }
@@ -3288,6 +3344,11 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfigPb {
             "dstAddr",
             "socket_type",
             "socketType",
+            "comment",
+            "bind_scope_id",
+            "bindScopeId",
+            "dst_scope_id",
+            "dstScopeId",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -3295,6 +3356,9 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfigPb {
             BindAddr,
             DstAddr,
             SocketType,
+            Comment,
+            BindScopeId,
+            DstScopeId,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -3319,6 +3383,9 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfigPb {
                             "bindAddr" | "bind_addr" => Ok(GeneratedField::BindAddr),
                             "dstAddr" | "dst_addr" => Ok(GeneratedField::DstAddr),
                             "socketType" | "socket_type" => Ok(GeneratedField::SocketType),
+                            "comment" => Ok(GeneratedField::Comment),
+                            "bindScopeId" | "bind_scope_id" => Ok(GeneratedField::BindScopeId),
+                            "dstScopeId" | "dst_scope_id" => Ok(GeneratedField::DstScopeId),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -3341,6 +3408,9 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfigPb {
                 let mut bind_addr__ = None;
                 let mut dst_addr__ = None;
                 let mut socket_type__ = None;
+                let mut comment__ = None;
+                let mut bind_scope_id__ = None;
+                let mut dst_scope_id__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::BindAddr => {
@@ -3361,12 +3431,37 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfigPb {
                             }
                             socket_type__ = Some(map_.next_value::<SocketType>()? as i32);
                         }
+                        GeneratedField::Comment => {
+                            if comment__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("comment"));
+                            }
+                            comment__ = map_.next_value()?;
+                        }
+                        GeneratedField::BindScopeId => {
+                            if bind_scope_id__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("bindScopeId"));
+                            }
+                            bind_scope_id__ =
+                                Some(map_.next_value::<::pbjson::private::NumberDeserialize<_>>()?.0)
+                            ;
+                        }
+                        GeneratedField::DstScopeId => {
+                            if dst_scope_id__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("dstScopeId"));
+                            }
+                            dst_scope_id__ =
+                                Some(map_.next_value::<::pbjson::private::NumberDeserialize<_>>()?.0)
+                            ;
+                        }
                     }
                 }
                 Ok(PortForwardConfigPb {
                     bind_addr: bind_addr__,
                     dst_addr: dst_addr__,
                     socket_type: socket_type__.unwrap_or_default(),
+                    comment: comment__,
+                    bind_scope_id: bind_scope_id__.unwrap_or_default(),
+                    dst_scope_id: dst_scope_id__.unwrap_or_default(),
                 })
             }
         }

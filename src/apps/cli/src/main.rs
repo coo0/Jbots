@@ -20,6 +20,7 @@ mod agent;
 mod chat_state;
 mod config;
 mod daemon;
+mod desktop_access;
 mod diagnostics;
 mod dispatch;
 mod fleet_host;
@@ -889,11 +890,30 @@ enum DaemonAction {
 
 #[derive(Subcommand, Clone, Copy)]
 enum RemoteControlAction {
+    /// Show or switch whether your other devices may open this desktop (off by default)
+    ///
+    /// Turning it on asks for this device's login password (macOS, Linux) or an
+    /// administrator's approval (Windows). The password is checked once and not
+    /// stored. The switch is shared with the desktop app on this machine.
+    Desktop {
+        #[command(subcommand)]
+        action: Option<DesktopAccessAction>,
+    },
     /// Show whether remote control is on and what this device's host is doing
     Status,
     /// Allow your other devices to control this one
     On,
     /// Stop serving remote control on this device
+    Off,
+}
+
+#[derive(Subcommand, Clone, Copy)]
+enum DesktopAccessAction {
+    /// Show whether remote desktop control is on
+    Status,
+    /// Allow remote desktop control after confirming it on this device
+    On,
+    /// Refuse remote desktop control and end open sessions
     Off,
 }
 
@@ -1018,15 +1038,23 @@ async fn initialize_terminal_service() {
         }
     }
 
+    // Windows refreshes the OS baseline per session; only directory anchors are
+    // snapshotted here (new managed installations require host restart).
+    // Other platforms retain their original process-PATH merge.
     if let Ok(runtime_manager) = RuntimeManager::new() {
-        let current_path = std::env::var("PATH").ok();
-        if let Some(merged_path) = runtime_manager.merged_path_env(current_path.as_deref()) {
-            terminal_config
-                .env
-                .insert("PATH".to_string(), merged_path.clone());
-            #[cfg(windows)]
-            {
-                terminal_config.env.insert("Path".to_string(), merged_path);
+        #[cfg(windows)]
+        {
+            let path_entries = runtime_manager.terminal_path_entries();
+            terminal_config.set_session_path_entries(
+                path_entries.managed_prefix,
+                path_entries.platform_suffix,
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let process_path = std::env::var("PATH").ok();
+            if let Some(path) = runtime_manager.merged_path_env(process_path.as_deref()) {
+                terminal_config.env.insert("PATH".to_string(), path);
             }
         }
     } else {
@@ -1789,7 +1817,14 @@ async fn run_cli() -> Result<()> {
         }
 
         Some(Commands::RemoteControl { action }) => {
-            root_handlers::handle_remote_control(action.unwrap_or(RemoteControlAction::Status))?;
+            match action.unwrap_or(RemoteControlAction::Status) {
+                RemoteControlAction::Desktop { action } => {
+                    desktop_access::run(action.unwrap_or(DesktopAccessAction::Status)).await?;
+                }
+                RemoteControlAction::Status => root_handlers::handle_remote_control(None)?,
+                RemoteControlAction::On => root_handlers::handle_remote_control(Some(true))?,
+                RemoteControlAction::Off => root_handlers::handle_remote_control(Some(false))?,
+            }
         }
 
         Some(Commands::Daemon { action }) => match action {

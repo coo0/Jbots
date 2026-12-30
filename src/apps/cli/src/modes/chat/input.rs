@@ -755,7 +755,7 @@ impl ChatMode {
     ) -> Result<NonKeyEventOutcome> {
         let mut outcome = NonKeyEventOutcome::default();
         match event {
-            Event::Mouse(mouse) => {
+            Event::Mouse(mouse) if !context.chat_view.github_link_visible() => {
                 if context.chat_view.command_palette_captures_mouse(&mouse) {
                     let action = context.chat_view.command_palette_handle_mouse(&mouse);
                     match action {
@@ -899,6 +899,9 @@ impl ChatMode {
                     context
                         .this
                         .activate_mcp_item(item, context.chat_view, context.chat_state);
+                }
+                if let Some(session_id) = context.chat_view.take_pending_session_switch() {
+                    Self::apply_exit_reason(ChatExitReason::SwitchSession(session_id), context);
                 }
                 outcome.request_redraw = true;
             }

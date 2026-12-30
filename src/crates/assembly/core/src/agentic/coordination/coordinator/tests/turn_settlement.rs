@@ -4,6 +4,7 @@ use super::super::{
     lineage_post_admission_cancellation_error, lineage_session_is_settling_without_active_state,
     revoke_interrupted_turn_intent_or_observe_commit, validate_required_lineage_turns_settled,
     ActiveSubagentExecution, ConversationCoordinator, InterruptedTurnIntentState,
+    SettledSubagentTurn, SubagentResult, SubagentResultStatus,
 };
 use crate::agentic::core::{
     Message, ProcessingPhase, SessionConfig, SessionKind, SessionState, ToolCall,
@@ -295,6 +296,60 @@ async fn post_admission_state_write_failure_still_delivers_all_cancellation_sign
         "tool cancellation must run before the state write error is returned"
     );
     assert!(descendant_token.is_cancelled());
+}
+
+#[test]
+fn hidden_subagent_keeps_settled_text_and_reports_the_task_outcome() {
+    for (reason, success, text) in [
+        ("max_rounds", false, "Stopped at the round limit."),
+        ("repeated_tool_failures", false, "The tool kept failing."),
+        ("partial_truncated", false, "Truncated answer"),
+        ("empty_round", false, ""),
+        ("complete", false, ""),
+        ("complete", true, "Done"),
+        ("user_steering", true, ""),
+        ("background_quiet", true, ""),
+    ] {
+        let execution = ExecutionResult {
+            final_message: Message::assistant(text.to_string()),
+            total_rounds: 1,
+            success,
+            new_messages: Vec::new(),
+            finish_reason: FinishReason::Complete,
+            total_tools: 0,
+            duration_ms: 1,
+            partial_recovery_reason: None,
+            effective_finish_reason: reason.to_string(),
+            has_final_response: !text.is_empty(),
+        };
+        let turn = SettledSubagentTurn::from_execution(&execution, text.to_string(), "child");
+        assert_eq!(turn.response_text(), text, "{reason}");
+        let result = turn.into_task_result();
+        if success {
+            let result = result.expect("successful settlement");
+            assert_eq!(result.status, SubagentResultStatus::Completed);
+            assert_eq!(result.session_id(), Some("child"));
+            assert_eq!(result.text, text);
+        } else {
+            assert!(
+                matches!(result, Err(OpenBitFunError::Tool(message)) if message.contains(reason))
+            );
+        }
+    }
+}
+
+#[test]
+fn hidden_subagent_retains_partial_timeout_metadata() {
+    let partial = SubagentResult::partial_timeout("partial".into(), "deadline".into())
+        .with_session_id("child".into())
+        .with_ledger_event_id("event".into());
+    let turn = SettledSubagentTurn::Returned(partial);
+    assert_eq!(turn.response_text(), "partial");
+    let result = turn.into_task_result().expect("partial timeout");
+    assert!(result.is_partial_timeout());
+    assert_eq!(result.reason.as_deref(), Some("deadline"));
+    assert_eq!(result.session_id(), Some("child"));
+    assert_eq!(result.ledger_event_id(), Some("event"));
 }
 
 #[tokio::test]

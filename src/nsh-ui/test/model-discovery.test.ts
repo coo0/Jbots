@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
-import { mergedDiscoveredOptions, remoteDiscoveredModels } from "../src/modelDiscoveryStore";
-import { modelCatalog, modelCatalogProvider, modelDraft } from "../src/modelSettingsStore";
+import { buildTransientModelConfig, mergedDiscoveredOptions, remoteDiscoveredModels } from "../src/modelDiscoveryStore";
+import { modelCatalog, modelCatalogProvider, modelDraft, storedModels } from "../src/modelSettingsStore";
 
 test("model discovery matches each catalog entry at most once per result set", () => {
   const previousCatalog = modelCatalog();
@@ -67,5 +67,21 @@ test("model discovery preserves endpoint preference, remote limits and the local
     modelCatalog.set(previousCatalog);
     modelCatalogProvider.set(previousProvider);
     remoteDiscoveredModels.set(previousRemote);
+  }
+});
+
+test("connection probes discard stale request URLs only after routing changes", () => {
+  const previous = storedModels();
+  const baseUrl = "https://opencode.ai/inference/go/openai/v1";
+  const override = "https://proxy.example/custom";
+  try {
+    storedModels.set([{ id: "source", base_url: baseUrl, provider: "openai", request_url: override,
+      name: "Go", model_name: "test", enabled: true, api_key: "", category: "general_chat", capabilities: ["text_chat"] }]);
+    const draft = { ...modelDraft(), sourceId: "source", provider: "openai", baseUrl };
+    expect(buildTransientModelConfig(draft)?.request_url).toBe(override);
+    expect(buildTransientModelConfig({ ...draft, provider: "anthropic" })?.request_url).toBe(undefined);
+    expect(buildTransientModelConfig({ ...draft, baseUrl: "https://new.example/v1" })?.request_url).toBe(undefined);
+  } finally {
+    storedModels.set(previous);
   }
 });

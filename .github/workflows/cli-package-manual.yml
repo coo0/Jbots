@@ -37,6 +37,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.repository != 'coo0/Jbots'
     name: Prepare
     runs-on: ubuntu-latest
     outputs:
@@ -145,6 +146,7 @@ jobs:
           # Jammy runners may have conflicting LLVM libunwind development files.
           sudo apt-get install -y --no-install-recommends \
             libunwind-dev \
+            libpipewire-0.3-dev libclang-dev nasm \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
             libtesseract-dev \
@@ -202,7 +204,15 @@ jobs:
         shell: pwsh
         env:
           RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --release --target ${{ matrix.platform.target }} -p openbitfun-cli
+        run: cargo build --release --target ${{ matrix.platform.target }} -p openbitfun-cli --bin openbitfun -p openbitfun-remote-desktop --bin openbitfun-rd-service
+
+      # The packaging and installer scripts pick it up from the release directory.
+      - name: Provision the remote desktop sidecar
+        shell: bash
+        run: |
+          node scripts/ci/install-remote-desktop.mjs \
+            --target "${{ matrix.platform.target }}" \
+            --dir "target/${{ matrix.platform.target }}/release"
 
       - name: Test installer (Unix)
         if: runner.os != 'Windows'

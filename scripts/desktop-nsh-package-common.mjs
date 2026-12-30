@@ -15,6 +15,9 @@
 //   resources/dsh-profile/            DeepSeek Harness bridge
 //                                     (`acp/src/client/dsh_profile.rs::bundled_profile_source`)
 //                                     (`services-integrations/src/workspace_search/service.rs`)
+//   remote-desktop/rustdesk/          Managed RustDesk sidecar, viewer and AGPL-3.0 notices
+//                                     (macOS executables live under `Contents/Helpers`)
+//                                     (`services/remote-desktop/src/binaries.rs`)
 //
 // Product customization: `--product-config <path>` selects a product
 // definition (default `products/openbitfun/product.jsonc`). The package takes
@@ -47,13 +50,22 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  buildDesktopWebUiAsync,
   collectSourceFiles,
+  desktopWebSite,
+  desktopWebUiDisabled,
+  prepareDesktopWebUi,
   readNshVersion,
   resolveNshEnvironment,
 } from "./build-desktop-web-ui.mjs";
 import { ensureNsh, findMatchingNsh, pruneStaleNshRustCaches } from "./ci/install-nsh.mjs";
-import { baseSource, platformSource } from "./nsh-motion-runtime.mjs";
+import {
+  ensureRemoteDesktop,
+  findInstalledBinary,
+  remoteDesktopTargetDir,
+  rustdeskBinaryCandidates,
+  targetTripleToPlatformArch,
+} from "./ci/install-remote-desktop.mjs";
+import { platformSource } from "./nsh-motion-runtime.mjs";
 import { buildWithCargoInventory, isManagedBuildDirCargo } from "./cargo-build-inventory.mjs";
 import { runGcBestEffort } from "./cargo-target-gc.mjs";
 import { prepareWhiteboardRendererAsset, syncVendorAssets } from "./sync-nsh-vendor-assets.mjs";
@@ -73,6 +85,7 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The build stamp of a compiled DeepSeek Harness profile (`scripts/prepare-dsh-profile.mjs`). */
 const DSH_PROFILE_DIR = join(root, "packages/dsh-acp/dist-profile");
 const DSH_PROFILE_STAMP = ".openbitfun-bridge.json";
+const RUSTDESK_RESOURCE = "remote-desktop/rustdesk";
 // Prebuilt UI skips source hashing. Invalidate bundles from before the font asset change.
 const NATIVE_UI_STAMP_SCHEMA = 6;
 const BUNDLED_FONT_FAMILIES = ["fira-code"];
@@ -81,9 +94,9 @@ const PARALLEL_RELEASE_MIN_RAM_BYTES = 24 * 1024 * 1024 * 1024;
 
 /**
  * `--profile <p>`, `--target <triple>`, `--skip-build`, `--updater-archive`,
- * `--no-installer`, `--product-config <path>`.
+ * `--no-installer`, `--no-web`, `--product-config <path>`.
  */
-export function parseArgs(argv = process.argv.slice(2)) {
+export function parseArgs(argv = process.argv.slice(2), env = process.env) {
   const { productConfig, forwardArgs } = extractProductConfigArg(argv.filter(arg => arg !== "--"));
   const value = name => (forwardArgs.includes(name) ? forwardArgs[forwardArgs.indexOf(name) + 1] : undefined);
   const profile = value("--profile") ?? "release";
@@ -91,6 +104,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     profile,
     target: value("--target"),
     skipBuild: forwardArgs.includes("--skip-build"),
+    skipWeb: forwardArgs.includes("--no-web") || desktopWebUiDisabled(env),
     updaterArchive: forwardArgs.includes("--updater-archive"),
     noInstaller: forwardArgs.includes("--no-installer"),
     profileDir: profile === "dev" ? "debug" : profile,
@@ -279,7 +293,10 @@ export function runDesktopTargetGc({ profile, target = null, env = process.env, 
  */
 export function backendEnv(productEnv = {}, base = process.env) {
   const env = { ...base, ...productEnv };
-  if (env.TAURI_UPDATER_PUBKEY && !env.OPENBITFUN_NATIVE_UPDATER_PUBKEY) {
+  if (productEnv.OPENBITFUN_PRODUCT_ID === "jbots") {
+    delete env.OPENBITFUN_NATIVE_UPDATER_PUBKEY;
+    delete env.TAURI_UPDATER_PUBKEY;
+  } else if (env.TAURI_UPDATER_PUBKEY && !env.OPENBITFUN_NATIVE_UPDATER_PUBKEY) {
     env.OPENBITFUN_NATIVE_UPDATER_PUBKEY = env.TAURI_UPDATER_PUBKEY;
   }
   return env;
@@ -480,20 +497,40 @@ export function runnerCargoArgs({ profile, target, devServer = false, env = proc
   ];
 }
 
-export function backendCargoArgs({ profile, target }) {
+export function backendCargoArgs({ profile, target, platform = process.platform, env = process.env }) {
   const targetArgs = target ? ["--target", target] : [];
   const profileArgs = profile && profile !== "dev" ? ["--profile", profile] : [];
-  return ["build", "-p", "openbitfun-desktop", "--lib", ...profileArgs, ...targetArgs];
+  // Only Windows hosts a remote desktop through a system service.
+  const windows = target ? target.includes("-windows-") : platform === "win32";
+  return [
+    "build",
+    "-p",
+    "openbitfun-desktop",
+    "--lib",
+    ...(windows && !env.JBOTS_DESKTOP_VERSION ? ["-p", "openbitfun-remote-desktop", "--bin", "openbitfun-rd-service"] : []),
+    ...profileArgs,
+    ...targetArgs,
+  ];
+}
+
+// With an explicit --target Cargo keeps these flags off host proc macros.
+// Respect developer/toolchain overrides. Release CI keys its caches on the same flags.
+export function desktopCargoEnv({ profile, target }, env = process.env) {
+  if (profile !== "release" || !target?.endsWith("-windows-msvc")) return env;
+  const flags = "CARGO_TARGET_" + target.toUpperCase().replaceAll("-", "_") + "_RUSTFLAGS";
+  if (env.CARGO_ENCODED_RUSTFLAGS || env.RUSTFLAGS || env[flags]) return env;
+  return { ...env, RUSTFLAGS: "-C target-feature=+crt-static" };
 }
 
 export function buildDesktopCargo({ runner = false, profile, target, devServer = false, env = process.env }) {
+  env = desktopCargoEnv({ profile, target }, env);
   const profileDir = profile === "dev" ? "debug" : profile;
   const outEnv = runner ? { ...env, CARGO_TARGET_DIR: runnerTargetDir(env) } : env;
-  const args = runner ? runnerCargoArgs({ profile, target, devServer, env }) : backendCargoArgs({ profile, target });
+  const args = runner ? runnerCargoArgs({ profile, target, devServer, env }) : backendCargoArgs({ profile, target, env });
   if (runner) {
     const os = target || process.platform;
     const platform = os.includes("darwin") ? "macos" : os.includes("win") ? "windows" : "linux";
-    args.push("--config", `paths = ${JSON.stringify([baseSource(env), platformSource(platform, env)])}`);
+    args.push("--config", `paths = ${JSON.stringify([platformSource(platform, env)])}`);
   }
   return buildWithCargoInventory(args, {
     cwd: root, env, profileDir: cargoOutDir({ profileDir, target }, outEnv),
@@ -508,7 +545,7 @@ export function buildDesktopCargo({ runner = false, profile, target, devServer =
  * `target/desktop-nsh-runner` target dir so it never contends on root
  * `target/.cargo-lock`.
  */
-export async function buildAll({ profile, target, nshOut, webOut, productEnv = {}, identity = null }) {
+export async function buildAll({ profile, target, nshOut, webOut, skipWeb = false, productEnv = {}, identity = null }) {
   if (process.env.OPENBITFUN_PREBUILT_UI !== "1" && !findMatchingNsh({ env: process.env })) {
     await ensureNsh({ env: process.env });
   }
@@ -516,6 +553,7 @@ export async function buildAll({ profile, target, nshOut, webOut, productEnv = {
   const parallelCargo = shouldParallelizeCargo({ profile });
   const startedAt = performance.now();
 
+  const buildWeb = skipWeb ? null : await prepareDesktopWebUi({ outDir: webOut, product: identity?.productId });
   const buildRunner = async () => {
     const env = { ...process.env, ...productEnv };
     const result = await buildDesktopCargo({ profile, target, runner: true, env });
@@ -524,12 +562,19 @@ export async function buildAll({ profile, target, nshOut, webOut, productEnv = {
 
   const nonCargoTasks = [
     buildNativeUiAsync({ nshOut, target, release: true }),
-    buildDesktopWebUiAsync({ outDir: webOut, product: identity?.productId }),
+    buildWeb?.(),
     // The DeepSeek Harness bridge (a TypeScript compile; fails the build unless
     // OPENBITFUN_SKIP_DSH_PROFILE=1 opts out deliberately).
     runAsync(process.execPath, ["scripts/prepare-dsh-profile.mjs"]),
     // Ensure the OpenCode extension Host bundle exists when Bun is available.
     runAsync(process.execPath, ["scripts/prepare-plugin-host.mjs", "--optional"]),
+    // Ensure target-matched `openbitfun-rustdesk` sidecar is staged for packaging.
+    identity?.productId !== "jbots" && ensureRemoteDesktop({ target, env: process.env }).catch(error => {
+      if (process.env.OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL === "1") {
+        throw error;
+      }
+      console.warn(`[desktop-package] Remote desktop sidecar unavailable, continuing without it: ${error.message}`);
+    }),
   ];
 
   const backendTask = buildDesktopCargo({ profile, target,
@@ -547,6 +592,24 @@ export async function buildAll({ profile, target, nshOut, webOut, productEnv = {
   }
 
   console.log(`[desktop-package] buildAll finished in ${((performance.now() - startedAt) / 1000).toFixed(1)}s`);
+}
+
+// All package formats must omit an explicitly disabled web bundle even if a
+// previous build left a valid web-release directory behind.
+export async function prepareDesktopPackage(outDir, options, productEnv, identity) {
+  const nshOut = join(outDir, "nsh-release");
+  const webOut = join(outDir, "web-release");
+  if (!options.skipBuild) {
+    await buildAll({ ...options, nshOut, webOut, productEnv, identity });
+  }
+  if (options.skipWeb) {
+    console.warn("[desktop-package] Web UI disabled. Browsers cannot load this package's UI.");
+    return { nshOut, webSite: null };
+  }
+  const webSite = desktopWebSite(webOut, identity);
+  // JBots already verified the stamped manifest. Rewriting it can change its bundle ID.
+  if (identity?.productId !== "jbots") writeWebBundleManifest(webSite, identity);
+  return { nshOut, webSite };
 }
 
 /** The Rust triple packages are built for: `--target`, or the host. */
@@ -602,21 +665,63 @@ export function dshProfileResource(source = DSH_PROFILE_DIR) {
 }
 
 /**
- * `[source, destination relative to the resource root]` the backend reads.
- * `dshProfile` comes from `dshProfileResource`.
+ * Select only the staged RustDesk directory. Its parent is a shared cache
+ * that may contain unrelated components. Returns null when explicitly skipped
+ * or absent in non-strict builds. Strict builds require the sidecar and notices.
  */
-export function backendResources({ webSite, dshProfile = null }) {
+export function remoteDesktopResource({
+  target = null,
+  env = process.env,
+  source = null,
+} = {}) {
+  if (env.OPENBITFUN_SKIP_REMOTE_DESKTOP_INSTALL === "1" && !source) {
+    console.warn("Remote desktop sidecar skipped (OPENBITFUN_SKIP_REMOTE_DESKTOP_INSTALL=1).");
+    return null;
+  }
+  const resolved = target ? targetTripleToPlatformArch(target) : { platform: process.platform, arch: process.arch };
+  const dir = source ?? remoteDesktopTargetDir({ target, env });
+  const rustdeskDir = join(dir, "rustdesk");
+  const rustdeskBin = findInstalledBinary(
+    rustdeskDir,
+    rustdeskBinaryCandidates(rustdeskDir, resolved.platform),
+  );
+  const noticesPresent = existsSync(join(rustdeskDir, "LICENCE")) && existsSync(join(rustdeskDir, "NOTICES.txt"));
+  if (!rustdeskBin || !noticesPresent) {
+    const missing = [
+      !rustdeskBin ? "openbitfun-rustdesk" : null,
+      !noticesPresent ? "LICENCE/NOTICES.txt" : null,
+    ].filter(Boolean).join(", ");
+    const message =
+      `Remote desktop sidecar missing (${missing}) in ${dir} for ${resolved.platform}-${resolved.arch}` +
+      ` (run: node scripts/ci/install-remote-desktop.mjs${target ? ` --target ${target}` : ""})`;
+    if (env.OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL === "1") {
+      throw new Error(message);
+    }
+    console.warn(message);
+    return null;
+  }
+  return [rustdeskDir, RUSTDESK_RESOURCE];
+}
+
+/**
+ * Resources are `[source, destination relative to the resource root, required?]`.
+ * `dshProfile` comes from `dshProfileResource`, `remoteDesktop` from `remoteDesktopResource`.
+ */
+export function backendResources({ webSite, dshProfile = null, remoteDesktop = null }) {
   const desktop = join(root, "src/apps/desktop");
   return [
-    [webSite, "nsh-web"],
+    ...(webSite ? [[webSite, "nsh-web"]] : []),
     [join(desktop, "resources/worker_host.js"), "resources/worker_host.js"],
     // Built-in companion pet sprite sets (`api/companion_pet_api.rs`).
     [join(desktop, "resources/agent-companion-pets"), "resources/agent-companion-pets"],
     [join(root, "src/apps/extension-host/dist/extension-host.js"), "resources/ext-host/extension-host.js"],
-    [join(root, "THIRD_PARTY_NOTICES.md"), "THIRD_PARTY_NOTICES.md"],
+    [join(root, "LICENSE"), "LICENSE", true],
+    [join(root, "THIRD_PARTY_NOTICES.md"), "THIRD_PARTY_NOTICES.md", true],
+    [join(root, "third_party/easytier/LICENSE"), "third-party/easytier/LICENSE", true],
     [join(root, "src/crates/services/services-integrations/assets/models-dev.LICENSE.txt"), "third-party/models.dev/LICENSE.txt"],
     [join(root, "src/crates/services/services-integrations/assets/models-dev.provenance.json"), "third-party/models.dev/provenance.json"],
     ...(dshProfile ? [dshProfile] : []),
+    ...(remoteDesktop ? [remoteDesktop] : []),
   ];
 }
 
@@ -668,18 +773,22 @@ export function resourceCopyFilter(dest) {
   return undefined;
 }
 
-/** Copies what exists; a missing optional resource is reported, not fatal. */
+/** Copies resources, failing on missing required files and reporting optional omissions. */
 export function copyResources(pairs, destRoot) {
-  for (const [src, dest] of pairs) {
+  for (const [src, dest, required = false] of pairs) {
     if (!src || !existsSync(src)) {
+      if (required) throw new Error(`missing required package resource: ${src} (${dest})`);
       console.warn(`optional resource not built, skipped: ${src}`);
       continue;
     }
     mkdirSync(dirname(join(destRoot, dest)), { recursive: true });
     const filter = resourceCopyFilter(dest);
+    // Keep the RustDesk client's relative library links relocatable.
+    const preserveSymlinks = dest === RUSTDESK_RESOURCE;
     cpSync(src, join(destRoot, dest), {
       recursive: true,
-      dereference: true,
+      dereference: !preserveSymlinks,
+      ...(preserveSymlinks ? { verbatimSymlinks: true } : {}),
       ...(filter ? { filter } : {}),
     });
   }
@@ -699,6 +808,26 @@ export function copyUiBundle(nshOut, dest, identity, platform) {
     const current = existsSync(appJson) ? JSON.parse(readFileSync(appJson, "utf8")) : {};
     if (identity.version) current.version = identity.version;
     writeFileSync(appJson, `${JSON.stringify(projectNshAppJson(current, identity, platform))}\n`);
+
+    // The native runner ships QuickJS/LLRT; the identity-less HarmonyOS UI copy does not.
+    const quickjs = join(root, "third_party/quickjs-jit-stdlib");
+    const licenses = [
+      [join(quickjs, "LICENSE-APACHE"), "third-party/quickjs-jit-stdlib/LICENSE-APACHE", true],
+      [join(quickjs, "NOTICE"), "third-party/quickjs-jit-stdlib/NOTICE", true],
+    ];
+    if (identity.productId === "jbots") {
+      licenses.push([
+        join(root, "src/crates/services/services-integrations/src/jbots_usage/LICENSE-CC-SWITCH.txt"),
+        "third-party/cc-switch/LICENSE.txt",
+        true,
+      ]);
+    }
+    copyResources(licenses, dest);
+    if (identity.productId === "jbots") {
+      writeFileSync(join(dest, "third-party/cc-switch/NOTICE.txt"),
+        "JBots usage presets are adapted from CC Switch (https://github.com/farion1231/cc-switch/tree/c8ee9d0c4).\n" +
+        "Copyright (c) 2025 Jason Young. See LICENSE.txt for the MIT license.\n");
+    }
   }
 }
 

@@ -7,10 +7,12 @@
 外部来源的首次确认和变化提示见
 [`external-ai-work-sources-design.md`](external-ai-work-sources-design.md)。
 
-OpenCode `v1.18.4` 已包含独立终端插件入口，依据稳定版
-[`packages/plugin/src/tui.ts`](https://github.com/anomalyco/opencode/blob/49c69c5ed3ccf706b61b3febb43c8aaff7f8325e/packages/plugin/src/tui.ts)
+OpenCode `v1.18.9` 已包含独立终端插件入口，依据稳定版提交 `4da7bb44c84e013fa53e9c5d02ac753d1435c81a` 的
+[`packages/plugin/src/tui.ts`](https://github.com/anomalyco/opencode/blob/4da7bb44c84e013fa53e9c5d02ac753d1435c81a/packages/plugin/src/tui.ts)
 和
-[`packages/opencode/specs/tui-plugins.md`](https://github.com/anomalyco/opencode/blob/49c69c5ed3ccf706b61b3febb43c8aaff7f8325e/packages/opencode/specs/tui-plugins.md)。
+[`packages/opencode/specs/tui-plugins.md`](https://github.com/anomalyco/opencode/blob/4da7bb44c84e013fa53e9c5d02ac753d1435c81a/packages/opencode/specs/tui-plugins.md)
+（与 [`opencode-extension-compatibility.md`](opencode-extension-compatibility.md) 参考基线一致；注：当前已落地的服务端受管 Bun Plugin Host
+`src/apps/extension-host` 实际固定 `@opencode-ai/plugin` 与 `@opencode-ai/sdk` 为 `1.17.18` / `OPENCODE_VERSION = "1.17.18"`）。
 它没有 experimental 前缀，仓库称其为当前 v1 体系，但公共文档成熟度低，因此 OpenBitFun 必须按 release commit
 锁定样例并监控变化。
 
@@ -50,16 +52,16 @@ OpenCode 终端插件能力分为两类，适配策略不同：
 
 ```mermaid
 flowchart LR
-  Config["TUI source"] --> Source["Source control"] --> Client["PluginRuntimeClient"]
-  Client <--> Adapter["OpenCode adapter"]
-  Adapter <--> Service["Process service"]
-  Service <--> Host["Plugin Host"]
+  Config["TUI source"] --> Source["Source control"] --> Port["HookFunctionRuntime / 未来 TUI Host 端口"]
+  Port <--> Adapter["opencode-plugin-host"]
+  Adapter <--> ProcTree["services-core process_tree"]
+  ProcTree <--> Host["Managed Bun Plugin Host"]
   Host <--> Api["TUI API"]
 ```
 
 ```mermaid
 flowchart LR
-  Client["PluginRuntimeClient"] <--> Adapter["TUI adapter"]
+  Port["HookFunctionRuntime / 未来 TUI Host 端口"] <--> Adapter["TUI adapter"]
   Adapter <--> Input["Input"]
   Adapter <--> State["State"]
   Adapter <--> View["View"]
@@ -67,7 +69,10 @@ flowchart LR
 ```
 
 TUI 与服务插件的兼容接口共享来源、依赖、Client、事件、期限和错误基础设施；入口启停、贡献注册和普通错误分别
-管理，但兼容进程级事实相同时默认复用同一个 Plugin Host。
+管理，但兼容进程级事实相同时默认复用同一个受管 Bun Plugin Host。实现时必须遵循当前三条独立运行边界：
+受管 package plugin 走 `HookFunctionRuntime`（及未来独立类型化 TUI 宿主端口）+ `openbitfun-opencode-plugin-host` +
+`services-core::process_tree`，standalone `.js` tool 走 `ScriptToolRuntime` / `NodeScriptToolRuntime`，
+而 `PluginRuntimeClient` 仅服务 legacy `openbitfun.plugin.json` 静态预览路径，未来 TUI 插件不得接入 `PluginRuntimeClient`。
 
 ### 3.1 开发视图
 
@@ -76,7 +81,7 @@ TUI 与服务插件的兼容接口共享来源、依赖、Client、事件、期�
 | Plugin Host 内的 TUI 适配库 | 加载 `@opencode-ai/plugin/tui` 入口，跟踪插件注册项并提供兼容接口 | 持有 Rust 终端句柄或直接绘制 Ratatui Frame |
 | TUI Extension Adapter | 把 Route、Command、Keymap、Dialog、Slot、Theme、State 等转换成类型化宿主操作 | 把 Solid/OpenTUI 组件函数伪装成可跨进程结构 |
 | Input / Command 消费边界 | **已有行为、边界未抽取**：从当前 `chat.rs`、`ui/chat/*` 等真实终端路径增量提取最终键位、模式、冲突、命令和取消接口 | 理解 OpenCode 软件包和组件生命周期，或先建通用扩展框架 |
-| TUI State / Effect 消费边界 | 导航、Prompt、Dialog、Attention 有宿主行为但边界未抽取；CLI 当前没有跨宿主 Notification/Toast owner，Toast 在建立类型化 owner 前保持不支持 | 允许 worker 直接写 reducer 状态，或借用 GUI 本地 NotificationService 冒充 CLI owner |
+| TUI State / Effect 消费边界 | 导航、Prompt、Dialog、Attention 有宿主行为但边界未抽取；CLI 当前没有跨宿主 Notification/Toast owner，Toast 在建立类型化 owner 前保持不支持 | 允许 worker 直接写 reducer 状态，或借用 NSH UI 本地通知/Toast 浮层（`pushToast`）冒充 CLI owner |
 | Ratatui View / Theme 归属模块 | 结构化内容布局、焦点、颜色降级、终端恢复和可访问性 | 执行任意 Solid/OpenTUI 组件 |
 | 插件状态与诊断服务 | 插件入口启停、加载错误、渲染降级和恢复动作 | 把 TUI 插件失败升级为 Agent 会话失败 |
 
@@ -96,7 +101,9 @@ TUI 与服务插件的兼容接口共享来源、依赖、Client、事件、期�
 - TUI 模块只读取 default export `{ id?, tui }`，named exports 被忽略；文件插件必须提供 `id`，npm 插件可回退包名。
 - npm TUI 入口只使用 `exports["./tui"]`，不回退 `main` 或包根；文件目录可以回退
   `index.ts/tsx/js/mjs/cjs`。npm 插件必须通过 `engines.opencode` 检查。
-- 依赖按当前稳定版的 npm/Arborist 语义准备并禁用安装脚本，不使用 `bun install` 替代。
+- 依赖准备复用共享受管 Bun Plugin Host 的安装边界：当前 `src/apps/extension-host/src/bun-loader.ts` 使用
+  `bun add --ignore-scripts --exact` 安装并禁用生命周期安装脚本；与上游 npm 配置 / `@npmcli/arborist` /
+  `package-lock.json` 语义对齐属于目标设计（与 [`opencode-plugin-runtime-adapter-design.md`](opencode-plugin-runtime-adapter-design.md) 一致）。
 - Internal plugins 先加载；已获来源许可的外部模块可以并行解析，但按固定顺序 import，保持命令、路由和副作用顺序。
 - 代码更新只有在来源身份/完整性和更新策略允许，且 import 前可见的运行条件未扩大时，才能自动完成静态检查；加载新代码前先停止并确认旧 Host。软件包版本或完整性
   发生未获策略覆盖的变化时先进入 `pending-preparation`。

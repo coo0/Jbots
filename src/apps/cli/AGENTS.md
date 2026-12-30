@@ -227,7 +227,9 @@ or daemon the secondary one). Bots and Detached Dispatch on a CLI host reach
 other devices only through `mesh_route.rs` (OBP over the fleet's Link node);
 there is no relay transport. Keep protocol code in the crate and product
 behavior in the existing owners; `remote-control status` only presents the
-host's status document. Focused checks:
+host's status document. `remote-control desktop` (`desktop_access.rs`) is the
+terminal form of "Allow remote desktop control"; the switch, its password check
+and the Windows approval stay in `openbitfun-remote-desktop`. Focused checks:
 
 ```bash
 cargo test -p openbitfun-cli --bin openbitfun obp_host::

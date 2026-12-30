@@ -11,9 +11,9 @@ title_en: "Terminal"
 
 > 设置 / Setting
 
-为新建终端标签页与本地工作区智能体命令选择默认 Shell（支持自动检测或指定已安装的 zsh / bash / PowerShell 等）。
+为新建终端标签页与本地工作区智能体命令选择默认 Shell，并自定义终端字号、回滚行数与光标形状。
 
-Choose the default shell used by newly opened terminal tabs and local workspace Agent commands (auto-detected or selected from installed shells like zsh, bash, or PowerShell).
+Choose the default shell for newly opened terminal tabs and local agent commands, and customize terminal font size, scrollback lines, and cursor style.
 
 ## 适用场景 / When to use it
 
@@ -30,8 +30,8 @@ Choose the default shell used by newly opened terminal tabs and local workspace 
   - Why & how: Auto-Detect (recommended) follows your OS login shell, or you can pick any detected shell on your machine for new terminal tabs and local Agent commands (on Windows, selecting `Cmd` opens `Cmd` for interactive tabs while Agent commands continue using PowerShell).
 - **智能体可直接控制 / Direct Agent control** · 兼容旧版终端面板位置配置项（当前终端停靠已由工作台分栏布局接管）
   - Maintain legacy terminal-panel position compatibility setting (superseded by workbench split-pane layout)
-  - 说明：该底层配置字段（`app.terminal_panel_position`）仅为兼容旧版本配置保留，不在“编程与开发 → 终端”页面展示图形开关；日常调整终端位置请直接在工作台中拖拽标签页或使用分栏布局。
-  - Why & how: Retained strictly as an underlying config compatibility field (`app.terminal_panel_position`) and not shown on the Terminal settings page; arrange or dock terminals directly via workbench tabs and split panes.
+  - 说明：该底层配置字段（`app.terminal_panel_position`）仅为兼容旧版本配置保留，不在「设备 → 终端」页面展示图形开关；日常调整终端位置请直接在工作台中拖拽标签页停靠到左/右/底部。
+  - Why & how: Retained strictly for config compatibility (`app.terminal_panel_position`) and not shown in Device → Terminal; dock terminals left, right, or bottom directly from the workbench header.
 - **智能体可直接控制 / Direct Agent control** · 终端字号
   - Terminal font size
   - 说明：设置终端文字的字号。
@@ -47,14 +47,14 @@ Choose the default shell used by newly opened terminal tabs and local workspace 
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“编程与开发 → 终端”
-   Open Settings (⌘, / Ctrl+,) and go to Programming & Development → Terminal
-2. 在“默认终端”下拉框保持“自动检测（推荐）”或选择本机已安装的指定 Shell
-   Keep Auto-Detect (Recommended) or select a specific installed shell from the Default Terminal dropdown
-3. 新开一个终端标签页（Ctrl/Cmd+Shift+`）即可使用刚选好的 Shell，已有运行中的终端不受影响
-   Open a new terminal tab (Ctrl/Cmd+Shift+`) to use the updated shell while existing running tabs stay untouched
+1. 打开设置（⌘, / Ctrl+,），进入「设备 → 终端」
+   Open Settings (⌘, / Ctrl+,) and go to Device → Terminal
+2. 在「默认终端」保持「自动检测」或选择本机已安装的指定 Shell，并按需调整终端字号、回滚行数与光标形状
+   Keep Auto-detect or choose an installed default shell, then tune font size, scrollback, and cursor style
+3. 按 ⌃` / Ctrl+` 新开终端标签页即可使用新配置，运行中的终端不受影响
+   Press ⌃` / Ctrl+` to open a new terminal with your updated shell—running terminals stay untouched
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 编程与开发 → 终端 / Settings (⌘, / Ctrl+,) → Programming & Development → Terminal (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 终端 / Settings (⌘, / Ctrl+,) → Device → Terminal (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

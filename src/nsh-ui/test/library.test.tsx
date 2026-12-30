@@ -34,7 +34,7 @@ function fleetNavigator() {
   };
 }
 
-function openLibrary(size: typeof DESKTOP | typeof PHONE = DESKTOP, options: { fleet?: boolean } = {}) {
+function openLibrary(size: typeof DESKTOP | typeof PHONE = DESKTOP, options: { fleet?: boolean; viewer?: string } = {}) {
   const backend = createBackend();
   const baseInvoke = backend.handlers["openbitfun.invoke"];
   backend.handlers["openbitfun.invoke"] = (data: unknown) => {
@@ -46,7 +46,7 @@ function openLibrary(size: typeof DESKTOP | typeof PHONE = DESKTOP, options: { f
     fleet: options.fleet === false ? null : { protocol: 1, cursorState: {}, deviceId: "dev-a" },
     navigator: fleetNavigator(),
   });
-  return open(HARNESS, { ...size, host: { handlers: host.handlers } }).then(app => ({ app, host }));
+  return open(HARNESS, { ...size, host: { handlers: host.handlers, params: { viewer: options.viewer ?? "desktop" } } }).then(app => ({ app, host }));
 }
 
 test("the Library header draws the title, the scope chip, and four resource tabs", async () => {
@@ -133,6 +133,12 @@ test("without the fleet layer the chip names this device and opens no menu", asy
   // A label, not a control: nothing to press, no other device named.
   expect(app.shows("label:library-scope-chip")).toBe(true);
   expect(app.shows("text:linux-box")).toBe(false);
+  // In a browser or on a phone the host is a machine it connected to.
+  for (const viewer of ["browser", "phone"]) {
+    const remote = await openLibrary(DESKTOP, { fleet: false, viewer });
+    await remote.app.waitFor("Connected device");
+    expect([viewer, remote.app.shows("text:This device")]).toEqual([viewer, false]);
+  }
 });
 
 test("Skill Groups reads and saves through the selected runtime and rejects unknown config versions", async () => {

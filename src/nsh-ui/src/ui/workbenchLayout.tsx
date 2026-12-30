@@ -57,6 +57,8 @@ export interface SceneWidth {
   height: () => number;
   /** True when the scene is narrower than 600 pt (phones, narrow windows, narrow side aux pane). */
   stacked: () => boolean;
+  /** Too little height for toolbars, a fixed editor and touch-sized list rows. */
+  short: () => boolean;
 }
 
 /**
@@ -83,6 +85,7 @@ export function createSceneWidth(): SceneWidth {
     width: () => width(),
     height: () => height(),
     stacked: () => stacked(),
+    short: () => compactLayout() && height() > 0 && height() < WORKBENCH_TOUCH_MIN * 9,
   };
 }
 

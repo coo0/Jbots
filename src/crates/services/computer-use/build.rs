@@ -1,5 +1,12 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
+        println!("cargo:rerun-if-changed=src/computer_use/ohos_input.c");
+        cc::Build::new()
+            .file("src/computer_use/ohos_input.c")
+            .compile("computer_use_ohos");
+        println!("cargo:rustc-link-lib=ohinput");
+        println!("cargo:rustc-link-lib=native_display_manager");
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rerun-if-changed=src/computer_use/linux_native.c");
         let mut build = cc::Build::new();
         for library in ["gstreamer-1.0", "gstreamer-app-1.0", "tesseract", "lept"] {

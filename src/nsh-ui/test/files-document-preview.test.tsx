@@ -130,6 +130,9 @@ test("a browser opens media, archive entries and editable tables on the CLI peer
   const previews: Array<Record<string, unknown>> = [];
   backend.handlers["openbitfun.invoke"] = (data: unknown) => {
     const args = data as { action?: string; request?: Record<string, unknown> };
+    if (args.action === "read_file_chunk") {
+      return { ok: false, error: "entry_lost" };
+    }
     if (args.action === "preview_document") {
       const request = args.request!;
       previews.push(request);
@@ -152,6 +155,13 @@ test("a browser opens media, archive entries and editable tables on the CLI peer
       ],
     },
   });
+  // Leave this range pending so the preview must keep Stop accessible.
+  const send = host.handlers["openbitfun.obpSend"];
+  host.handlers["openbitfun.obpSend"] = data => {
+    const response = send(data);
+    const frame = JSON.parse((data as { frame: string }).frame);
+    return frame.params?.args?.request?.command === "read_file_chunk" ? [] : response;
+  };
   const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, platform: "web", host: { handlers: host.handlers } });
   await app.press("id:sidebar-session-s-media");
   await openToolScene(app, "files");
@@ -160,7 +170,18 @@ test("a browser opens media, archive entries and editable tables on the CLI peer
   await app.press("voice.M4A");
   await app.waitFor("file-audio-player");
   await app.press("large.opus");
-  await app.waitFor("48 MB is too large to preview here: open it in an external app.");
+  await app.waitFor("This file is too large to preview (48 MB)");
+  expect(app.shows("file-open-external")).toBe(false);
+  await app.press("explorer-toggle");
+  await app.press("file-binary-download");
+  await app.waitUntil(() => host.fleetCalls.some(call => call.command === "read_file_chunk"));
+  expect(host.fleetCalls.find(call => call.command === "read_file_chunk")).toMatchObject({
+    target: "owner", args: { request: { workspaceId: "ws-ssh", filePath: "/repo/large.opus", offset: 0 } },
+  });
+  await app.waitFor("file-download-cancel");
+  await app.press("file-download-cancel");
+  await app.waitFor("file-transfers", { state: "gone" });
+  await app.press("explorer-toggle");
   await app.press("empty.wav");
   await app.waitFor("This media file is empty.");
   const reads = backend.calls.filter(call => call.action === "read_file_content").map(call => call.request);

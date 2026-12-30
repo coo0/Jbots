@@ -16,7 +16,9 @@ struct AppServerProcess {
 
 impl AppServerProcess {
     async fn spawn(environment: &CliTestEnvironment) -> Self {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_openbitfun"));
+        let mut command = openbitfun_services_core::process_manager::create_tokio_command(env!(
+            "CARGO_BIN_EXE_openbitfun"
+        ));
         command
             .arg("server")
             .stdin(Stdio::piped())

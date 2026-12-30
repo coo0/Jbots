@@ -4,7 +4,7 @@ mod screenshot;
 use screenshot::PointerMap;
 mod background_guard;
 mod foreground;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 mod linux_launch;
 mod observation;
 pub mod shared_preview;
@@ -413,7 +413,22 @@ impl NativeComputerUseHost {
         {
             Self::session_snapshot_windows()
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(target_env = "ohos")]
+        {
+            let pointer_global = crate::computer_use::ohos::pointer()
+                .ok()
+                .filter(|(id, _, _)| {
+                    crate::computer_use::ohos::active_display() == Some(*id as u32)
+                })
+                .map(|(_, x, y)| {
+                    openbitfun_agent_tools::computer_use_host::ComputerUsePointerGlobal { x, y }
+                });
+            ComputerUseSessionSnapshot {
+                foreground_application: None,
+                pointer_global,
+            }
+        }
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             return Self::session_snapshot_linux();
         }
@@ -743,7 +758,7 @@ Inspect its process and current application state before choosing another operat
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     fn session_snapshot_linux() -> ComputerUseSessionSnapshot {
         // Best-effort: no standard API across Wayland/X11 without extra deps.
         ComputerUseSessionSnapshot::default()
@@ -768,7 +783,7 @@ Inspect its process and current application state before choosing another operat
                 }
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             use enigo::Mouse;
             match Self::run_enigo_job(|e| {
@@ -778,6 +793,12 @@ Inspect its process and current application state before choosing another operat
                 Ok((x, y)) => (x as f64, y as f64),
                 Err(_) => (0.0, 0.0),
             }
+        }
+        #[cfg(target_env = "ohos")]
+        {
+            crate::computer_use::ohos::pointer()
+                .map(|(_, x, y)| (x, y))
+                .unwrap_or_default()
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
@@ -997,7 +1018,13 @@ impl ComputerUseHost for NativeComputerUseHost {
             .await
             .map_err(|e| OpenBitFunError::tool(e.to_string()))??;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(target_env = "ohos")]
+        if !app.is_empty() {
+            return Err(OpenBitFunError::tool(
+                "[WINDOW_TARGET_UNSUPPORTED] Select the HarmonyOS desktop for foreground input",
+            ));
+        }
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             if app.window_id.is_some() {
                 return Err(OpenBitFunError::tool("[WINDOW_TARGET_UNSUPPORTED] This host uses AT-SPI app selectors and portal-selected capture, not native window IDs"));
@@ -1176,6 +1203,12 @@ impl ComputerUseHost for NativeComputerUseHost {
         turn: Option<&str>,
         request: openbitfun_agent_tools::computer_use_host::ControlStartRequest,
     ) -> OpenBitFunResult<openbitfun_agent_tools::computer_use_host::ControlSnapshot> {
+        #[cfg(target_env = "ohos")]
+        if request.mode == openbitfun_agent_tools::computer_use_control::ControlMode::Background {
+            return Err(OpenBitFunError::tool(
+                "[BACKGROUND_UNSUPPORTED] HarmonyOS requires start_control(mode=observe) for capture or start_control(mode=foreground) for input.",
+            ));
+        }
         let snapshot =
             crate::computer_use::control_session::start_for_turn(owner, turn, request.mode)
                 .map_err(OpenBitFunError::tool)?;
@@ -1186,12 +1219,18 @@ impl ComputerUseHost for NativeComputerUseHost {
         // compositor's consent is required only for a portal capture/seat session.
         #[cfg(target_os = "linux")]
         if request.mode != openbitfun_agent_tools::computer_use_control::ControlMode::Background {
-            if let Err(error) = crate::computer_use::linux_control::start_session(
-                request.mode
-                    == openbitfun_agent_tools::computer_use_control::ControlMode::Foreground,
-            )
-            .await
-            {
+            let input = request.mode
+                == openbitfun_agent_tools::computer_use_control::ControlMode::Foreground;
+            #[cfg(target_env = "ohos")]
+            let result = {
+                let preferred = self
+                    .focused_display_id()
+                    .map(crate::computer_use::ohos::display_target);
+                crate::computer_use::ohos::start_on_display(input, preferred.as_deref()).await
+            };
+            #[cfg(not(target_env = "ohos"))]
+            let result = crate::computer_use::surface_control::start_session(input).await;
+            if let Err(error) = result {
                 let _ = crate::computer_use::control_session::stop_checked(
                     Some(owner),
                     Some(snapshot.generation),
@@ -1296,6 +1335,9 @@ impl ComputerUseHost for NativeComputerUseHost {
             )
         };
 
+        #[cfg(target_env = "ohos")]
+        let preferred_display_id =
+            crate::computer_use::ohos::active_display().or(preferred_display_id);
         let (mouse_x, mouse_y) = Self::current_mouse_position();
         let displays = Self::enumerate_displays(preferred_display_id, mouse_x, mouse_y);
         let active_display_id = preferred_display_id.or_else(|| {
@@ -1474,12 +1516,17 @@ impl ComputerUseHost for NativeComputerUseHost {
             .await
             .map_err(|e| OpenBitFunError::tool(e.to_string()))?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             return crate::computer_use::linux_ax_ui::locate_ui_element_center(query).await;
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         {
+            let _ = query;
             Err(OpenBitFunError::tool(
                 "Native UI element (accessibility) lookup is not available on this platform."
                     .to_string(),
@@ -1524,12 +1571,38 @@ impl ComputerUseHost for NativeComputerUseHost {
         &self,
         app_name: &str,
     ) -> OpenBitFunResult<openbitfun_agent_tools::computer_use_host::OpenAppResult> {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_env = "ohos"))]
         use openbitfun_agent_tools::computer_use_host::OpenAppResult;
         let name = app_name.to_string();
         crate::computer_use::control_session::input_allowed().map_err(OpenBitFunError::tool)?;
+        #[cfg(not(target_env = "ohos"))]
         let background = crate::computer_use::control_session::snapshot().mode
             == openbitfun_agent_tools::computer_use_control::ControlMode::Background;
+
+        #[cfg(target_env = "ohos")]
+        {
+            return crate::computer_use::control_session::spawn_blocking(move || {
+                crate::computer_use::control_session::foreground_allowed()
+                    .map_err(OpenBitFunError::tool)?;
+                let outcome = openbitfun_services_core::system::LocalSystemProvider::new()
+                    .open_app_shell(&name)
+                    .map_err(|error| {
+                        OpenBitFunError::tool(format!("[APP_LAUNCH_FAILED] {}", error.message()))
+                    })?;
+                Ok(OpenAppResult {
+                    bundle_id: name.split('/').next().map(str::to_owned),
+                    app_name: name,
+                    launch_path: Some(outcome.via_command),
+                    success: true,
+                    process_id: None,
+                    process_name: None,
+                    window_count: None,
+                    error_message: None,
+                })
+            })
+            .await
+            .map_err(|error| OpenBitFunError::tool(error.to_string()))?;
+        }
 
         #[cfg(target_os = "macos")]
         {
@@ -1555,7 +1628,7 @@ impl ComputerUseHost for NativeComputerUseHost {
             return Ok(result);
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             if background {
                 return Err(OpenBitFunError::tool("[BACKGROUND_LAUNCH_UNSUPPORTED] This Linux host cannot request application launch without compositor activation. Already-running applications remain available through list_apps and AT-SPI."));
@@ -1769,12 +1842,20 @@ impl ComputerUseHost for NativeComputerUseHost {
         let preferred = self.state.lock().ok().and_then(|s| s.preferred_display_id);
         #[cfg(target_os = "windows")]
         let _dpi = crate::computer_use::windows_dpi::physical_pixels()?;
+        #[cfg(target_env = "ohos")]
+        let preferred = crate::computer_use::ohos::active_display().or(preferred);
         let (mx, my) = Self::current_mouse_position();
         Ok(Self::enumerate_displays(preferred, mx, my))
     }
 
     async fn focus_display(&self, display_id: Option<u32>) -> OpenBitFunResult<()> {
         if let Some(id) = display_id {
+            #[cfg(target_env = "ohos")]
+            if crate::computer_use::ohos::active_display().is_some_and(|shared| shared != id) {
+                return Err(OpenBitFunError::tool(
+                    "[SHARED_TARGET_ONLY] Stop sharing and select the other HarmonyOS display first.",
+                ));
+            }
             // Validate against the actual list of attached screens; rejecting
             // unknown ids early gives the model a clean error to recover from
             // (rather than silently capturing the wrong display later).
@@ -1801,6 +1882,10 @@ impl ComputerUseHost for NativeComputerUseHost {
     }
 
     fn focused_display_id(&self) -> Option<u32> {
+        #[cfg(target_env = "ohos")]
+        if let Some(id) = crate::computer_use::ohos::active_display() {
+            return Some(id);
+        }
         self.state.lock().ok().and_then(|s| s.preferred_display_id)
     }
 
@@ -1822,7 +1907,7 @@ impl ComputerUseHost for NativeComputerUseHost {
         }
         #[cfg(target_os = "linux")]
         {
-            true // AT-SPI semantic input; arbitrary background coordinates remain unsupported.
+            !cfg!(target_env = "ohos") // AT-SPI semantic input; arbitrary background coordinates remain unsupported.
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
@@ -1833,7 +1918,7 @@ impl ComputerUseHost for NativeComputerUseHost {
     fn supports_ax_tree(&self) -> bool {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            true
+            !cfg!(target_env = "ohos")
         }
         #[cfg(target_os = "windows")]
         {
@@ -1880,7 +1965,11 @@ impl ComputerUseHost for NativeComputerUseHost {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = app;
-            Err(OpenBitFunError::tool("[WINDOW_DISCOVERY_UNSUPPORTED] This host exposes AT-SPI applications and portal-selected surfaces; use list_apps and get_app_state"))
+            Err(OpenBitFunError::tool(if cfg!(target_env = "ohos") {
+                "[WINDOW_DISCOVERY_UNSUPPORTED] Share the HarmonyOS desktop and use foreground input."
+            } else {
+                "[WINDOW_DISCOVERY_UNSUPPORTED] This host exposes AT-SPI applications and portal-selected surfaces; use list_apps and get_app_state"
+            }))
         }
     }
 
@@ -1901,12 +1990,16 @@ impl ComputerUseHost for NativeComputerUseHost {
             .await
             .map_err(|e| OpenBitFunError::tool(e.to_string()))?
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let _ = include_hidden;
             crate::computer_use::linux_control_ax::list_apps().await
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         {
             let _ = include_hidden;
             Err(OpenBitFunError::tool(
@@ -2032,7 +2125,11 @@ impl ComputerUseHost for NativeComputerUseHost {
 /// Unsupported legacy operations must identify the available Linux providers;
 /// semantic AT-SPI input and portal foreground input have separate capabilities.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) const LINUX_LEGACY_AX_UNAVAILABLE: &str = "[CONTROL_CAPABILITY_UNSUPPORTED] This operation has no Linux provider. Linux supports portal capture/foreground input and AT-SPI node activation/EditableText; select an advertised capability.";
+pub(crate) const LINUX_LEGACY_AX_UNAVAILABLE: &str = if cfg!(target_env = "ohos") {
+    "[CONTROL_CAPABILITY_UNSUPPORTED] Use screen capture, OCR and foreground input on the shared HarmonyOS desktop."
+} else {
+    "[CONTROL_CAPABILITY_UNSUPPORTED] This operation has no Linux provider. Linux supports portal capture/foreground input and AT-SPI node activation/EditableText; select an advertised capability."
+};
 
 #[cfg(target_os = "windows")]
 fn app_selector_is_unspecified(app: &AppSelector) -> bool {

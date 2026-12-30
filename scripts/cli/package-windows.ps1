@@ -77,7 +77,12 @@ Assert-LastExitCode 'Resolve CLI release filename'
 $stageDir = Join-Path (Join-Path $OutputDir 'dist-cli') $stageName
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 Copy-Item -LiteralPath $primary -Destination $stageDir -Force
-Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $stageDir -Force -ErrorAction SilentlyContinue
+if ((Test-Path -LiteralPath (Join-Path $ReleaseDir 'openbitfun-rustdesk.exe') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $ReleaseDir 'rustdesk\openbitfun-rustdesk.exe') -PathType Leaf)) {
+    & node (Join-Path $PSScriptRoot 'stage-remote-desktop.mjs') $ReleaseDir (Join-Path $stageDir 'resources\openbitfun-rustdesk')
+    Assert-LastExitCode 'Stage CLI remote desktop'
+    Assert-NoRedistributableRuntime (Join-Path $stageDir 'resources\openbitfun-rustdesk\openbitfun-rd-service.exe')
+}
+Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $stageDir -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'src\apps\cli\README.md') `
     -Destination (Join-Path $stageDir 'README.md') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') `
@@ -123,6 +128,7 @@ try {
         throw 'Expected exactly one OpenBitFun CLI entrypoint in the packaged archive'
     }
     foreach ($requiredFile in @(
+        'LICENSE',
         'README.md',
         'PROJECT-README.md',
         'THIRD_PARTY_NOTICES.md',
@@ -135,6 +141,11 @@ try {
         }
     }
 
+    $rdUnit = Join-Path $primaryCandidates[0].DirectoryName 'resources\openbitfun-rustdesk'
+    if (Test-Path -LiteralPath $rdUnit -PathType Container) {
+        & node (Join-Path $PSScriptRoot 'stage-remote-desktop.mjs') --verify $rdUnit --probe
+        Assert-LastExitCode 'Verify packaged remote desktop files'
+    }
     & $primaryCandidates[0].FullName --version
     Assert-LastExitCode 'packaged openbitfun --version'
     & $primaryCandidates[0].FullName --help | Out-Null

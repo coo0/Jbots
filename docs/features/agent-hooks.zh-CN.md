@@ -1,3 +1,5 @@
+**中文** | [English](agent-hooks.md)
+
 # Agent Hooks（生命周期钩子）
 
 Hooks 让你在 OpenBitFun Agent 生命周期的固定节点运行自己的命令：工具调用前后、
@@ -18,7 +20,13 @@ OpenBitFun 实现的是 **Codex Hook 契约**，不是 OpenBitFun 自己的方�
 - 同样的 stdout JSON 决策结构（`permissionDecision`、`updatedInput`、
   `additionalContext`、`decision`/`reason` 等）。
 
-**Codex 的 Hook 脚本可以直接在 OpenBitFun 中运行，反之亦然 —— 不需要做任何适配。**
+**Hook 协议信封与 Codex 完全一致**，仅依赖生命周期事件的脚本可直接在两边运行。
+但在原生 `hooks.json` 中，工具级 Hook（`PreToolUse`、`PostToolUse`、
+`PermissionRequest`）匹配的是 OpenBitFun 自身的工具名和 `tool_input` 结构
+（例如 `ExecCommand` 与 `tool_input.cmd`、`Write` 与带路径前缀的
+`tool_input.payload`），而非 Codex/Claude 别名（如 `Bash`/`command` 或
+`Write.file_path`）。（Claude 格式技能中的 Hook 会经过
+[技能中的 Hooks](#技能中的-hooks) 中说明的工具名与参数适配。）
 
 因此本文不重复参考手册。事件语义、各事件的确切载荷字段、决策结构，请直接查阅
 Codex 自己的文档，它把这些写得很完整：
@@ -58,7 +66,7 @@ Codex 读 `~/.codex/hooks.json`，OpenBitFun 改为读自己的配置目录。�
 
 ## 开启 Hooks
 
-**设置 → Agent Hooks**，或直接编辑 `<用户配置目录>/config/app.json` 的 `app` 段：
+**设置 → 执行 → 智能体钩子**，或直接编辑 `<用户配置目录>/config/app.json` 的 `app` 段：
 
 ```json
 {
@@ -117,11 +125,16 @@ NSH 的**审阅批量导入**会逐项显示所选来源的命令方案和结果
 导入、更新、启用、停用和移除会在下一个匹配的 Hook 事件生效；已经开始运行的 Hook
 仍使用启动时捕获的快照完成。OpenBitFun 不会在启动时重新导入，也不会轮询或监听 Claude
 Code/Codex 文件。请使用**刷新**或 `/hooks refresh` 检查来源变化，再显式审阅更新。
-管理仍在控制端；远程工作区跳过 user Hook 和导入快照，仅在开启项目 Hook 时通过远程工作区文件与目标端 shell 读取、执行项目 `hooks.json`，不会回退到控制端本地命令
-路径。
+管理仍在控制端；远程工作区跳过 user Hook 和导入快照，仅在开启
+`app.hooks.project_hooks_enabled` 时通过远程工作区文件与目标端 shell 读取、执行
+项目 `hooks.json`，不会回退到控制端本地命令路径。
 
-OpenCode 插件 Hooks 明确不在本次范围内。其 JavaScript 回调依赖 OpenCode 插件执行域；
-当前 OpenCode Hook 目录仍只用于发现和静态预览，不能执行。
+OpenCode 插件 Hooks 明确不包含在 Claude Code / Codex 命令 Hook 导入器范围内，
+外部 Hook 目录中的 OpenCode 条目仍只用于发现和静态预览。显式配置的 OpenCode
+软件包插件会通过独立的托管 Bun Plugin Host（`opencode-plugin-host`，在已启用的
+宿主如 CLI 中）执行其受支持的运行时 Hook（`tool.execute.before`、
+`tool.execute.after` 与 `Config` Hook）；详见
+[`opencode-extension-compatibility.md`](../architecture/extensions/opencode-extension-compatibility.md)。
 
 兼容性页面现也发现 **DeepSeek Harness** 与 **PI** 的 Hook。Hook 管理页只读显示
 来源、原生事件、禁用或不支持状态及发现诊断，刷新不会加载或导入第三方代码。
@@ -129,11 +142,11 @@ OpenCode 插件 Hooks 明确不在本次范围内。其 JavaScript 回调依赖 
 - DeepSeek Harness：读取 `$DSH_HOME/cordis.patch.yml`（默认 `~/.dsh`）、
   `profiles/*/cordis.yml`、`cordis.patch.yml` 以及当前工作区的 Cordis 配置。
   显式 `dsh-hooks-claude-code` / `dsh-hooks-codex` 行通过 `config.configPath`
-  指向 Hook 文件；相对路径以当前选定的启动工作区解析，没有工作区时明确显示无法解析。
+  指向 Hook 文件；相对路径以当前选定的启动工作区解析，而非 profile 目录；没有工作区时明确显示无法解析。
   支持 insert/group 行及组禁用状态。Codex 桥接仅支持其五个事件，不支持异步命令；
   bundle 组装与运行时 Cordis 注册仍需原生运行时确认。
-- PI：读取 `~/.pi/agent/extensions`（可用 `PI_CODING_AGENT_DIR` 覆盖）、
-  `.pi/extensions` 与相应 `settings.json` 的扩展路径。支持 `.ts` / `.js` 文件、
+- PI：读取 `~/.pi/agent/extensions`（或 `$PI_CODING_AGENT_DIR/extensions`）、
+  `.pi/extensions`，以及各自所属配置目录中 `settings.json` 相对解析的扩展路径。支持 `.ts` / `.js` 文件、
   目录中的 `index.ts` / `index.js` 和本地 `package.json` 的 `pi.extensions`。
   默认导出函数或箭头函数里的字面量 `pi.on(...)` 事件仅作为原生声明显示；间接导出、
   动态注册、包安装与解析、动态选择器仍需 PI 自身处理。
@@ -144,7 +157,12 @@ DSH 支持直接子目录包和平铺 Markdown，PI 还支持嵌套分组和省�
 平铺文件保留独立稳定键和入口文件名；旧目录数据仍默认使用 `SKILL.md`。自定义配置路径、
 包提供或运行时发布的 Skill 不在本次标准根发现范围内；项目根使用当前工作区，不重现
 原应用的祖先目录或 profile 解析。远程项目 Skill 通过工作区文件接口读取；远程工作区的
-Hook 目录继续明确返回不支持。对应上游版本与源码链接见本页英文版。
+Hook 目录继续明确返回不支持。
+
+源码参考：[DSH Skills](https://github.com/deepseek-ai/deepseek-harness/blob/c389f96bf3a9b6807cb71ed6bdad5849be0df6d8/docs/subsystems/skills.md)、
+[DSH Codex 桥接](https://github.com/deepseek-ai/deepseek-harness/blob/c389f96bf3a9b6807cb71ed6bdad5849be0df6d8/packages/hooks/hooks-codex/src/config.ts)、
+[PI Skills](https://github.com/earendil-works/pi/blob/6160683a4a8012f0d1cd30c145df18b4ca6f5176/packages/coding-agent/docs/skills.md)、
+[PI Extensions](https://github.com/earendil-works/pi/blob/6160683a4a8012f0d1cd30c145df18b4ca6f5176/packages/coding-agent/docs/extensions.md)。
 
 根 CLI 对应命令如下：
 
@@ -174,7 +192,8 @@ openbitfun hooks reset <user|project> --confirm
 并发派发也只成功执行一次；退出码 2、其他失败和超时不消费。
 同一模型响应先调用技能、再调用工具时，后续工具会等技能完成后再执行 Hook 与权限预检。
 
-Claude 适配将 `Bash` 匹配到 `ExecCommand`，并双向转换 `command/cmd`。
+Claude 适配将 `Bash` 匹配到 `ExecCommand`，并对 stdin 载荷与 `updatedInput`
+均双向转换 `command`/`cmd`。
 `Write` 的路径前缀 `payload` 会转换成 `file_path/content`，返回的 `updatedInput`
 再转换回本地格式并接受正常校验；有匹配的技能 Hook 时，无法确定写入目标的调用会被阻断。
 `Edit` 沿用原参数。命令环境包含 `CLAUDE_SKILL_DIR`、`CLAUDE_SESSION_ID`、
@@ -184,10 +203,12 @@ Claude 适配将 `Bash` 匹配到 `ExecCommand`，并双向转换 `command/cmd`�
 原因；即使启用了自动批准，也需要用户本次答复，已有权限拒绝仍然优先。
 原生 `hooks.json` 保持 Codex 决策契约。
 
-激活受 `app.hooks.enabled` 控制；项目技能还要求 `app.hooks.project_hooks_enabled`，
-后续派发也遵守该开关。缺少所属会话、本地工作区或处于 SSH/远程工作区时明确拒绝激活，
-不会回退到控制端本地执行。远程控制、Peer Device、Detached Dispatch 复用目标运行时
-已有的会话和权限 owner，不增加客户端执行器。
+总开关 `app.hooks.enabled` 同时作用于激活与后续派发；项目技能还要求开启
+`app.hooks.project_hooks_enabled`，且后续派发同样遵守该开关。缺少所属会话或本地
+工作区，或在 SSH/远程工作区调用技能时，会明确报错拒绝激活，不会回退到控制端本地
+执行；但远程工作区中的原生项目 `hooks.json` 仍会通过目标工作区 provider 执行。
+远程控制、Peer Device、Detached Dispatch 复用目标运行时已有的会话和权限 owner，
+不增加客户端执行器。
 
 注册跨普通回合及进程内空闲卸载保留；会话结束、删除或临时会话丢弃时清除并取消正在运行的
 处理器，SessionEnd 派发被取消时也会清理。状态只存在于运行时内存，进程重启后需要重新调用技能。
@@ -203,11 +224,11 @@ Claude 适配将 `Bash` 匹配到 `ExecCommand`，并双向转换 `command/cmd`�
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "ExecCommand",
         "hooks": [
           {
             "type": "command",
-            "command": "jq -r '.tool_input.command' >> ~/openbitfun-commands.log"
+            "command": "jq -r '.tool_input.cmd' >> ~/openbitfun-commands.log"
           }
         ]
       }
@@ -219,7 +240,9 @@ Claude 适配将 `Bash` 匹配到 `ExecCommand`，并双向转换 `command/cmd`�
 新建一个会话，让 Agent 执行一条 shell 命令，它执行的每条命令都会追加到
 `~/openbitfun-commands.log`。
 
-一个会阻止操作的 Hook —— 这里拒绝修改 `migrations/` 下的文件：
+一个会阻止操作的 Hook —— 这里拒绝修改或写入 `migrations/` 下的文件
+（`Edit` 提供 `tool_input.file_path`，`Write` 则在 `tool_input.payload` 首行提供
+`+++ <path>` 路径头）：
 
 ```json
 {
@@ -238,8 +261,16 @@ Claude 适配将 `Bash` 匹配到 `ExecCommand`，并双向转换 `command/cmd`�
 #!/usr/bin/env python3
 import json, sys
 
-payload = json.load(sys.stdin)
-if "/migrations/" in payload.get("tool_input", {}).get("file_path", ""):
+data = json.load(sys.stdin)
+tool_input = data.get("tool_input", {})
+path = tool_input.get("file_path", "")
+if data.get("tool_name") == "Write" and not path:
+    first_line = str(tool_input.get("payload", "")).splitlines()[:1]
+    if first_line and first_line[0].startswith("+++ "):
+        path = first_line[0][4:].strip()
+
+normalized = path.replace("\\", "/")
+if normalized.startswith("migrations/") or "/migrations/" in normalized:
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -288,9 +319,10 @@ sys.exit(0)
 - `continue: false` 对 `PreToolUse` 和 `UserPromptSubmit` 生效；其他事件请使用
   `decision: "block"`。
 - `PostToolUse` 在工具返回错误结果时同样会触发，不只是成功时。
-- 限制：单个 `hooks.json` 最大 1 MiB；所有层级最多检查 2048 个处理器（无效处理器
-  和非 `command` 处理器同样计入）；单个 Hook 的模型可见文本上限 10,000 字节，
-  超出会截断。
+- 限制：单个 `hooks.json` 最大 1 MiB；派发时按层组分别最多检查 2048 个处理器
+  （手工层、导入层以及单会话技能 Hooks 各自上限 2048；手工层和导入层中的无效处理器
+  与非 `command` 处理器同样计入各自上限，而只读 `/hooks` 概览对手工层与导入层合计
+  最多检查 2048 个处理器）；单个 Hook 的模型可见文本上限 10,000 字节，超出会截断。
 
 ## 安全
 
@@ -315,7 +347,7 @@ Hook 是以你的用户权限运行的任意代码，且每次对应事件触发
 | 项目 Hooks 不运行 | `app.hooks.project_hooks_enabled` 为 `false`（默认值）。 |
 | 整个文件被忽略 | JSON 无效，或存在 `description`/`hooks` 之外的根级字段。 |
 | 某个事件被忽略 | 事件名拼写错误 —— 事件名区分大小写。 |
-| 某个处理器从不运行 | matcher 不匹配，或 matcher 不是合法模式。matcher 是对整个值做锚定匹配的正则表达式，因此 `Bash` 匹配 `Bash` 但不匹配 `BashOutput`。 |
+| 某个处理器从不运行 | matcher 不匹配，或 matcher 不是合法模式。matcher 是对整个值做锚定匹配的正则表达式，因此 `Write` 匹配 `Write` 但不匹配 `WriteFile`。 |
 | `prompt`/`agent` 处理器从不运行 | 只有 `type: "command"` 处理器会执行。 |
 | 阻止没有生效 | 阻止需要退出码 2（原因写入 stderr），或退出码 0 时在 stdout 输出 `decision`/`permissionDecision` 字段。 |
 | 模型看不到普通 `echo` 输出 | 只有 `SessionStart`、`UserPromptSubmit`、`SubagentStart` 会把普通 stdout 转为上下文；其他事件请使用 `hookSpecificOutput.additionalContext`。 |

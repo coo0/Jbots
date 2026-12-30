@@ -18,17 +18,17 @@
 
 额度快照帮助减少明显无效的请求，实际请求结果决定本次是否失败。准确预测所有套餐、积分和工作区计费规则不是主备切换的前提。
 
-当前服务商边界如下；这些实现事实不替代真实服务商验收：
+以下为 **2.0 发布前已移除的订阅原型服务商边界历史记录**（表格中的全部订阅 OAuth/设备码渠道均已在 2.0 发布前下线并删除源码；2.0 当前仅保留供应商 API 连接、`channel_routing` 显式渠道与模型池，其中 OpenCode Go 沿用供应商 API key 路径）：
 
-| 订阅渠道 | 授权与身份 | 多账号请求路由 | 额度查询 |
+| 订阅渠道（均已于 2.0 发布前退役） | 历史原型授权与身份 | 历史原型多账号请求路由 | 历史原型额度查询 |
 |---|---|---|---|
-| Codex | 浏览器 / 设备码；ChatGPT 席位身份 | 每槽位凭据与刷新租约，沿用账号绑定的 Responses 路由 | 现有服务商快照 |
-| Antigravity（已下线） | 历史执行主机浏览器回调凭据仅保留读取 | 不支持，所有历史订阅配置拒绝请求 | 不支持，显示下线状态 |
-| OpenCode Zen | 设备码；Console 用户身份与各账号目录 | 按所选账号解析协议、模型、组织请求头及可信 Console 端点；不向公开 Zen/Go key 路由发送 OAuth token | 暂不支持，显示未知，由请求验证 |
-| Grok | 设备码；服务商 JWT subject | 每槽位刷新，使用 Grok Build 的可信 Responses 与模型目录端点 | 暂不支持，显示未知，由请求验证 |
-| Hermes | 设备码；推理 scope 与 JWT subject | 每槽位轮换刷新，沿用可信 Nous 推理端点及 Chat 协议 | 暂不支持，显示未知，由请求验证 |
-| WorkBuddy（已下线） | 厂商不再支持订阅授权，授权/轮询/额度协议已删除；保留槽位与配置反序列化能力，仅用于提示与手动退出 | 不支持，返回已下线错误 | 不支持，显示未知 |
-| ZCode | Z.ai / BigModel 浏览器授权及服务端轮询 | 仅接入有效个人或团队 Coding Plan 的项目 key | 按地区、组织及项目读取限额与附加额度 |
+| Codex（2.0 已移除） | 浏览器 / 设备码；ChatGPT 席位身份 | 每槽位凭据与刷新租约，沿用账号绑定的 Responses 路由 | 既有服务商快照 |
+| Antigravity（更早下线） | 历史执行主机浏览器回调凭据仅保留读取 | 不支持，所有历史订阅配置拒绝请求 | 不支持，显示下线状态 |
+| OpenCode Zen（2.0 已移除） | 设备码；Console 用户身份与各账号目录 | 按所选账号解析协议、模型、组织请求头及可信 Console 端点；不向公开 Zen/Go key 路由发送 OAuth token | 暂不支持，显示未知，由请求验证 |
+| Grok（2.0 已移除） | 设备码；服务商 JWT subject | 每槽位刷新，使用 Grok Build 的可信 Responses 与模型目录端点 | 暂不支持，显示未知，由请求验证 |
+| Hermes（2.0 已移除） | 设备码；推理 scope 与 JWT subject | 每槽位轮换刷新，沿用可信 Nous 推理端点及 Chat 协议 | 暂不支持，显示未知，由请求验证 |
+| WorkBuddy（更早下线） | 厂商不再支持订阅授权，授权/轮询/额度协议已删除；保留槽位与配置反序列化能力，仅用于提示与手动退出 | 不支持，返回已下线错误 | 不支持，显示未知 |
+| ZCode（2.0 已移除） | Z.ai / BigModel 浏览器授权及服务端轮询 | 仅接入有效个人或团队 Coding Plan 的项目 key | 按地区、组织及项目读取限额与附加额度 |
 
 没有上游身份证明时不推测身份；已知身份不能被重登或迟到刷新换绑。其他渠道的签名/不透明历史仍使用包含凭据的回放指纹，令牌轮换不自动获得跨凭据回放资格。OpenCode Go 保持 API key 路径。
 
@@ -48,19 +48,19 @@
 
 无法迁移时，可恢复原账号授权、等待来源额度恢复，或由用户明确开始新会话；新会话不应被呈现为原历史的无损接续。放宽回放限制需要对应 adapter 的兼容性证据，单独评审。
 
-## 2. 当前实现与收敛差距
+## 2. 2.0 保留实现与已退役原型对照
 
-以下是当前工作区的代码事实，不是发布完成声明；历史测试结果不得自动作为后续修改的证据。
+以下区分 **2.0 当前仍在线的供应商 API 渠道路由代码** 与 **2.0 发布前已移除的订阅原型代码**；历史测试结果不得自动作为后续修改的证据。
 
-| 领域 | 已有实现 | 收敛方向或缺口 |
+| 领域 | 2.0 当前状态（在线 / 已移除） | 说明与边界 |
 |---|---|---|
-| 账号与认证 | [账号槽位](../../src/crates/adapters/ai-adapters/src/subscription_auth/accounts.rs)、各服务商认证模块、[发送前身份复检](../../src/crates/adapters/ai-adapters/src/subscription_auth/request_identity.rs) | 已登记订阅服务商按槽位处理身份、刷新、退出和启停；额度查询及回放资格仍分别判定，不推定未来服务商也支持 |
-| 配置 | [AuthConfig](../../src/crates/contracts/config-contracts/src/types.rs)、[渠道配置](../../src/crates/contracts/config-contracts/src/channel_routing.rs)、[旧账号配置保护](../../src/crates/contracts/config-contracts/src/protected_account_models.rs) | 保留现有形状，先统一运行流程，不借本次收敛做数据迁移 |
-| 路由 | [账号 source](../../src/crates/assembly/core/src/infrastructure/ai/account_client_source.rs)与[渠道 source](../../src/crates/assembly/core/src/infrastructure/ai/channel_client_source.rs)继续分别拥有账号/渠道事实与已有偏好，共同失败决策已接线 | 工厂与回合回归覆盖同渠道账号和跨渠道顺序；完整原生 runner 仍需重新对齐当前界面，不另建通用调度框架 |
-| 请求执行 | [客户端工厂](../../src/crates/assembly/core/src/infrastructure/ai/client_factory.rs)、[RoundExecutor](../../src/crates/assembly/core/src/agentic/execution/round_executor.rs)已接入账号与渠道路径，初始准备结果向回合传递，HTTP/流失败共用候选恢复入口 | 保持唯一回合预算；历史要求原来源时重新解析，实时授权检查仍在发送前进行 |
-| 额度 | [adapter](../../src/crates/adapters/ai-adapters/src/subscription_auth/quota.rs)提供快照并解释模型级资格，[Runtime](../../third_party/agent-sdk/src/crates/runtime/src/engine/account_routing.rs)校验资格的身份、模型及有效期 | 计费组合解释及对应回归已移至 adapter；保留旧快照，不扩大拒绝范围。服务商真实额度语义仍未验收 |
-| 状态与统计 | [路由偏好](../../src/crates/services/services-core/src/routing_state.rs)、[逐尝试账本](../../third_party/agent-sdk/src/crates/runtime/src/local/token_usage/service.rs)及页面已有接线 | 后端尝试归属、未知用量与不重计能力保留；统计继续消费逐尝试账本。渠道绑定与账号回放来源分别记录，不把同渠道换账号拆成不同渠道 |
-| 产品入口 | 模型设置按服务商管理账号，并展示账号或已保存模型的额度；连接编辑保留固定账号、账号池及主备渠道配置 | DOM、API 与设备作用域契约分别验证；完整原生 runner 需与当前界面重新对齐，不将历史结果视为本版验收 |
+| 账号与认证（订阅原型已移除） | 原 `src/crates/adapters/ai-adapters/src/subscription_auth/`（含 `accounts.rs`、`request_identity.rs` 及各订阅服务商认证模块）与 `codex_chatgpt.rs`、`providers/gemini/code_assist.rs` 均已在 2.0 发布前删除 | 2.0 仅使用供应商 API 凭据与 API 连接，不再提供订阅 OAuth/设备码槽位 |
+| 配置（2.0 在线） | [AuthConfig](../../src/crates/contracts/config-contracts/src/types.rs)、[渠道配置](../../src/crates/contracts/config-contracts/src/channel_routing.rs)、[配置保护](../../src/crates/contracts/config-contracts/src/protected_account_models.rs) | 2.0 在线使用 API `channel_routing` 与 v3 保护；`protected_account_models.rs` 仅识别已退役的 v1/v2 订阅记录并将其排除在可用模型之外，不删除用户原有配置 |
+| 路由（2.0 在线，用于 API 渠道） | [账号 source 抽象](../../src/crates/assembly/core/src/infrastructure/ai/account_client_source.rs)与[渠道 source](../../src/crates/assembly/core/src/infrastructure/ai/channel_client_source.rs)保留共享路由抽象与共同失败决策 | 2.0 实际路由运行于供应商 API 渠道（`channel_routing`）与模型池，不再挂载订阅槽位 |
+| 请求执行（2.0 在线） | [客户端工厂](../../src/crates/assembly/core/src/infrastructure/ai/client_factory.rs)、[RoundExecutor](../../src/crates/assembly/core/src/agentic/execution/round_executor.rs)保留单一回合预算与 HTTP/流共同候选恢复入口 | 发送前仍实时复检模型启用状态、绑定与 API key，历史回放来源约束保持不变 |
+| 额度与冷却（原型额度已移除，Runtime 冷却在线） | 原 `src/crates/adapters/ai-adapters/src/subscription_auth/quota.rs` 已在 2.0 发布前删除；[Runtime 路由决策](../../third_party/agent-sdk/src/crates/runtime/src/engine/account_routing.rs)保留 | 订阅额度快照与服务商计费解释已随订阅方案移除；Runtime 仍负责 API 渠道的冷却与故障切换决策 |
+| 状态与统计（2.0 在线） | [路由偏好](../../src/crates/services/services-core/src/routing_state.rs)、[逐尝试账本](../../third_party/agent-sdk/src/crates/runtime/src/local/token_usage/service.rs)继续在线 | 后端尝试归属、未知用量与不重计能力保留；统计继续消费逐尝试账本 |
+| 产品入口（订阅面板已移除） | 原订阅账号管理面板已从 `src/nsh-ui/src/scenes/SettingsScene.tsx` 与 `src/nsh-ui/src/modelDiscoveryStore.ts` 移除 | 2.0 模型设置管理供应商 API 连接、显式 API 主备渠道与模型池 |
 | 跨进程容量 | 独立服务原语保留，产品路径已撤出 | 不作为本方案依赖；普通请求不读写容量文件，旧文件原样保留 |
 
 账号与渠道的分层配置有用途，但不要求执行器长期协调两套相似的调度流程。收敛发生在现有 owner 内，不新增通用调度框架或迁移 Runtime 所有权。
@@ -191,7 +191,7 @@ flowchart LR
 
 显式账号/账号池继续使用现有保护投影：原模型保存在 `metadata.openbitfun_subscription_account_binding`，旧读器看到不可请求的占位 key 和 `.invalid` 端点，不能因忽略账号字段而使用默认账号。保留模型 ID、enabled 与引用事实，不能简单禁用后触发旧引用修复选择其他模型。新版恢复绑定后再校验；未知或损坏保护记录在凭据解析/发送前拒绝。
 
-渠道语义沿用同一保护 envelope 的 v3 记录；v1 固定账号、v2 账号池继续读取，不另建存储或执行数据迁移。已补充渠道保护、旧写入器及未知字段 round trip 的契约回归；CLI/App Server 的旧模型编辑在配置写锁内合并当前记录，保留账号、渠道选择与仅写凭据。上述 fixture 不替代完整旧应用并存验收；不能以提高 schema 版本或版本号相同替代证据。
+渠道语义沿用同一保护 envelope 的 v3 记录（见 `protected_account_models.rs`），在 2.0 中仅 v3 API key `channel_routing` 记录会被恢复用于模型调用；历史原型写下的 v1 固定账号、v2 账号池记录仅由 `is_retired_subscription_model` 识别并排除出可用模型，原配置数据留在磁盘上而不被删除或迁移。已补充渠道保护、旧写入器及未知字段 round trip 的契约回归；CLI/App Server 的旧模型编辑在配置写锁内合并当前记录，保留渠道选择与仅写凭据。上述 fixture 不替代完整旧应用并存验收；不能以提高 schema 版本或版本号相同替代证据。
 
 ### 4.3 历史、尝试和用量
 
@@ -207,7 +207,7 @@ flowchart LR
 
 沿用模型设置、账号面板、额度与用量页，不新增独立号池控制台。界面说明固定范围、主备顺序及手动渠道仍适用的账号策略；对话在发生切换或需要用户操作时显示简短状态，详细原因放入现有尝试详情。格式、文案与颜色沿用共享 i18n 和主题约束。
 
-当前模型页按服务商分组显示订阅账号，并在账号面板提供登录、刷新、启停与额度状态。模型连接编辑提供固定账号、顺序账号池及备用渠道设置。聊天切换提示和逐尝试统计的展示仍需单独核对产品入口，不因后端已有记录而视为界面已完成。界面调整不删除账号、凭据、模型配置、路由记录或历史用量。
+**历史原型说明（订阅 UI 已移除）：** 原型阶段曾在模型页按服务商分组显示订阅账号、提供登录/刷新/启停与额度状态，并在连接编辑中提供固定账号与顺序账号池；上述订阅账号面板已在 2.0 发布前从 `src/nsh-ui/src/scenes/SettingsScene.tsx` 与 `src/nsh-ui/src/modelDiscoveryStore.ts` 移除。2.0 当前模型设置仅面向供应商 API 连接、显式主备渠道（`channel_routing`）与模型池，且界面调整不删除历史模型配置、路由记录或历史用量。
 
 所有界面消费后端事实，不自行计算额度资格。UI 与传输层都应拒绝未协商的操作；已有配置保留可见，不能因当前主机不支持而被重写为默认配置。
 
@@ -218,9 +218,7 @@ flowchart LR
 | Peer Device | 请求、账号与统计来自选定 peer | 设备切换、重连和迟到结果不串状态；能力撤回后不发送，不回退控制端 |
 | Detached Dispatch | 目标主机持有凭据与路由状态，接受后独立执行 | 派发/配置同步前协商目标能力；同名槽位不能推定为同一身份；控制端断线后仍可运行 |
 
-保留现有操作注册表及 `subscription_accounts_v1`、`subscription_quota_v1`、`subscription_model_quota_v1`、`subscription_account_pools_v1`、`subscription_account_failover_v1`、`subscription_account_management_v1`、`model_channel_routing_v1` 的独立语义。支持配置解析不等于支持回合切换，支持固定账号不等于支持账号池；不为本次收敛合并能力标识。
-
-非 Codex 显式账号/账号池另协商 `subscription_provider_accounts_v1`，不能从旧版仅支持 Codex 的能力推定。Peer 对账号命令、配置与保护导出在入队及实际发送前复检；Detached Dispatch 在写目标配置前检查该能力。原默认账号路径不因此要求新增能力，缺能力时保留配置并明确拒绝新增语义。
+**能力与命令演进（2.0 现状）：** 原型阶段曾规划 7 项 `subscription_*` 能力（`subscription_accounts_v1`、`subscription_quota_v1`、`subscription_model_quota_v1`、`subscription_account_pools_v1`、`subscription_account_failover_v1`、`subscription_account_management_v1`、`subscription_provider_accounts_v1`）及 11 个 `*_subscription_*` 命令。上述 7 项 `subscription_*` 能力已在 2.0 发布前从 `PeerHostCapability`（`remote_surface/capabilities.rs`）全部移除，对应 `*_subscription_*` 命令也在 `remote_surface/table.rs` 中全部标记为 `retired(...)`。**2.0 当前仅保留并在线协商 `model_channel_routing_v1`**，用于显式供应商 API 渠道路由与跨主机配置同步（Peer 与 Detached Dispatch 均在同步显式渠道配置前检查 `model_channel_routing_v1`）。
 
 Peer 在入队和实际发送前复检能力，包括退避重试后；能力要求随 wire payload 冻结。设备激活 epoch 隔离账号、额度、草稿与异步结果。CLI peer 未实现的管理 handler 不广告支持。远程授权沿用可远端完成的方式，本地回调限制明确显示，不能把控制端 localhost 当作执行主机。
 
@@ -237,9 +235,9 @@ Peer 在入队和实际发送前复检能力，包括退避重试后；能力要
 
 多服务商扩展复用 adapter 的账号槽位模块管理 ID、条件提交及已解析身份绑定；各服务商模块仅接收明确槽位，继续拥有授权、刷新、subject 提取与可信路由。Core 账号 source 从已声明的 provider 生成作用域，执行器不新增服务商分支。额度不可查询不阻止账号池，也不引入猜测的计费规则。
 
-Code Assist 的响应包裹只在其 adapter 流入口解包，再复用 Gemini 解析器，保留原始 SSE、签名、完成标记与用量；普通 Gemini 保持原有平铺格式。格式依据为 [Google Gemini CLI 的 Code Assist converter](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/converter.ts)，已补充本机 HTTP 流回归，不据此宣称真实服务商验收完成。
+**历史原型记录（已删除）：** 订阅原型阶段，Code Assist 的响应包裹曾在其 adapter（`src/crates/adapters/ai-adapters/src/providers/gemini/code_assist.rs`，已于 2.0 发布前删除）流入口解包并复用 Gemini 解析器，格式依据为 [Google Gemini CLI 的 Code Assist converter](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/converter.ts)；2.0 当前仅保留普通 Gemini 供应商 API 平铺格式路径。
 
-前端通过已有 typed host API 读取账号与额度，按设备激活 epoch 和精确账号槽位隔离快照。刷新失败保留旧观察并标为过期，未知额度不显示为零；不支持查询的渠道显示明确状态。OpenCode Go API-key 额度使用已保存模型 ID，Zen 通过 Console 入口管理。
+**历史原型记录（已移除）：** 订阅原型阶段的前端账号/额度快照与 OpenCode Zen Console 入口已随订阅方案移除；2.0 仅保留供应商 API 连接及其额度/用量读取，按设备上下文隔离状态。
 
 继续遵循[产品架构](product-architecture.md)、[依赖边界](rust-build-dependency-boundaries.md)、[Runtime 部署](agent-runtime-deployment-design.md)及[远程表面契约](remote-surface-contract.md)。不以 DTO 整理为由移动运行时 owner。
 

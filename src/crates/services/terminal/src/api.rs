@@ -415,7 +415,7 @@ impl TerminalApi {
     pub async fn get_session(&self, session_id: &str) -> TerminalResult<SessionResponse> {
         let session = self
             .session_manager
-            .get_session(session_id)
+            .read_session(session_id, TerminalSession::summary)
             .await
             .ok_or_else(|| TerminalError::SessionNotFound(session_id.to_string()))?;
 
@@ -472,24 +472,17 @@ impl TerminalApi {
         &self,
         request: GetHistoryRequest,
     ) -> TerminalResult<GetHistoryResponse> {
-        let session = self
-            .session_manager
-            .get_session(&request.session_id)
+        self.session_manager
+            .read_session(&request.session_id, |session| GetHistoryResponse {
+                session_id: request.session_id.clone(),
+                events: session.get_replay_events(),
+                data: session.get_history(),
+                history_size: session.history_size(),
+                cols: session.cols,
+                rows: session.rows,
+            })
             .await
-            .ok_or_else(|| TerminalError::SessionNotFound(request.session_id.to_string()))?;
-
-        let data = session.get_history();
-        let events = session.get_replay_events();
-        let history_size = session.history_size();
-
-        Ok(GetHistoryResponse {
-            session_id: request.session_id,
-            events,
-            data,
-            history_size,
-            cols: session.cols,
-            rows: session.rows,
-        })
+            .ok_or_else(|| TerminalError::SessionNotFound(request.session_id.to_string()))
     }
 
     /// Execute a command in a session and wait for completion

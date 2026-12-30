@@ -57,8 +57,8 @@ Browse and customize specialized agents, tailor each role’s allowed tools and 
 
 ## 怎么用 / How to use it
 
-1. 从左侧「首页 → 智能体」卡片进入（或按 ⌘K / Ctrl+K 搜索「打开智能体」；想常驻侧边栏可在外观设置中固定）
-   Open Home → Agents (or press ⌘K / Ctrl+K and choose Open agents; pin Agents to the sidebar in Appearance settings if you visit often)
+1. 从左侧导航栏进入「资源库 → 智能体」（或从「首页 → 智能体」进入，亦可在「偏好设置 → 外观 → 左侧导航栏」将智能体固定置顶）
+   Open Library → Agents from the left sidebar (or Home → Agents; pin Agents directly in Preferences → Appearance → Left sidebar)
 2. 浏览内置角色的能力范围，或点击右上角「创建智能体」新建自定义对话角色与可委派子智能体
    Browse built-in roles or click Create agent to define a custom mode or delegatable specialist subagent
 3. 在详情页用工具组与技能选择器勾选该角色允许使用的能力；项目专属子智能体也可直接从「项目资源」页创建
@@ -66,7 +66,7 @@ Browse and customize specialized agents, tailor each role’s allowed tools and 
 4. 回到会话直接描述复杂任务（如「并行排查这三个模块的性能瓶颈」），主智能体会自动调度合适的子智能体分工完成
    In any Standard or Ultimate session, describe multi-part work naturally and let the primary agent spawn and coordinate subagents in parallel
 
-入口 / Entry: 左侧「首页 → 智能体」卡片，或按 ⌘K / Ctrl+K 搜索「打开智能体」；项目专属子智能体也可在「项目资源」页管理 / Open Home → Agents, press ⌘K / Ctrl+K for Open agents, or manage project-scoped subagents in Project Resources (`⌘K → 打开智能体`)
+入口 / Entry: 左侧导航栏「资源库 → 智能体」或「首页 → 智能体」（也可按 ⌘K / Ctrl+K 搜索「打开智能体」；项目专属子智能体亦可在「项目资源」管理） / Left Sidebar → Library → Agents or Home → Agents (or press ⌘K / Ctrl+K and search "Open agents"; project-scoped subagents also live in Project Resources)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -95,8 +95,8 @@ Browse and customize specialized agents, tailor each role’s allowed tools and 
 
 ## 实用贴士 / Good to know
 
-- 想控制子智能体默认用哪款模型（比如让探索子智能体默认用高速高性价比模型或模型池）以及并行策略？前往「设置 → 模型与智能体 → 执行与协作」即可一键调整。
-  - Want subagents to default to your Fast model, a specific model, or a Model Pool — or tune parallel execution limits? Head to Settings → Models & Agents → Execution & Collaboration.
+- 想控制子智能体默认用哪款模型（继承父会话、快速/主模型、指定模型或模型池）以及并发上限与安全并行策略？前往「设置 → 设备 → 执行」即可调整。
+  - Want subagents to default to your Fast model, a specific model, or a Model Pool—or tune concurrency limits? Head to Settings → Device → Execution.
 - 编写自定义子智能体时，「描述（Description）」写得越具体（说明何时该调用它、输入输出是什么），主智能体自动委派的时机就越准。
   - Write a crisp, concrete Description on custom subagents ("Use when reviewing Prisma migrations...") so the primary agent knows exactly when to delegate.
 - 需要跨仓库复用的角色建为「个人级」，只针对当前代码库架构定制的角色建为「项目级」。

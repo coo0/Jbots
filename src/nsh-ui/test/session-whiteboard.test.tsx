@@ -10,6 +10,42 @@ import { closeSplitPane, openSplitPane } from "../src/splitSessionStore";
 import { attachBoardSnapshot, boardDocument, SessionBoardFile, sessionBoardOwner, sessionsWithUnsavedBoards } from "../src/sessionWhiteboard";
 import { createBackend, openSession, openSessionToolTab, fleetDeviceRow, fleetSessionRow } from "./support";
 import { readBoardPreview } from "../src/ui/BoardProposalPreview";
+import { readMermaidScript, readWhiteboardScript } from "../src/ui/documentRendererAssets";
+
+test("whiteboard and mermaid renderer scripts cache load promises and evict on failure", async () => {
+  const original = backendConnection();
+  let calls = 0;
+  let shouldFail = true;
+  const wire: BackendConnection = {
+    ...original,
+    async invoke(command, args) {
+      if (command !== "read_bundled_renderer_asset") return null;
+      calls++;
+      const assetPath = (args?.request as { assetPath?: string })?.assetPath;
+      if (shouldFail) throw new Error("transient read failure");
+      return "/* " + assetPath + " */";
+    },
+  };
+  installBackendConnection(wire);
+  try {
+    const wbUrl = "obf-vendor://assets/vendor/test-cache-whiteboard.js";
+    const mmUrl = "obf-vendor://assets/vendor/test-cache-mermaid.js";
+    await expect(readWhiteboardScript(wbUrl)).rejects.toThrow("transient read failure");
+    shouldFail = false;
+    const [a, b] = await Promise.all([readWhiteboardScript(wbUrl), readWhiteboardScript(wbUrl)]);
+    const c = await readWhiteboardScript(wbUrl);
+    expect(a).toBe("/* assets/vendor/test-cache-whiteboard.js */");
+    expect(b).toBe(a);
+    expect(c).toBe(a);
+    expect(calls).toBe(2);
+    const [m1, m2] = await Promise.all([readMermaidScript(mmUrl), readMermaidScript(mmUrl)]);
+    expect(m1).toBe("/* assets/vendor/test-cache-mermaid.js */");
+    expect(m2).toBe(m1);
+    expect(calls).toBe(3);
+  } finally {
+    installBackendConnection(original);
+  }
+});
 
 test("the NSH proposal view toggles drawing scale and returns to the board on Escape", async () => {
   const app = await open("fixtures/boardProposalPreview.tsx", { width: 320, height: 240, platform: "macos" });

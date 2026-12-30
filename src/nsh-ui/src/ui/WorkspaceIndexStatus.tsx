@@ -51,7 +51,6 @@ function describe(status: IndexStatus) {
     return state("accent", label + progress);
   }
   if (status.autoIndexQueued) return state("accent", tr("index.queued"));
-  if (repo.workspaceProbePending || repo.phase === "preparing") return state("accent", tr("index.checking"));
   if (!repo.snapshotKey && policy?.decision === "failed") return state("danger", tr("index.failed"), policy.reason);
   if (repo.phase === "limited" || repo.lastError || repo.lastMaintenanceError) {
     return state("warning", tr("index.limited"), repo.lastError || repo.lastMaintenanceError);
@@ -65,6 +64,7 @@ function describe(status: IndexStatus) {
     }));
   }
   if (policy?.decision === "unsupported") return state("muted", tr("index.unsupported"), policy.reason);
+  if (repo.workspaceProbePending || repo.phase === "preparing") return state("accent", tr("index.checking"));
   return state("muted", tr("index.missing"));
 }
 
@@ -88,9 +88,11 @@ export function WorkspaceIndexStatus(props: {
   });
   const workspaceName = () => props.workspace?.name || props.workspace?.rootPath || "";
   const remote = () => isRemoteWorkspace(props.workspace);
+  const discoveryFailed = () => failure().includes("git worktree discovery");
   const summary = () => unsupported() ? tr("index.unsupported")
+    : discoveryFailed() ? tr("index.worktreeDiscoveryFailed")
     : details()?.label ?? (failure() ? tr("index.unavailable") : tr("index.checking"));
-  const reason = () => failure() || details()?.error || "";
+  const reason = () => failure() ? localizeHostError(failure()) : details()?.error || "";
   const locked = () => pending() || details()?.busy === true;
   const canClear = () => !remote() && !!status()?.storage && !!(status()?.repoStatus.snapshotKey || status()?.storage?.workspaceBytes);
   let run: (action?: Action) => void = () => {};
@@ -161,7 +163,7 @@ export function WorkspaceIndexStatus(props: {
           visible.set(false);
           return;
         }
-        failure.set(localizeHostError(error));
+        failure.set(error instanceof Error ? error.message : String(error));
       } finally {
         if (!stale()) pending.set(false);
       }
@@ -194,7 +196,15 @@ export function WorkspaceIndexStatus(props: {
     </View>;
   }
 
-  if (!props.manage) return <If when={visible()}><Indicator /></If>;
+  if (!props.manage) return <If when={visible()}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+      <Indicator />
+      <If when={failure()}>
+        <Button size="xs" variant="ghost" accessibilityLabel="file-index-retry"
+          label={tr("common.retry")} tooltip={discoveryFailed() ? summary() : reason()} disabled={pending()} onPress={() => run()} />
+      </If>
+    </View>
+  </If>;
   return <If when={visible()}>
     <ConfigRow label={workspaceName()} stacked topDivider>
       <View style={{ gap: space.sm }}>

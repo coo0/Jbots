@@ -13,8 +13,8 @@ Query/Command，持有校验、状态写入、运行时副作用、回读和错�
 ```text
 owner Query / Command
         |
-        +-- Desktop Tauri adapter <-- GUI / Desktop Agent / Peer
-        +-- direct owner adapter  <-- CLI / Headless Agent
+        +-- Desktop OBP / backend_commands! adapter <-- NSH GUI / Desktop Agent / Fleet Peer
+        +-- direct owner adapter                    <-- CLI / Headless Agent
         |
         +-- ResolvedProductCapabilityGraph
                 +-- global search
@@ -25,7 +25,7 @@ owner Query / Command
 因此以下行为是禁止的：
 
 - GUI 组件和 Agent 分别实现同一配置校验或副作用；
-- Agent 按任意配置路径或任意 Tauri command 执行；
+- Agent 按任意配置路径或任意后端命令（`backend_commands!`）执行；
 - 搜索、说明书或 Agent 工具手工复制枚举、默认值、路由与可用性；
 - 把打开页面报告为已经执行功能；
 - Remote/Peer/Detached 场景在目标能力不可用时静默回退到控制端本机。
@@ -41,7 +41,7 @@ owner Query / Command
 | 设置页、子视图、场景、产品动作 | 各自运行时注册表 |
 | 主题、语言及其他枚举 | 实际 provider/registry |
 | 中英文标题、关键词、教程和说明 | capability authoring overlay |
-| Tauri/源码证据 | 实际注册与源码扫描结果 |
+| 后端命令注册 / 源码证据 | 实际注册（`backend_commands!`、`// @backend-command`）与源码扫描结果（历史审计枚举名 `OperationSurface::TauriCommand` / `tauri-command-map.json` 仅作兼容保留） |
 
 解析结果同时生成 Rust、TypeScript、搜索和 Playbook 投影。生成物的 digest 必须相同；
 任何引用不存在的 handler、页面、场景、provider、工具或证据都会阻断生成。authoring
@@ -54,8 +54,8 @@ overlay 不得重新声明 handler、配置路径或由真实 registry 提供的
 - `ProductControlDefinition`：一个公开 Query/Command 的身份、schema、风险、可用性和
   presentation target；
 - `ProductControlQueryRequest/Result`：读取当前有效状态与动态选项；
-- `ProductControlExecuteRequest/Outcome`：执行命令并返回回读状态和单调 revision；
-- `PresentationTarget`：设置页、子视图、场景、产品动作或事件入口；
+- `ProductControlExecuteRequest` / `ProductControlOutcome`：执行命令并返回回读状态和单调 revision；
+- `ProductCapabilityDestination`（`ProductControlDefinition.presentation_target` 字段）：设置页、子视图、场景、产品动作或事件入口；
 - `ResolvedProductCapabilityGraph`：供发现与静态投影使用的版本化解析图。
 
 `OpenBitFunControl` 使用 `list/search/get/open/configure/execute` 的当前 wire shape。完整能力
@@ -68,7 +68,7 @@ Product Control Registry 是闭集路由，不是第二个业务 owner，也不�
 ## 4. 状态事务与宿主效果
 
 设置命令按同一事务边界执行：校验、读取旧状态、提交 owner 状态、执行必需宿主效果、
-回读并发布 revision。Desktop 存在活动 Web UI 时，主题、语言等展示效果必须由界面
+回读并发布 revision。Desktop 存在活动 NSH 界面时，主题、语言等展示效果必须由界面
 确认；失败时 owner 状态与已应用效果都回滚并返回失败。CLI 或没有活动界面时，展示
 偏好写入成功即成功，后续界面启动按持久化状态初始化。
 
@@ -86,7 +86,7 @@ Desktop 与 CLI 宿主在设置提交后发布 `agentic://openbitfun-control-app
 必须进入同一 Command。破坏性命令继续经过现有权限系统；密码、token 等 secret 不得
 出现在发现结果、日志或工具回读中。
 
-兼容 Tauri command 可以保留为薄 adapter。对已经纳管的配置路径，旧 `set_config`
+兼容旧版后端命令（注册于 `backend_commands!`）可以保留为薄 adapter。对已经纳管的配置路径，旧 `set_config`
 必须转入相同 owner transaction；未纳管的内部路径保持兼容但不进入公开解析图。
 
 浏览器展示与浏览器自动化采用两段明确语义：没有 URL 的“显示内置浏览器”是
@@ -112,7 +112,7 @@ Desktop 与 CLI 宿主在设置提交后发布 `agentic://openbitfun-control-app
 ## 6. 远程与版本兼容
 
 产品设置默认在持有 OpenBitFun 产品状态的 host 执行，不随 Remote Workspace 路径迁移。
-Peer Device Mode 将命令代理到 peer host；Remote Control 使用目标 OpenBitFun host；Detached
+在 2.0 统一 Fleet 路由下，命令经 `fleet_call {target, command, args}`（按 `remote_surface/fleet_routing.rs` 中的 `ByOwner` / `ByTarget` 规则）路由到目标设备的后端/peer host（原前端 Peer Device Mode 切换已在 2.0 移除）；Remote Control 使用目标 OpenBitFun host；Detached
 Dispatch 只允许目标 CLI profile 明确支持的 headless 命令。每种 delivery profile 在
 解析图中给出 availability，缺少能力时返回 typed unsupported。
 
@@ -154,7 +154,7 @@ CI 必须结构性证明以下闭包，而不是依赖人工更新数量基线�
 4. Rust、TypeScript、搜索与 Playbook 投影 digest 完全一致；
 5. 每个 `open` 都有合法原因码，每个静态枚举来自真实 registry；
 6. GUI 与 Agent adapter 的差分用例产生相同状态、效果、事件、回读与错误；
-7. CI workflow 必须执行生成检查、契约测试、CLI 自控测试和 Playbook 构建。
+7. CI workflow 必须执行生成检查（`capabilities:check`、`capabilities:test`）、领域与桌面契约测试（`openbitfun-product-domains`、`openbitfun-product-capabilities`、`openbitfun-desktop --lib`）和 Playbook 构建（`website:test`、`website:build`）。按 [`rust-build-dependency-boundaries.md`](rust-build-dependency-boundaries.md#71-hosted-ci-关键路径与缓存) 约定，日常自动化 CI 跳过 CLI 功能测试，CLI 自控绑定测试（如 `cargo test --locked -p openbitfun-cli --lib product_control_binding_tests`）作为 CLI 相关改动的 focused 本地验证执行。
 
 新增用户功能时，维护者先在真实 owner/registry 注册业务事实，再补充说明 overlay；其余
 投影由生成器更新。禁止通过修改 reviewed count、digest baseline 或宽泛 allowlist 绕过
@@ -162,35 +162,37 @@ CI 必须结构性证明以下闭包，而不是依赖人工更新数量基线�
 
 ## 8. 创造模式的运行时扩展
 
-创造模式使用两类边界。已有产品能力仍由 `OpenBitFunControl` 的闭集 owner 图控制；
-用户新建的命令由 `infrastructure/creation/creationCapabilities.ts` 中的激活期注册表持有。
-后者不向 ProductControl 注入任意 RPC，也不修改全局 Agent 工具表。Agent 使用
+> **2.0 当前运行状态**：原基于 WebView 的动态 UI 覆盖层注册表（已删除的 `src/web-ui/src/infrastructure/creation/creationCapabilities.ts`）以及 Desktop 端的 `set_frontend_workbench_handler` 宿主注册已随 Tauri Desktop 与 `src/web-ui` 在 OpenBitFun 2.0 退役。当前原生 NSH 桌面端（`src/nsh-ui/src/controlPresenter.ts`）以空载荷 `{}` 调用 `mark_openbitfun_control_surface_ready`，不声明 `creationApiVersion`（后端 `CREATION_API_VERSION` 保持为 `0`，`frontend_workbench_host_available()` 在运行期恒为 `false`）；`product-full` 仍保留 `tools-creation` 的编译与线协议兼容字段，但桌面端不激活下述 WebView CSS/ES-module 运行时覆盖能力。以下前三段保留为已退役 1.x WebView 契约及未来 NSH 若重新引入动态前端扩展时应遵守的设计边界；**MiniApp 结构化 CRUD（第四段）为 2.0 当前活跃能力**。
+
+在旧 1.x WebView 契约（及未来 NSH 扩展边界参考）中，创造模式使用两类边界。已有产品能力仍由 `OpenBitFunControl` 的闭集 owner 图控制；
+用户新建的命令由激活期注册表（旧 1.x 为已退役的 `src/web-ui/src/infrastructure/creation/creationCapabilities.ts`）持有，
+不向 ProductControl 注入任意 RPC，也不修改全局 Agent 工具表。Agent 使用
 `FrontendWorkbench inspect/invoke` 发现和调用当前自定义模块的命令；调用经过原有工具
 权限管线，每次 invoke 都要求新授权。命令描述和结果始终是用户数据。
 
-运行时提供命令参数声明与执行前校验、JSON 状态、事件订阅和诊断。命令、界面挂载点
+该历史契约要求运行时提供命令参数声明与执行前校验、JSON 状态、事件订阅和诊断。命令、界面挂载点
 和事件可以共用状态；能力无需对应一个可见组件。Shell adapter 另外提供语义化 UI
 选择器、三个持久挂载槽、场景查询/事件和已有产品控制接口。`inspect` 回报真实存在的
-部件与槽、命令 schema、状态键和错误，而非仅回报静态文档。状态保存在本地 WebView
+部件与槽、命令 schema、状态键和错误，而非仅回报静态文档。状态保存在本地客户端
 的独立版本化命名空间；不承担 MiniApp KV、secret、跨设备同步或后台调度。不可读记录
 不被隐式重置；运行时事件不承诺持久重放。
 
-打包客户端保留不可变产品 bundle，自定义草稿只包含 CSS、浏览器 ES module 和自有
+在旧 1.x 打包 WebView 契约中，客户端保留不可变产品 bundle，自定义草稿只包含 CSS、浏览器 ES module 和自有
 assets。模块在真实 Shell 与产品控制桥就绪后激活，调用显式版本的 API；不再要求 Agent
 修改压缩 bundle 或依赖源码构建。预览成功才启动原生确认倒计时，激活异常的实际错误
 返回到工具。过期草稿拒绝覆盖新版本。确认后的 overlay 在兼容升级中使用新产品 bundle，
 旧完整前端版本继续可读。卸载激活实例会撤销命令、事件订阅与托管 DOM；代码回滚不
 删除持久状态。
 
-MiniApp 的 list/inspect/create/update/delete 经 Desktop ProductControl adapter 调用同一
+**当前活跃能力（2.0）**：MiniApp 的 `list`/`inspect`/`create`/`update`/`delete` 经 Desktop ProductControl adapter 调用同一
 `MiniAppManager` 和 worker lifecycle owner。源文件内容以结构化数据传递并由产品编译，
 增量更新保留未提供的字段与 KV，`expectedVersion` 检查过期编辑；不把 host 路径当作
 Remote Workspace 文件路径。此类路径无关的结构化操作可由远程 workspace 会话使用
-其 Desktop 产品宿主；文件式 Init/Finalize 在远程 workspace 明确拒绝。
+其 Desktop 产品宿主；文件式 `InitMiniApp`/`FinalizeMiniApp` 在远程 workspace 明确拒绝。
 
-UI 激活与动态命令需要可见的本地 Desktop：Remote Workspace、手机/机器人控制、
-Peer 控制与 Detached Dispatch 均明确拒绝，不在控制端兜底。Peer 表面切换撤销本机
-扩展 API；产品控制桥就绪时显式声明 `creationApiVersion`，旧 readiness 请求仍然有效，
-但不声明运行时扩展能力，避免向旧完整前端发送无人响应的命令。无窗口/旧宿主通过
-发现或 readiness 边界返回不可用。动态注册不构成后台
+任何未来的 UI 激活与动态命令仍必须要求可见的本地 Desktop：Remote Workspace、手机/浏览器/机器人控制、
+经 Fleet `fleet_call` 转发到远端设备的目标执行与 Detached Dispatch 均明确拒绝，不在控制端兜底。
+`mark_openbitfun_control_surface_ready` 在协议上保留可选的 `creationApiVersion` 字段以保持向后兼容；
+当前原生 NSH 桌面端显式不声明该版本（保持 `0`），使旧宿主或无前端工作台宿主在发现与 readiness 边界即返回不可用，
+避免向前端发送无人响应的动态覆盖命令。动态注册不构成后台
 Agent、插件权限或持久任务 owner 的迁移。

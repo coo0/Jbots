@@ -1,6 +1,7 @@
 // Motion, layout transition, and spinner primitives backed by NSH's native
 // LayoutAnimation, createMotion, ShaderTransition, and Canvas animations.
-// Use native linear timing for paint, layout and transforms.
+// Paint and loops run linear. Whatever travels uses the springs and ease-out
+// curve of the shared motion scale.
 
 import {
   Animated,
@@ -36,7 +37,8 @@ import {
 } from "nsh";
 import {
   MOTION_DURATION as sharedMotionDuration,
-  MOTION_LINEAR, REDUCED_MOTION_FADE_MS, desktopWheelLineHeight, motionReduced,
+  MOTION_EASE_OUT, MOTION_EASE_OUT_BEZIER, MOTION_LINEAR, MOTION_SPRING, REDUCED_MOTION_FADE_MS,
+  desktopWheelLineHeight, motionReduced, staggerDelay,
 } from "../../../../design-system/packages/nsh-ui/src/motion";
 import { SelectionCapsule as SharedSelectionCapsule, type CapsuleFrame, type SelectionCapsuleProps } from "../../../../design-system/packages/nsh-ui/src/selectionCapsule";
 import { createSheetMotion as createSharedSheetMotion, type SheetMotionOptions as SharedSheetMotionOptions } from "../../../../design-system/packages/nsh-ui/src/sheetMotion";
@@ -47,7 +49,8 @@ import { formatDuration } from "../format";
 import { compactLayout, isLightAppearance, palette, radii, space } from "../theme";
 
 export {
-  MOTION_LINEAR, REDUCED_MOTION_FADE_MS,
+  MOTION_EASE_OUT, MOTION_EASE_OUT_BEZIER, MOTION_LINEAR, MOTION_SPRING, MOTION_SPRING_UNIT_PX, REDUCED_MOTION_FADE_MS,
+  createReleaseVelocity, notePress, recentPress, staggerDelay,
   createPopupFade, createRowMetrics, desktopWheelLineHeight, motionReduced, paintTransition, popoverOrigin,
   popupMenuTransform, pressTransition, SlidingRowHighlight, tactileActiveStyle, type PaintTransitionStyle,
 } from "../../../../design-system/packages/nsh-ui/src/motion";
@@ -59,6 +62,8 @@ export const MOTION_DURATION = {
   sessionFadeInMobile: 210,
   /** Grace window before surfacing a loading placeholder on slow/remote session loads (ms). */
   sessionLoadingGrace: 280,
+  /** How long the previous transcript stays while the next one loads, so a quick load shows no blank frame (ms). */
+  sessionHold: 90,
 } as const;
 
 /**
@@ -126,13 +131,28 @@ function reducedOpacitySpec(
   };
 }
 
-/** Run the next layout commit on the same linear clock as paint transitions. */
+/** Springs what the next commit moves, and fades what it adds or removes. */
 export function animateLayout(onEnd?: () => void): void {
   if (motionReduced()) {
     onEnd?.();
     return;
   }
-  LayoutAnimation.configureNext(LayoutAnimation.create(80, "linear", "opacity"), onEnd);
+  const fade = { type: "linear", property: "opacity", duration: MOTION_DURATION.base } as const;
+  LayoutAnimation.configureNext({
+    duration: MOTION_DURATION.slow,
+    create: fade,
+    update: { type: "spring", ...MOTION_SPRING.reveal },
+    delete: fade,
+  }, onEnd);
+}
+
+/** Fades what the next commit removes; everything else takes its new place at once. */
+export function fadeRemoved(): void {
+  if (isHeadlessMotionSync() || motionReduced()) return;
+  LayoutAnimation.configureNext({
+    duration: MOTION_DURATION.popover,
+    delete: { type: "linear", property: "opacity", duration: MOTION_DURATION.popover },
+  });
 }
 
 export type EnterMotionKind = Extract<
@@ -157,7 +177,7 @@ function buildEnterSpec(
     case "fadeInLeft": keyframes.translateX = [-6, 0]; break;
     case "fadeInRight": keyframes.translateX = [6, 0]; break;
   }
-  return { keyframes, duration, delay, easing: MOTION_LINEAR };
+  return { keyframes, duration, delay, easing: kind === "fadeIn" ? MOTION_LINEAR : MOTION_EASE_OUT_BEZIER };
 }
 
 /** Reduced motion limits the entrance to opacity. */
@@ -172,6 +192,27 @@ export function enterMotion(
   return createMotion({
     enter: buildEnterSpec(kind, duration, delay),
   });
+}
+
+/** Rows past this one are usually below the fold: they are simply there. */
+const ENTRANCE_ROWS = 10;
+/** Rows of one group mount together. Later ones are scrolled to, filtered in or streamed. */
+const ENTRANCE_WINDOW_MS = 120;
+
+/**
+ * Staggers the first appearance of a group: `const enter = createGroupEntrance()`
+ * beside the list, `enter(index)?.style` on each row. Rows that mount after the
+ * group did get no motion, so scrolling, filtering and streaming never replay it.
+ */
+export function createGroupEntrance(): (index: number) => Motion | null {
+  let appearedAt: number | null = null;
+  return index => {
+    const now = Date.now();
+    appearedAt ??= now;
+    if (isHeadlessMotionSync() || motionReduced()) return null;
+    if (index >= ENTRANCE_ROWS || now - appearedAt > ENTRANCE_WINDOW_MS) return null;
+    return enterMotion("fadeInUp", MOTION_DURATION.slow, staggerDelay(index));
+  };
 }
 
 export type { CapsuleFrame };
@@ -224,8 +265,8 @@ export function dockedPaneEnterSpec(edge: "left" | "right" | "bottom"): MotionSp
         : { opacity: [0, 1], translateX: [44, 0] };
   return {
     keyframes,
-    duration: motionDuration(170, { desktopMs: 130 }),
-    easing: MOTION_LINEAR,
+    duration: motionDuration(260, { desktopMs: 220 }),
+    easing: MOTION_EASE_OUT_BEZIER,
   };
 }
 
@@ -246,8 +287,8 @@ export function modalEnterMotion(): Motion {
   return createMotion({
     enter: {
       keyframes: { opacity: [0, 1], scale: [0.96, 1], translateY: [6, 0] },
-      duration: motionDuration(180, { desktopMs: MOTION_DURATION.sheetInDesktop }),
-      easing: MOTION_LINEAR,
+      duration: motionDuration(MOTION_DURATION.sheetInMobile, { desktopMs: MOTION_DURATION.sheetInDesktop }),
+      easing: MOTION_EASE_OUT_BEZIER,
     },
   });
 }
@@ -267,7 +308,7 @@ export function drawerEnterMotion(edge: "left" | "right" | "bottom" = "left"): M
     enter: {
       keyframes,
       duration: motionDuration(MOTION_DURATION.sheetInMobile, { desktopMs: MOTION_DURATION.drawerIn }),
-      easing: MOTION_LINEAR,
+      easing: MOTION_EASE_OUT_BEZIER,
     },
   });
 }
@@ -297,7 +338,7 @@ export function popoverEnterMotion(
     enter: {
       keyframes,
       duration,
-      easing: MOTION_LINEAR,
+      easing: MOTION_EASE_OUT_BEZIER,
     },
   });
 }
@@ -787,7 +828,7 @@ export function liveBlockEnterMotion(opts?: {
       keyframes: { opacity: [0, 1], translateY: [travel, 0] },
       duration,
       delay,
-      easing: MOTION_LINEAR,
+      easing: MOTION_EASE_OUT_BEZIER,
     },
   });
 }
@@ -802,7 +843,7 @@ export function inlineStateEnterMotion(delay = 0): Motion {
       keyframes: { opacity: [0, 1], scale: [0.94, 1] },
       duration: MOTION_DURATION.popover,
       delay,
-      easing: MOTION_LINEAR,
+      easing: MOTION_EASE_OUT_BEZIER,
     },
   });
 }
@@ -838,14 +879,15 @@ export function MorphSlot(props: {
     const mode = props.mode ?? "rise";
     const keyframes =
       mode === "scale"
-        ? { opacity: [0.3, 1], scale: [0.86, 1] }
+        ? { opacity: [0.6, 1], scale: [0.82, 1] }
         : mode === "fade"
-          ? { opacity: [0.3, 1] }
-          : { opacity: [0.28, 1], translateY: [2.5, 0] };
+          ? { opacity: [0.6, 1] }
+          : { opacity: [0.6, 1], translateY: [4, 0] };
+    // The new content is already in place: a deep dip in opacity would read as a flicker.
     void motion.play({
       keyframes,
       duration,
-      easing: MOTION_LINEAR,
+      easing: MOTION_EASE_OUT_BEZIER,
     });
   });
 
@@ -856,7 +898,11 @@ export function MorphSlot(props: {
   );
 }
 
-/** Mount heavy body content only after the first open. NSH retains its state. */
+/**
+ * Mount heavy body content only after the first open. NSH retains its state.
+ * The height springs open and shut natively, so what follows slides along
+ * instead of jumping by the height of the body.
+ */
 export function SmoothDisclosure(props: {
   open: () => boolean;
   style?: StyleProp<ViewStyle>;
@@ -873,6 +919,8 @@ export function SmoothDisclosure(props: {
   return (
     <Collapsible
       open={props.open()}
+      reveal={!isHeadlessMotionSync()}
+      revealSpring={MOTION_SPRING.reveal}
       style={props.style}
       content={
         <If when={openedOnce()}>
@@ -903,8 +951,8 @@ export function rotatingChevronStyle(expanded: boolean): ViewStyle {
   return {
     transform: [{ rotate: expanded ? "90deg" : "0deg" }],
     transitionProperty: motionReduced() ? "none" : "transform",
-    transitionDuration: motionReduced() ? 0 : MOTION_DURATION.fast,
-    transitionTimingFunction: MOTION_LINEAR,
+    transitionDuration: motionReduced() ? 0 : MOTION_DURATION.slow,
+    transitionTimingFunction: MOTION_EASE_OUT,
   };
 }
 
@@ -957,8 +1005,8 @@ export function SmoothSwap(props: {
                     opacity: [0.35, 1],
                     translateX: [dir * travel, 0],
                   },
-                  duration: motionDuration(360, { desktopMs: 185 }),
-                  easing: MOTION_LINEAR,
+                  duration: motionDuration(360, { desktopMs: 220 }),
+                  easing: MOTION_EASE_OUT_BEZIER,
                 },
               })
             : subtleCrossfadeMotion();
@@ -1022,7 +1070,7 @@ export function ActivityFlowText(props: {
     progress.set(0);
     outgoing.set(previous);
     current.set(next);
-    void progress.timing(1, { duration: MOTION_DURATION.contentSwap, easing: "linear" })
+    void progress.timing(1, { duration: MOTION_DURATION.slow, easing: MOTION_EASE_OUT_BEZIER })
       .then(({ finished }) => {
         if (finished && !disposed) outgoing.set("");
       });

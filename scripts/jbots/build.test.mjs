@@ -34,7 +34,17 @@ test('默认产品与 JBots 交替解析时桌面身份和产物隔离', () => {
 test('命令行先准备插件再使用同一份产品定义', () => {
   const { desktop, cli, steps } = plan(['cli']);
   assert.deepEqual(steps[0], ['scripts/prepare-plugin-host.mjs']);
-  const selected = selectedCliPlan(steps[1].slice(2), 'build');
+  const previous = process.env.OPENBITFUN_CLI_WEB_UI_DIR;
+  process.env.OPENBITFUN_CLI_WEB_UI_DIR = '/upstream/web';
+  let selected;
+  try {
+    selected = selectedCliPlan(steps[1].slice(2), 'build');
+    assert.equal(selected.environment.OPENBITFUN_CLI_WEB_UI_DIR, undefined);
+    assert.equal(selectedCliPlan(steps[1].slice(2), 'dev').environment.OPENBITFUN_CLI_WEB_UI_DIR, undefined);
+  } finally {
+    if (previous === undefined) delete process.env.OPENBITFUN_CLI_WEB_UI_DIR;
+    else process.env.OPENBITFUN_CLI_WEB_UI_DIR = previous;
+  }
   assert.equal(selected.environment.OPENBITFUN_PRODUCT_ID, 'jbots');
   assert.equal(selected.stagedBinaryPath, cli.output);
   assert.equal(cli.binaryName, 'jbots');
@@ -144,7 +154,11 @@ test('桌面后端 Cargo 使用产品投影覆盖调用者目录配置', () => {
   const options = parseArgs(plan(['desktop']).steps[0].slice(1));
   const { productEnv } = resolvePackageProduct(options);
   const expected = readServiceEnvironment(root);
-  const env = backendEnv(productEnv, injectedCatalog);
+  const env = backendEnv(productEnv, {
+    ...injectedCatalog, TAURI_UPDATER_PUBKEY: 'upstream', OPENBITFUN_NATIVE_UPDATER_PUBKEY: 'upstream',
+  });
+  assert.equal(env.TAURI_UPDATER_PUBKEY, undefined);
+  assert.equal(env.OPENBITFUN_NATIVE_UPDATER_PUBKEY, undefined);
   for (const key of Object.keys(injectedCatalog)) {
     assert.equal(env[key], expected[key]);
     assert.notEqual(env[key], injectedCatalog[key]);

@@ -274,11 +274,16 @@ async function openUiSourceDevice(): Promise<void> {
   controllerOpening.set(null);
   controllerPhase.set("opening");
   if (port.bindNas) controllerDevices.set(null);
-  const devices = await run(() => port.listDevices());
-  if (!devices) {
+  const opening = await run(async () =>
+    port.openingDevices && !launchShowsDevices
+      ? port.openingDevices()
+      : { devices: await port.listDevices(), entryCandidates: null },
+  );
+  if (!opening) {
     controllerPhase.set(controllerAccount() ? "devices" : "email");
     return;
   }
+  const { devices } = opening;
   controllerDevices.set(devices);
   if (launchShowsDevices) {
     launchShowsDevices = false;
@@ -288,9 +293,9 @@ async function openUiSourceDevice(): Promise<void> {
     controllerPhase.set("devices");
     return;
   }
-  const ranked = await fleetEntryCandidates(port);
+  const ranked = opening.entryCandidates ?? await fleetEntryCandidates(port);
   const tried = new Set<string>();
-  const first = launchDevice ? devices.find(device => device.deviceId === launchDevice && device.connectable) : undefined;
+  const first = launchDevice ? devices.find(device => device.deviceId === launchDevice && device.selectable !== false && device.connectable && !device.unavailable) : undefined;
   launchDevice = null;
   let next: ControllerDevice | null = first ?? pickUiSourceDevice(devices, tried, ranked);
   let tooOld = 0;
@@ -561,7 +566,7 @@ export async function connectControllerDevice(
 ): Promise<ConnectOutcome> {
   const port = controllerPort();
   if (!port || controllerConnecting()) return "failed";
-  if (port.bindNas && (!controllerAccount() || controllerBusy() || !device.connectable || device.unavailable)) return "failed";
+  if (port.bindNas && (!controllerAccount() || controllerBusy() || device.selectable === false || !device.connectable || device.unavailable)) return "failed";
   const fromList = options.fromList !== false;
   controllerConnecting.set(device.deviceId);
   controllerFailure.set(null);

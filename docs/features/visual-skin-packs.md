@@ -1,5 +1,16 @@
 # Visual Skin Packs
 
+> [!NOTE]
+> **Legacy / Retired (OpenBitFun 1.x only):** Visual Skin Packs, `VisualSkinRuntime`,
+> and the React desktop Appearance runtime were retired together with `src/web-ui`
+> in OpenBitFun 2.0. The current native NSH desktop client (`src/apps/desktop-nsh` /
+> `src/nsh-ui`) does not load visual skins. The authoring script
+> `src/crates/assembly/core/builtin_skills/openbitfun-skin-designer/scripts/visual-skin.mjs`
+> requires `--project <checkout>` pointing at a retired 1.x checkout containing
+> `src/web-ui/src/infrastructure/visual-skin/parser.ts` (otherwise it exits with
+> `CONTRACT_UNAVAILABLE`). The specification below is retained strictly as historical
+> documentation of the 1.x Visual Skin Pack contract.
+
 Embedded field parts can declare `data-openbitfun-paint-layer="none"`: the parent
 owns their surface, and part recipes must not paint a second rectangle or focus
 shadow. The same resolver excludes these targets from projection diagnostics.
@@ -60,9 +71,9 @@ The openbitfun-skin-designer Skill requires a component/state material plan and 
 visual acceptance alongside package validation. Projected paths alone do not
 establish participation or readability.
 
-Visual Skin Packs are declarative visual overlays generated from a reference
-image. They are imported from a single JSON file or a ZIP archive and are
-applied by the Web UI's `VisualSkinRuntime`.
+Visual Skin Packs were declarative visual overlays generated from a reference
+image for OpenBitFun 1.x. They were imported from a single JSON file or a ZIP
+archive and applied by the retired React Web UI's `VisualSkinRuntime`.
 
 The importer accepts two package forms:
 
@@ -126,12 +137,12 @@ painting, projection diagnostics, and Skill composition reports share this
 resolver, including high contrast. This permits distinct light/dark artwork,
 crop, image strength, local tokens and scrims without removing either mode.
 
-The fixed surface contract currently includes `shell`, `workbench`,
-`workbench-content`, `navigation`, `chat`, `editor`, `terminal`, and
-`empty-state`. Product components opt into this contract with
+In the retired 1.x React Web UI, the fixed surface contract included `shell`,
+`workbench`, `workbench-content`, `navigation`, `chat`, `editor`, `terminal`,
+and `empty-state`. Product components opted into this contract with
 `data-openbitfun-surface` and `data-openbitfun-skin-slot` attributes. Skin
-recipes can therefore change the visual treatment of the existing component
-tree while the product owns structure and interaction behavior.
+recipes could therefore change the visual treatment of the existing component
+tree while the product owned structure and interaction behavior.
 All component shapes, sizes, spacing, typography metrics, and positions remain product-owned. Skin packages expose only paint tokens (colors and shadows), backgrounds and decorations; geometry tokens, surface radius/edge overrides, and layout fields are rejected. The welcome brand keeps its product-owned centered position. Component recipes
 control paint only, not layout, coordinates, hiding, or repositioning the brand.
 Settings retain local reading material over artwork: subtle FieldGroups and
@@ -183,11 +194,11 @@ when a caller supplies a specific component id; its paint does not clear cards
 or change page geometry.
 The chat canvas owns its artwork; the input wrapper does not share the chat
 surface marker. Each surface isolates its backdrop and scrim below content
-without changing children's position or z-index. A materialized nonzero-opacity
-editor backdrop makes only the known code-editor paint chain transparent;
-menus, headers, selections, widgets, and other panel types retain their normal
-backgrounds. Removing or previewing away from that artwork restores default
-paint. Without local editor artwork the known Monaco paint chain inherits its
+without changing children's position or z-index. In the retired 1.x React Web UI, a materialized nonzero-opacity
+editor backdrop made only the known code-editor paint chain transparent;
+menus, headers, selections, widgets, and other panel types retained their normal
+backgrounds. Removing or previewing away from that artwork restored default
+paint. Without local editor artwork the known Monaco paint chain inherited its
 own reading surface, preventing a disconnected built-in white rectangle.
 `fill` sizing maps to CSS `100% 100%` for both surfaces and part assets.
 The transcript wrapper also becomes transparent when its chat canvas has
@@ -212,23 +223,24 @@ the composited result at navigation, empty state, chat, editor, and terminal
 surfaces in wide and compact viewports; inspect shared edges for 1px gaps,
 double borders, clipped corners, and image bleed.
 
-Skin selection is local to the current Web UI host. The active package is
-recompiled when the design system switches light/dark mode or high contrast.
-Installed packages and the active selection are stored in IndexedDB. Storage
-unavailability produces an explicit error. Each persisted record is validated
-independently. Invalid records remain stored and appear in settings with their
-actual storage key, validation error, and an explicit removal action; they do
-not prevent valid packages from loading or activating. No record is repaired
-or silently discarded. A missing or stale selection is cleared
-without removing any package. Preview applies the same projection temporarily and never
-writes the selection. Activation waits for the selection transaction to commit
-before replacing the visible skin. A failed selection write preserves the
-previous display, including an in-progress preview, and reports an actionable
-error. Package deletion and clearing a selection that points to that package
-commit in one IndexedDB transaction. A rejected deletion preserves the package,
-selection, display, and catalog. Cancelling a preview or deleting its package
-restores the active display without rewriting the persisted selection. Deleting
-the active package during a different preview keeps that preview visible.
+In the retired 1.x React Web UI, skin selection was local to the Web UI host.
+The active package was recompiled when the design system switched light/dark
+mode or high contrast. Installed packages and the active selection were stored
+in IndexedDB. Storage unavailability produced an explicit error. Each persisted
+record was validated independently. Invalid records remained stored and appeared
+in settings with their actual storage key, validation error, and an explicit
+removal action; they did not prevent valid packages from loading or activating.
+No record was repaired or silently discarded. A missing or stale selection was
+cleared without removing any package. Preview applied the same projection
+temporarily and never wrote the selection. Activation waited for the selection
+transaction to commit before replacing the visible skin. A failed selection
+write preserved the previous display, including an in-progress preview, and
+reported an actionable error. Package deletion and clearing a selection that
+pointed to that package committed in one IndexedDB transaction. A rejected
+deletion preserved the package, selection, display, and catalog. Cancelling a
+preview or deleting its package restored the active display without rewriting
+the persisted selection. Deleting the active package during a different preview
+kept that preview visible.
 
 Skin cards show package information and preview, activation and removal actions.
 They do not display projection counters, manifest paths or developer diagnostics,
@@ -262,18 +274,27 @@ artwork reveals the existing chat surface while the transcript remains hidden
 and interaction stays guarded until viewport settlement. Unskinned and
 non-artwork loading surfaces retain their normal opaque fill.
 
-The existing Appearance runtime remains responsible for renderer adapters
-(Monaco, xterm, Mermaid, widgets, and canvas); the skin overlay only supplies
-the shared semantic visual layer and fixed decorative projections.
+In the retired 1.x React Web UI, the Appearance runtime remained responsible for
+renderer adapters (Monaco, xterm, Mermaid, widgets, and canvas); the skin
+overlay only supplied the shared semantic visual layer and fixed decorative
+projections. (Both the React Web UI Appearance runtime and Monaco integration
+were removed together with `src/web-ui` in OpenBitFun 2.0.)
 
-For authoring instructions, evidence capture, accessibility checks, asset
-provenance, and the generated example, see
+For historical authoring instructions, evidence capture, accessibility checks,
+asset provenance, and the generated example (marked `[Legacy / Retired]` for 1.x
+releases only), see
 `src/crates/assembly/core/builtin_skills/openbitfun-skin-designer/SKILL.md`.
 
-The Skill includes `scripts/visual-skin.mjs` with `contract`, `init`, `validate`,
-and `pack` commands. It loads the target checkout's production parser and public
-contract using the installed frontend tooling; it does not maintain a parallel
-token catalog or persist/activate a skin. Authoring lint rejects unsupported or
+The legacy Skill includes
+`src/crates/assembly/core/builtin_skills/openbitfun-skin-designer/scripts/visual-skin.mjs`
+with `contract`, `init`, `validate`, and `pack` commands. Because the visual-skin
+contract lived in the retired `src/web-ui`, the script requires `--project <checkout>`
+pointing at a retired 1.x checkout that still contains
+`src/web-ui/src/infrastructure/visual-skin/parser.ts` (running it against an
+OpenBitFun 2.0 checkout without `--project` fails explicitly with
+`CONTRACT_UNAVAILABLE`). It loads that target 1.x checkout's production parser
+and public contract using the installed frontend tooling; it does not maintain a
+parallel token catalog or persist/activate a skin. Authoring lint rejects unsupported or
 ignored fields, unknown global-slot declarations, duplicate targets, and
 settings with missing dependencies. ZIP creation includes only the canonical
 manifest and declared path assets, rejects assets escaping the directory, and

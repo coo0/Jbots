@@ -13,6 +13,9 @@ export interface ReviewPlatformRemote {
   id: string;
   name: string;
   projectPath: string;
+  canonicalProjectPath?: string;
+  defaultPullRequestState?: ReviewPlatformListState;
+  listError?: string;
   platform?: string;
   host?: string;
   webUrl?: string;
@@ -116,7 +119,9 @@ export function resolvePullRequestInput(
       const candidate = decodeURIComponent(match[1]);
       const repository = decodeURIComponent(expected.pathname).replace(/\/$/, "");
       const matches = remote.platform === "github"
-        ? candidate.toLowerCase() === repository.toLowerCase() : candidate === repository;
+        ? [repository, remote.canonicalProjectPath && `/${remote.canonicalProjectPath}`]
+          .some(path => path?.toLowerCase() === candidate.toLowerCase())
+        : candidate === repository;
       if (matches) return { remoteId: remote.id, id: match[2] };
     }
   } catch {

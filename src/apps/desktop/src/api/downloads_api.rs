@@ -2,9 +2,8 @@
 //!
 //! The command is controller-local: the Downloads folder belongs to the machine
 //! showing the UI. A local or SSH workspace file is copied or streamed by the
-//! backend itself, so the UI never holds its bytes. A file read from a peer
-//! device arrives as base64 (`contentBase64`), because this backend cannot open
-//! the peer's workspace.
+//! backend itself. For a peer workspace the controller pulls bounded chunks
+//! from its owner via Fleet. Neither path loads the file into the UI.
 //!
 //! With a `transferId`, progress is reported as `download_progress` events
 //! (`{transferId, downloaded, total}`) and `cancel_transfer` stops the copy at
@@ -17,10 +16,12 @@ use crate::api::ssh_api::{
     emit_download_progress, remote_declared_size, ActiveTransfer, TRANSFER_CANCELLED,
     TRANSFER_CHUNK_BYTES,
 };
+use crate::fleet::fleet_api::DesktopFleetControlHost;
 use crate::host::{HostHandle, State};
 use crate::AppState;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use log::info;
+use openbitfun_core::service::fleet::{pull_peer_file, FleetControlHost};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -37,12 +38,26 @@ pub struct SaveFileToDownloadsRequest {
     /// Name to save under; defaults to the source file's name.
     #[serde(default, alias = "file_name")]
     pub file_name: Option<String>,
-    /// The file's bytes, when the UI read them from a peer device.
+    /// Keep the peer path separate: an older controller ignoring this field
+    /// must never resolve the same path on its own filesystem.
+    #[serde(default, alias = "peer_source")]
+    pub peer_source: Option<PeerSource>,
+    /// Whole-file bytes from older clients.
     #[serde(default, alias = "content_base64")]
     pub content_base64: Option<String>,
     /// Reports `download_progress` events under this id and accepts `cancel_transfer`.
     #[serde(default, alias = "transfer_id")]
     pub transfer_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSource {
+    #[serde(alias = "device_id")]
+    device_id: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    path: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,6 +72,7 @@ pub async fn save_file_to_downloads(
     state: State<'_, AppState>,
     request: SaveFileToDownloadsRequest,
 ) -> Result<SaveFileToDownloadsResponse, String> {
+    #[cfg(not(target_env = "ohos"))]
     let directory = downloads_directory()?;
     let source = request
         .path
@@ -66,6 +82,7 @@ pub async fn save_file_to_downloads(
     let name_hint = request
         .file_name
         .as_deref()
+        .or_else(|| request.peer_source.as_ref().map(|peer| peer.path.as_str()))
         .or(source)
         .ok_or("save_file_to_downloads needs a path or a fileName")?;
     let file_name = download_file_name(name_hint);
@@ -75,13 +92,40 @@ pub async fn save_file_to_downloads(
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| format!("save-to-downloads-{}", uuid::Uuid::new_v4().simple()));
     let transfer = ActiveTransfer::register(&state.active_transfers, &transfer_id)?;
+    #[cfg(target_env = "ohos")]
+    let directory = {
+        // The system can prompt here. Keep the transfer cancellable and leave
+        // the executor free to handle the user's response.
+        let directory = tokio::task::spawn_blocking(downloads_directory)
+            .await
+            .map_err(|error| error.to_string())??;
+        if transfer.is_cancelled() {
+            return Err(TRANSFER_CANCELLED.to_string());
+        }
+        directory
+    };
     let progress = Progress {
         app_handle: request.transfer_id.is_some().then_some(&app_handle),
         transfer_id: &transfer_id,
         transfer: &transfer,
     };
 
-    let saved = if let Some(content) = request.content_base64 {
+    let saved = if let Some(peer) = request.peer_source {
+        if request.path.is_some()
+            || request.workspace_id.is_some()
+            || request.content_base64.is_some()
+        {
+            return Err("A peer download must specify only one source".into());
+        }
+        save_peer_file(
+            &DesktopFleetControlHost,
+            &peer,
+            &directory,
+            &file_name,
+            &progress,
+        )
+        .await?
+    } else if let Some(content) = request.content_base64 {
         let bytes = BASE64
             .decode(content.trim())
             .map_err(|error| format!("Invalid file content: {error}"))?;
@@ -145,6 +189,21 @@ struct Progress<'a> {
 }
 
 impl Progress<'_> {
+    fn check_cancelled(&self) -> Result<(), String> {
+        if self.transfer.is_cancelled() {
+            return Err(TRANSFER_CANCELLED.to_string());
+        }
+        Ok(())
+    }
+
+    // The shared transfer registry exposes an atomic flag. Also observe it
+    // while the peer is silent, without starting a separate background task.
+    async fn wait_cancelled(&self) {
+        while !self.transfer.is_cancelled() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
     fn report(&self, done: u64, total: u64, last_emit: &mut Instant, terminal: bool) {
         if let Some(app_handle) = self.app_handle {
             // A file that grew while it was read must not report over 100%.
@@ -160,6 +219,76 @@ impl Progress<'_> {
     }
 }
 
+/// Peer and direct copies have the same publication and cancellation boundary.
+struct StagedDownload {
+    output: tokio::fs::File,
+    path: tempfile::TempPath,
+}
+
+impl StagedDownload {
+    fn begin(directory: &Path) -> Result<Self, String> {
+        let staged = tempfile::Builder::new()
+            .prefix(".openbitfun-download-")
+            .tempfile_in(directory)
+            .map_err(|error| format!("Failed to stage download: {error}"))?;
+        let (file, path) = staged.into_parts();
+        Ok(Self {
+            output: tokio::fs::File::from_std(file),
+            path,
+        })
+    }
+
+    async fn finish(
+        self,
+        directory: &Path,
+        file_name: &str,
+        progress: &Progress<'_>,
+    ) -> Result<PathBuf, String> {
+        self.output
+            .sync_all()
+            .await
+            .map_err(|error| format!("Failed to flush download: {error}"))?;
+        drop(self.output);
+        progress.check_cancelled()?;
+        let directory = directory.to_path_buf();
+        let file_name = file_name.to_string();
+        tokio::task::spawn_blocking(move || publish(self.path, &directory, &file_name))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+}
+
+async fn save_peer_file(
+    host: &dyn FleetControlHost,
+    peer: &PeerSource,
+    directory: &Path,
+    file_name: &str,
+    progress: &Progress<'_>,
+) -> Result<PathBuf, String> {
+    let mut staged = StagedDownload::begin(directory)?;
+    let mut last_emit = Instant::now();
+    let pull = pull_peer_file(
+        host,
+        &peer.device_id,
+        peer.workspace_id.as_deref(),
+        &peer.path,
+        &mut staged.output,
+        None,
+        |done, total| {
+            progress.check_cancelled().map_err(anyhow::Error::msg)?;
+            progress.report(done, total, &mut last_emit, done == 0);
+            Ok(())
+        },
+    );
+    let result = tokio::select! {
+        result = pull => result.map_err(|error| format!("{error:#}"))?,
+        _ = progress.wait_cancelled() => return Err(TRANSFER_CANCELLED.to_owned()),
+    };
+    let saved = staged.finish(directory, file_name, progress).await?;
+    progress.report(result.size, result.size, &mut last_emit, true);
+    Ok(saved)
+}
+
 /// Copies `input` into a staged file in `directory` chunk by chunk, reporting
 /// progress and stopping on cancel, then publishes it under a free name.
 async fn save_stream(
@@ -169,20 +298,13 @@ async fn save_stream(
     total: u64,
     progress: &Progress<'_>,
 ) -> Result<PathBuf, String> {
-    let staged = tempfile::Builder::new()
-        .prefix(".openbitfun-download-")
-        .tempfile_in(directory)
-        .map_err(|error| format!("Failed to stage download: {error}"))?;
-    let (file, temp_path) = staged.into_parts();
-    let mut output = tokio::fs::File::from_std(file);
+    let mut staged = StagedDownload::begin(directory)?;
     let mut buffer = vec![0_u8; TRANSFER_CHUNK_BYTES];
     let mut done = 0_u64;
     let mut last_emit = Instant::now();
     progress.report(0, total, &mut last_emit, true);
     loop {
-        if progress.transfer.is_cancelled() {
-            return Err(TRANSFER_CANCELLED.to_string());
-        }
+        progress.check_cancelled()?;
         let read = input
             .read(&mut buffer)
             .await
@@ -190,23 +312,15 @@ async fn save_stream(
         if read == 0 {
             break;
         }
-        output
+        staged
+            .output
             .write_all(&buffer[..read])
             .await
             .map_err(|error| format!("Failed to write download: {error}"))?;
         done += read as u64;
         progress.report(done, total, &mut last_emit, false);
     }
-    output
-        .sync_all()
-        .await
-        .map_err(|error| format!("Failed to flush download: {error}"))?;
-    drop(output);
-    let directory = directory.to_path_buf();
-    let file_name = file_name.to_string();
-    let saved = tokio::task::spawn_blocking(move || publish(temp_path, &directory, &file_name))
-        .await
-        .map_err(|error| error.to_string())??;
+    let saved = staged.finish(directory, file_name, progress).await?;
     progress.report(done, total, &mut last_emit, true);
     Ok(saved)
 }
@@ -239,6 +353,17 @@ fn publish(
     ))
 }
 
+#[cfg(target_env = "ohos")]
+fn downloads_directory() -> Result<PathBuf, String> {
+    let path = crate::host::ohos::call(r#"{"op":"downloads"}"#.into())?;
+    let directory = PathBuf::from(path);
+    if !directory.is_absolute() || !directory.is_dir() {
+        return Err("The HarmonyOS Downloads directory is inaccessible".into());
+    }
+    Ok(directory)
+}
+
+#[cfg(not(target_env = "ohos"))]
 fn downloads_directory() -> Result<PathBuf, String> {
     let directory = dirs::download_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
@@ -299,8 +424,131 @@ fn unique_destination(directory: &Path, file_name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openbitfun_core::service::filesystem::path_operations::read_local_chunk;
+    use openbitfun_product_domains::fleet::{
+        FleetDeviceDetail, FleetModels, FleetNavigator, FleetPromptsResponse,
+    };
+    use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn local_and_legacy_download_requests_keep_their_sources() {
+        for value in [
+            json!({"workspaceId":"local", "path":"/repo/a"}),
+            json!({"fileName":"a", "contentBase64":"YWJj"}),
+        ] {
+            let request: SaveFileToDownloadsRequest = serde_json::from_value(value).unwrap();
+            assert!(request.peer_source.is_none());
+            assert!(request.path.is_some() || request.content_base64.is_some());
+        }
+    }
+
+    // Stand in for the Fleet transport, using the production range reader on
+    // a different path so a controller-local open cannot satisfy this test.
+    struct TestPeer {
+        source: PathBuf,
+        cancel_after_first: Option<Arc<std::sync::atomic::AtomicBool>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FleetControlHost for TestPeer {
+        fn local_device_id(&self) -> Option<String> {
+            Some("controller".into())
+        }
+        async fn navigator(&self) -> anyhow::Result<FleetNavigator> {
+            unreachable!()
+        }
+        async fn device_detail(&self, _: &str) -> anyhow::Result<FleetDeviceDetail> {
+            unreachable!()
+        }
+        async fn models(&self, _: Option<&str>) -> anyhow::Result<FleetModels> {
+            unreachable!()
+        }
+        async fn prompts(&self) -> anyhow::Result<FleetPromptsResponse> {
+            unreachable!()
+        }
+        async fn dispatch_answer(&self, _: &str, _: Value) -> anyhow::Result<Value> {
+            unreachable!()
+        }
+
+        async fn fleet_call(
+            &self,
+            device: &str,
+            command: &str,
+            args: Value,
+        ) -> anyhow::Result<Value> {
+            assert_eq!(device, "builder");
+            let request = &args["request"];
+            assert_eq!(request["workspaceId"], "build");
+            if command == "get_file_metadata" {
+                assert_eq!(request["path"], "/repo/out.dmg");
+                return Ok(json!({"isFile":true, "size": self.source.metadata()?.len()}));
+            }
+            assert_eq!(command, "read_file_chunk");
+            assert_eq!(request["filePath"], "/repo/out.dmg");
+            let offset = request["offset"].as_u64().unwrap();
+            let revision = request["expectedRevision"].as_str();
+            assert_eq!(revision.is_some(), offset != 0);
+            let chunk = read_local_chunk(
+                "/repo/out.dmg",
+                &self.source,
+                offset,
+                request["limit"].as_u64().unwrap(),
+                revision,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+            if let Some(flag) = &self.cancel_after_first {
+                assert_eq!(offset, 0);
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                // No reply arrives after the user cancels a stalled transfer.
+                return std::future::pending().await;
+            }
+            Ok(serde_json::to_value(chunk)?)
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_download_stages_verified_ranges_and_discards_on_cancel() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Arc::new(Mutex::new(HashMap::new()));
+        let transfer = ActiveTransfer::register(&registry, "peer").unwrap();
+        let progress = Progress {
+            app_handle: None,
+            transfer_id: "peer",
+            transfer: &transfer,
+        };
+        let request: SaveFileToDownloadsRequest = serde_json::from_value(json!({
+            "peerSource": {"deviceId":"builder", "workspaceId":"build", "path":"/repo/out.dmg"},
+            "transferId":"peer"
+        }))
+        .unwrap();
+        assert!(request.path.is_none());
+        let peer = request.peer_source.unwrap();
+        let name = download_file_name(&peer.path);
+        let mut host = TestPeer {
+            source: directory.path().join("out.dmg"),
+            cancel_after_first: None,
+        };
+        let mut bytes = vec![7; 2 * 1024 * 1024 + 1];
+        *bytes.last_mut().unwrap() = 42;
+        std::fs::write(&host.source, &bytes).unwrap();
+        let saved = save_peer_file(&host, &peer, directory.path(), &name, &progress)
+            .await
+            .unwrap();
+        assert_eq!(saved.file_name().unwrap(), "out (1).dmg");
+        assert_eq!(std::fs::read(saved).unwrap(), bytes);
+        host.cancel_after_first = Some(registry.lock().unwrap()["peer"].clone());
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            save_peer_file(&host, &peer, directory.path(), &name, &progress),
+        )
+        .await
+        .expect("cancelling must not wait for a peer reply");
+        assert_eq!(cancelled.unwrap_err(), TRANSFER_CANCELLED);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn file_name_keeps_last_segment_and_strips_unsafe_characters() {

@@ -4,9 +4,12 @@
 //! and script execution behavior used by product-level tools. Callers remain
 //! responsible for product policy, user-facing envelopes, and tool routing.
 
+#[cfg(target_env = "ohos")]
+use crate::ohos::{SystemAction, SYSTEM_ACTION};
 use crate::process_manager;
 use std::path::Path;
 
+#[cfg(not(target_env = "ohos"))]
 mod clipboard;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,11 +130,47 @@ pub struct LocalSystemInfo {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalSystemProvider;
 
+#[cfg(target_env = "ohos")]
+fn stage_action(action: SystemAction<'_>) -> Result<String, LocalSystemActionError> {
+    let service = SYSTEM_ACTION.get().ok_or_else(|| {
+        LocalSystemActionError::new(
+            LocalSystemActionErrorKind::NotAvailable,
+            "No HarmonyOS window is available",
+        )
+    })?;
+    service(action)
+        .map_err(|e| LocalSystemActionError::new(LocalSystemActionErrorKind::Internal, e))
+}
+
+#[cfg(target_env = "ohos")]
+async fn stage_clipboard(text: Option<String>) -> Result<String, LocalSystemActionError> {
+    tokio::task::spawn_blocking(move || {
+        stage_action(match text.as_deref() {
+            Some(text) => SystemAction::ClipboardWrite(text),
+            None => SystemAction::ClipboardRead,
+        })
+    })
+    .await
+    .map_err(|e| LocalSystemActionError::new(LocalSystemActionErrorKind::Internal, e.to_string()))?
+}
+
 impl LocalSystemProvider {
     pub fn new() -> Self {
         Self
     }
 
+    #[cfg(target_env = "ohos")]
+    pub fn open_app_shell(
+        &self,
+        app_name: &str,
+    ) -> Result<PlatformOpenAppOutcome, LocalSystemActionError> {
+        stage_action(SystemAction::OpenApp(app_name))?;
+        Ok(PlatformOpenAppOutcome {
+            via_command: "startAbility".into(),
+        })
+    }
+
+    #[cfg(not(target_env = "ohos"))]
     pub fn open_app_shell(
         &self,
         app_name: &str,
@@ -273,7 +312,11 @@ impl LocalSystemProvider {
         let (display_server, desktop_environment) = linux_session_info();
 
         LocalSystemInfo {
-            os: std::env::consts::OS,
+            os: if cfg!(target_env = "ohos") {
+                "harmonyos"
+            } else {
+                std::env::consts::OS
+            },
             arch: std::env::consts::ARCH,
             rust_target_family: std::env::consts::FAMILY,
             os_version: read_os_version(),
@@ -285,15 +328,19 @@ impl LocalSystemProvider {
     }
 
     pub async fn clipboard_read_text(&self) -> Result<String, LocalSystemActionError> {
-        clipboard::read_text()
-            .await
-            .map_err(|error| error.with_hints(clipboard_install_hints()))
+        #[cfg(target_env = "ohos")]
+        let result = stage_clipboard(None).await;
+        #[cfg(not(target_env = "ohos"))]
+        let result = clipboard::read_text().await;
+        result.map_err(|error| error.with_hints(clipboard_install_hints()))
     }
 
     pub async fn clipboard_write_text(&self, text: &str) -> Result<(), LocalSystemActionError> {
-        clipboard::write_text(text)
-            .await
-            .map_err(|error| error.with_hints(clipboard_install_hints()))
+        #[cfg(target_env = "ohos")]
+        let result = stage_clipboard(Some(text.to_owned())).await.map(|_| ());
+        #[cfg(not(target_env = "ohos"))]
+        let result = clipboard::write_text(text).await;
+        result.map_err(|error| error.with_hints(clipboard_install_hints()))
     }
 
     pub fn open_url(&self, url: &str) -> Result<LocalOpenOutcome, LocalSystemActionError> {
@@ -311,24 +358,10 @@ impl LocalSystemProvider {
             ));
         }
 
-        let (program, args) = open_url_command(url);
-        let status = process_manager::create_command(&program)
-            .args(&args)
-            .status()
-            .map_err(|e| {
-                LocalSystemActionError::new(
-                    LocalSystemActionErrorKind::Internal,
-                    format!("Failed to spawn '{}': {}", program, e),
-                )
-            })?;
-        if status.success() {
-            Ok(LocalOpenOutcome { method: program })
-        } else {
-            Err(LocalSystemActionError::new(
-                LocalSystemActionErrorKind::Internal,
-                format!("'{}' exited with {:?}", program, status.code()),
-            ))
-        }
+        #[cfg(target_env = "ohos")]
+        return stage_action(SystemAction::OpenUrl(url)).map(|method| LocalOpenOutcome { method });
+        #[cfg(not(target_env = "ohos"))]
+        Self::open_with_command(open_url_command(url))
     }
 
     pub fn open_file(
@@ -345,7 +378,21 @@ impl LocalSystemProvider {
             .with_hint("Check the absolute path; ~ is not expanded"));
         }
 
-        let (program, args) = open_file_command(path_str, app_name);
+        #[cfg(target_env = "ohos")]
+        return stage_action(SystemAction::OpenFile {
+            path: path_str,
+            directory: path.is_dir(),
+            app: app_name,
+        })
+        .map(|method| LocalOpenOutcome { method });
+        #[cfg(not(target_env = "ohos"))]
+        Self::open_with_command(open_file_command(path_str, app_name))
+    }
+
+    #[cfg(not(target_env = "ohos"))]
+    fn open_with_command(
+        (program, args): (String, Vec<String>),
+    ) -> Result<LocalOpenOutcome, LocalSystemActionError> {
         let status = process_manager::create_command(&program)
             .args(&args)
             .status()
@@ -366,6 +413,12 @@ impl LocalSystemProvider {
     }
 }
 
+#[cfg(target_env = "ohos")]
+fn path_command_exists(name: &str) -> bool {
+    crate::system::check_command(name).exists
+}
+
+#[cfg(not(target_env = "ohos"))]
 fn path_command_exists(name: &str) -> bool {
     let paths = match std::env::var_os("PATH") {
         Some(p) => p,
@@ -423,6 +476,7 @@ fn safe_str_slice(s: &str, n: usize) -> &str {
     &s[..cut]
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn platform_open_attempts(app_name: &str) -> Vec<(String, Vec<String>)> {
     let primary = platform_open_command(app_name);
     #[cfg(target_os = "linux")]
@@ -441,6 +495,7 @@ fn platform_open_attempts(app_name: &str) -> Vec<(String, Vec<String>)> {
     }
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn platform_open_command(app_name: &str) -> (String, Vec<String>) {
     #[cfg(target_os = "macos")]
     {
@@ -475,6 +530,7 @@ fn platform_open_command(app_name: &str) -> (String, Vec<String>) {
     }
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn open_url_command(url: &str) -> (String, Vec<String>) {
     match std::env::consts::OS {
         "macos" => ("open".to_string(), vec![url.to_string()]),
@@ -486,6 +542,7 @@ fn open_url_command(url: &str) -> (String, Vec<String>) {
     }
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn open_file_command(path_str: &str, app_name: Option<&str>) -> (String, Vec<String>) {
     match (std::env::consts::OS, app_name) {
         ("macos", Some(app)) => (
@@ -628,6 +685,7 @@ fn powershell_invocation(script: &str) -> (String, Vec<String>) {
 
 fn clipboard_install_hints() -> Vec<String> {
     match std::env::consts::OS {
+        _ if cfg!(target_env = "ohos") => vec!["Allow clipboard access on this device".to_string()],
         "linux" => {
             #[cfg(target_os = "linux")]
             {
@@ -678,7 +736,7 @@ fn linux_session_info_impl() -> (Option<String>, Option<String>) {
 fn read_os_version() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("sw_vers")
+        let out = process_manager::create_command("sw_vers")
             .arg("-productVersion")
             .output()
             .ok()?;

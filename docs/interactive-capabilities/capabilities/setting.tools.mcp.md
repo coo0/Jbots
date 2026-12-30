@@ -21,8 +21,8 @@ Add and manage Model Context Protocol (MCP) servers via form or JSON across loca
   - Connecting cloud issue trackers, docs, or design tools: add a remote Streamable HTTP MCP URL, complete browser OAuth or save a Bearer header, then type @ in chat to scope that server into your turn.
 - 接入社区开源的 npx / uvx 本地 MCP 工具包：用表单填入命令、参数与环境变量，保存后在服务器卡片上确认状态变为已连接并核对加载出的工具列表。
   - Running an open-source npx or uvx MCP server locally: add a local stdio server with its command, arguments, and env vars, then verify its live status badge and discovered tool list.
-- 从 Claude Code 或 Cursor 迁移现成 mcpServers 配置：直接打开 JSON 配置视图粘贴（或通过“外部导入”审阅导入），再补齐需要保密的环境变量与远程认证信息。
-  - Bringing over existing mcpServers JSON: paste or edit non-secret server definitions in JSON view (or import via External import), then fill in any secret tokens or OAuth sign-ins.
+- 从 Claude Code 或 Cursor 迁移现成 `mcpServers` 配置：直接打开 JSON 配置视图粘贴（或通过「设备 → 从其他工具导入」审阅导入），再补齐保密环境变量与远程认证信息。
+  - Bringing over existing `mcpServers` JSON from Claude Code or Cursor: paste non-secret definitions in JSON view (or import via Device → Import from other tools), then fill in secrets or OAuth sign-ins.
 
 ## 完整功能清单 / Everything included
 
@@ -69,8 +69,8 @@ Add and manage Model Context Protocol (MCP) servers via form or JSON across loca
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“工具与集成 → MCP”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Tools & Integrations → MCP
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → MCP 服务器」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Device → MCP servers
 2. 点击添加服务器（或打开 JSON 配置），选择本地进程（stdio）、Docker 容器或远程 Streamable HTTP 类型
    Click Add Server (or open JSON config) and choose Local process (stdio), Docker container, or Remote Streamable HTTP
 3. 填写启动命令/参数或远程 URL，按需配置 Bearer Header、环境变量或发起浏览器 OAuth 登录
@@ -78,7 +78,7 @@ Add and manage Model Context Protocol (MCP) servers via form or JSON across loca
 4. 保存后确认服务器卡片状态变为“已连接”，展开核对工具数，之后在对话中可用 @ 精确选用该 MCP 服务
    Verify the server badge reaches Connected and check its tool count; you can then @-mention the server right in chat
 
-入口 / Entry: 设置 → 设备 → MCP 服务器 / Settings → Device → MCP servers (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → MCP 服务器 / Settings (⌘, / Ctrl+,) → Device → MCP servers (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -112,8 +112,8 @@ Add and manage Model Context Protocol (MCP) servers via form or JSON across loca
   - Protocol tip: Remote MCP in OpenBitFun uses standard Streamable HTTP (typically `/mcp` endpoints)—legacy remote SSE (`/sse`) is not supported directly, though you can bridge legacy SSE endpoints via a local stdio wrapper if needed.
 - 执行位置说明：本地 `stdio`（`npx` / `uvx`）与 `Docker` MCP 进程运行在当前 OpenBitFun 桌面宿主本机上，而不是在 SSH 远程工作区的远端服务器内执行；对端设备模式（Peer Mode）下同样不支持直接改写本页宿主 MCP 配置。
   - Host boundary: Local `stdio` (`npx` / `uvx`) and `Docker` MCP servers execute on the OpenBitFun Desktop product host, not inside an SSH remote workspace, and host MCP edits are disabled while controlling a Peer device.
-- 加载了较多 MCP 工具担心拖慢对话？配合开启“模型与智能体 → 执行与协作”中的“按需加载工具”，即可按需向模型提供工具详情。
-  - If you connect many MCP servers, pair them with Load tools as needed under Models & Agents → Execution & Collaboration so schemas only enter context when needed.
+- 加载了较多 MCP 工具担心拖慢对话？配合开启「设置 → 设备 → 执行」中的「按需加载工具」，即可按需向模型提供工具详情。
+  - Connected many MCP servers? Pair them with Load tools as needed under Settings → Device → Execution so schemas only enter context on demand.
 
 关联条目 / Related: `feature.ai-assistant`, `setting.tools.execution`, `feature.ecosystem-compatibility`, `feature.skills`
 

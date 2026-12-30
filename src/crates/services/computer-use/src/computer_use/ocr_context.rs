@@ -351,6 +351,7 @@ pub(super) fn image_box_to_global_match(
 /// One recognized word in **image pixel** space (top-left origin), used by
 /// Windows WinRT OCR and Linux Tesseract TSV to support both single-word and
 /// contiguous multi-word phrase matching with tight union bounding boxes.
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Debug, Clone)]
 pub(super) struct OcrWordBox {
     pub text: String,
@@ -401,6 +402,7 @@ pub(super) fn find_utf16_substring_range(text: &str, query: &str) -> Option<(usi
 /// Match `query` against lines of OCR word boxes (single words, contiguous
 /// multi-word spans with tight union bounding boxes, and full-line fuzzy
 /// fallbacks), then project and rank matches identically across platforms.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(super) fn find_line_and_span_matches(
     shot: &ComputerScreenshot,
     lines: &[Vec<OcrWordBox>],
@@ -470,6 +472,7 @@ pub(super) fn find_line_and_span_matches(
     filter_and_rank(query, candidates)
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 fn join_words(words: &[OcrWordBox]) -> String {
     words
         .iter()
@@ -479,6 +482,7 @@ fn join_words(words: &[OcrWordBox]) -> String {
         .join(" ")
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 fn word_slice_to_match(
     shot: &ComputerScreenshot,
     words: &[OcrWordBox],

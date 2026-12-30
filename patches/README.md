@@ -52,22 +52,61 @@ selection and heavy-output verification are documented in
 [`tests/e2e/AGENTS.md`](../tests/e2e/AGENTS.md); results and outstanding work are
 tracked in the [workload report](../docs/performance/06-workload-residency-baseline-2026-11-05.md).
 
-## NSH `v0.10.0` minimal patches
+## NSH `v0.11.1` minimal patches
 
-OpenBitFun pins the official `longbridge/nsh` `v0.10.0` release (GitHub Release
-CLI + `crates.io` `=0.10.0` crates) and keeps only product-essential patches
-under `patches/nsh-0.10.0/`. Previous `0.9.0` patches for `nsh-core`, iOS,
-Android, macOS panel dragging / reflow / popup caching / display-link floors,
-Windows DirectWrite text rendering / compositor clock / scroll snapping, Linux
-IME / frame-clock ticks, and web custom wheel-glide timing were retired in favor
-of upstream `0.10.0`; the temporary `main`-only `cli.patch` (for optional Git
-dependencies) was dropped upon returning to the tagged crates.io release.
+OpenBitFun pins the official `longbridge/nsh` `v0.11.1` release (GitHub Release
+CLI + `crates.io` `=0.11.1` crates) and keeps only product-essential patches
+under `patches/nsh-0.11.1/`.
+
+Review of the [0.11.1 release](https://github.com/longbridge/nsh/releases/tag/v0.11.1)
+and the published sources led to the following removals.
+
+- macOS keeps a never-shown host window hidden during Dock reopen and handles
+  minimized windows ([#7582](https://github.com/longbridge/nsh/pull/7582),
+  [#7709](https://github.com/longbridge/nsh/pull/7709)). The upstream AppKit
+  test still verifies this with `NSH_DOCK_REOPEN_CHECK_ONLY=1 cargo test
+  --locked --test native -- --ignored`.
+- The Web encoder omits zero depth rotations for flat motion and retains
+  the axes needed by keyframes ([#7996](https://github.com/longbridge/nsh/pull/7996)).
+  The player no longer rewrites CSS transforms.
+- RichEditor passes unused shortcuts to app bindings
+  ([#7917](https://github.com/longbridge/nsh/pull/7917),
+  [#7990](https://github.com/longbridge/nsh/pull/7990)). The composer and
+  Markdown editor no longer mirror the app's shortcut table. The native
+  desktop menu also binds New Session, Settings and Toggle Sidebar to the
+  keymap. RichEditor can pass unused keys to the keymap only. The same
+  bindings are suspended while recording shortcuts or using Remote Desktop.
+- The desktop browser uses `WebViewRef.evaluate` for script results. The old
+  macOS timeout did not reproduce on 0.11.1, including off-screen pages.
+  OpenBitFun still normalizes JSON completion values and cancels outstanding
+  requests when a page closes or navigates. Live views check the full
+  serialized result against the native 1 MiB limit and report `tooLarge`
+  with page metadata.
+- The pinned HarmonyOS adapter now handles keyboard shortcut focus
+  ([#90](https://github.com/huacnlee/nsh-platform-harmonyos/pull/90)).
+
+The following fixes shipped upstream and were retired in `v0.11.0`.
+
+- Web input text guard ([longbridge/nsh#5973](https://github.com/longbridge/nsh/pull/5973)).
+  The core queues text runs only for text blocks, including after an offscreen
+  input returns to view following a resize.
+- Desktop `TextView` link-scheme menus, the whole of `base.patch`
+  ([longbridge/nsh#6495](https://github.com/longbridge/nsh/pull/6495)). Upstream
+  matches local paths with the scheme `"path"`, not an empty string.
+- macOS `ShaderEffect` / `Shader` / `GpuView` leaf-boxing fix
+  ([longbridge/nsh#6480](https://github.com/longbridge/nsh/pull/6480))
+- Windows DirectWrite UTS #51 emoji presentation segmentation
+  ([longbridge/nsh#6825](https://github.com/longbridge/nsh/pull/6825))
 
 The desktop and web build scripts use `scripts/nsh-motion-runtime.mjs` to stage
 patched copies under `target/nsh-runtime`. The Rust crate archives are verified
 against the pinned crates.io release checksums. HarmonyOS uses the commit in
 `src/apps/mobile-nsh/nsh.lock`. Update these patches together with the NSH pin
 in `scripts/ci/install-nsh.mjs`.
+
+The desktop [QuickJS standard library override](../third_party/quickjs-jit-stdlib/OPENBITFUN-PATCH.md)
+is maintained separately. NSH 0.11.1 still requires exactly `quickjs-jit-stdlib`
+0.15.3, so the compatibility fix remains necessary.
 
 ### Desktop `dev:server` restart exit code (`macos.patch`, `windows.patch`, `linux.patch`)
 
@@ -76,9 +115,28 @@ in-app restart request exits with status code `75` so
 `scripts/desktop-nsh-dev.mjs` relaunches the runner against the existing dev
 server instead of quitting.
 
+### macOS scrollbar placement during layout and animation (`macos.patch`)
+
+NSH 0.11.1 moves a scrollbar inward when a parent clips the scroll view.
+Opening a split can leave that offset in place after the pane slides into
+view. A resize can also pin the bar before the child gets its final frame.
+The patch updates native indicators and pinned bars after placement, once
+per affected branch. It skips subtrees without scroll views.
+
+When upgrading, check whether upstream keeps both axes pinned through
+ancestor transforms, moves and resizes without a new scroll event. Run the
+AppKit test from the repository root on an unlocked Mac with a display.
+
+```sh
+runtime=$(node --input-type=module -e 'import { platformSource } from "./scripts/nsh-motion-runtime.mjs"; console.log(platformSource("macos"))')
+work=$(mktemp -d)
+cp -R "$runtime" "$work/macos"
+(cd "$work/macos" && NSH_SCROLLBAR_PINNING_CHECK_ONLY=1 cargo test --locked --test native -- --ignored)
+```
+
 ### Windows DirectWrite 125% hinting threshold (`windows.patch`)
 
-Upstream `nsh-platform-windows` `0.10.0` switches smoothed text from
+Upstream `nsh-platform-windows` `0.11.1` switches smoothed text from
 `DWRITE_RENDERING_MODE_DEFAULT` to `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` at
 `scale > 1.01` (125% DPI). Keeping `DWRITE_RENDERING_MODE_DEFAULT` through 125%
 (`scale < 1.49`) lets DirectWrite follow TrueType-hinted UI fonts' `gasp` tables
@@ -86,153 +144,59 @@ and CJK hinting bytecode (such as `Microsoft YaHei UI` / `Microsoft JhengHei UI`
 at both 100% (96 DPI) and 125% (120 DPI), switching to symmetric antialiasing at
 150%+ (144 DPI and above).
 
-### Windows shader bitmap pixel-snapping & owning-window scale (`windows.patch`)
+### Web runtime (`web.patch`)
 
-Upstream `nsh-platform-windows` `0.10.0` blits shader and GPU-view bitmaps in
-`shader::draw_bitmap` onto fractional DIP bounds (`rect_f(-o, -o, w, h)`) under
-an unsnapped world transform with `D2D1_INTERPOLATION_MODE_LINEAR`, and reads
-`surface.scale()` instead of the owning window's scale. Under pure 2D
-translations at 100%, 125%, and 150% DPI, any fractional layout offset or
-rounded pixel dimension (`18 pt × 1.25 = 22.5 px` vs a `23 px` bitmap, or odd
-point coordinates at `1.5×`) bilinearly resamples captured glyphs and crisp
-lines, whereas `200%` lands on exact integers.
+The web player releases the compositor layers of small vector icons after 500 ms
+at rest ([longbridge/nsh#7995](https://github.com/longbridge/nsh/pull/7995)).
+A GPU canvas can read back pixels synchronously inside `toBlob`. The player
+yields after 4 ms of work or 32 starts in a frame, whichever comes first.
+A single readback can take longer. The canvas stays visible through the
+asynchronous read and decode, and returns on the next draw or zoom.
+Fractional sizes in points or pixels, animated slots, text and images keep
+their canvas. Recheck #7995 when upgrading.
 
-`windows.patch` mirrors `render/motion_cache.rs` for 1:1 pure-translation shader
-bitmaps — snapping the destination rect to whole device pixels sized directly to
-`bitmap.GetPixelSize() / scale` and blitting with `Matrix3x2::identity()` and
-`D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR` (keeping linear filtering when scaled,
-rotated, or rendered below native resolution) — and resolves the owning window's
-DPI via `crate::app_window::window_showing(surface, view).1`. This patch can be
-dropped once upstream fixes Windows shader bitmap snapping and secondary-window
-scale resolution.
+The web player also caches the offset of a clipped scrollbar. As on macOS,
+a sliding pane can leave the bar over the text. The patch reads the visible
+edges of affected scroll views together after a mount batch, then places the
+bars. It follows browser animations that move those views between batches.
+Sleeping screens defer measurement until they wake. When upgrading, check
+split entry, pane swaps, wake-up and resizing without scrolling.
 
-### Windows DPI-change SVG re-rasterization & 1:1 icon snapping (`windows.patch`)
-
-Upstream `nsh-platform-windows` `0.10.0` rasterizes `<Image>` SVGs at exact icon
-device pixels (`frame * scale`) when mounted, and `<Canvas>` SVGs via
-`image::load_bitmap(..., surface.scale())`, but:
-
-1. Neither `Surface::resized` nor `app_window::resize_to` notifies mounted
-   `<Image>`, `<Canvas>`, or descendant shader views when display DPI changes
-   (`WM_DPICHANGED`, monitor switches, or restore after a DPI change). Fixed-size
-   UI icons keep the same point-space frame, so `mount.rs` never re-runs
-   `image::resized` and every mounted SVG stays stretched from its old DPI
-   bitmap.
-2. `image::resized` only reloads when `longest > current`, so scaling down
-   (e.g. 200% -> 150%/125%/100%) keeps oversized bitmaps and bilinearly resamples
-   thin strokes instead of re-rasterizing 1:1.
-3. `image::want`, `image::load_menu_icon`, and `canvas::set` read
-   `surface.scale()` instead of the owning window's scale, and `tray::refresh`
-   rescales the old template raster instead of reloading the SVG at the new
-   `SM_CXSMICON` pixel size.
-4. `image::draw_one` draws exact 1:1 bitmaps (both `DrawBitmap` and tinted
-   `CLSID_D2D1ColorMatrix` `DrawImage`) at unsnapped fractional device-pixel
-   origins with `D2D1_INTERPOLATION_MODE_LINEAR`, smearing thin SVG strokes at
-   fractional DPIs (125%, 150%).
-
-`windows.patch` adds `Surface::scale_changed_in` (invoked on DPI changes in both
-`Surface::resized` and `app_window::resize_to`, plus a draw-time scale mismatch
-fallback in `image::draw`), resolves owning-window scale via
-`app_window::window_showing`, reloads SVGs and icon-sized images on both
-scale-up and scale-down (cancelling obsolete in-flight reloads and re-rasterizing
-vector `CanvasBitmap`s and SVG tray icons), and snaps 1:1 pure-translation
-unblurred image draws to Direct2D's aliased clip grid (`ceil(edge - 0.5)`) with
-`D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR`. This patch can be dropped once
-upstream fixes Windows dynamic DPI image/SVG rescaling and 1:1 icon snapping.
-
-### Windows DirectWrite UTS #51 emoji presentation & span font collection (`windows.patch`)
-
-Upstream `nsh-platform-windows` `0.10.0` delegates emoji font selection entirely
-to DirectWrite's `IDWriteFontFallback`, which only runs when a span's primary
-font lacks a code point. Because standard Windows UI fonts (`Microsoft YaHei UI`,
-`Segoe UI`, `Arial`, `Segoe UI Symbol`) and custom registered fonts include
-ASCII digits/symbols (`0`–`9`, `#`, `*`) as well as monochrome glyphs for BMP
-and SMP emoji characters (`☺`, `⚠`, `❤`, `⚽`, `🃏`, `🀄`, etc.), DirectWrite:
-
-1. Splits keycap sequences (`1️⃣`, `2️⃣`, `#️⃣`, `*️⃣`) and ZWJ emoji (`❤️‍🔥`,
-   `❤️‍🩹`) across two fonts — leaving the base digit/symbol in the text font
-   and falling back `U+20E3` alone to a hollow combining box (`Segoe UI` /
-   `Segoe UI Symbol`), preventing `Segoe UI Emoji`'s OpenType GSUB ligatures
-   from firing.
-2. Ignores `U+FE0F` (VS16) and Unicode `Emoji_Presentation=Yes` for code points
-   covered by a primary or earlier fallback font (`Arial`, `Segoe UI Symbol`, or
-   a custom font — hijacking them into monochrome glyphs), and fails to map
-   newer Unicode 16/17 emoji supported by `Segoe UI Emoji` when Windows'
-   built-in system fallback table lags behind.
-3. Calls `SetFontCollection(custom, r)` in `DWriteTextEngine::build` only when
-   `face.custom` is true, leaving non-custom (system) inline spans inside a
-   custom-font paragraph looking up their family in the custom collection.
-
-`windows.patch` adds UTS #51 emoji-presentation run segmentation
-(`apply_emoji_presentation_runs`) for both `DWriteTextEngine::build` and
-`canvas::make_layout` — routing keycap, VS16, default `Emoji_Presentation`,
-skin-tone modifier, regional-indicator, tag, and ZWJ sequences to the stack's
-first color font or `Segoe UI Emoji` while preserving plain text and `U+FE0E`
-(VS15) text presentation — and resets `SetFontCollection` explicitly for both
-custom and system inline spans. This patch can be dropped once upstream adds
-Windows DirectWrite emoji segmentation and resets span font collections.
-
-### macOS `ShaderEffect` / `Shader` / `GpuView` leaf-boxing fix (`macos.patch`)
-
-Upstream NSH `v0.10.0` (#5174) boxes default-prop plain `View` nodes as
-layer-only leaves inside leaf-taking parents during `MountItem::Insert`, which
-runs before `MountItem::Shader` / `MountItem::GpuView` in a bottom-up batch.
-Because `VIEW_IDS` does not include `MountItem::Shader` or `MountItem::GpuView`
-and neither handler materializes an existing leaf view, an unlabelled
-`<ShaderEffect>` (such as `ActivityFlowText` in live tool rows) stays detached
-from the `NSView` hierarchy (`window() == None`) while `ensure_container()`
-moves its child text layer out of the visible `cell_box`, leaving the caption
-blank except during plain-`<Text>` outgoing swaps.
-
-`macos.patch` adds `MountItem::Shader` and `MountItem::GpuView` to `VIEW_IDS`,
-materializes already-boxed leaf views before attaching a shader or GPU view,
-and drains `cell_box` in `unleaf_content_layer()` once the view has its backing
-layer. This patch can be dropped once upstream fixes macOS shader/GPU leaf
-materialization.
-
-Verify on macOS against the staged crate:
-
-```sh
-mac=$(node --input-type=module -e 'import { platformSource } from "./scripts/nsh-motion-runtime.mjs"; console.log(platformSource("macos"))')
-cargo test --manifest-path "$mac/Cargo.toml" --no-default-features --features "js,shader" --test draw_on_show -- shader_effect
-```
-
-### Desktop `TextView` link-scheme menus (`base.patch`)
-
-NSH displays custom menu items throughout a Markdown view. The desktop runner
-applies `base.patch` so each `TextViewMenuItem` can opt into `linkSchemes`.
-Only links with a listed URI scheme show the item. An empty string matches
-paths, including Windows drive paths. Plain text, anchors and query-only links
-keep their usual menus. The UI still resolves the selected link and checks local
-shell access.
-
-The stock `nsh test` binary uses its own copy of `nsh-base`. To verify the
-filter when upgrading NSH, test the staged crate:
-
-```sh
-base=$(node --input-type=module -e 'import { baseSource } from "./scripts/nsh-motion-runtime.mjs"; console.log(baseSource())')
-cargo test --manifest-path "$base/Cargo.toml" --lib --no-default-features context_menu_link_schemes
-```
-
-### Web runtime (`web.patch` and LAN `randomUUID` fix)
-
-- `web.patch` prevents `nsh.js` from painting a duplicate DOM text run layer on
-  views backed by a native `<input>` or `<textarea>` (`op_t` / `op_in`).
-- The staging fix in `scripts/nsh-motion-runtime.mjs` resolves the UUID
-  generator before NSH installs it on the app's `Crypto` object. On plain HTTP
-  LAN pages the browser does not supply `crypto.randomUUID`; looking it up again
-  after installation recurses infinitely and prevents sending a chat turn. Keep
-  the native method on secure origins and use NSH's `getRandomValues` fallback
-  elsewhere.
-
-Verify both web fixes with:
+Verify the web runtime (including upstream's LAN `randomUUID` fix) with:
 
 ```sh
 node --test scripts/nsh-motion-runtime.test.mjs
 ```
 
+### Android loopback policy (`android-manifest.rs`)
+
+The stock Android runtime needs no patch. NSH's packaged AppActivity still
+lacks the loopback-only network policy of DevActivity. During resource linking,
+`scripts/package-mobile-nsh.mjs` attaches the app's `openbitfun_loopback.xml`
+for the local Remote Desktop tunnel. Remove the wrapper when NSH supports
+that policy for packaged apps without enabling app-wide cleartext traffic.
+
 ### HarmonyOS mobile adapter (`harmonyos.patch`)
 
-`harmonyos.patch` applies OpenBitFun's HarmonyOS launcher icon, device types,
-keyboard resize, fullscreen video gesture, and base64 data-URL media fixes to
-the separately locked `richerfu/nsh-platform-harmonyos` adapter.
+`harmonyos.patch` applies to the separately locked
+[`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos)
+adapter at [`ffe4c244`](https://github.com/huacnlee/nsh-platform-harmonyos/commit/ffe4c244dcf343b3effebe80470b0e0a92ae986b). It has two parts.
+
+- OpenBitFun's launcher icon, device types, keyboard resize, fullscreen video
+  gesture, and base64 data-URL media fixes.
+- A port of the adapter from NSH `0.10` to `0.11.1`, its version included, since
+  the adapter retargets an app's `nsh-*` requirements to its own version. It
+  adds polygon clip paths and shader transitions that turn around, and moves
+  folder picking to file dialogs. Not ported, as OpenBitFun uses neither:
+  `sharedResize` content clipping (`MountItem::FrameContent`) and
+  `MediaSession`. ArkUI's native clip has no fill rule, so a self-crossing
+  `evenodd` polygon is filled nonzero outside a `Scene`. Drop this part when
+  the adapter supports NSH `0.11`.
+
+The adapter's library compiles for `aarch64-unknown-linux-ohos` only. Its host
+tests cover the packager; run them in a checkout of the locked revision with the
+patch applied:
+
+```sh
+cargo test --locked --workspace
+```

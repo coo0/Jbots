@@ -218,6 +218,7 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libunwind-dev \
+            libpipewire-0.3-dev libclang-dev nasm \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
             libtesseract-dev \
@@ -325,6 +326,15 @@ jobs:
           cargo build --locked --release --target ${{ matrix.platform.target }} -p openbitfun-cli --bins
           bash scripts/ci/check-glibc-floor.sh 2.35 "target/${{ matrix.platform.target }}/release/openbitfun"
 
+      # The packaging and installer scripts pick it up from the release directory.
+      - name: Provision the remote desktop sidecar
+        if: github.repository != 'coo0/Jbots'
+        shell: bash
+        run: |
+          node scripts/ci/install-remote-desktop.mjs \
+            --target "${{ matrix.platform.target }}" \
+            --dir "target/${{ matrix.platform.target }}/release"
+
       # Reuse the just-built release binary instead of letting install.sh invoke
       # a separate `cargo build -p openbitfun-cli` (different feature unification
       # and missing OPENBITFUN_RELEASE_PUBKEY).
@@ -333,6 +343,7 @@ jobs:
         env:
           CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
           OPENBITFUN_CLI_SKIP_BUILD: "1"
+          OPENBITFUN_CLI_REMOTE_DESKTOP: ${{ github.repository == 'coo0/Jbots' && '0' || '1' }}
         run: bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
 
       - name: Package CLI

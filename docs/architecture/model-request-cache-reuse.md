@@ -28,26 +28,36 @@ There is also explicit observability for provider-reported cache reads versus
 cache writes so OpenBitFun can measure whether these strategies are actually
 working.
 
-## 1. System Prompt And User Context Are Cached Separately
+## 1. Stable Prompt Layers Are Cached Separately
 
 OpenBitFun does not treat the whole request prefix as one opaque string.
-Instead, it separates two relatively stable layers:
+Instead, it separates four relatively stable layers:
 
-- the system prompt
-- the user-context reminder
+- the system prompt (`system_prompt`)
+- the user-context reminder (`user_context`)
+- the runtime-context reminder (`runtime_context`)
+- the PTC tool-calling guide (`ptc_tool_calling_guide`, when PTC mode is active)
 
 The cache model lives in
-`src/crates/execution/agent-runtime/src/prompt_cache.rs`.
+`third_party/agent-sdk/src/crates/runtime/src/engine/prompt_cache.rs`
+(re-exported as `openbitfun_agent_runtime::prompt_cache` in
+`src/crates/execution/agent-runtime/src/lib.rs`).
 
 Core still exposes `src/crates/assembly/core/src/agentic/session/prompt_cache.rs`, but
-that file is now a compatibility facade that re-exports the owner types from
-`openbitfun-agent-runtime`.
+that file is a compatibility facade that re-exports the owner types from
+`openbitfun-agent-runtime` (which in turn re-exports `obf_agent_runtime::host::prompt_cache`).
 
 Key details:
 
-- `SystemPromptCacheIdentity` keys the cached system prompt.
-- `UserContextCacheIdentity` keys the cached user-context reminder.
-- `SessionPromptCache` stores both entries independently.
+- `SystemPromptCacheIdentity` keys `system_prompt`.
+- `UserContextCacheIdentity` keys `user_context`.
+- `RuntimeContextCacheIdentity` keys `runtime_context`.
+- `PtcToolCallingGuideCacheIdentity` keys `ptc_tool_calling_guide`.
+- `SessionPromptCache` stores all four active entries independently and retains
+  up to `MAX_PROMPT_CACHE_VARIANTS` (8) secondary variant slots per layer
+  (`*_variants`) so alternating identities within one session (such as smart
+  routing between primary and economy models or temporary capability shifts) do
+  not evict the prior cached fragment.
 - `PromptCachePolicy` supports both in-memory TTL and persistence TTL.
 - the default persistence TTL is one day
   (`DEFAULT_PROMPT_CACHE_PERSISTENCE_TTL`)
@@ -74,7 +84,8 @@ Request assembly uses the cache in
 - `resolve_cached_system_prompt(...)` reuses a cached system prompt when the
   scope key still matches
 - `build_cached_prepended_prompt_reminders(...)` reuses the cached
-  user-context reminder when the user-context scope key still matches
+  `user_context`, `runtime_context`, and `ptc_tool_calling_guide` reminders
+  when their respective scope keys still match
 
 One important design choice is documented directly in
 `prompt_builder_impl.rs`: workspace context is intentionally injected outside
@@ -103,7 +114,7 @@ reconstruct everything from scratch.
 
 ### `/btw` side questions
 
-`/btw` is implemented as a hidden child session, not as an ad hoc detached
+`/btw` is implemented as a persisted side-thread child session, not as an ad hoc detached
 request.
 
 Relevant code:
@@ -111,7 +122,7 @@ Relevant code:
 - desktop adapter:
   `src/apps/desktop/src/api/btw_api.rs`
 - child-session creation:
-  `ConversationCoordinator::ensure_hidden_btw_session(...)` in
+  `ConversationCoordinator::ensure_btw_session(...)` in
   `src/crates/assembly/core/src/agentic/coordination/coordinator.rs`
 - side-question prompt wrapper:
   `src/crates/assembly/core/src/agentic/side_question.rs`
@@ -143,7 +154,7 @@ In other words, `/btw` now reuses both:
 - the parent session's full skill/agent listing baseline via
   `SessionManager::seed_forked_skill_agent_listing_baselines(...)`
 
-### `fork_context` subagents
+### `AgentFork` (`fork_context`) subagents
 
 Forked subagents reuse even more.
 
@@ -151,16 +162,20 @@ Relevant code:
 
 - snapshot model:
   `src/crates/assembly/core/src/agentic/fork_agent/mod.rs`
-- request validation and tool contract:
-  `src/crates/assembly/core/src/agentic/tools/implementations/agent_collaboration/mod.rs`
+- tool contract, input validation, and model-override policy:
+  `src/crates/assembly/core/src/agentic/tools/implementations/agent_collaboration/agent_control.rs`,
+  `input.rs`, `model_policy.rs`, and `mod.rs`
 - execution and prompt-cache cloning:
   `src/crates/assembly/core/src/agentic/coordination/coordinator.rs`
 
-When `Task` is called with `fork_context=true`, OpenBitFun:
+Models invoke `AgentFork` (`AgentForkTool`, which translates to internal
+`fork_context=true`; the legacy `Task` tool in `legacy_task.rs` is retired from
+the active product tool registry). When `AgentFork` runs, OpenBitFun:
 
 - captures the parent session's model-visible message context
 - creates an isolated child session with the parent session's agent type,
-  workspace, remote metadata, and model selection
+  workspace, remote metadata, and model selection (unless overridden by an
+  allowed `model_id`)
 - clones the parent session's prompt cache into the child session via
   `SessionManager::clone_prompt_cache(...)`
 - seeds a fork-aware skill/agent listing baseline split via
@@ -175,51 +190,64 @@ That seed step intentionally keeps two different baselines:
   snapshot so later child turns diff against the fork-time surface, not forever
   against the parent's original turn-0 baseline
 
-The `Task` tool also forbids fields that would make the fork drift away from
-the inherited prefix, including `subagent_type`, `workspace_path`, `model_id`,
-and DeepReview retry fields.
-
-That restriction is not just validation polish; it protects cache reuse by
-keeping the forked child aligned with the parent session shape.
+`AgentFork` restricts its input schema to `AGENT_FORK_FIELDS`
+(`agent_id`, `prompt`, and optional `model_id`), rejecting fields that would
+alter the inherited agent identity or workspace (such as `subagent_type`,
+`workspace_path`, `timeout_seconds`, and DeepReview retry fields). Optional
+`model_id` is gated by the execution-host `ModelOverridePolicy`
+(`ai.allow_subagent_model_override`): omitting `model_id` keeps the child on
+the parent's model for maximum prefix-cache reuse, while an explicit override
+still inherits the context snapshot and cloned prompt cache subject to the
+selected model's normal cache checks.
 
 ### Prompt suggestion
 
 The background next-input suggestion
 (`src/crates/assembly/core/src/agentic/execution/prompt_suggestion.rs`) sends
 the final round's send-time messages plus one instruction, with the turn's own
-client. It deliberately keeps the turn's reasoning settings: DeepSeek renders
+client. It deliberately keeps the turn's reasoning settings: in live-provider
+measurements recorded in October 2026 (commit `74650c522d`), DeepSeek rendered
 reasoning effort and thinking mode at the very start of the prompt, so a
 "cheaper" low-reasoning suggestion measured 0% cache hits on a prefix the main
-loop had at 99%. Only the output schema is cleared.
+loop had at 99% (empirical external-provider observation, not a repo-tested
+invariant). Only the output schema is cleared.
 
-## 3. Coding Workflows Keep The Agentic Cache Identity Stable
+## 3. Coding Workflows Keep The Standard Cache Identity Stable
 
-`agentic` owns the stable coding prompt base. Planning and parallel task
-coordination are built-in `plan` and `multitask` Skills rather than separate
-Agent modes.
+`Standard` (`StandardHarness`, with `"agentic"` retained only as a legacy
+compatibility alias in
+`third_party/agent-sdk/src/crates/core/src/types/agent_identity.rs`) owns the
+stable coding prompt base. Planning and parallel task coordination are
+built-in `plan` and `multitask` Skills rather than separate Agent modes.
 
 Relevant code:
 
-- the Agentic prompt identity and coding profile facts:
-  `src/crates/execution/agent-runtime/src/agents.rs`
-- the Agentic definition:
-  `src/crates/assembly/core/src/agentic/agents/definitions/modes/agentic.rs`
+- the `Standard` prompt identity (`STANDARD_HARNESS_CONFIG_ID = "Standard"`) and
+  coding profile facts:
+  `third_party/agent-sdk/src/crates/runtime/src/engine/agents.rs`
+  (re-exported via `openbitfun_agent_runtime::agents`)
+- the `Standard` harness definition:
+  `src/crates/assembly/core/src/agentic/agents/definitions/modes/standard.rs`
 - built-in Skill catalog and mode policy:
-  `src/crates/execution/agent-runtime/src/skills/`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/skills/`
+  (`catalog.rs`, `policy.rs`; re-exported via `openbitfun_agent_runtime::skills`)
 
 Skill availability and loading use the dynamic listing path described below.
 Invoking a coding workflow therefore does not create another base Agent prompt
 identity; only the dynamic Skill context changes.
 
-The frontend also knows about this compatibility:
+Backend metadata exposes this compatibility contract to clients:
 
 - `AgentInfo.prompt_cache_scope_key` is produced in
-  `src/crates/assembly/core/src/agentic/agents/registry/types.rs`
-- `ChatInput.tsx` only shows a prompt-cache warning when the next mode's scope
-  key differs from the last submitted mode's scope key
-
-In other words, OpenBitFun aligns backend prompt identities and frontend mode-switch
-UX around the same cache-compatibility contract.
+  `src/crates/assembly/core/src/agentic/agents/registry/types.rs` and returned
+  by the desktop and CLI peer-host APIs
+  (`src/apps/desktop/src/api/agentic_api.rs`,
+  `src/apps/cli/src/peer_host/commands/session.rs`)
+- the retired React desktop UI (`src/web-ui`) previously used this key to show
+  a mode-switch prompt-cache warning; the current native NSH frontend
+  (`src/nsh-ui`) does not yet consume `prompt_cache_scope_key` for a warning,
+  though the backend contract remains in place so any client can compare scope
+  keys without duplicating backend rules.
 
 ## 4. Skill And Subagent Listings Are Hot-Updated Without Rebuilding The Base Prompt
 
@@ -240,7 +268,8 @@ Relevant code:
 - baseline reminder reuse:
   `ExecutionEngine::build_cached_prepended_prompt_reminders(...)`
 - reminder ordering owner:
-  `src/crates/execution/agent-runtime/src/prompt.rs`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/prompt.rs`
+  (re-exported via `openbitfun_agent_runtime::prompt`)
 
 The strategy is:
 
@@ -316,8 +345,9 @@ Relevant code:
 - tool definitions included in token estimation:
   `src/crates/assembly/core/src/util/token_counter.rs`
 - provider request-body tool attachment:
-  `src/crates/adapters/ai-adapters/src/providers/openai/responses.rs`
-  and `src/crates/adapters/ai-adapters/src/providers/openai/codex_chatgpt.rs`
+  `third_party/agent-sdk/src/crates/providers/src/providers/openai/responses.rs`
+  (re-exported through `openbitfun-ai-adapters` in
+  `src/crates/adapters/ai-adapters/src/lib.rs`)
 
 This is why tool changes cannot currently be handled the same way as
 skill/subagent listing updates.
@@ -379,8 +409,12 @@ OpenBitFun's cache-hit strategy.
 
 Relevant code:
 
-- compression flow:
-  `src/crates/assembly/core/src/agentic/execution/execution_engine.rs`
+- compression request assembly and prefetch:
+  `src/crates/assembly/core/src/agentic/execution/compression_job.rs`
+  and `src/crates/assembly/core/src/agentic/execution/compression_request.rs`
+- automatic compression lifecycle and manual entrypoint:
+  `src/crates/assembly/core/src/agentic/execution/compression_lifecycle.rs`
+  and `src/crates/assembly/core/src/agentic/execution/execution_engine.rs`
 - compressor:
   `src/crates/assembly/core/src/agentic/session/compression/`
 
@@ -396,26 +430,32 @@ OpenBitFun does not send compression as a detached, prompt-from-scratch request.
 
 Instead:
 
-- `build_compression_request_messages(...)` calls
-  `build_ai_messages_for_send(...)`
-- that means the compression request is assembled through the same message-send
+- `CompressionJob::request_summary(...)` (`compression_job.rs`) calls
+  `ExecutionEngine::build_ai_message_prefix_for_send(...)` on
+  `plan.summary_request_messages`
+- that means the compression request is assembled through the same prefix-build
   path used for ordinary model rounds
 - prepended reminders are preserved
-- the current conversation messages are preserved
+- the current conversation messages are preserved (with replay compatibility
+  projected for the active client)
 
-For automatic compression, the `runtime_messages` passed into
-`build_compression_request_messages(...)` come from the active `messages`
+For automatic compression (handled in `compression_lifecycle.rs`, including
+optional background prefetch via `PrefetchedCompression`), the
+`runtime_messages` passed into `CompressionJob` come from the active `messages`
 buffer, which already includes the current system prompt at the front of the
 request.
 
-For manual compaction, the code explicitly rebuilds `runtime_messages` as:
+For manual compaction (`execution_engine.rs` ->
+`build_planned_compression_result(...)`), the code explicitly rebuilds
+`runtime_messages` as:
 
 - `system_prompt_message`
 - followed by the current session messages
 
-Only after that shared prefix is rebuilt does OpenBitFun append the final
-compression-specific instruction from
-`context_compressor.build_compact_prompt(...)`.
+Only after that shared prefix is rebuilt does `CompressionJob::request_summary(...)`
+append the final compression-specific user message from
+`self.compressor.build_compact_prompt()` and send it via
+`compression_request::request_summary(...)`.
 
 So the compression model call itself is prefix-reusing by design: it keeps the
 same stable prefix and adds one extra user message that asks the model to
@@ -445,17 +485,18 @@ reuse many times after" mechanism, not a permanent loss.
 
 Most providers cache prefixes automatically (DeepSeek, OpenAI, Gemini implicit
 caching). OpenAI additionally routes requests by `prompt_cache_key`; OpenBitFun
-sends the session's prompt-cache lineage as that key on Responses/Codex
-requests and on Chat Completions requests to `https://api.openai.com/v1`
-only, because other Chat Completions servers may reject unknown fields.
+sends the session's prompt-cache lineage as that key on Responses requests and
+on Chat Completions requests to `https://api.openai.com/v1` only, because other
+Chat Completions servers may reject unknown fields.
 
 Anthropic Messages caches only content marked with `cache_control`
 and writes cache entries only at those breakpoints, checking at most 20 blocks
 back from each one.
 
 The Anthropic adapter
-(`src/crates/adapters/ai-adapters/src/providers/anthropic/request.rs`) therefore
-adds three `{"type": "ephemeral"}` breakpoints to every request:
+(`third_party/agent-sdk/src/crates/providers/src/providers/anthropic/request.rs`,
+re-exported via `openbitfun-ai-adapters`) therefore adds three
+`{"type": "ephemeral"}` breakpoints to every request:
 
 - the last `system` block (or the last tool when there is no system prompt),
   so tools + system are reusable across sessions
@@ -466,8 +507,10 @@ adds three `{"type": "ephemeral"}` breakpoints to every request:
   many blocks
 
 Thinking and blank text blocks are skipped. The system prompt is sent as one
-text block so it can carry the marker; on prefix-caching gateways this does not
-change the cached prefix (verified on DeepSeek's `/anthropic` endpoint).
+text block so it can carry the marker; on prefix-caching gateways this did not
+change the cached prefix in October 2026 live-endpoint checks on DeepSeek's
+`/anthropic` endpoint (external empirical observation, not a repo-tested
+invariant).
 Compatible gateways accept the same block-level markers that Claude Code
 sends. A top-level `cache_control` in the model's custom request body replaces
 this policy: an object enables Anthropic automatic caching with the user's TTL,
@@ -482,11 +525,14 @@ measured instead of guessed.
 Relevant code:
 
 - unified usage types:
-  `src/crates/adapters/ai-adapters/src/stream/types/unified.rs`
+  `third_party/agent-sdk/src/crates/core/src/stream/unified.rs`
+  (re-exported via
+  `third_party/agent-sdk/src/crates/providers/src/stream/types/unified.rs`
+  and `openbitfun-ai-adapters`)
 - Anthropic mapping:
-  `src/crates/adapters/ai-adapters/src/stream/types/anthropic.rs`
+  `third_party/agent-sdk/src/crates/providers/src/stream/types/anthropic.rs`
 - OpenAI / DeepSeek mapping:
-  `src/crates/adapters/ai-adapters/src/stream/types/openai.rs`
+  `third_party/agent-sdk/src/crates/providers/src/stream/types/openai.rs`
 - runtime event emission:
   `src/crates/assembly/core/src/agentic/execution/round_executor.rs`
 
@@ -520,7 +566,9 @@ The most important implementation choices are:
 ## Implementation Map
 
 - Prompt cache model:
-  `src/crates/execution/agent-runtime/src/prompt_cache.rs`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/prompt_cache.rs`
+  (re-exported via `openbitfun-agent-runtime` and
+  `src/crates/assembly/core/src/agentic/session/prompt_cache.rs`)
 - Prompt cache lifecycle:
   `src/crates/assembly/core/src/agentic/session/session_manager.rs`
 - Request assembly and cache hits:
@@ -533,11 +581,15 @@ The most important implementation choices are:
   `src/crates/assembly/core/src/agentic/coordination/coordinator.rs`
   and `src/apps/desktop/src/api/btw_api.rs`
 - Shared coding-mode identities:
-  `src/crates/execution/agent-runtime/src/agents.rs`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/agents.rs`
+  (re-exported via `openbitfun_agent_runtime::agents`)
+  and `src/crates/assembly/core/src/agentic/agents/definitions/modes/standard.rs`
 - Dynamic skill/agent listing snapshots:
   `src/crates/assembly/core/src/agentic/skill_agent_snapshot.rs`
 - Provider cache telemetry:
-  `src/crates/adapters/ai-adapters/src/stream/types/`
+  `third_party/agent-sdk/src/crates/providers/src/stream/types/`
+  and `third_party/agent-sdk/src/crates/core/src/stream/unified.rs`
+  (re-exported via `openbitfun-ai-adapters`)
 
 
 ## Responses transport and conversation continuation
@@ -547,8 +599,8 @@ Responses providers support three explicit combinations: HTTP with full input
 input. Neither selector has an automatic mode. HTTP with incremental input is
 rejected. WebSocket requests always use `store: false`; enabling continuation does
 not enable server-side response storage. This policy is available for any configured
-Responses route, including API-key providers and supported subscription accounts;
-the operator must select a provider that implements the WebSocket protocol.
+Responses route; the operator must select a provider that implements the WebSocket
+protocol.
 
 The provider editor writes `responses_defaults` alongside the existing shared
 endpoint settings on its model records. A model's optional `responses` overrides
@@ -558,7 +610,9 @@ explicit model overrides. Non-Responses routes retain but do not consume either 
 records omit both fields and remain HTTP/full; neither field is required or written
 by default. Native CLI and headless hosts consume the same persisted configuration.
 
-`ai-adapters::client::responses_websocket` owns HTTP upgrade, event framing,
+`third_party/agent-sdk/src/crates/providers/src/client/responses_websocket.rs`
+(crate-internal `obf_agent_providers::client::responses_websocket`, exposed
+behind the `openbitfun-ai-adapters` facade) owns HTTP upgrade, event framing,
 connection reuse and response checkpoints. It uses the ordinary request header,
 authorization, proxy, TLS and adaptive request-capacity policies. SSE and WebSocket
 feed the same Responses event parser. Connection setup is bounded by the existing
@@ -570,17 +624,19 @@ Each live runtime Session owns a nonserialized opaque conversation scope. Sessio
 clones share it, while branches, restored sessions and other sessions receive new
 scopes, even if their prompt-cache lineage is shared. The adapter partitions by
 that scope and resolved client configuration, serializes requests on each socket,
-and releases idle sockets/checkpoints after 60 seconds. Standalone requests do not
-reuse continuation state. Suggestions and compression requests have no main-session
-scope. Credentials and approved configuration are revalidated on every send.
+and releases idle sockets/checkpoints after 300 seconds (5 minutes,
+`IDLE_RETENTION`). Standalone requests do not reuse continuation state.
+Suggestions and compression requests have no main-session scope. Credentials
+and approved configuration are revalidated on every send.
 
 A checkpoint contains the completed response id, full submitted request and ordered
 output items. The next request may send `previous_response_id` only if all other
 request properties match and its input starts with the prior full input plus the
-prior output. Non-semantic provider metadata and an empty `reasoning.content: []`
-placeholder are normalized for this comparison. An empty reasoning content array
-is equivalent to omission in canonical replay; nonempty, null or unknown content
-is not discarded. This comparison does not modify stored output or wire input.
+prior output. Non-semantic provider metadata and empty `reasoning.content: []`
+or `reasoning.content: null` placeholders are normalized for this comparison in
+`comparable()`. Both an empty reasoning content array and `null` are treated as
+equivalent to omission in canonical replay; nonempty or unknown content shapes
+are not discarded. This comparison does not modify stored output or wire input.
 Captured reasoning content is preserved through session persistence and request
 reconstruction, including explicit empty arrays and the order and text of nonempty
 `reasoning_text` parts. Legacy replay records without content remain readable and

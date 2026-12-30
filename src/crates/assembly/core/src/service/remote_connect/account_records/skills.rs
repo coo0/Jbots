@@ -17,12 +17,14 @@ use super::{
     read_tree, replace_tree, secret_ref, secret_ref_id, valid_record_id, ApplyContext,
     DeviceContext, Hook, LocalCollection, LocalItem, RemoteItem, TreeLimits, SKILLS_COLLECTION,
 };
+use crate::service::config::settings_mutations::skill_market::{
+    same_deployment, SOURCES_PATH as MARKET_PATH,
+};
 use crate::service::config::types::{GlobalConfig, SkillMarketSource};
 use crate::service::config::ConfigService;
 
 const DISABLED_PATH: &str = "ai.skill_settings.globally_disabled_user_skills";
 const GROUPS_PATH: &str = "app.user_skill_groups";
-const MARKET_PATH: &str = "app.skill_market.sources";
 /// A skill larger than this stays on its device.
 const SKILL_LIMITS: TreeLimits = TreeLimits {
     max_files: 256,
@@ -193,29 +195,34 @@ impl LocalCollection for SkillRecords {
             "settings:disabled" => self.write(DISABLED_PATH, item.value["keys"].clone()).await,
             "settings:groups" => self.write(GROUPS_PATH, item.value["groups"].clone()).await,
             "settings:market" => {
-                // Every device keeps its own token for a source.
-                let local = self.market().await;
-                let mut sources = Vec::new();
-                for source in item.value["sources"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
+                // A peer can edit the URL of an existing source or lack its
+                // token. Only reuse this device's token for the same endpoint.
+                let mut incoming = item.value["sources"].clone();
+                for source in incoming
+                    .as_array_mut()
+                    .ok_or_else(|| anyhow!("invalid market sources"))?
                 {
-                    let id = source["id"].as_str().unwrap_or_default().to_string();
-                    let token = if secret_ref_id(&source["api_token"]).is_some() {
-                        local
-                            .iter()
-                            .find(|existing| existing.id == id)
-                            .map(|existing| existing.api_token.clone())
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    let mut source = source.clone();
-                    source["api_token"] = Value::String(token);
-                    sources.push(source);
+                    source
+                        .as_object_mut()
+                        .ok_or_else(|| anyhow!("invalid market source"))?
+                        .remove("api_token");
                 }
-                self.write(MARKET_PATH, Value::Array(sources)).await
+                let mut sources: Vec<SkillMarketSource> = serde_json::from_value(incoming)?;
+                self.config
+                    .update_config(MARKET_PATH, |local: &mut Vec<SkillMarketSource>| {
+                        for source in &mut sources {
+                            if let Some(existing) = local.iter().find(|existing| {
+                                existing.id == source.id
+                                    && same_deployment(existing, &source.provider, &source.url)
+                            }) {
+                                source.api_token.clone_from(&existing.api_token);
+                            }
+                        }
+                        *local = sources;
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|error| anyhow!("write {MARKET_PATH}: {error}"))
             }
             other => Err(anyhow!("unknown skills record {other}")),
         }
@@ -418,6 +425,80 @@ mod tests {
         assert_eq!(local[0].api_token, "corp-token-very-secret");
         assert!(root(&b).join("ok/SKILL.md").exists());
         assert!(!root(&b).join("deploy").exists());
+    }
+
+    #[tokio::test]
+    async fn market_replacement_token_does_not_rebind_a_legacy_receivers_secret() {
+        let a = side("a").await;
+        let source = SkillMarketSource {
+            id: "team".into(),
+            provider: "skillhub".into(),
+            url: "https://original.example/hub".into(),
+            api_token: "original-token".into(),
+            ..Default::default()
+        };
+        a.config.set_config(MARKET_PATH, [&source]).await.unwrap();
+        let settings = serde_json::to_value(a.config.skill_market_settings().await).unwrap();
+        let mut edit = settings["sources"][0].clone();
+        edit["url"] = json!("https://new.example/hub/");
+        edit["apiToken"] = json!("replacement-token");
+        let request = serde_json::from_value(json!({
+            "expected": settings["sources"], "sources": [edit]
+        }))
+        .unwrap();
+        let result = a.config.set_skill_market_sources(request).await.unwrap();
+        assert_eq!(serde_json::to_value(result).unwrap()["status"], "saved");
+        settle(&[&a.device]).await;
+        let record = live(&a.device, SKILLS_COLLECTION)
+            .into_iter()
+            .find(|r| r.id == "settings:market")
+            .unwrap();
+        let incoming = &record.value.as_ref().unwrap()["v"]["sources"][0];
+        assert_eq!(incoming["url"], "https://new.example/hub");
+        assert!(secret_ref_id(&incoming["api_token"]).is_some());
+        assert!(!replica_text(&a.device).contains("replacement-token"));
+        // The previous receiver resolved token placeholders by source ID alone.
+        let legacy_tokens =
+            std::collections::HashMap::from([(source.id.as_str(), "other-device-token")]);
+        let reused = legacy_tokens
+            .get(incoming["id"].as_str().unwrap())
+            .copied()
+            .unwrap_or_default();
+        assert_eq!(reused, "");
+        let stored: Vec<SkillMarketSource> = a.config.get_config(Some(MARKET_PATH)).await.unwrap();
+        assert_eq!(stored[0].id, incoming["id"]);
+        assert_eq!(stored[0].api_token, "replacement-token");
+    }
+
+    #[tokio::test]
+    async fn market_edits_do_not_clear_another_devices_token_or_send_it_to_a_new_url() {
+        let a = side("a").await;
+        let b = side("b").await;
+        link(&a.device, &b.device);
+        let mut source = SkillMarketSource {
+            id: "team".into(),
+            url: "https://team.example/hub".into(),
+            api_token: "only-on-a".into(),
+            ..Default::default()
+        };
+        a.config.set_config(MARKET_PATH, [&source]).await.unwrap();
+        settle(&[&a.device, &b.device]).await;
+        source.api_token.clear();
+        source.name = "Renamed on B".into();
+        b.config.set_config(MARKET_PATH, [&source]).await.unwrap();
+        settle(&[&a.device, &b.device]).await;
+        let local: Vec<SkillMarketSource> = a.config.get_config(Some(MARKET_PATH)).await.unwrap();
+        assert_eq!(local[0].name, "Renamed on B");
+        assert_eq!(local[0].api_token, "only-on-a");
+
+        source.url = "https://other.example".into();
+        source.api_token = "only-on-b".into();
+        b.config.set_config(MARKET_PATH, [&source]).await.unwrap();
+        settle(&[&a.device, &b.device]).await;
+        let local: Vec<SkillMarketSource> = a.config.get_config(Some(MARKET_PATH)).await.unwrap();
+        assert_eq!(local[0].url, source.url);
+        assert!(local[0].api_token.is_empty());
+        assert!(!replica_text(&b.device).contains("only-on-b"));
     }
 
     #[tokio::test]

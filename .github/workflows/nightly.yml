@@ -31,6 +31,7 @@ env:
 jobs:
   # ── Check if there are new commits since last nightly ──────────────
   check-changes:
+    if: github.repository != 'coo0/Jbots'
     name: Check for Changes
     runs-on: ubuntu-latest
     outputs:

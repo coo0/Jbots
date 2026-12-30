@@ -54,6 +54,12 @@
   const LOOKUP_MESSAGE = "obf-ui-lookup";
   const PREFETCH_MESSAGE = "obf-ui-prefetch";
   const WARM_MESSAGE = "obf-ui-warm";
+  // This auxiliary page supplies an IndexedDB adapter for hosts shipped
+  // before wrapped keys. The manifest entry and all CAS objects stay intact.
+  const CONTROLLER_PAGE = ".obf-controller.html";
+  function controllerAdapter(receipt, wrapped) {
+    return `<script src="../../__CONTROLLER_COMPAT_FILE__" integrity="__CONTROLLER_COMPAT_INTEGRITY__" data-loader="${receipt}" data-wrapped="${wrapped ? 1 : 0}"></script>`;
+  }
   // The blank page a device UI page runs the NSH realm in (`host.js`,
   // `prepareBundleRealm`). A dot-file, so no manifest can list it.
   const REALM_PAGE = ".obf-realm.html";
@@ -328,7 +334,7 @@
   // ── The loader (environment-free; the worker and the test give it one) ──
 
   /**
-   * `env`: `{ subtle, caches, records: { get(id), put(record), remove(id), all() },
+   * `env`: `{ subtle, caches, indexedDB, records: { get(id), put(record), remove(id), all() },
    * fetch(url, init), now(), scopeUrl, casUrl, launcherUrl, navigateClient(clientId, url, bundleId),
    * prefetch?: boolean }`.
    */
@@ -778,6 +784,26 @@
       }
     }
 
+    // A navigation, its warm-up and another tab may all encounter the same
+    // pre-upgrade record before the first write commits. Share one receipt.
+    const pendingReceipts = new Map();
+    async function remember(record, write) {
+      const { bundleId } = record;
+      const saved = verified.get(bundleId)?.loaderReceipt || pendingReceipts.get(bundleId) || record.loaderReceipt;
+      const receipt = typeof saved === "string" && /^[0-9a-f]{32}$/.test(saved)
+        ? saved : hex(scope.crypto.getRandomValues(new Uint8Array(16)));
+      if (write || record.loaderReceipt !== receipt) {
+        record.loaderReceipt = receipt;
+        pendingReceipts.set(bundleId, receipt);
+        try {
+          await env.records.put(record);
+        } finally {
+          pendingReceipts.delete(bundleId);
+        }
+      }
+      verified.set(bundleId, record);
+    }
+
     async function storeManifest(message) {
       const manifest = message && message.manifest;
       const deviceId = message && message.deviceId;
@@ -806,6 +832,7 @@
       }
       const record = {
         bundleId,
+        loaderReceipt: previous?.loaderReceipt,
         manifest,
         deviceId,
         devices,
@@ -813,8 +840,7 @@
         storedAt: now,
         usedAt: now,
       };
-      await env.records.put(record);
-      verified.set(bundleId, record);
+      await remember(record, true);
       await prune(bundleId, now);
       return { bundleId };
     }
@@ -960,7 +986,7 @@
       if (!record || !record.manifest) return null;
       checkManifest(record.manifest);
       if ((await bundleIdOf(env.subtle, record.manifest)) !== bundleId) return null;
-      verified.set(bundleId, record);
+      await remember(record, false);
       return record;
     }
 
@@ -1350,7 +1376,7 @@
      * Answers `request` when it names a stored bundle's file; `null` lets
      * the request go to the network unchanged.
      */
-    async function handle(request, clientId) {
+    async function handle(request, clientId, started = env.now()) {
       if (request.method !== "GET") return null;
       const parsed = parseBundleUrl(request.url, env.scopeUrl);
       if (!parsed) return null;
@@ -1366,31 +1392,69 @@
         // Not stored in this browser (cleared, or an old link): connect again.
         return navigation ? Response.redirect(env.launcherUrl, 302) : new Response("Unknown bundle", { status: 404 });
       }
+      // Previously shipped hosts switch bundles via index.html#device=...
+      // without the adapter flag. A navigation may have no referring client,
+      // so check the current key format even after a worker restart.
+      const legacyEntry = parsed.path === "index.html" && parsed.path === record.manifest.entry;
+      if (navigation && request.destination === "document" && legacyEntry) {
+        let mode;
+        try {
+          mode = await controllerKeyMode(env.indexedDB);
+        } catch {
+          return Response.redirect(failureUrl({ reason: "unavailable", path: parsed.path }, bundleId), 302);
+        }
+        if (mode) {
+          // Leave the fragment unset so the browser carries #device across.
+          const target = new URL(`${bundleId}/${CONTROLLER_PAGE}`, env.scopeUrl);
+          target.search = new URL(request.url).search;
+          target.searchParams.delete("wrapped");
+          if (mode === "wrapped") target.searchParams.set("wrapped", "1");
+          return Response.redirect(target, 302);
+        }
+      }
+      const servedHeaders = (path, size) => ({
+        ...headersFor(path, size),
+        "Server-Timing": `obf-worker;desc="${record.loaderReceipt}:${started}"`,
+      });
       if (parsed.path === REALM_PAGE) {
-        return new Response(REALM_HTML, { status: 200, headers: headersFor(REALM_PAGE) });
+        const html = REALM_HTML.replace("</head>", controllerAdapter(record.loaderReceipt, false) + "</head>");
+        return new Response(html, { status: 200, headers: servedHeaders(REALM_PAGE) });
       }
       if (parsed.path === FIGURE_PAGE) {
         return new Response(FIGURE_HTML, { headers: {
-          ...headersFor(FIGURE_PAGE),
+          ...servedHeaders(FIGURE_PAGE),
           "Content-Security-Policy": FIGURE_CSP,
           "Cache-Control": "no-store",
           "X-OpenBitFun-Figure-Preview": "1",
           "X-OpenBitFun-Figure-Bindings": "1",
         } });
       }
-      const path = parsed.path === "" ? record.manifest.entry : parsed.path;
+      const compat = parsed.path === CONTROLLER_PAGE && navigation;
+      const path = compat || parsed.path === "" ? record.manifest.entry : parsed.path;
       const file = path === null ? null : record.manifest.files.find(entry => entry.path === path);
       if (!file) return new Response("Not in this bundle", { status: 404, headers: { "Content-Type": "text/plain" } });
       await touch(record).catch(() => undefined);
       const cache = await env.caches.open(CAS_CACHE).catch(() => null);
       const key = casCacheKey(file.sha256);
       const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
-      if (hit) {
-        return new Response(hit.body ?? new Uint8Array(0), { status: 200, headers: headersFor(file.path, file.size) });
+      if (hit && !compat) {
+        return new Response(hit.body ?? new Uint8Array(0), { status: 200, headers: servedHeaders(file.path, file.size) });
       }
       try {
-        const body = await pullAndCache(record, file, cache);
-        return new Response(body, { status: 200, headers: headersFor(file.path, file.size) });
+        const body = hit ? new Uint8Array(await hit.arrayBuffer()) : await pullAndCache(record, file, cache);
+        if (compat) {
+          if (body.length !== file.size || await sha256Hex(env.subtle, body) !== file.sha256) {
+            throw new LoadFailure("verification", file.path, "Invalid controller entry");
+          }
+          const html = new TextDecoder().decode(body);
+          if (!html.includes("<head>")) throw new LoadFailure("unavailable", file.path, "Missing controller head");
+          const wrapped = new URL(request.url).searchParams.get("wrapped") === "1";
+          const adapter = controllerAdapter(record.loaderReceipt, wrapped);
+          return new Response(html.replace("<head>", "<head>" + adapter), {
+            status: 200, headers: servedHeaders(CONTROLLER_PAGE),
+          });
+        }
+        return new Response(body, { status: 200, headers: servedHeaders(file.path, file.size) });
       } catch (error) {
         const failure =
           error instanceof LoadFailure ? error : new LoadFailure("unavailable", file.path, String(error && error.message));
@@ -1406,6 +1470,33 @@
   }
 
   // ── IndexedDB records (worker) ──
+
+  // Only inspect record names. Key material stays in the controller page.
+  async function controllerKeyMode(indexedDB) {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("openbitfun-controller");
+      request.onupgradeneeded = () => {
+        // The controller owns schema creation on first sign-in.
+        request.transaction.abort();
+        resolve(null);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (!db) return null;
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction("keys", "readonly");
+        const store = tx.objectStore("keys");
+        const wrapped = store.getKey("device-wrapped-v1");
+        const native = store.getKey("device");
+        tx.oncomplete = () => resolve(wrapped.result ? "wrapped" : native.result ? "native" : null);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
 
   function idbRecords(indexedDB) {
     function open() {
@@ -1449,6 +1540,7 @@
     const loader = createUiLoader({
       subtle: worker.crypto.subtle,
       caches: worker.caches,
+      indexedDB: worker.indexedDB,
       records: idbRecords(worker.indexedDB),
       fetch: (url, init) => worker.fetch(url, init),
       now: () => Date.now(),
@@ -1487,7 +1579,7 @@
         event.waitUntil(loader.warmBundle(parsed.bundleId).catch(() => undefined));
       }
       event.respondWith(
-        loader.handle(event.request, event.clientId).then(
+        loader.handle(event.request, event.clientId, worker.performance.timeOrigin + event.timeStamp).then(
           response => response || worker.fetch(event.request),
           error => new Response(`The UI loader failed: ${error && error.message}`, { status: 500 }),
         ),
@@ -1505,7 +1597,7 @@
       if (data.type === LOOKUP_MESSAGE) {
         event.waitUntil(
           (data.bundleId ? loader.lookupBundleId(data.bundleId) : loader.lookupBundle(data.deviceId)).then(
-            answer => port.postMessage({ ok: true, ...answer }),
+            answer => port.postMessage({ ok: true, controllerPage: true, ...answer }),
             error => port.postMessage({ ok: false, error: String((error && error.message) || error) }),
           ),
         );
@@ -1533,7 +1625,7 @@
       event.waitUntil(
         loader.storeManifest(data).then(
           answer => {
-            port.postMessage({ ok: true, bundleId: answer.bundleId, supportsWarm: true });
+            port.postMessage({ ok: true, bundleId: answer.bundleId, supportsWarm: true, controllerPage: true });
             if (data.prefetch !== false) {
               return loader.warmBundle(answer.bundleId).catch(() => undefined);
             }

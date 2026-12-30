@@ -8,7 +8,7 @@ import { Avatar, Card } from "./content";
 import { Alert, type AlertTone } from "./feedback";
 import { Checkbox, Input, NumberInput, Radio, SegmentedControl, Textarea } from "./forms";
 import { StatusPill } from "./selection";
-import { MOTION_DURATION, MOTION_LINEAR, motionReduced, desktopWheelLineHeight } from "./motion";
+import { MOTION_DURATION, MOTION_EASE_OUT, MOTION_SPRING, motionReduced, desktopWheelLineHeight } from "./motion";
 import { Spinner } from "./spinner";
 import { Switch } from "./switch";
 
@@ -49,7 +49,7 @@ export function TouchButton(props: {
     variant={primary() ? "primary" : plain() ? "quiet" : "outline"} tone={danger() ? "danger" : "neutral"}
     leading={props.leading ?? (props.icon && !props.iconOnly ? <Glyph paths={props.icon} size={20} /> : undefined)}
     trailing={props.loading ? undefined : props.trailing}
-    style={[{ minHeight: length(), width: props.iconOnly ? length() : props.block ? "100%" : undefined, alignSelf: props.block ? "stretch" : "flex-start", borderRadius: sizeToken("radius.pill"),
+    style={[{ minHeight: length(), width: props.iconOnly ? length() : props.block ? "100%" : undefined, alignSelf: props.block ? "stretch" : "flex-start",
       backgroundColor: fill(), borderColor: plain() ? "transparent" : token(border()),
       paddingHorizontal: props.iconOnly ? 0 : space(props.size === "sm" ? 3 : props.size === "lg" ? 5 : 4), gap: space(2),
       boxShadow: props.disabled || plain() ? undefined : token(props.appearance === "floating" ? "shadow.base" : "shadow.xs"),
@@ -193,6 +193,8 @@ export function MobileDisclosure(props: { title: string; open: boolean; disabled
   metadata?: JSX.Element; children: JSX.Element; onToggle: () => void; style?: MobileStyle }) {
   return <Collapsible
     open={props.open}
+    reveal
+    revealSpring={MOTION_SPRING.reveal}
     style={props.style}
     content={props.children}
   >
@@ -201,8 +203,8 @@ export function MobileDisclosure(props: { title: string; open: boolean; disabled
         {props.metadata}<View style={{
           transform: [{ rotate: props.open ? "180deg" : "0deg" }],
           transitionProperty: motionReduced() ? "none" : "transform",
-          transitionDuration: motionReduced() ? 0 : MOTION_DURATION.fast,
-          transitionTimingFunction: MOTION_LINEAR,
+          transitionDuration: motionReduced() ? 0 : MOTION_DURATION.slow,
+          transitionTimingFunction: MOTION_EASE_OUT,
         }}><Glyph paths="chevron-down" size={16} tone="muted" /></View>
       </View>} />
   </Collapsible>;
@@ -352,7 +354,7 @@ export function MobileStepper(props: Parameters<typeof NumberInput>[0]) {
 }
 
 export function MobileSegmentedControl<T extends string>(props: Parameters<typeof SegmentedControl<T>>[0]) {
-  return <SegmentedControl<T> {...props} style={[{ minHeight: space(12) - space(1), borderRadius: sizeToken("radius.pill"),
+  return <SegmentedControl<T> {...props} style={[{ minHeight: space(12) - space(1),
     backgroundColor: token("color.surface.tertiary") }, props.style]} />;
 }
 
@@ -393,13 +395,13 @@ function MobileNavigationBar(props: MobileNavigationBarProps) {
         onPress={() => item().onPress()} focusVisibleStyle={focusPaint()} activeStyle={{ transform: [{ scale: 0.96 }] }}
         style={{ flex: 1, minWidth: 0, paddingHorizontal: space(1), alignItems: "center", justifyContent: "center",
           gap: space(1) / 2, cursor: "pointer", userSelect: "none", transitionProperty: "transform",
-          transitionDuration: MOTION_DURATION.fast, transitionTimingFunction: "linear" }}>
+          transitionDuration: MOTION_DURATION.fast, transitionTimingFunction: MOTION_EASE_OUT }}>
         <View style={{ width: iconSize(), height: iconSize(), alignItems: "center", justifyContent: "center" }}>
           {item().renderIcon(color())}
           <If when={count() > 0}>
             <View accessibilityLabel={`tab-count-${count()}`} style={{ position: "absolute", left: space(3), top: -space(1),
-              borderRadius: sizeToken("radius.pill"), backgroundColor: props.badgeUnderlay, pointerEvents: "none" }}>
-              <View style={{ minHeight: 18, minWidth: 18, paddingHorizontal: space(1) + 2, borderRadius: sizeToken("radius.pill"),
+              borderRadius: sizeToken("radius.xs"), borderCurve: "continuous", backgroundColor: props.badgeUnderlay, pointerEvents: "none" }}>
+              <View style={{ minHeight: 18, minWidth: 18, paddingHorizontal: space(1) + 2, borderRadius: sizeToken("radius.xs"), borderCurve: "continuous",
                 alignItems: "center", justifyContent: "center", backgroundColor: token("color.status.warning.surface") }}>
                 <TextLabel tone="warning" style={[textRecipe("type.micro"), { numberOfLines: 1, fontVariant: ["tabular-nums"] }]}>
                   {count() > 99 ? "99+" : String(count())}
@@ -542,7 +544,7 @@ export function MobileComposer(props: { editor: JSX.Element; expanded?: boolean;
     minHeight: props.expanded ? 120 : 56, gridTemplateColumns: "auto minmax(0, 1fr) auto", gridTemplateRows: props.expanded ? "1fr auto" : "auto",
     gap: space(1), paddingVertical: space(props.expanded ? 2 : 1), paddingHorizontal: space(2),
     backgroundColor: token("color.surface.panel"), boxShadow: token(props.expanded ? "shadow.lg" : "shadow.base"),
-    borderRadius: sizeToken(props.expanded ? "radius.xl" : "radius.pill"), borderWidth: 1,
+    borderRadius: sizeToken("control.composer.surfaceRadius"), borderCurve: "continuous", borderWidth: 1,
     borderColor: token(props.invalid ? "color.status.danger.border" : "color.border.subtle") }, props.style]}
     focusWithinStyle={{ borderColor: token("color.field.borderFocus") }}>
     <View style={{ gridColumn: 1, gridRow: props.expanded ? 2 : 1, alignItems: "center", flexDirection: "row", gap: space(1) }}>

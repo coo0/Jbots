@@ -23,11 +23,8 @@ allowBuilds:
   esbuild: false
   sharp: false
 
-# Reusing the patched Excalidraw build applies its appended locale exports twice in pnpm 12.26.0.
-sideEffectsCache:
-  exclude:
-    - "@excalidraw/excalidraw@0.18.1"
-
 patchedDependencies:
+  # Keep zh-CN and zh-TW additions before the SDK's final export. pnpm 12.26
+  # can apply append-only patches again on rebuild, duplicating those exports.
   "@excalidraw/excalidraw@0.18.1": patches/@excalidraw__excalidraw@0.18.1.patch
   "@xterm/xterm@6.1.0-beta.141": patches/@xterm__xterm@6.1.0-beta.141.patch

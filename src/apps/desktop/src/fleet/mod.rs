@@ -37,9 +37,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use openbitfun_core::service::fleet::{
-    is_digest_relevant_event, CoreFleetDigestSource, FleetDigestProducer,
-};
+use openbitfun_core::service::fleet::{CoreFleetDigestSource, FleetDigestProducer};
 use openbitfun_link::session::Link;
 use openbitfun_obp::fleet::host::{
     dispatch_as_account_device, fleet_call_without_fleet, fleet_unavailable, FleetDirectory,
@@ -248,10 +246,8 @@ fn local() -> Option<Arc<FleetHost>> {
     });
     ensure_model_config_follower();
     let hook_digest = Arc::clone(&digest);
-    let on_local_event: LocalEventHook = Arc::new(move |event: &str| {
-        if is_digest_relevant_event(event) {
-            hook_digest.notify_changed();
-        }
+    let on_local_event: LocalEventHook = Arc::new(move |event, payload| {
+        hook_digest.notify_event(event, payload);
     });
     let host = FleetHost::start_local(device_id, backend, hub, Some(on_local_event));
     reapply_follow(&host);
@@ -318,6 +314,11 @@ pub(crate) fn notify_digests() {
 /// so subsequent `fleet_navigator` reads observe workspace mutations (open,
 /// close, rename, alias sync) immediately without waiting for the debounce window.
 pub(crate) async fn refresh_local_now() {
+    refresh_workspace_now(None).await;
+}
+
+/// Publish a session mutation before the controller reads the navigator again.
+pub(crate) async fn refresh_workspace_now(workspace_id: Option<&str>) {
     let digests: Vec<Arc<FleetDigestProducer>> = {
         let account = DIGEST
             .read()
@@ -331,7 +332,7 @@ pub(crate) async fn refresh_local_now() {
         account.into_iter().chain(local).collect()
     };
     for digest in digests {
-        if let Err(error) = digest.refresh_and_announce().await {
+        if let Err(error) = digest.refresh_workspace_and_announce(workspace_id).await {
             log::debug!("Immediate fleet digest refresh failed: {error}");
         }
     }
@@ -414,7 +415,12 @@ pub(crate) fn local_facts(device_id: &str, host_kind: FleetHostKind) -> FleetDev
         fleet_protocol: Some(FLEET_PROTOCOL_VERSION),
         host_capabilities: advertised_by(peer_kind)
             .iter()
-            .map(|capability| capability.key().to_string())
+            .map(|capability| capability.key())
+            .chain(
+                (peer_kind == PeerHostKind::Desktop && crate::jbots::enabled())
+                    .then_some(crate::api::jbots_usage_api::CAPABILITY),
+            )
+            .map(str::to_owned)
             .collect(),
         route: Some(FleetDeviceRoute {
             kind: FleetRouteKind::Local,
@@ -621,10 +627,8 @@ pub fn start(device_id: String, authority: Arc<dyn MeshAuthority>, link: Arc<Lin
     // Follow local model config changes with a single process-wide task so
     // repeated Link/fleet reconnects never accumulate parked follower tasks.
     ensure_model_config_follower();
-    let on_local_event: LocalEventHook = Arc::new(move |event: &str| {
-        if is_digest_relevant_event(event) {
-            digest.notify_changed();
-        }
+    let on_local_event: LocalEventHook = Arc::new(move |event, payload| {
+        digest.notify_event(event, payload);
         if event == openbitfun_product_domains::fleet::FLEET_INDEX_CHANGED_EVENT {
             models::schedule_sync();
         }

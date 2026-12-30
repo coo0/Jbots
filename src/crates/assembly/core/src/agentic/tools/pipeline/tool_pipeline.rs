@@ -693,6 +693,8 @@ fn permission_project_path(context: &ToolUseContext) -> OpenBitFunResult<String>
 const ACCOUNT_PERMISSION_SCOPE: &str = "account";
 const ACCOUNT_PERMISSION_PROJECT_ID: &str = "__openbitfun_account_actions__";
 const ACCOUNT_PERMISSION_PROJECT_PATH: &str = "GitHub account";
+const HOST_GLOBAL_PERMISSION_PROJECT_ID: &str = "__openbitfun_host_global__";
+const HOST_GLOBAL_PERMISSION_PROJECT_PATH: &str = "Host global";
 
 fn permission_scope(
     context: &ToolUseContext,
@@ -719,8 +721,9 @@ fn permission_scope(
         ));
     }
 
-    Err(OpenBitFunError::validation(
-        "A workspace is required for file permissions".to_string(),
+    Ok((
+        HOST_GLOBAL_PERMISSION_PROJECT_ID.to_string(),
+        HOST_GLOBAL_PERMISSION_PROJECT_PATH.to_string(),
     ))
 }
 
@@ -3470,6 +3473,14 @@ impl ToolPipeline {
             if tool.name() == openbitfun_agent_tools::PTC_RUN_CODE_TOOL_NAME {
                 return self.execute_ptc_program(task, &tool_context).await;
             }
+            if tool.name() == "Skill" {
+                return crate::agentic::tools::implementations::skills::core_skills::VISIBLE_SKILLS
+                    .scope(
+                        task.options.visible_skills.clone(),
+                        tool.call(task.effective_arguments(), &tool_context),
+                    )
+                    .await;
+            }
             tool.call(task.effective_arguments(), &tool_context).await
         };
 
@@ -4346,10 +4357,22 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_permission_intents_still_require_a_workspace() {
+    fn ordinary_permission_intents_without_a_workspace_use_the_host_global_scope() {
         let context = ToolUseContext::for_tool_listing(None, None);
-        let intent = PermissionIntent::new("edit", vec!["src/main.rs".to_string()]);
-        assert!(permission_scope(&context, &[intent]).is_err());
+        let intent = PermissionIntent::new("edit", vec!["/tmp/outside/main.rs".to_string()]);
+        // Host-global grants stay separate from every project and account scope,
+        // so an approval given here never leaks into a bound workspace.
+        assert_eq!(
+            permission_scope(&context, &[intent]).expect("host global scope"),
+            (
+                HOST_GLOBAL_PERMISSION_PROJECT_ID.to_string(),
+                HOST_GLOBAL_PERMISSION_PROJECT_PATH.to_string(),
+            )
+        );
+        assert_ne!(
+            HOST_GLOBAL_PERMISSION_PROJECT_ID,
+            ACCOUNT_PERMISSION_PROJECT_ID
+        );
     }
 
     struct StaticTestTool {
@@ -5300,6 +5323,107 @@ mod tests {
                 .collect();
             self.0.lock().unwrap().extend(batch);
             Ok(decisions)
+        }
+    }
+
+    #[tokio::test]
+    async fn full_access_command_rules_keep_explicit_ask_interactive_under_global_auto() {
+        use crate::agentic::permission_policy::{
+            permission_approval_strategy, permission_mode_from_context,
+            resolve_effective_permission_policy,
+        };
+        use crate::agentic::tools::implementations::ExecCommandTool;
+        use crate::service::config::types::GlobalConfig;
+        use openbitfun_agent_runtime::permission::PERMISSION_MODE_CONTEXT_KEY;
+        use openbitfun_runtime_ports::PermissionMode;
+
+        let mut global = GlobalConfig::default();
+        global
+            .tool_permissions
+            .apply_mode(PermissionMode::AutoApprove);
+        global.tool_permissions.policy.rules = vec![
+            PermissionRule::new("process.execute", "echo ASK_PROBE", PermissionEffect::Ask),
+            PermissionRule::new("process.execute", "echo DENY_PROBE", PermissionEffect::Deny),
+        ];
+        let manager = permission_test_manager(Arc::new(MemoryPermissionStore::default()));
+        // This provider would allow every command if the global strategy leaked in.
+        let provider = Arc::new(RecordingApprovalProvider::default());
+        let pipeline = test_tool_pipeline()
+            .with_permission_request_manager(manager.clone())
+            .with_permission_decision_provider(provider.clone());
+        let tool = Arc::new(ExecCommandTool::new());
+        pipeline
+            .tool_registry
+            .write()
+            .await
+            .register_tool(tool.clone());
+        let directory = tempfile::tempdir().unwrap();
+        let mut context = permission_test_context();
+        context.workspace = Some(WorkspaceBinding::new(None, directory.path().to_path_buf()));
+        context
+            .context_vars
+            .insert(PERMISSION_MODE_CONTEXT_KEY.into(), "full_access".into());
+        let mode = permission_mode_from_context(&global, &context.context_vars);
+        let options = ToolExecutionOptions {
+            permission_policy: resolve_effective_permission_policy(
+                &global,
+                Some(mode),
+                &[],
+                None,
+                None,
+                None,
+                &[],
+            ),
+            permission_approval_strategy: permission_approval_strategy(
+                &global,
+                &context.context_vars,
+                mode,
+            ),
+            ..Default::default()
+        };
+
+        for (id, cmd) in [
+            ("routine", "echo OK"),
+            ("ask", "echo ASK_PROBE"),
+            ("deny", "echo DENY_PROBE"),
+        ] {
+            let mut call = test_tool_call(id, "ExecCommand");
+            call.arguments = json!({"cmd": cmd});
+            let task = ToolTask::new(call.clone(), context.clone(), options.clone());
+            let token = CancellationToken::new();
+            let ctx = pipeline.build_tool_use_context(&task, token.clone());
+            let intents = tool
+                .prepare_permission_intents(&call.arguments, &ctx)
+                .await
+                .unwrap();
+            let authorization =
+                pipeline.authorize_permission_intents(&task, "ExecCommand", intents, &ctx, &token);
+            tokio::pin!(authorization);
+            if id == "ask" {
+                tokio::select! {
+                    _ = &mut authorization => panic!("Ask resolved before user confirmation"),
+                    _ = wait_for_permission_request(&manager) => {}
+                }
+                assert_eq!(manager.pending_requests().len(), 1);
+                pipeline
+                    .reply_to_tool(id, PermissionReply::Once)
+                    .await
+                    .unwrap();
+            }
+            let decision = tokio::time::timeout(Duration::from_secs(2), authorization)
+                .await
+                .unwrap()
+                .unwrap();
+            if id == "deny" {
+                assert!(matches!(
+                    decision,
+                    PermissionAuthorization::PolicyDenied { .. }
+                ));
+            } else {
+                assert!(matches!(decision, PermissionAuthorization::Allowed));
+            }
+            assert!(manager.pending_requests().is_empty());
+            assert!(provider.0.lock().unwrap().is_empty());
         }
     }
 

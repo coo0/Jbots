@@ -178,6 +178,15 @@ function num(record: Record<string, unknown>, ...keys: string[]): number | undef
   return undefined;
 }
 
+type TokenUsageListener = (payload: Record<string, unknown>, key: string, seq: number | null) => void;
+const tokenUsageListeners = new Set<TokenUsageListener>();
+
+/** Only the existing event listener publishes here, never transcript restore. */
+export function onComposerTokenUsage(listener: TokenUsageListener): () => void {
+  tokenUsageListeners.add(listener);
+  return () => { tokenUsageListeners.delete(listener); };
+}
+
 let subscribed = false;
 
 export function subscribeContextUsage(): void {
@@ -187,10 +196,11 @@ export function subscribeContextUsage(): void {
     if (!payload) return;
     const sessionId = String(payload.sessionId ?? payload.session_id ?? "");
     if (!sessionId) return;
+    const key = sessionKey(sessionId, meta.origin);
     const used = num(payload, "inputTokens", "input_tokens");
     if (used === undefined) return;
     const max = num(payload, "maxContextTokens", "max_context_tokens") ?? null;
-    const key = sessionKey(sessionId, meta.origin);
+    for (const listener of tokenUsageListeners) listener(payload, key, meta.seq);
     contextUsage.update(current => {
       const prev = current[key];
       if (prev && prev.used === used && prev.max === max) return current;
@@ -214,6 +224,22 @@ export function subscribeContextUsage(): void {
       if (prev && prev.used === used && prev.max === max) return current;
       return setBoundedRecord(current, key, { used, max });
     });
+  });
+  listenEvent<Record<string, unknown>>("agentic://context-compression-completed", (payload, meta) => {
+    if (!payload || payload.applied !== true) return;
+    const sessionId = String(payload.sessionId ?? payload.session_id ?? "");
+    const tokensAfter = num(payload, "tokensAfter", "tokens_after");
+    if (!sessionId || tokensAfter === undefined || tokensAfter < 0) return;
+    const key = sessionKey(sessionId, meta.origin);
+    contextUsage.update(current => {
+      const prev = current[key];
+      const max = prev?.max ?? null;
+      if (prev && prev.used === tokensAfter && prev.max === max) return current;
+      return setBoundedRecord(current, key, { used: tokensAfter, max });
+    });
+    if (contextCompositionState().sessionKey === key) {
+      clearContextComposition();
+    }
   });
 }
 

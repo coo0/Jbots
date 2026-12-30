@@ -26,13 +26,38 @@ export async function readRendererAsset(url: string): Promise<string> {
   }
 }
 
-let echartsScript: { url: string; load: Promise<string> } | undefined;
+type CachedAsset = { url: string; load: Promise<string> };
+
+let echartsScript: CachedAsset | undefined;
+let whiteboardScript: CachedAsset | undefined;
+let mermaidScript: CachedAsset | undefined;
+
+function readCachedAsset(
+  slot: () => CachedAsset | undefined,
+  assign: (next: CachedAsset | undefined) => void,
+  url: string,
+): Promise<string> {
+  const existing = slot();
+  if (existing?.url === url) return existing.load;
+  const load = readRendererAsset(url);
+  assign({ url, load });
+  void load.catch(() => {
+    if (slot()?.load === load) assign(undefined);
+  });
+  return load;
+}
 
 /** The same full ECharts distribution is used by both native figure views. */
 export function readEchartsScript(url: string): Promise<string> {
-  if (echartsScript?.url === url) return echartsScript.load;
-  const load = readRendererAsset(url);
-  echartsScript = { url, load };
-  void load.catch(() => { if (echartsScript?.load === load) echartsScript = undefined; });
-  return load;
+  return readCachedAsset(() => echartsScript, next => { echartsScript = next; }, url);
+}
+
+/** Share the parsed whiteboard runtime string across opens and the headless renderer. */
+export function readWhiteboardScript(url: string): Promise<string> {
+  return readCachedAsset(() => whiteboardScript, next => { whiteboardScript = next; }, url);
+}
+
+/** Share the Mermaid runtime string across on-demand whiteboard inserts and the headless renderer. */
+export function readMermaidScript(url: string): Promise<string> {
+  return readCachedAsset(() => mermaidScript, next => { mermaidScript = next; }, url);
 }

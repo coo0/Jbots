@@ -317,12 +317,17 @@ jobs:
       - name: Run shared Computer Use provider regressions
         run: cargo test --locked -p openbitfun-computer-use --lib
 
-      - name: Run product-control domain and delivery-profile contracts
+      # Interactive sign-in and privileged service installation require an
+      # isolated VM. The default suites only use temporary profiles and IPC.
+      - name: Check remote desktop sessions, transfers and revocation
+        run: cargo test --locked -p openbitfun-remote-desktop --features host,viewer --lib -- --test-threads=1
+
+      - name: Run product domain, configuration and delivery-profile contracts
         shell: bash
         run: |
-          cargo test --locked -p openbitfun-product-domains --no-default-features product_control
-          cargo test --locked -p openbitfun-product-domains --no-default-features remote_surface
-          cargo test --locked -p openbitfun-product-capabilities every_agent_runtime_delivery_profile_includes_product_control_discovery
+          cargo test --locked -p openbitfun-product-domains --no-default-features --lib --test product_domain_contracts
+          cargo test --locked -p openbitfun-config-contracts --no-default-features --lib
+          node scripts/ci/require-rust-tests.mjs --locked -p openbitfun-product-capabilities --test product_capability_contracts product_capabilities::every_agent_runtime_delivery_profile_includes_product_control_discovery -- --exact
 
       # These crates own platform-sensitive behavior that is not exercised by
       # testing openbitfun-core/openbitfun-desktop alone. Keep their focused contract
@@ -355,8 +360,13 @@ jobs:
       - name: Run Relay service tests
         run: cargo test --locked -p openbitfun-relay-service
 
+      # The product facades re-export these modules. Cargo runs their unit
+      # tests only from the SDK workspace. Require a match for each filter.
       - name: Test model connection diagnostics
-        run: cargo test --locked -p openbitfun-ai-adapters --lib client::healthcheck
+        run: "node scripts/ci/require-rust-tests.mjs --locked --manifest-path third_party/agent-sdk/Cargo.toml --target-dir target -p obf-agent-providers --lib client::healthcheck::tests::"
+
+      - name: Test SDK file reads
+        run: "node scripts/ci/require-rust-tests.mjs --locked --manifest-path third_party/agent-sdk/Cargo.toml --target-dir target -p obf-agent-runtime --no-default-features --lib read_file::tests::"
 
       # File watching is backed by a different OS API on every platform
       # (ReadDirectoryChangesW / FSEvents / inotify), so watch registration,
@@ -387,7 +397,6 @@ jobs:
           cargo test --locked -p openbitfun-services-integrations --no-default-features --features remote-ssh-concrete --lib remote_ssh::manager::tests::workspace_
           cargo test --locked -p openbitfun-services-integrations --no-default-features --features remote-ssh-concrete,workspace-archives --lib -- remote_ssh::connection:: remote_ssh::transfer:: remote_ssh::archives:: remote_ssh::latex::
           cargo test --locked -p openbitfun-services-integrations --no-default-features --features remote-connect --lib remote_connect::html_preview
-          cargo test --locked -p tool-runtime --no-default-features --lib fs::read_file::tests::
           cargo test --locked -p tool-runtime --no-default-features --test tool_io_contracts
 
       # Linux's product-full suite above already covers these tools. The

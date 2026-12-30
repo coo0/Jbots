@@ -10,6 +10,7 @@ import { expect, test } from "nsh/test";
 import type { BackendConnection, BackendEvent } from "../src/backendConnection";
 import { installBackendConnection } from "../src/bridge";
 import {
+  workspaceSort,
   fleetSessionOwner,
   fleetSessionRow as indexedFleetSessionRow,
   refreshFleetNavigator,
@@ -17,6 +18,7 @@ import {
   startFleetStore,
 } from "../src/fleetStore";
 import type { FleetHelloAnswer, FleetNavigator } from "../src/fleetTypes";
+import { deviceMenuItems } from "../src/deviceActions";
 import { deviceTree } from "../src/deviceTree";
 import { reuseRows } from "../src/rowReuse";
 import {
@@ -24,6 +26,7 @@ import {
   SHELL_LAYOUT_STORAGE_KEY,
   flushShellLayout,
   loadShellLayout,
+  loadWorkspaces,
   activeWorkspaceKey,
   insertWorkspaceRecord,
   navWidth,
@@ -216,6 +219,62 @@ test("the shell layout is written once it holds still, with the last value", asy
   await flushShellLayout();
   expect(await stored()).toBe(navWidth());
   expect(navWidth()).toBe(300);
+});
+
+test("workspace menu sends the selected order and restores it with the sidebar layout", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const record = { id: "ws-1", name: "repo", rootPath: "/repo" };
+  const entry = scriptedEntry(null, (command, request) => {
+    if (command !== "get_workspace_navigator") return null;
+    requests.push(request);
+    return { supportsWorkspaceSort: true, opened: [record], recent: [], selectedId: record.id, selection: "kept" };
+  });
+  installBackendConnection(entry);
+  await entry.ready();
+  await loadShellLayout();
+  activeWorkspaceKey.set({ deviceId: "", workspaceId: record.id });
+  await loadWorkspaces();
+  const menu = () => deviceMenuItems(deviceTree()[0]!).find(item => item.id === "workspace-sort")!.submenu!;
+  menu().find(item => item.id === "workspace-sort-nameDesc")!.onSelect!();
+  await tick(10);
+  expect(requests.at(-1)).toEqual({ selectedId: record.id, workspaceSort: "nameDesc" });
+  persistShellLayout();
+  await flushShellLayout();
+  workspaceSort.set("recent");
+  await loadWorkspaces();
+  await loadShellLayout();
+  await tick();
+  expect(menu().find(item => item.id === "workspace-sort-nameDesc")!.active).toBe(true);
+  expect(requests.at(-1)?.workspaceSort).toBe("nameDesc");
+  menu().find(item => item.id === "workspace-sort-recent")!.onSelect!();
+  persistShellLayout();
+  await flushShellLayout();
+});
+
+test("single-device hosts must advertise sorting before a saved preference is sent", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const record = { id: "ws-1", name: "repo", rootPath: "/repo" };
+  workspaceSort.set("createdDesc");
+  for (const supported of [false, true]) {
+    const entry = scriptedEntry(null, (command, request) => {
+      if (command !== "get_workspace_navigator") return null;
+      requests.push(request);
+      return { ...(supported ? { supportsWorkspaceSort: true } : {}), opened: [record], recent: [], selection: "kept" };
+    });
+    installBackendConnection(entry);
+    await entry.ready();
+    await loadWorkspaces();
+    const menu = deviceMenuItems(deviceTree()[0]!);
+    if (supported) {
+      const sorts = menu.find(item => item.id === "workspace-sort")?.submenu;
+      expect(sorts?.find(item => item.id === "workspace-sort-createdDesc")?.active).toBe(true);
+    } else {
+      expect(menu.find(item => item.id === "workspace-sort")?.disabled).toBe(true);
+      expect(workspaceSort()).toBe("createdDesc");
+    }
+  }
+  expect(requests.map(r => r.workspaceSort ?? "recent")).toEqual(["recent", "recent", "createdDesc"]);
+  workspaceSort.set("recent");
 });
 
 test("on a single host a session's status change rebuilds only that session's row", async () => {

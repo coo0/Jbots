@@ -7,7 +7,7 @@ case "$(uname -m)" in
   *) exit 1 ;;
 esac
 machine=$(uname -m)
-stem=OpenBitFun-Desktop-2.0.0-preview-linux-$arch
+stem=OpenBitFun-Desktop-2.0.0-preview.2-linux-$arch
 out="$PWD/preview-assets"
 mkdir -p "$out"
 mapfile -t files < <(find release-assets -type f -name "$stem.tar.gz")
@@ -17,7 +17,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 app="$work/OpenBitFun"
 tar -xzf "$archive" -C "$work"
-jq -e '.version == "2.0.0-preview"' "$app/openbitfun-package.json"
+jq -e '.version == "2.0.0-preview.2"' "$app/openbitfun-package.json"
 test -x "$app/openbitfun-nsh"
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends rpm squashfs-tools libgtk-4-1 libadwaita-1-0 \
@@ -83,7 +83,7 @@ chmod +x "$image"
 mkdir -p "$work/rpmbuild/BUILD"
 cat > "$work/preview.spec" <<SPEC
 Name: $rpmname
-Version: 2.0.0~preview
+Version: 2.0.0~preview.2
 Release: 1
 Summary: OpenBitFun Desktop Preview
 License: MIT
@@ -105,12 +105,12 @@ cp "$work"/rpmbuild/RPMS/*/*.rpm "$out/$stem.rpm"
 mkdir "$work/rpmroot"
 sudo rpm --root "$work/rpmroot" --nodeps --noscripts -i "$work/old.rpm"
 sudo rpm --root "$work/rpmroot" -U "$out/$stem.rpm"
-sudo rpm --root "$work/rpmroot" -q "$rpmname" --queryformat '%{VERSION}' | grep -Fx '2.0.0~preview'
+sudo rpm --root "$work/rpmroot" -q "$rpmname" --queryformat '%{VERSION}' | grep -Fx '2.0.0~preview.2'
 sudo chown -R "$(id -u):$(id -g)" "$work/rpmroot"
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<DEB
 Package: $debname
-Version: 2.0.0~preview
+Version: 2.0.0~preview.2
 Architecture: $debarch
 Maintainer: OpenBitFun <noreply@github.com>
 Description: OpenBitFun Desktop Preview
@@ -119,7 +119,7 @@ dpkg-deb --root-owner-group -Zgzip -z2 -b "$root" "$out/$stem.deb"
 sudo apt-get install -y --no-install-recommends "$work/old.deb"
 test -x /usr/bin/openbitfun-desktop
 sudo dpkg -i "$out/$stem.deb"
-test "$(dpkg-query -W -f='${Version}' "$debname")" = '2.0.0~preview'
+test "$(dpkg-query -W -f='${Version}' "$debname")" = '2.0.0~preview.2'
 test "$(readlink -f /usr/bin/openbitfun-desktop)" = /opt/openbitfun-preview/launch
 for entry in /usr/bin/openbitfun-desktop "$work/rpmroot/opt/openbitfun-preview/launch" "$work/squashfs-root/AppRun"; do
   test -x "$entry"

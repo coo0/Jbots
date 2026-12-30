@@ -131,6 +131,7 @@ export function cliBuildPlan(resolution, mode, forwardArgs = [], platform = proc
     throw new ProductDefinitionError('invalid_cli_build_mode', `Unsupported CLI build mode: ${mode}`, 'Use dev or build.');
   }
   const environment = { ...process.env, ...productBuildEnvironment(resolution) };
+  if (resolution.assembly.productId === 'jbots') delete environment[CLI_WEB_UI_VARIABLE];
   const manifestPath = join(ROOT, 'src', 'apps', 'cli', 'Cargo.toml');
   const cargoArgs = [mode === 'dev' ? 'run' : 'build', '--manifest-path', manifestPath, '--bin', 'openbitfun'];
   const forwarded = stripDelimiter(forwardArgs);
@@ -169,7 +170,7 @@ export function selectedCliPlan(args, mode) {
 
 function run(plan) {
   if (plan.mode === 'build') prepareCliWebUi(plan);
-  const result = spawnSync('cargo', plan.cargoArgs, { cwd: ROOT, env: plan.environment, stdio: 'inherit' });
+  const result = spawnSync('cargo', plan.cargoArgs, { cwd: ROOT, env: plan.environment, stdio: 'inherit', windowsHide: true });
   if (result.error || result.status !== 0) throw result.error ?? new Error(`cargo exited with status ${result.status}`);
   if (plan.mode === 'build') {
     if (!existsSync(plan.internalBinaryPath)) throw new Error(`CLI binary was not produced: ${plan.internalBinaryPath}`);

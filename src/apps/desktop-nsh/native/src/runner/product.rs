@@ -4,12 +4,10 @@ fn configured(value: Option<&'static str>) -> Option<&'static str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-#[cfg(any(target_os = "macos", feature = "dev-server"))]
 pub(super) fn display_name() -> Option<&'static str> {
     configured(option_env!("OPENBITFUN_PRODUCT_DISPLAY_NAME"))
 }
 
-#[cfg(any(windows, feature = "dev-server"))]
 pub(super) fn bundle_id() -> Option<&'static str> {
     configured(option_env!("OPENBITFUN_PRODUCT_BUNDLE_ID"))
 }
@@ -29,7 +27,7 @@ pub(super) fn set_process_name() {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "dev-server"))]
+#[cfg(target_os = "macos")]
 pub(super) fn icon_png() -> Option<std::path::PathBuf> {
     let path = std::path::PathBuf::from(configured(option_env!("OPENBITFUN_PRODUCT_ICON_PNG"))?);
     if path.is_absolute() && path.is_file() {

@@ -88,7 +88,7 @@
   }
 
   .root[data-variant="pill"] .control {
-    border-radius: var(--openbitfun-control-status-pill-radius);
+    border-radius: var(--openbitfun-radius-pill);
   }
 
   .trigger {
@@ -123,7 +123,7 @@
 
   .root[data-variant="pill"] .trigger {
     padding-inline-start: var(--openbitfun-control-status-pill-padding-inline);
-    border-radius: var(--openbitfun-control-status-pill-radius);
+    border-radius: var(--openbitfun-radius-pill);
     background: var(--openbitfun-color-action-neutral-surface);
     font-family: var(--openbitfun-type-meta-font-family);
     font-size: var(--openbitfun-type-meta-font-size);

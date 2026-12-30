@@ -264,6 +264,41 @@ chmod 775 app
 cmd/main start
 cmd/main status
 [[ -S app/app.sock && $(stat -c %a app) == 755 ]]
+# A busy lifecycle lock is not a stopped service.
+(
+    flock -x 8
+    if timeout 2 cmd/main status; then exit 1; else [[ $? == 1 ]]; fi
+) 8<var/state
+assert_released() {
+    awk '$4 == "0A" && ($2 == "0100007F:2B03" || $2 == "0100007F:8F86") { exit 1 }' /proc/net/tcp
+}
+for role in link relay; do
+    before=$(cat var/state/relay.pid)
+    read -r victim _ < "var/state/$role.pid"
+    kill -TERM "$victim"
+    for ((i=0; i<80; i++)); do
+        if [[ -s var/state/relay.pid && $(<var/state/relay.pid) != "$before" ]] && cmd/main status; then break; fi
+        sleep 0.2
+    done
+    (( i < 80 ))
+    cmd/main status
+    # A second failure within the cooldown must release both listeners.
+    read -r victim _ < "var/state/$role.pid"
+    kill -TERM "$victim"
+    for ((i=0; i<80; i++)); do
+        [[ -e var/state/relay.pid || -e var/state/link.pid ]] || break
+        sleep 0.2
+    done
+    (( i < 80 ))
+    assert_released
+    if cmd/main status; then exit 1; else [[ $? == 3 ]]; fi
+    cmd/main start
+done
+cmd/main stop
+sleep 6
+assert_released
+if cmd/main status; then exit 1; else [[ $? == 3 ]]; fi
+cmd/main start
 if wizard_jbots_relay_port=36743 cmd/config_callback 2>error; then exit 1; fi
 grep -q '已恢复原端口和服务' error
 cmp legacy-settings var/state/fnos-settings

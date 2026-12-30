@@ -7,13 +7,16 @@
 //   Contents/MacOS/<binaryName> -> <Name>            the product's legacy executable name
 //                                                    (`openbitfun-desktop`, the upgrade bridge)
 //   Contents/Frameworks/libopenbitfun_desktop_lib.dylib  the backend, loaded in-process
+//   Contents/Helpers/openbitfun-rustdesk             isolated RustDesk host sidecar (Mach-O)
+//   Contents/Helpers/openbitfun-rd.app               native OpenBitFun Remote Desktop viewer (.app)
+//   Contents/Resources/remote-desktop/rustdesk/{LICENCE,NOTICES.txt}  AGPL-3.0 notices (text only)
 //   Contents/Resources/nsh/{bundle.nshc,app.json,assets}  the UI bundle (app.json: product id/name)
 //   Contents/Resources/nsh-web/                      the same UI for browsers/phones (OBP)
 //   Contents/Resources/resources/{worker_host.js,ext-host/extension-host.js}
 //   Contents/Resources/resources/dsh-profile/        DeepSeek Harness bridge
 //   Contents/Resources/resources/agent-companion-pets/  built-in companion pet sprites
 //
-// Usage: node scripts/package-desktop-nsh-macos.mjs [--profile release|release-fast] [--skip-build]
+// Usage: node scripts/package-desktop-nsh-macos.mjs [--profile release|release-fast] [--skip-build] [--no-web]
 //          [--skip-dmg] [--updater-archive] [--product-config <product.jsonc>]
 // `--updater-archive` also writes `<Name>-Desktop-<version>-macos-<arch>.app.tar.gz` (and its
 // minisign `.sig` when TAURI_SIGNING_PRIVATE_KEY is set): the native app's in-app update
@@ -22,20 +25,22 @@
 // TAURI_UPDATER_PUBKEY so the backend verifies packages with the release key.
 // Requires Rust 1.97 or newer for the NSH crates.
 
-import { desktopWebSite } from "./build-desktop-web-ui.mjs";
-import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { RUSTDESK_NOTICES, verifyMediaPackage } from "./remote-desktop-package.mjs";
+import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   backendResources,
-  buildAll,
+  backendEnv,
   cargoOutDir,
   copyResources,
   copyUiBundle,
   dshProfileResource,
   packageTargetTriple,
   parseArgs,
+  prepareDesktopPackage,
   preserveLegacyPackages,
   productIcon,
+  remoteDesktopResource,
   requireFiles,
   resolvePackageProduct,
   root,
@@ -43,7 +48,6 @@ import {
   runDesktopTargetGc,
   signUpdaterArchive,
   writePackageInfo,
-  writeWebBundleManifest,
 } from "./desktop-nsh-package-common.mjs";
 import { desktopPackageFiles } from "./release-assets.mjs";
 
@@ -58,10 +62,7 @@ if (!["aarch64-apple-darwin", "x86_64-apple-darwin"].includes(target)) {
   throw new Error(`Unsupported macOS target: ${target}`);
 }
 const { identity, productEnv, outDir, version } = resolvePackageProduct(options);
-const nshOut = join(outDir, "nsh-release");
-const webOut = join(outDir, "web-release");
-if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
-const webSite = desktopWebSite(webOut, identity);
+const { nshOut, webSite } = await prepareDesktopPackage(outDir, options, productEnv, identity);
 
 const artifact = { appName: identity.fileStem, version, os: "macos", arch: target };
 const files = desktopPackageFiles(artifact);
@@ -75,8 +76,9 @@ for (const dir of ["MacOS", "Frameworks", "Resources/nsh"]) {
   mkdirSync(join(contents, dir), { recursive: true });
 }
 
+const backendDir = cargoOutDir(options, backendEnv(productEnv));
 const runner = join(cargoOutDir(options, { ...process.env, ...productEnv }), "openbitfun-nsh");
-const dylib = join(cargoOutDir(options, productEnv), "libopenbitfun_desktop_lib.dylib");
+const dylib = join(backendDir, "libopenbitfun_desktop_lib.dylib");
 requireFiles([runner, dylib, join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(contents, "MacOS", executable));
 // Upgrade bridge from the retired Tauri desktop: an installed Tauri build reads
@@ -92,15 +94,55 @@ if (identity.binaryName.toLowerCase() !== executable.toLowerCase()) {
 cpSync(dylib, join(contents, "Frameworks/libopenbitfun_desktop_lib.dylib"));
 copyUiBundle(nshOut, join(contents, "Resources/nsh"), identity);
 
-if (!existsSync(webSite)) console.warn("no web bundle; browsers and phones will get the build hint page");
-writeWebBundleManifest(webSite, identity);
+const jbots = identity.productId === "jbots";
+const remoteDesktop = jbots ? null : remoteDesktopResource({ target });
 copyResources(
   [
-    ...backendResources({ webSite, dshProfile: dshProfileResource() }),
+    ...backendResources({
+      webSite,
+      dshProfile: dshProfileResource(),
+      // On macOS, Apple's Nested Code rules (TN2206) require helper executables and nested
+      // `.app` bundles to live under `Contents/Helpers/`, keeping `Contents/Resources/` code-free.
+      remoteDesktop: null,
+    }),
     [productIcon(identity, "macos"), "AppIcon.icns"],
   ],
   join(contents, "Resources"),
 );
+
+const helpersDir = join(contents, "Helpers");
+if (remoteDesktop) {
+  const [rdSrc, rdDest] = remoteDesktop;
+  const noticesDst = join(contents, "Resources", rdDest);
+  mkdirSync(helpersDir, { recursive: true });
+  mkdirSync(noticesDst, { recursive: true });
+  const helperBinDst = join(helpersDir, "openbitfun-rustdesk");
+  cpSync(join(rdSrc, "openbitfun-rustdesk"), helperBinDst);
+  chmodSync(helperBinDst, 0o755);
+  for (const appName of ["openbitfun-rd.app", "RustDesk.app"]) {
+    const clientAppSrc = join(rdSrc, "client", appName);
+    if (existsSync(clientAppSrc)) {
+      cpSync(clientAppSrc, join(helpersDir, appName), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+      break;
+    }
+  }
+  for (const notice of RUSTDESK_NOTICES) {
+    cpSync(join(rdSrc, notice), join(noticesDst, notice));
+  }
+  const versionStamp = join(rdSrc, ".version");
+  if (existsSync(versionStamp)) {
+    cpSync(versionStamp, join(noticesDst, ".version"));
+  }
+}
+
+verifyMediaPackage(join(contents, "MacOS"), {
+  resources: join(contents, "Resources"),
+  helpers: helpersDir,
+  windows: false,
+});
 
 const xml = value => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -120,13 +162,46 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key><string>${xml(appName)} uses the local network to connect directly to your devices for ${jbots ? "sessions and file transfers" : "remote desktop, input and file transfers"}.</string>
 	<key>NSMicrophoneUsageDescription</key><string>${xml(appName)} uses the microphone for voice input and local speech transcription.</string>
 </dict>
 </plist>
 `;
 writeFileSync(join(contents, "Info.plist"), plist);
+for (const [locale, purpose] of [
+  ["zh-Hans", jbots ? "使用本地网络直连你的设备，访问会话和传输文件。" : "使用本地网络直连你的设备，传输远程画面、键鼠操作和文件。"],
+  ["zh-Hant", jbots ? "使用區域網路直接連線至你的裝置，存取工作階段及傳輸檔案。" : "使用區域網路直接連線至你的裝置，傳輸遠端畫面、鍵盤與滑鼠操作及檔案。"],
+]) {
+  const localized = join(contents, "Resources", `${locale}.lproj`);
+  mkdirSync(localized, { recursive: true });
+  writeFileSync(
+    join(localized, "InfoPlist.strings"),
+    `"NSLocalNetworkUsageDescription" = ${JSON.stringify(`${appName} ${purpose}`)};\n`,
+  );
+}
 
 // Ad hoc signature for local runs; release signing and notarization belong to the release pipeline.
+// Sign nested helper Mach-O binaries and bundles bottom-up first so `codesign --verify --deep --strict` passes.
+if (existsSync(helpersDir)) {
+  run("bash", [
+    "-euo",
+    "pipefail",
+    "-c",
+    `
+      root="$1"
+      while IFS= read -r -d '' candidate; do
+        file -b "$candidate" | grep -q 'Mach-O' || continue
+        codesign --force --sign - "$candidate"
+      done < <(find "$root" -type f -print0)
+      while IFS= read -r nested; do
+        [[ -z "$nested" ]] && continue
+        codesign --force --sign - "$nested"
+      done < <(find "$root" -mindepth 1 \\( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.appex' \\) -type d | awk '{ print length($0), $0 }' | sort -rn | cut -d' ' -f2-)
+    `,
+    "_",
+    helpersDir,
+  ]);
+}
 run("codesign", ["--force", "--deep", "--sign", "-", app]);
 writePackageInfo(app, { ...options, identity, version, executable: `Contents/MacOS/${executable}` });
 console.log(`packaged ${app}`);
@@ -143,7 +218,8 @@ if (options.updaterArchive) {
   const archive = join(outDir, files.updater);
   rmSync(archive, { force: true });
   run("tar", ["-czf", archive, "-C", outDir, `${appName}.app`], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
-  const signature = signUpdaterArchive(archive);
+  // JBots signs the verified archive separately in its release pipeline.
+  const signature = jbots ? null : signUpdaterArchive(archive);
   preserveLegacyPackages(outDir, artifact, "updater");
   console.log(`updater archive ${archive}${signature ? ` (signature ${signature})` : " (unsigned)"}`);
 }

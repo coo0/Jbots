@@ -1,6 +1,10 @@
 //! Native Computer Use services for Windows, macOS and Linux.
 //! Product hosts own runtime/configuration wiring; this crate owns OS resources.
 mod computer_use;
+#[cfg(target_os = "macos")]
+pub use computer_use::macos_grant;
+#[cfg(target_env = "ohos")]
+pub use computer_use::ohos::register_window_service;
 pub use computer_use::{
     control_session, grants, permissions, share_grants, share_targets, shared_preview,
     NativeComputerUseHost,

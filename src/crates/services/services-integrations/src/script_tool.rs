@@ -6,6 +6,7 @@ use openbitfun_runtime_ports::{
     ScriptToolLoadRequest, ScriptToolLoadResponse, ScriptToolRuntime,
     ScriptToolRuntimeAvailability,
 };
+use openbitfun_services_core::process_manager::create_tokio_command;
 use openbitfun_services_core::process_tree::ProcessTreeChild;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -15,7 +16,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch, Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -438,7 +439,7 @@ struct NodeWorker {
 
 impl NodeWorker {
     async fn spawn(executable: &PathBuf, working_directory: &str) -> PortResult<Arc<Self>> {
-        let mut command = Command::new(executable);
+        let mut command = create_tokio_command(executable);
         command
             .arg("--experimental-vm-modules")
             .arg("--input-type=module")
@@ -1039,7 +1040,7 @@ impl ScriptToolRuntime for NodeScriptToolRuntime {
 }
 
 async fn probe_node_version(executable: &PathBuf) -> Result<String, String> {
-    let mut command = Command::new(executable);
+    let mut command = create_tokio_command(executable);
     command
         .arg("--version")
         .stdin(Stdio::null())

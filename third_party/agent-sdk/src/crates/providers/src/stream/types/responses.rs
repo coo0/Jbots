@@ -63,7 +63,7 @@ pub struct ResponsesUsage {
 #[derive(Debug, Deserialize)]
 pub struct ResponsesInputTokensDetails {
     #[serde(default)]
-    pub cached_tokens: u32,
+    pub cached_tokens: Option<u32>,
     #[serde(default)]
     pub cache_write_tokens: Option<u32>,
 }
@@ -78,7 +78,7 @@ impl From<ResponsesUsage> for UnifiedTokenUsage {
     fn from(usage: ResponsesUsage) -> Self {
         let (cached_content_token_count, cache_creation_token_count) = usage
             .input_tokens_details
-            .map(|details| (Some(details.cached_tokens), details.cache_write_tokens))
+            .map(|details| (details.cached_tokens, details.cache_write_tokens))
             .unwrap_or((None, None));
         let reasoning_token_count = usage
             .output_tokens_details
@@ -341,6 +341,20 @@ mod tests {
     #[test]
     fn responses_absent_cache_stays_none() {
         let raw = r#"{ "input_tokens": 200, "output_tokens": 40, "total_tokens": 240 }"#;
+        let usage: ResponsesUsage = serde_json::from_str(raw).expect("valid responses usage");
+        let unified: UnifiedTokenUsage = usage.into();
+        assert_eq!(unified.cached_content_token_count, None);
+        assert_eq!(unified.cache_creation_token_count, None);
+    }
+
+    #[test]
+    fn responses_empty_input_tokens_details_keeps_cached_tokens_none() {
+        let raw = r#"{
+            "input_tokens": 200,
+            "input_tokens_details": {},
+            "output_tokens": 40,
+            "total_tokens": 240
+        }"#;
         let usage: ResponsesUsage = serde_json::from_str(raw).expect("valid responses usage");
         let unified: UnifiedTokenUsage = usage.into();
         assert_eq!(unified.cached_content_token_count, None);

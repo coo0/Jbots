@@ -49,7 +49,7 @@ export function meshPathLabel(
       label = "";
   }
   if (!label) return "";
-  return typeof entry.latencyMs === "number" && Number.isFinite(entry.latencyMs)
+  return typeof entry.latencyMs === "number" && Number.isFinite(entry.latencyMs) && entry.latencyMs > 0
     ? tr("devices.path.withLatency", { path: label, ms: String(Math.max(1, Math.round(entry.latencyMs))) })
     : label;
 }

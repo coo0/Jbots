@@ -200,14 +200,15 @@ impl FeishuBotApi {
         super::delivery::send_chunks(
             super::delivery::chunk_text(content, MAX_FEISHU_TEXT_CHUNK),
             &super::delivery::RetryPolicy::default(),
-            |chunk| async move { self.send_markdown_card(chat_id, &chunk).await },
+            |chunk| async move { self.send_message_once(chat_id, &chunk).await },
         )
         .await?;
         debug!("Feishu message sent to {chat_id}");
         Ok(())
     }
 
-    async fn send_markdown_card(&self, chat_id: &str, content: &str) -> Result<()> {
+    /// Submit one card without splitting or retrying it.
+    pub async fn send_message_once(&self, chat_id: &str, content: &str) -> Result<()> {
         let token = self.get_access_token().await?;
         let card = build_markdown_card(content);
         let client = crate::reqwest_client();

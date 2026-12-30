@@ -2,12 +2,13 @@ use crate::service::config::global::GlobalConfigManager;
 use crate::service::config::types::{AgentProfileConfig, GlobalConfig};
 use crate::util::errors::OpenBitFunResult;
 use openbitfun_agent_runtime::permission::{
-    AUTO_APPROVE_ASK_CONTEXT_KEY, PERMISSION_MODE_CONTEXT_KEY,
+    AUTO_APPROVE_ASK_CONTEXT_KEY, PERMISSION_APPROVAL_STRATEGY_CONTEXT_KEY,
+    PERMISSION_MODE_CONTEXT_KEY,
 };
 use openbitfun_runtime_ports::{
     resolve_child_permission_policy, resolve_permission_policy, ChildPermissionPolicyLayers,
-    PermissionConstraintLayer, PermissionEffect, PermissionMode, PermissionPolicyLayers,
-    PermissionRule, PermissionRuntimeCeiling, ResolvedPermissionPolicy,
+    PermissionApprovalStrategy, PermissionConstraintLayer, PermissionEffect, PermissionMode,
+    PermissionPolicyLayers, PermissionRule, PermissionRuntimeCeiling, ResolvedPermissionPolicy,
 };
 
 /// Reads the effective mode a submission carried into tool execution.
@@ -38,6 +39,34 @@ pub(crate) fn permission_mode_from_context(
         Some(true) if default_mode != PermissionMode::FullAccess => PermissionMode::AutoApprove,
         Some(false) if default_mode == PermissionMode::AutoApprove => PermissionMode::Ask,
         _ => default_mode,
+    }
+}
+
+/// An invocation (for example CLI exec) may explicitly choose how to answer
+/// Ask requests. Otherwise the same mode that supplied the policy preset owns
+/// approval, including any explicit Ask rules left after Full Access.
+pub(crate) fn permission_approval_strategy(
+    global: &GlobalConfig,
+    context: &std::collections::HashMap<String, String>,
+    mode: PermissionMode,
+) -> PermissionApprovalStrategy {
+    if let Some(strategy) = context.get(PERMISSION_APPROVAL_STRATEGY_CONTEXT_KEY) {
+        match strategy.trim().to_ascii_lowercase().as_str() {
+            "interactive" => return PermissionApprovalStrategy::Interactive,
+            "immediate_allow" => return PermissionApprovalStrategy::ImmediateAllow,
+            "model" => return PermissionApprovalStrategy::Model,
+            _ => {}
+        }
+    }
+    if mode.auto_approve_ask() {
+        PermissionApprovalStrategy::Model
+    } else if context.contains_key(PERMISSION_MODE_CONTEXT_KEY)
+        || context.contains_key(AUTO_APPROVE_ASK_CONTEXT_KEY)
+    {
+        PermissionApprovalStrategy::Interactive
+    } else {
+        // Older callers may supply only the persisted approval strategy.
+        global.tool_permissions.approval.strategy
     }
 }
 
@@ -170,6 +199,64 @@ mod tests {
         assert_eq!(
             permission_mode_from_context(&global, &context_vars),
             PermissionMode::FullAccess
+        );
+    }
+
+    #[test]
+    fn approval_follows_the_round_mode_unless_the_invocation_overrides_it() {
+        use PermissionApprovalStrategy::{ImmediateAllow, Interactive, Model};
+        let mut global = GlobalConfig::default();
+        global
+            .tool_permissions
+            .apply_mode(PermissionMode::AutoApprove);
+        let resolve = |context: &std::collections::HashMap<String, String>| {
+            permission_approval_strategy(
+                &global,
+                context,
+                permission_mode_from_context(&global, context),
+            )
+        };
+        let mut context = std::collections::HashMap::new();
+        assert_eq!(resolve(&context), Model);
+        context.insert(AUTO_APPROVE_ASK_CONTEXT_KEY.into(), "false".into());
+        assert_eq!(resolve(&context), Interactive);
+        for (mode, expected) in [
+            ("ask", Interactive),
+            ("full_access", Interactive),
+            ("auto_approve", Model),
+        ] {
+            context.insert(PERMISSION_MODE_CONTEXT_KEY.into(), mode.into());
+            context.remove(PERMISSION_APPROVAL_STRATEGY_CONTEXT_KEY);
+            assert_eq!(resolve(&context), expected);
+            for (value, strategy) in [
+                ("invalid", expected),
+                ("interactive", Interactive),
+                ("model", Model),
+                ("immediate_allow", ImmediateAllow),
+            ] {
+                context.insert(
+                    PERMISSION_APPROVAL_STRATEGY_CONTEXT_KEY.into(),
+                    value.into(),
+                );
+                assert_eq!(resolve(&context), strategy);
+            }
+        }
+    }
+
+    #[test]
+    fn approval_preserves_legacy_config_without_overriding_explicit_modes() {
+        let mut global = GlobalConfig::default();
+        global.tool_permissions.apply_mode(PermissionMode::Ask);
+        global.tool_permissions.approval.strategy = PermissionApprovalStrategy::Model;
+        let mut context = std::collections::HashMap::new();
+        assert_eq!(
+            permission_approval_strategy(&global, &context, PermissionMode::Ask),
+            PermissionApprovalStrategy::Model
+        );
+        context.insert(PERMISSION_MODE_CONTEXT_KEY.into(), "ask".into());
+        assert_eq!(
+            permission_approval_strategy(&global, &context, PermissionMode::Ask),
+            PermissionApprovalStrategy::Interactive
         );
     }
 

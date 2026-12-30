@@ -156,6 +156,8 @@ export interface DropdownMenuItem {
   trailingHint?: string;
   shortcut?: string;
   active?: boolean;
+  /** Opens a second level next to the trigger, or inside the current sheet. */
+  submenu?: readonly DropdownMenuItem[];
   /** Allow several selections without reopening the menu. */
   keepOpenOnSelect?: boolean;
   danger?: boolean;
@@ -168,6 +170,8 @@ export interface DropdownMenuItem {
   confirmDelete?: boolean;
   /** Optional label for the in-place confirm button (defaults to the supplied confirmation label). */
   confirmLabel?: string;
+  /** Object and scope of the action, kept visible through confirmation. */
+  confirmMessage?: string;
   /** Optional accessibilityLabel for the in-place confirm button. */
   confirmAccessibilityLabel?: string;
   /** Optional accessibilityLabel for the in-place cancel button. */
@@ -211,6 +215,9 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
   onSheetHeight?: (height: number) => void;
   confirmingId: string | null;
   onConfirmingChange: (id: string | null) => void;
+  expandedId?: string;
+  onSubmenu?: (id: string, anchor: ViewRef) => void;
+  onBack?: () => void;
   onDismiss: () => void;
   onClose: () => void;
 }) {
@@ -219,6 +226,8 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
   const confirmingId = () => props.confirmingId;
   const enabledItems = computed(() => props.items.filter(item => !item.header && !item.disabled && item.label));
   const hasLeadingIcon = computed(() => props.items.some(item => !item.header && Boolean(item.icon)));
+  const hasSubmenu = computed(() => enabledItems().some(item => item.submenu?.length));
+  const reserveCheck = computed(() => Boolean(props.onBack) && props.items.some(item => item.active));
   const activeId = signal<string | null>(props.sheet ? null : (enabledItems()[0]?.id ?? null));
   const activeDescendant = signal<ViewRef | null>(null);
   const rowRefs = new Map<string, ViewRef>();
@@ -250,13 +259,22 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
 
   effect(() => {
     if (!open()) return;
-    untracked(() => highlight(enabledItems()[0]?.id ?? null));
+    untracked(() => {
+      const selected = props.onBack && enabledItems().find(item => item.active);
+      highlight(selected?.id ?? enabledItems()[0]?.id ?? null);
+    });
     return registerEscapeDismiss(props.onDismiss);
   });
 
   const activate = (item: DropdownMenuItem) => {
     if (!open() || item.disabled) return;
     highlight(item.id);
+    if (item.submenu?.length) {
+      const anchor = rowRefs.get(item.id);
+      if (anchor) props.onSubmenu?.(item.id, anchor);
+      return;
+    }
+    if (props.expandedId) props.onDismiss();
     if (item.confirmDelete) {
       props.onConfirmingChange(item.id);
       return;
@@ -277,7 +295,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
     if (item) activate(item);
   };
   effect(() => {
-    if (!open() || confirmingId() !== null) return;
+    if (!open() || confirmingId() !== null || props.expandedId) return;
     menuRef?.focus();
     const unbindArrows = keymap.bind({
       up: () => move(-1),
@@ -288,6 +306,10 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
       end: () => highlight(enabledItems().at(-1)?.id ?? null, true),
       enter: pick,
       space: pick,
+      ...(props.onBack ? { left: props.onBack } : {}),
+      ...(hasSubmenu() ? {
+        right: () => { if (activeItem()?.submenu?.length) pick(); },
+      } : {}),
     }, { when: "notEditing", forFocus: true, overFocused: true });
     return () => {
       unbindArrows();
@@ -295,7 +317,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
     };
   });
   const typeahead = ({ key, modifiers, defaultPrevented }: KeyEvent) => {
-    if (!open() || confirmingId() !== null || defaultPrevented || key.length !== 1 || !key.trim()
+    if (!open() || props.expandedId || confirmingId() !== null || defaultPrevented || key.length !== 1 || !key.trim()
       || modifiers.alt || modifiers.control || modifiers.platform) return;
     const items = enabledItems();
     const after = items.findIndex(item => item.id === activeId()) + 1;
@@ -422,7 +444,8 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                         label={item().accessibilityLabel ?? item().label}
                         accessibilityHint={item().tooltip}
                         selected={Boolean(item().active)}
-                        onMouseEnter={props.sheet ? undefined : () => { if (!item().disabled && confirmingId() === null) highlight(item().id); }}
+                        expanded={item().submenu?.length ? props.expandedId === item().id : undefined}
+                        onMouseEnter={props.sheet ? undefined : () => { if (!item().disabled && confirmingId() === null && !props.expandedId) highlight(item().id); }}
                         onPress={() => activate(item())}
                         style={{
                           minHeight: props.compactItemHeight ?? menuSize("itemHeight"),
@@ -460,7 +483,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                           subtitle={item().hint}
                           subtitleLines={2}
                           trailing={
-                            item().trailingHint || (!props.compactItemHeight && item().shortcut) || item().active ? (
+                            item().trailingHint || (!props.compactItemHeight && item().shortcut) || item().active || reserveCheck() || item().submenu?.length ? (
                               <>
                                 <If when={item().trailingHint ?? ""}>
                                   {trailingText => (
@@ -509,8 +532,15 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                                     );
                                   }}
                                 </If>
-                                <If when={Boolean(item().active)}>
-                                  <Icon name="check" size={13} tint={token("color.accent.default")} />
+                                <If when={Boolean(item().active) || reserveCheck()}>
+                                  <View style={{ width: 13 }}>
+                                    <If when={item().active}>
+                                      <Icon name="check" size={13} tint={token("color.accent.default")} />
+                                    </If>
+                                  </View>
+                                </If>
+                                <If when={Boolean(item().submenu?.length)}>
+                                  <Icon name="chevron-right" size={14} tint={token("color.content.secondary")} />
                                 </If>
                               </>
                             ) : undefined
@@ -519,14 +549,20 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                       </MenuItem>
                     }
                   >
-                    <MenuConfirmItem label={item().id + "-inline-confirm"} compact={Boolean(props.compactItemHeight)}
-                      minHeight={props.compactItemHeight}
-                      cancelLabel={props.confirmationLabels.cancel} confirmLabel={item().confirmLabel ?? props.confirmationLabels.confirm}
-                      cancelAccessibilityLabel={item().cancelAccessibilityLabel ?? item().id + "-cancel"}
-                      confirmAccessibilityLabel={item().confirmAccessibilityLabel ?? item().id + "-confirm"}
-                      confirmTestID={item().confirmTestID}
-                      onCancel={() => props.onConfirmingChange(null)}
-                      onConfirm={() => { props.onClose(); item().onSelect?.(); }} />
+                    <>
+                      <If when={item().confirmMessage}>
+                        {message => <Text style={{ fontSize: 12, color: token("color.content.primary"),
+                          padding: space(2), minWidth: 0 }}>{message()}</Text>}
+                      </If>
+                      <MenuConfirmItem label={item().id + "-inline-confirm"} compact={Boolean(props.compactItemHeight)}
+                        minHeight={props.compactItemHeight}
+                        cancelLabel={props.confirmationLabels.cancel} confirmLabel={item().confirmLabel ?? props.confirmationLabels.confirm}
+                        cancelAccessibilityLabel={item().cancelAccessibilityLabel ?? item().id + "-cancel"}
+                        confirmAccessibilityLabel={item().confirmAccessibilityLabel ?? item().id + "-confirm"}
+                        confirmTestID={item().confirmTestID}
+                        onCancel={() => props.onConfirmingChange(null)}
+                        onConfirm={() => { props.onClose(); item().onSelect?.(); }} />
+                    </>
                   </If>
                 </If>
               </View>
@@ -542,12 +578,26 @@ export function DropdownMenu(props: DropdownMenuProps) {
   const effectivePlacement = signal<Placement | null>(null);
   const availableHeight = signal<number | null>(null);
   const confirmingId = signal<string | null>(null);
+  const trigger = signal<{ id: string; anchor: ViewRef } | null>(null);
+  const submenu = computed(() => {
+    const row = trigger();
+    if (!row) return null;
+    const item = props.items.find(item => item.id === row.id);
+    return item?.submenu?.length && !item.disabled ? { ...row, label: item.label, items: item.submenu } : null;
+  });
+  const toggleSubmenu = (id: string, anchor: ViewRef) => {
+    confirmingId.set(null);
+    trigger.set(trigger()?.id === id ? null : { id, anchor });
+  };
+  const back = () => trigger.set(null);
+  const childPlacement = signal<Placement>("right");
   const sheetHeight = signal(0);
   let lastInlineDismiss = -Infinity;
   const resetMenu = () => {
     effectivePlacement.set(null);
     availableHeight.set(null);
     confirmingId.set(null);
+    back();
     lastInlineDismiss = -Infinity;
   };
   effect(() => { if (props.open) resetMenu(); });
@@ -562,6 +612,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
     if (confirmingId() !== null) {
       lastInlineDismiss = now;
       confirmingId.set(null);
+    } else if (submenu()) {
+      lastInlineDismiss = now;
+      back();
     } else if (now - lastInlineDismiss > ESCAPE_SAME_PRESS_MS) {
       closeMenu(true);
     }
@@ -594,6 +647,15 @@ export function DropdownMenu(props: DropdownMenuProps) {
     wasSheetPresent = present;
   });
   const sheetMaxHeight = () => Math.max(200, Math.round(windowSize().height * 0.72));
+  const sheetItems = computed<readonly DropdownMenuItem[]>(() => {
+    const child = submenu();
+    if (!child) return props.items;
+    return [
+      { id: child.id + "-back", testID: child.id + "-back", label: child.label,
+        icon: "chevron-left", keepOpenOnSelect: true, onSelect: back },
+      ...child.items,
+    ];
+  });
 
   return (
     <If
@@ -626,6 +688,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
               renderTooltip={props.renderTooltip}
               dangerPressed={props.dangerPressed}
               items={items()}
+              expandedId={submenu()?.id}
+              onSubmenu={toggleSubmenu}
               placement={resolvedPlacement()}
               align={props.align ?? "start"}
               maxHeight={resolvedMaxHeight()}
@@ -634,6 +698,30 @@ export function DropdownMenu(props: DropdownMenuProps) {
               onDismiss={dismiss}
               onClose={() => closeMenu(true)}
             />
+            <PopupPresence when={submenu()}>
+              {child => (
+                <PopupOverlay anchor={child().anchor} placement="right" align="start"
+                  offset={menuSize("surfacePadding") + space(1)} margin={8}
+                  onPosition={pos => childPlacement.set(pos.placement)} onCancel={dismiss}>
+                  <AnchoredMenuList
+                    items={child().items}
+                    placement={childPlacement()}
+                    align="start"
+                    maxHeight={Math.min(props.maxHeight ?? menuSize("maxBlockSize"), windowSize().height - 16)}
+                    itemShape={props.itemShape}
+                    instantMotion={props.instantMotion}
+                    confirmationLabels={props.confirmationLabels}
+                    renderTooltip={props.renderTooltip}
+                    dangerPressed={props.dangerPressed}
+                    confirmingId={confirmingId()}
+                    onConfirmingChange={id => confirmingId.set(id)}
+                    onBack={back}
+                    onDismiss={dismiss}
+                    onClose={() => closeMenu(true)}
+                  />
+                </PopupOverlay>
+              )}
+            </PopupPresence>
           </PopupOverlay>}
         </PopupPresence>
       }
@@ -688,7 +776,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
             confirmationLabels={props.confirmationLabels}
             renderTooltip={props.renderTooltip}
             dangerPressed={props.dangerPressed}
-            items={props.items}
+            items={sheetItems()}
+            onSubmenu={toggleSubmenu}
+            onBack={submenu() ? back : undefined}
             placement="top"
             align="center"
             maxHeight={sheetMaxHeight()}

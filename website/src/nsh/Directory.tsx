@@ -79,7 +79,7 @@ function Hero(props: { ui: Playbook }) {
       <View style={{ flexDirection: wideHero() ? "row" : "column", alignItems: wideHero() ? "center" : "stretch",
         gap: Math.max(20, Math.min(32, windowSize().width * 0.025)) }}>
         <Field testID="capability-search" label={t("搜索功能与设置", "Search features and settings")}
-          placeholder={t("搜索你想做的事，例如：连接模型、远程 SSH、手机遥控、MCP…", "Search what you want to do: connect model, remote SSH, MCP, dark mode…")}
+          placeholder={t("搜索你想做的事，例如：连接模型、远程 SSH、手机与远程控制、MCP…", "Search what you want to do: connect models, remote SSH, mobile & remote control, MCP…")}
           value={ui.query()} onChange={query => ui.setFilter({ query }, false)} inputRef={ref => { input = ref; }}
           prefix={<SearchSymbol size={20} />}
           suffix={<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

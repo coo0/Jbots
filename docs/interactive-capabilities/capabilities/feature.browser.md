@@ -22,7 +22,7 @@ Preview local dev servers and web pages right beside your chat: click any DOM no
 - 刚让智能体写完一个注册表单，想验证交互逻辑通不通：直接说「在内置浏览器打开 `http://localhost:3000/signup`，填一组测试数据提交看看有没有报错」。
   - Just built a multi-step checkout form? Ask the Agent to open `http://localhost:3000` in the built-in browser, fill out the fields, click submit, and verify the confirmation state.
 - 连接了 SSH 远程工作区并在服务器上跑起了 Web 服务：先让智能体把远端监听端口转发回本地（PortForward），再在内置浏览器里实时预览与调试。
-  - Need to automate a site where you are already logged in? Connect your external Chrome/Edge browser in Settings → Browser & Desktop Control instead of re-entering credentials.
+  - Need to automate a site where you are already logged in? Connect your external Chrome/Edge browser in Settings → Device → Browser and desktop control instead of re-entering credentials.
 
 ## 完整功能清单 / Everything included
 
@@ -74,7 +74,7 @@ Preview local dev servers and web pages right beside your chat: click any DOM no
 4. 描述你想修改的样式或交互，或者直接让智能体替你在页面上点击、填表并截图验证改动效果
    Tell the Agent how to restyle or fix it — or ask the Agent to click through, fill forms, and verify the updated page automatically
 
-入口 / Entry: 按 ⌘K / Ctrl+K 搜索「打开浏览器」（会话激活时自动在右侧辅助分栏打开，其他时候作为独立场景打开） / Press ⌘K / Ctrl+K and choose Open browser (opens in the split pane beside an active session, or as a standalone scene) (`⌘K → 打开浏览器 · Esc（退出拾取）`)
+入口 / Entry: 按 ⌘K / Ctrl+K 搜索「打开浏览器」或在会话右侧辅助面板切换到「浏览器」（拾取网页元素时按 Esc 退出） / Press ⌘K / Ctrl+K and search "Open browser", or open Browser in the session side pane (press Esc to exit Element Picker) (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -101,10 +101,10 @@ Preview local dev servers and web pages right beside your chat: click any DOM no
 
 ## 实用贴士 / Good to know
 
-- 想更改聊天消息里点击普通网页链接时的默认打开方式（用「内置浏览器」打开还是跳去「系统默认浏览器」），可前往「设置 → 工具与集成 → 浏览器与桌面控制」。
-  - Prefer links clicked in chat to open in your system browser instead of the built-in browser (or vice versa)? Toggle link behavior in Settings → Tools & Integrations → Browser & Desktop Control.
-- 涉及需要登录企业内网 SSO 或第三方账号的网页自动化时，不必在内置浏览器里重新登录——去「设置 → 工具与集成 → 浏览器与桌面控制」连接你平时已登录的 Chrome / Edge 浏览器最省事。
-  - Working with pages behind corporate SSO or personal logins? Connect your everyday Chrome or Edge browser in Browser & Desktop Control settings so the Agent reuses your authorized session.
+- 想更改聊天消息里点击普通网页链接时的默认打开方式（用「内置浏览器」还是「系统默认浏览器」），请前往「设置 → 设备 → 浏览器与桌面控制」。
+  - Prefer links clicked in chat to open in your system browser instead of the built-in browser (or vice versa)? Toggle link behavior in Settings → Device → Browser and desktop control.
+- 涉及需要登录企业内网 SSO 或第三方账号的网页自动化时，不必在内置浏览器里重新登录——去「设置 → 设备 → 浏览器与桌面控制」连接平时已登录的 Chrome / Edge 最省事。
+  - For pages behind corporate SSO or personal logins, connect your everyday Chrome or Edge browser via Settings → Device → Browser and desktop control instead of logging in again.
 - 如果开发服务跑在 SSH 远程服务器上，记得先让智能体用端口转发（PortForward）把远端端口映射到本地，再用内置浏览器访问。
   - If your dev server is running inside an SSH remote workspace, ask the Agent to forward the remote port first (`PortForward`), then preview it locally in the built-in browser.
 

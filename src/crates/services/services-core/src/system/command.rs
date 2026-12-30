@@ -74,6 +74,13 @@ fn platform_path_entries_impl() -> Vec<PathBuf> {
 /// child processes spawned by the app find the same executables a terminal does.
 #[cfg(target_os = "linux")]
 fn platform_path_entries_impl() -> Vec<PathBuf> {
+    // The Stage host has no Linux login session to probe. The inherited PATH
+    // remains first in command lookup and in the child environment.
+    #[cfg(target_env = "ohos")]
+    if crate::ohos::DIRECTORIES.get().is_some() {
+        return vec![PathBuf::from("/system/bin")];
+    }
+
     let mut entries: Vec<PathBuf> = [
         "/usr/local/bin",
         "/usr/local/sbin",

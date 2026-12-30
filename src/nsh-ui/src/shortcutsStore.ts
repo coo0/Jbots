@@ -457,7 +457,7 @@ export function keystrokeFromKeyEvent(
   return canonicalizeKeystroke(parts.join("+"));
 }
 
-// ── Contextual shortcut action registry & RichEditor forwarding ──────────────
+// ── Contextual shortcut action registry ──────────────
 
 const shortcutActionStacks = new Map<string, Array<() => boolean | void>>();
 
@@ -465,7 +465,7 @@ const shortcutActionStacks = new Map<string, Array<() => boolean | void>>();
  * Registers a handler for shortcut `id` on a LIFO stack so modal/contextual
  * surfaces take precedence over scene-level handlers while mounted.
  */
-export function registerShortcutAction(id: string, handler: () => boolean | void): () => void {
+function registerShortcutAction(id: string, handler: () => boolean | void): () => void {
   let stack = shortcutActionStacks.get(id);
   if (!stack) {
     stack = [];
@@ -495,23 +495,6 @@ export function dispatchShortcutAction(id: string): boolean {
   return false;
 }
 
-const PM_NAMED_KEYS: Record<string, string> = {
-  space: "Space",
-  up: "ArrowUp",
-  down: "ArrowDown",
-  left: "ArrowLeft",
-  right: "ArrowRight",
-  escape: "Escape",
-  enter: "Enter",
-  backspace: "Backspace",
-  delete: "Delete",
-  tab: "Tab",
-  home: "Home",
-  end: "End",
-  pageup: "PageUp",
-  pagedown: "PageDown",
-};
-
 // A remap onto a navigation key remains usable outside an editor. While editing,
 // the platform owns character, word, line and selection movement.
 export function isCaretShortcut(keystroke: string): boolean {
@@ -519,101 +502,12 @@ export function isCaretShortcut(keystroke: string): boolean {
   return /^(?:arrow)?(?:left|right|up|down)$|^(?:home|end|pageup|pagedown)$/.test(key);
 }
 
-/** Text-editing chords that a focused RichEditor must always keep for itself. */
-const TEXT_EDITING_PM_KEYS = new Set([
-  "Mod-a",
-  "Mod-c",
-  "Mod-v",
-  "Mod-x",
-  "Mod-y",
-  "Mod-z",
-  "Mod-Shift-z",
+/** A focused Markdown editor owns text editing and formatting chords. */
+const MARKDOWN_EDITING_KEYS = new Set([
+  "mod+a", "mod+c", "mod+v", "mod+x", "mod+y", "mod+z", "mod+shift+z",
+  "mod+b", "mod+i", "mod+e", "mod+shift+x", "mod+shift+7", "mod+shift+8", "mod+shift+9",
+  "mod+alt+0", "mod+alt+1", "mod+alt+2", "mod+alt+3", "mod+alt+4", "mod+alt+5", "mod+alt+6",
 ]);
-
-/** Formatting chords owned by `MarkdownDocumentEditor` when editing rich Markdown. */
-const MARKDOWN_FORMATTING_PM_KEYS = new Set([
-  ...TEXT_EDITING_PM_KEYS,
-  "Mod-b",
-  "Mod-i",
-  "Mod-e",
-  "Mod-Shift-x",
-  "Mod-Shift-7",
-  "Mod-Shift-8",
-  "Mod-Shift-9",
-  "Mod-Alt-0",
-  "Mod-Alt-1",
-  "Mod-Alt-2",
-  "Mod-Alt-3",
-  "Mod-Alt-4",
-  "Mod-Alt-5",
-  "Mod-Alt-6",
-]);
-
-/** Converts an NSH keystroke (`"mod+shift+k"`, `"ctrl+\`"`) into RichEditor/ProseMirror key syntax. */
-export function nshKeystrokeToProseMirror(keystroke: string): string | null {
-  const norm = canonicalizeKeystroke(keystroke);
-  if (!norm) return null;
-  const parts = norm.split("+");
-  const rawKey = parts.pop() ?? "";
-  if (!rawKey) return null;
-  const key = PM_NAMED_KEYS[rawKey] ?? rawKey;
-  const mods: string[] = [];
-  if (parts.includes("mod")) mods.push("Mod");
-  if (parts.includes("ctrl")) mods.push("Ctrl");
-  if (parts.includes("alt")) mods.push("Alt");
-  if (parts.includes("shift")) mods.push("Shift");
-  if (mods.length === 0) return key;
-  return `${mods.join("-")}-${key}`;
-}
-
-function isRichEditorSwallowedKeystroke(keystroke: string): boolean {
-  const norm = canonicalizeKeystroke(keystroke);
-  const parts = norm.split("+");
-  parts.pop();
-  return parts.includes("mod") || parts.includes("ctrl");
-}
-
-/**
- * Returns the ProseMirror key names a focused `RichEditor` should forward back
- * to the app's shortcut dispatcher (ensuring shell/save/find shortcuts work
- * inside `PromptReferenceEditor` and `MarkdownDocumentEditor` on desktop AND web).
- */
-export function richEditorForwardKeys(options: {
-  preserveMarkdownFormatting?: boolean;
-  includeIds?: readonly string[];
-} = {}): string[] {
-  const blocked = options.preserveMarkdownFormatting ? MARKDOWN_FORMATTING_PM_KEYS : TEXT_EDITING_PM_KEYS;
-  const allowed = options.includeIds ? new Set(options.includeIds) : null;
-  const keys = new Set<string>();
-  for (const def of SHORTCUT_DEFINITIONS) {
-    if (allowed && !allowed.has(def.id)) continue;
-    const chord = effectiveKeystroke(def);
-    if (!chord || isCaretShortcut(chord) || keystrokeReservedHere(chord) || !isRichEditorSwallowedKeystroke(chord)) continue;
-    const pm = nshKeystrokeToProseMirror(chord);
-    if (!pm || blocked.has(pm)) continue;
-    keys.add(pm);
-  }
-  return [...keys];
-}
-
-/** Dispatches a forwarded `RichEditorPlugin.captureKeys` keystroke to the matching registered shortcut. */
-export function dispatchRichEditorKey(
-  pmKey: string,
-  options: { preserveMarkdownFormatting?: boolean; includeIds?: readonly string[] } = {},
-): boolean {
-  const blocked = options.preserveMarkdownFormatting ? MARKDOWN_FORMATTING_PM_KEYS : TEXT_EDITING_PM_KEYS;
-  if (blocked.has(pmKey)) return false;
-  const allowed = options.includeIds ? new Set(options.includeIds) : null;
-  for (const def of SHORTCUT_DEFINITIONS) {
-    if (allowed && !allowed.has(def.id)) continue;
-    const chord = effectiveKeystroke(def);
-    if (!chord || isCaretShortcut(chord) || keystrokeReservedHere(chord)) continue;
-    if (nshKeystrokeToProseMirror(chord) === pmKey) {
-      return dispatchShortcutAction(def.id);
-    }
-  }
-  return false;
-}
 
 /**
  * Whether a shell-level `keymap.bind` for `id` / `keystroke` should take
@@ -631,11 +525,7 @@ export function shortcutNeedsOverFocused(id: string, keystroke: string): boolean
   if (terminalFocused() && !codeEditorFocused() && !commandIsPrimary() && usesCtrlOrMod && id !== "panel.toggleTerminal") {
     return false;
   }
-  if (markdownVisualFocused()) {
-    const pm = nshKeystrokeToProseMirror(norm);
-    if (pm && MARKDOWN_FORMATTING_PM_KEYS.has(pm)) return false;
-  }
-  return true;
+  return !markdownVisualFocused() || !MARKDOWN_EDITING_KEYS.has(comparableKeystroke(norm));
 }
 
 export function bindAppShortcut(

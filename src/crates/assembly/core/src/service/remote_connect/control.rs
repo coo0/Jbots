@@ -6,7 +6,9 @@
 use super::{bot, ConnectionMethod, ConnectionResult, RemoteConnectService};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use openbitfun_product_domains::fleet::{FleetBotChannel, FleetBotState, CANONICAL_BOT_TYPES};
+use openbitfun_product_domains::fleet::{
+    BotNotificationAvailability, FleetBotChannel, FleetBotState, CANONICAL_BOT_TYPES,
+};
 use openbitfun_product_domains::remote_control::RemoteControlRequest;
 use openbitfun_services_integrations::remote_connect::account_records::bots::{
     install_bot_revocation_hook, BotRevocationHook,
@@ -383,6 +385,17 @@ impl RemoteBotControl {
                     .unwrap_or((None, None)),
                 None => (None, None),
             };
+            let agent_notification = match service {
+                Some(service) if state == FleetBotState::Listening && *bot_type == "weixin" => {
+                    let bot = service.weixin_bot.read().await.clone();
+                    match bot {
+                        Some(bot) => bot.notification_availability().await,
+                        None => BotNotificationAvailability::WeixinUnavailable,
+                    }
+                }
+                Some(_) if state == FleetBotState::Listening => BotNotificationAvailability::Ready,
+                _ => BotNotificationAvailability::Unsupported,
+            };
             out.push(FleetBotChannel {
                 bot_type: (*bot_type).to_string(),
                 state,
@@ -390,6 +403,7 @@ impl RemoteBotControl {
                 paired: paired || (listener_running && chat_id.is_some()),
                 enabled: configured && !disabled,
                 listener_running,
+                agent_notification,
                 login_required,
                 chat_id,
                 bot_account_id,
@@ -1055,10 +1069,23 @@ impl RemoteBotControl {
         let service = holder
             .as_ref()
             .ok_or_else(|| anyhow!("Remote Connect host is unavailable"))?;
-        let delivered = service
-            .deliver_bot_channel(request)
+        let delivered = if matches!(
+            request.payload,
+            openbitfun_product_domains::fleet::BotChannelDeliveryPayload::AgentNotification { .. }
+        ) {
+            // Bound the owner side too. The caller may have disconnected.
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                service.is_bot_running(&request.bot_type).await
+                    && service.deliver_bot_channel(request).await.unwrap_or(false)
+            })
             .await
-            .map_err(anyhow::Error::msg)?;
+            .unwrap_or(false)
+        } else {
+            service
+                .deliver_bot_channel(request)
+                .await
+                .map_err(anyhow::Error::msg)?
+        };
         Ok(
             openbitfun_product_domains::fleet::BotChannelDeliverResponse {
                 delivered,
@@ -1300,7 +1327,7 @@ fn store_config(data: &mut bot::BotPersistenceData, config: &bot::BotConfig) {
 }
 
 fn same_config(left: &bot::BotConfig, right: &bot::BotConfig) -> bool {
-    serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
+    left == right
 }
 
 fn restore_eligible(
@@ -1362,10 +1389,16 @@ mod tests {
 
         let mut tokens = HashMap::new();
         tokens.insert("peer-1".to_string(), "ctx-tok-1".to_string());
+        let mut saved = bot::test_support::legacy_saved_connection(
+            "weixin",
+            "peer-1",
+            serde_json::to_value(&legacy.config).unwrap(),
+        );
+        saved.chat_state.record_inbound(42000);
         let bundle = bot::BotHandoffBundle {
             bot_type: "weixin".into(),
             config: legacy.config,
-            saved_connection: None,
+            saved_connection: Some(saved),
             enabled: true,
             verbose_mode: false,
             weixin_context_tokens: tokens,
@@ -1373,6 +1406,9 @@ mod tests {
         };
         let encoded = serde_json::to_value(&bundle).unwrap();
         let decoded: bot::BotHandoffBundle = serde_json::from_value(encoded).unwrap();
+        let restored = decoded.saved_connection.unwrap();
+        assert_eq!(restored.connected_at, 1);
+        assert_eq!(restored.chat_state.last_inbound_ms, Some(42000));
         assert_eq!(
             decoded
                 .weixin_context_tokens

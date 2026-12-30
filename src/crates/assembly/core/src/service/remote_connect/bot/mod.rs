@@ -117,6 +117,8 @@ pub(crate) struct BotRuntimeFence {
     slot: Arc<BotSlotFence>,
     lifecycle_generation: u64,
     connection_store: BotConnectionStore,
+    /// Last (device, session) announced to Fleet for this listener.
+    last_published_binding: StdMutex<Option<(Option<String>, Option<String>)>>,
 }
 
 impl BotRuntimeFence {
@@ -133,16 +135,13 @@ impl BotRuntimeFence {
             slot,
             lifecycle_generation,
             connection_store: BotConnectionStore::Product,
+            last_published_binding: StdMutex::new(None),
         }
     }
 
     pub(crate) fn with_account(mut self, user_id: String) -> Self {
         self.account_user_id = user_id;
         self
-    }
-
-    pub(crate) fn account_user_id(&self) -> String {
-        self.account_user_id.clone()
     }
 
     #[cfg(test)]
@@ -168,19 +167,42 @@ impl BotRuntimeFence {
         }
     }
 
-    /// Saves `connection` as the single connection of its bot type, unless
-    /// this instance's lifecycle slot was replaced.
-    pub(crate) fn persist_connection(&self, connection: SavedBotConnection) {
+    fn persist_chat_state(&self, chat_id: String, config: BotConfig, state: &BotChatState) {
+        let save = |data: &mut BotPersistenceData| {
+            data.save_chat_state(
+                self.account_user_id.clone(),
+                chat_id,
+                config,
+                self.persistence_snapshot(state),
+            );
+        };
         self.commit_if_current(|| match &self.connection_store {
-            BotConnectionStore::Product => {
-                update_bot_persistence(|data| data.upsert(connection));
-            }
+            BotConnectionStore::Product => update_bot_persistence(save),
             #[cfg(test)]
-            BotConnectionStore::Memory(data) => data
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .upsert(connection),
+            BotConnectionStore::Memory(data) => {
+                save(&mut data.lock().unwrap_or_else(|p| p.into_inner()))
+            }
         });
+        let binding = state.paired.then(|| {
+            (
+                state
+                    .active_remote_device
+                    .as_ref()
+                    .map(|dev| dev.device_id.clone()),
+                state.current_session_id.clone(),
+            )
+        });
+        let mut last = self
+            .last_published_binding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if *last != binding {
+            *last = binding;
+            drop(last);
+            if self.is_lifecycle_current() {
+                super::control::notify_bot_state_changed();
+            }
+        }
     }
 
     pub(crate) fn identity_epoch(&self) -> u64 {
@@ -189,6 +211,12 @@ impl BotRuntimeFence {
 
     pub(crate) fn is_lifecycle_current(&self) -> bool {
         self.slot.is_current(self.lifecycle_generation)
+    }
+
+    fn can_notify(&self, epoch: u64, text: &str) -> bool {
+        self.is_lifecycle_current()
+            && self.identity_epoch() == epoch
+            && openbitfun_product_domains::fleet::valid_im_notification(text)
     }
 
     pub(crate) fn reconcile_states<K>(&self, states: &mut HashMap<K, BotChatState>) -> bool
@@ -253,6 +281,17 @@ pub(crate) mod test_support {
         let mut state = BotChatState::new(chat_id.to_string());
         state.paired = true;
         state
+    }
+
+    /// A command on a legacy pairing adds only the inbound timestamp.
+    pub(crate) fn assert_first_inbound(legacy: &BotChatState, mut stored: BotChatState) {
+        assert!(stored.paired);
+        assert_eq!(legacy.last_inbound_ms, None);
+        assert!(stored.last_inbound_ms.take().is_some_and(|ms| ms > 0));
+        assert_eq!(
+            serde_json::to_value(stored).unwrap(),
+            serde_json::to_value(legacy).unwrap()
+        );
     }
 
     /// A question a running turn asks the chat that started it.
@@ -384,12 +423,13 @@ pub(crate) async fn read_output_file(
         }
         return target.read_file(reference, max_bytes, is_current).await;
     }
+    let scope = openbitfun_services_integrations::remote_connect::file_projection::controller_file_read_scope(reference)?;
     let content = crate::service_agent_runtime::CoreServiceAgentRuntime::remote_file_target(
         reference,
         Some(session_id),
     )
     .await?
-    .read(max_bytes)
+    .read_with_scope(max_bytes, scope)
     .await?;
     Ok(WorkspaceFileContent {
         name: content.name,

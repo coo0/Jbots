@@ -284,3 +284,98 @@ fn github_review_decision_preserves_state_precedence() {
         assert_eq!(github_review_decision(&reviews), expected, "{label}");
     }
 }
+
+#[test]
+fn github_listing_filters_are_applied_before_pagination_on_the_verified_path() {
+    use ReviewPlatformListState::*;
+    let mut remote = parse_remote(
+        "upstream",
+        "https://github.com/old/project.git",
+        &Default::default(),
+    )
+    .unwrap();
+    let legacy = serde_json::to_value(&remote).unwrap();
+    let parsed: ReviewPlatformRemote = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+    remote.canonical_project_path = Some("new/project".into());
+    let mine = github_list_args(&remote, GithubList::Mine, 21);
+    assert_eq!(
+        &mine[3..8],
+        [
+            "github.com/new/project",
+            "--author",
+            "@me",
+            "--state",
+            "open"
+        ]
+    );
+    for (state, expected) in [
+        (All, vec!["--state", "all"]),
+        (Open, vec!["--state", "open", "--draft=false"]),
+        (Draft, vec!["--state", "open", "--draft"]),
+        (Merged, vec!["--state", "merged"]),
+        (Closed, vec!["--state", "closed", "--search", "is:unmerged"]),
+    ] {
+        assert!(capabilities_for_remote(&remote)
+            .supported_pull_request_states
+            .contains(&state));
+        let args = github_list_args(&remote, GithubList::Repository(state), 21);
+        assert_eq!(args[3], "github.com/new/project");
+        assert_eq!(
+            &args[4..args.iter().position(|a| a == "--limit").unwrap()],
+            expected
+        );
+        assert!(!args.iter().any(|a| a == "--author"));
+    }
+    assert_eq!(remote.project_path, "old/project");
+}
+
+#[test]
+fn github_closed_draft_has_the_same_state_in_list_and_detail() {
+    let list =
+        github_pull_request_from_gh_cli_value(&json!({"state":"CLOSED","isDraft":true}), None);
+    let detail = github_pull_request_from_value(&json!({"state":"closed","draft":true}));
+    assert_eq!(list.state, ReviewItemState::Closed);
+    assert_eq!(detail.state, list.state);
+}
+
+#[test]
+fn github_partial_failure_preserves_successes_and_marks_failed_remotes() {
+    let make = |name, url| parse_remote(name, url, &Default::default()).unwrap();
+    let mut a = make("upstream", "https://github.com/old/project");
+    let b = make("origin", "https://github.com/other/fork");
+    let mut remotes = vec![
+        a.clone(),
+        b.clone(),
+        make("mirror", "https://github.com/old/project"),
+    ];
+    a.canonical_project_path = Some("new/project".into());
+    let pagination = PullRequestPagination::new(None, None);
+    let failure = || Err(ReviewPlatformError::Api("offline".into()));
+    let pr = github_pull_request_from_gh_cli_value(&json!({"number": 42}), Some(&a.id));
+    let page = github_workspace_results(
+        &mut remotes,
+        vec![(a.clone(), Ok(vec![pr])), (b.clone(), failure())],
+        pagination,
+    )
+    .unwrap();
+    assert_eq!(page.items[0].number, 42);
+    assert!(remotes[0].list_error.is_none());
+    assert!(remotes[1]
+        .list_error
+        .as_deref()
+        .unwrap()
+        .contains("offline"));
+    assert_eq!(
+        remotes[2].canonical_project_path.as_deref(),
+        Some("new/project")
+    );
+    let error = github_workspace_results(
+        &mut remotes,
+        vec![(a, failure()), (b, failure())],
+        pagination,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("upstream") && error.contains("origin"));
+}

@@ -186,11 +186,12 @@ test("session header actions archive, rename and send a turn", async () => {
   await app.clear("session-rename");
   await app.type("session-rename", "Renamed session");
   await app.press("Save");
-  expect(backend.calls.find(call => call.action === "save_session_metadata")?.request).toMatchObject({
-    fields: ["sessionName"],
-    workspace_id: "workspace-1",
-    metadata: { sessionId: "session-1", sessionName: "Renamed session" },
+  expect(backend.calls.find(call => call.action === "update_session_title")?.request).toEqual({
+    sessionId: "session-1",
+    title: "Renamed session",
+    workspaceId: "workspace-1",
   });
+  expect(backend.actions()).not.toContain("save_session_metadata");
 
   await app.type("composer", "Continue the migration");
   await app.press("Send");

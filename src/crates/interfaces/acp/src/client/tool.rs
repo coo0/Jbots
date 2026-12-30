@@ -92,6 +92,10 @@ impl Tool for AcpAgentTool {
         self.definition.read_only
     }
 
+    fn dynamic_provider_id(&self) -> Option<&str> {
+        Some("acp")
+    }
+
     fn is_concurrency_safe(&self, _input: Option<&Value>) -> bool {
         false
     }

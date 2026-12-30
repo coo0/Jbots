@@ -210,7 +210,9 @@ function createWorkbenchBackend(
         let draft: unknown;
         if (schedule) {
           draft =
-            schedule.kind === "cron" && String(schedule.expr ?? "").includes("bad")
+            schedule.kind === "at" && schedule.at === "2000-01-01T00:00:00Z"
+              ? { valid: false, issue: { field: "schedule", code: "expired_timestamp" }, occurrences: [], truncated: false }
+            : schedule.kind === "cron" && String(schedule.expr ?? "").includes("bad")
               ? { valid: false, issue: { field: "schedule", code: "invalid_cron", message: "Invalid cron expression" }, occurrences: [], truncated: false }
               : { valid: true, occurrences: [fromMs + 3_600_000, fromMs + 7_200_000], truncated: false };
         }
@@ -679,6 +681,49 @@ function createWorkbenchBackend(
   };
 }
 
+test("routines: a slow first read shows one small spinner, and refresh keeps the rows", async () => {
+  const host = fleetObpHost(createWorkbenchBackend(), {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "entry" },
+    navigator: {
+      revision: 1, full: true, removedDeviceIds: [],
+      devices: [fleetDeviceRow("entry", "Desktop", [], { isClientDevice: true })],
+    },
+  });
+  const pending: string[] = [];
+  const send = host.handlers["openbitfun.obpSend"]!;
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frames = send(data) as string[];
+    if (!(data as { frame: string }).frame.includes("list_cron_jobs")) return frames;
+    pending.push(...frames);
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, width: 1100, clock: {}, host: { handlers: host.handlers } });
+  app.clock!.pause();
+  await app.press("nav-task-board");
+  expect(pending.length).toBeGreaterThan(0);
+  const spinner = "id:routines-loading";
+  await app.clock!.runFor(100);
+  expect(app.shows(spinner)).toBe(false);
+  expect(app.shows("text:Schedules (0)")).toBe(false);
+  await app.clock!.runFor(200);
+  expect(app.layout(spinner)).toMatchObject({ width: 16, height: 16 });
+  expect(app.shows("label:gallery-skeleton")).toBe(false);
+  expect(app.shows("text:No routines yet")).toBe(false);
+  expect(app.shows("routines-due-section")).toBe(false);
+  app.clock!.resume();
+  await app.host.send("openbitfun.obpFrames", pending.splice(0));
+  await app.waitFor("routine-toggle-cron-1");
+  expect(app.shows(spinner)).toBe(false);
+  expect(app.shows("routines-due-section")).toBe(true);
+
+  await app.press("routines-refresh");
+  expect(pending.length).toBeGreaterThan(0);
+  await app.clock!.runFor(300);
+  expect(app.shows("routine-toggle-cron-1")).toBe(true);
+  expect(app.shows(spinner)).toBe(false);
+  await app.host.send("openbitfun.obpFrames", pending.splice(0));
+});
+
 test("routines: an empty device offers one create action without filters", async () => {
   const backend = createWorkbenchBackend({}, { cronJobs: [] });
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -723,7 +768,9 @@ test("routines: switching devices targets the new runtime for the list, agenda a
     navigator: {
       revision: 1, full: true, removedDeviceIds: [],
       devices: [
-        fleetDeviceRow("entry", "Entry desktop", [], { isClientDevice: true }),
+        fleetDeviceRow("entry", "Entry desktop", [], {
+          isClientDevice: true, hostCapabilities: ["fleet_v1", "background_result_delivery_v1"],
+        }),
         fleetDeviceRow("peer", "Peer desktop", []),
       ],
     },
@@ -746,6 +793,18 @@ test("routines: switching devices targets the new runtime for the list, agenda a
   await app.waitUntil(() => calls("update_cron_job").length === 1);
   expect(calls("update_cron_job")[0]).toMatchObject({
     target: "peer", args: { request: { jobId: "cron-1", enabled: false } },
+  });
+  const request = calls("update_cron_job")[0].args.request as Record<string, unknown>;
+  expect(Object.hasOwn(request, "reportPolicy")).toBe(false);
+
+  await app.press("library-scope-chip");
+  await app.press("library-scope-entry");
+  await app.waitFor("On Entry desktop");
+  await app.waitFor("routine-toggle-cron-1");
+  await app.press("routine-toggle-cron-1");
+  await app.waitUntil(() => calls("update_cron_job").length === 2);
+  expect(calls("update_cron_job")[1]).toMatchObject({
+    target: "entry", args: { request: { jobId: "cron-1", reportPolicy: "conditional" } },
   });
 });
 
@@ -1153,6 +1212,7 @@ test("git: working copy stage/unstage/discard/AI commit, branches, worktrees, hi
 
   await app.press("label:git-remove-worktree-/repo-wt-hotfix");
   await app.waitFor("label:git-remove-worktree-confirm-/repo-wt-hotfix");
+  expect(app.texts()).toContain("Remove the worktree directory “/repo-wt-hotfix” and its files?");
   await app.press("label:git-remove-worktree-confirm-/repo-wt-hotfix");
   expect(backend.calls.find(c => c.action === "git_remove_worktree")?.request).toMatchObject({
     workspaceId: "workspace-1",
@@ -1625,6 +1685,7 @@ test("assistant schedules read and write on the selected fleet desktop", async (
   await app.waitFor("No routines yet");
   await app.press("assistant-routines-new");
   await app.type("label:routine-name-input", "Peer planning");
+  expect(app.enabled("routine-policy-select")).toBe(false);
   await app.type("label:routine-prompt-input", "Prepare the daily plan.");
   await app.press("label:routine-save");
   await app.waitFor("Peer planning");
@@ -1634,6 +1695,8 @@ test("assistant schedules read and write on the selected fleet desktop", async (
   expect(host.fleetCalls.filter(call => call.command === "create_cron_job")).toMatchObject([
     { target: "peer", args: { request: { target: { workspace: { workspaceId: assistant.id } } } } },
   ]);
+  const request = host.fleetCalls.find(call => call.command === "create_cron_job")!.args.request as Record<string, unknown>;
+  expect(Object.hasOwn(request, "reportPolicy")).toBe(false);
 });
 
 test("routines: a routine can run in an existing session of the active workspace", async () => {
@@ -1709,6 +1772,20 @@ test("studio polish: Routines, Spaces and Devices lay out at phone width with th
   expect(app.shows("sidebar-new-workspace")).toBe(true);
 });
 
+test("routines: expired one-time previews offer a usable future example", async () => {
+  const backend = createWorkbenchBackend({}, {});
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await app.press("nav-task-board");
+  await app.waitFor("Daily PR Triage");
+  await app.press("label:routines-new");
+  await app.press("label:routine-schedule-kind-at");
+  await app.clear("label:routine-at-iso");
+  await app.type("label:routine-at-iso", "2000-01-01T00:00:00Z");
+  await app.waitFor("This time has passed. Choose a future time before saving or resuming.");
+  await app.press("label:routine-at-example");
+  expect(Date.parse(app.value("label:routine-at-iso")!)).toBeGreaterThan(Date.now());
+});
+
 test("routines: the editor previews and validates through the host scheduler", async () => {
   const backend = createWorkbenchBackend({}, {});
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -1738,6 +1815,7 @@ test("routines: the editor previews and validates through the host scheduler", a
   await app.clear("label:routine-cron-expr");
   await app.type("label:routine-cron-expr", "0 9 * * 1-5");
   await app.waitUntil(() => app.texts().some(text => text.includes("Next:")));
+  expect(app.texts().some(text => text.includes("(local time)") && /UTC[+-]\d\d:\d\d/.test(text))).toBe(true);
   await app.press("label:routine-save");
   await app.waitFor("Broken");
   expect(backend.calls.find(c => c.action === "create_cron_job")?.request).toMatchObject({

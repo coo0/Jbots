@@ -78,7 +78,7 @@ Load pull request diffs, linked issues, and failing CI logs from GitHub, GitLab,
 4. 逐条查看结构化评审结论，点击问题定位到对应代码行，或让智能体直接按评审意见完成修复与复测
    Walk through the consolidated findings by severity, jump to files, or ask the Agent to apply fixes and re-verify
 
-入口 / Entry: 在 AI 会话中直接发起评审或贴入 PR 编号/链接；评审并发容量可在「设置 → 模型与智能体 → 执行与协作」调整 / Ask for a review or paste a PR number/URL in any AI session; tune review concurrency in Settings → Models & Agents → Execution & Collaboration (`会话指令 · Deep Review`)
+入口 / Entry: 在 AI 会话中直接发起 Deep Review 或贴入 PR 编号/链接（也可在拉取请求面板一键启动只读审查）；评审并发容量在「设置 → 设备 → 执行」调整 / Ask for Deep Review or paste a PR number/URL in chat (or start a read-only review from the Pull Requests panel); tune review concurrency in Settings → Device → Execution
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -107,8 +107,8 @@ Load pull request diffs, linked issues, and failing CI logs from GitHub, GitLab,
 
 ## 实用贴士 / Good to know
 
-- 想控制同时可以跑多少个评审任务，可在「设置 → 模型与智能体 → 执行与协作」中调整审核容量上限。
-  - Adjust how many review tasks can run concurrently in Settings → Models & Agents → Execution & Collaboration.
+- 想控制同时可以跑多少个评审任务，可在「设置 → 设备 → 执行」中调整 Deep Review 并行容量上限。
+  - Adjust how many Deep Review tasks can run concurrently in Settings → Device → Execution.
 - 内置的 `commit-push-pr` 技能可以把「检查改动 → 生成提交信息 → 推送分支 → 创建 PR 描述」串成丝滑的一步操作，日常提 PR 强烈推荐试试。
   - Try the built-in `commit-push-pr` Skill when you want a smooth one-prompt flow from clean local edits to a well-written pull request.
 - 注意：CLI 无界面交付模式默认不加载桌面端的 Deep Review 专属智能体团队，完整多角色 Deep Review 建议在桌面端会话中使用。

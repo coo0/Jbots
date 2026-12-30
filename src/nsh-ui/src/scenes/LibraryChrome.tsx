@@ -4,16 +4,17 @@
 // corner radii (8 px controls / 12 px cards & groups), section counts, and
 // interaction feedback stay 100% unified across tabs.
 
-import { computed, context, signal, Text, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
+import { cleanup, computed, context, effect, signal, Text, untracked, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
 import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
 import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { ActionCard } from "../../../../design-system/packages/nsh-ui/src/actions";
 import { SelectTrigger } from "../../../../design-system/packages/nsh-ui/src/controls";
 import { fleetActive } from "../bridge";
 import { fleetDeviceById, fleetDevices } from "../fleetStore";
+import { unnamedHostLabel } from "../shared/deviceScope";
 import type { FleetDevice } from "../fleetTypes";
 import { formatRelativeTime } from "../format";
-import { tr } from "../i18n";
+import { localizeHostError, tr } from "../i18n";
 import { deviceContext, selectDeviceContext } from "../state";
 import {
   compactLayout,
@@ -32,7 +33,7 @@ import {
 import { deviceException, deviceGlyphIcon } from "../ui/fleet";
 import type { IconName } from "../ui/icons";
 import { MOTION_DURATION, pressTransition, tactileActiveStyle } from "../ui/motion";
-import { DropdownMenu, FloatingNotice, type DropdownMenuItem } from "../ui/overlays";
+import { dismissToast, DropdownMenu, FloatingNotice, pushToast, type DropdownMenuItem } from "../ui/overlays";
 import { Button, IconButton, ToggleSwitch, focusRingStyle, type ButtonVariant } from "../ui/primitives";
 import { SceneCaptionInset } from "../ui/titleBar";
 import { studioCompact, studioGutter } from "../ui/studio";
@@ -73,7 +74,7 @@ export function LibraryScopeChip() {
   const current = () => fleetDeviceById(deviceContext());
   const label = () => {
     const name = current()?.name;
-    return name ? tr("library.on", { device: name }) : tr("library.thisDevice");
+    return name ? tr("library.on", { device: name }) : unnamedHostLabel();
   };
   const menuEnabled = () => fleetActive() && scopeDevices().length > 0;
 
@@ -101,6 +102,37 @@ export function LibraryScopeChip() {
       />
     </View>
   );
+}
+
+/** Consume action results once, independently of which list or detail pane is visible. */
+export function useLibraryNotice(read: () => string | null, clear: () => void): void {
+  let currentDevice = untracked(deviceContext);
+  let toast = "";
+  clear();
+  effect(() => {
+    const device = deviceContext();
+    const message = read();
+    untracked(() => {
+      if (device !== currentDevice) {
+        currentDevice = device;
+        if (toast) dismissToast(toast);
+        toast = "";
+        clear();
+      } else if (message) {
+        if (toast) dismissToast(toast);
+        clear();
+        const name = fleetDeviceById(device)?.name;
+        toast = pushToast({
+          title: name ? tr("library.on", { device: name }) : undefined,
+          tone: "neutral",
+          message: localizeHostError(message),
+        });
+      }
+    });
+  });
+  cleanup(() => {
+    if (toast) dismissToast(toast);
+  });
 }
 
 function scopeOfflineNotice(): string {

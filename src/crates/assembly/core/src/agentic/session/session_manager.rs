@@ -18,6 +18,7 @@ use crate::agentic::core::{
     SessionKind, SessionModelBindingPolicy, SessionState, SessionSummary, ToolPresentationMode,
     TurnStats,
 };
+use crate::agentic::execution::TurnPermissionContext;
 use crate::agentic::image_analysis::ImageContextData;
 use crate::agentic::keyed_lock::{KeyedAsyncLock, KeyedAsyncLockGuard};
 use crate::agentic::memories::db::{MemoryDatabase, MEMORY_PHASE2_GLOBAL_JOB_KEY};
@@ -441,7 +442,7 @@ pub struct SessionManager {
     ///
     /// This state is intentionally separate from `SessionConfig`: it may change
     /// between model rounds, and it must disappear when the owning turn ends.
-    active_turn_permission_modes: Arc<DashMap<String, ActiveTurnPermissionMode>>,
+    active_turn_permission_modes: Arc<DashMap<String, TurnPermissions>>,
 
     /// Process-local durability classification owned by the Session lifecycle.
     /// Entries are installed before a transient Session becomes visible and are
@@ -497,6 +498,28 @@ pub struct SessionManager {
 pub struct ActiveTurnPermissionMode {
     pub turn_id: String,
     pub mode: PermissionMode,
+}
+
+struct TurnPermissions {
+    current: ActiveTurnPermissionMode,
+    fixed: TurnPermissionContext,
+}
+
+/// A child may exit before its execution task starts, or be cancelled while running.
+pub(crate) struct ChildTurnPermissionGuard<'a> {
+    manager: &'a SessionManager,
+    session_id: String,
+    turn_id: &'a str,
+}
+
+impl Drop for ChildTurnPermissionGuard<'_> {
+    fn drop(&mut self) {
+        self.manager
+            .active_turn_permission_modes
+            .remove_if(&self.session_id, |_, state| {
+                state.current.turn_id == self.turn_id
+            });
+    }
 }
 
 #[derive(Default)]
@@ -3530,7 +3553,12 @@ impl SessionManager {
         // - the parent's latest snapshot becomes the child's own turn-0 snapshot so later child
         //   turns diff against the fork-time surface instead of diffing forever against the
         //   parent's original turn-0 baseline
-        let prompt_listing_baseline = self.turn_skill_agent_snapshot(parent_session_id, 0).await;
+        // Use the parent's effective listing baseline (including any inherited
+        // override from an earlier fork/branch/compaction) so nested forks and
+        // `/btw` side chats on branched sessions keep the exact same head prefix.
+        let prompt_listing_baseline = self
+            .skill_agent_listing_baseline_snapshot(parent_session_id)
+            .await;
         if let Some(snapshot) = prompt_listing_baseline.clone() {
             self.remember_skill_agent_baseline_override_snapshot(child_session_id, snapshot)
                 .await;
@@ -3541,7 +3569,7 @@ impl SessionManager {
                 .latest_turn_skill_agent_snapshot_at_or_before(parent_session_id, turn_index)
                 .await
                 .map(|(_, snapshot)| snapshot),
-            None => None,
+            None => self.turn_skill_agent_snapshot(parent_session_id, 0).await,
         };
 
         if let Some(snapshot) = latest_parent_snapshot.or(prompt_listing_baseline) {
@@ -4106,41 +4134,64 @@ impl SessionManager {
         Ok(true)
     }
 
-    /// Update session title (in-memory + persistence)
+    /// Unscoped callers may only rename a session already owned by this runtime.
     pub async fn update_session_title(
         &self,
         session_id: &str,
         title: &str,
     ) -> OpenBitFunResult<()> {
-        let normalized_title = Self::normalize_session_title_input(title)?;
-        let _mutation_guard = self.acquire_session_mutation(session_id).await?;
-        self.update_session_title_locked(session_id, normalized_title, true)
+        self.update_session_title_in_storage(None, session_id, title)
             .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn update_session_title_in_storage(
+        &self,
+        storage_path: Option<&Path>,
+        session_id: &str,
+        title: &str,
+    ) -> OpenBitFunResult<String> {
+        let normalized = Self::normalize_session_title_input(title)?;
+        let _mutation_guard = self.acquire_session_mutation(session_id).await?;
+        self.update_session_title_locked(storage_path, session_id, &normalized, true)
+            .await?;
+        Ok(normalized)
     }
 
     async fn update_session_title_locked(
         &self,
+        storage_path: Option<&Path>,
         session_id: &str,
-        normalized_title: String,
+        title: &str,
         user_edited: bool,
     ) -> OpenBitFunResult<()> {
-        let workspace_path = self.effective_session_storage_path(session_id).await;
-        let mut updated_session = self
-            .sessions
-            .get(session_id)
-            .map(|session| session.clone())
-            .ok_or_else(|| OpenBitFunError::NotFound(format!("Session not found: {session_id}")))?;
-        let now = SystemTime::now();
-        updated_session.session_name = normalized_title.clone();
-        updated_session.updated_at = now;
-        updated_session.last_activity_at = now;
+        // Decide residency under the same lock as restore, eviction and turn saves.
+        // Restoring just to rename would convert an externally driven ACP session
+        // to a local fallback mode and write that mode back to disk.
+        let loaded = match storage_path {
+            Some(path) => self.is_session_loaded_from_storage_path(path, session_id)?,
+            None => self.sessions.contains_key(session_id),
+        };
+        let not_found = || OpenBitFunError::NotFound(format!("Session not found: {session_id}"));
+        let _writer = if loaded {
+            None
+        } else {
+            let path = storage_path.ok_or_else(not_found)?;
+            self.validate_session_storage_path_binding(session_id, path)?;
+            let writer = self.try_acquire_session_write_lock(path, session_id)?;
+            self.persistence_manager
+                .load_session_metadata(path, session_id)
+                .await?
+                .filter(|metadata| !metadata.should_hide_from_user_lists())
+                .ok_or_else(not_found)?;
+            Some(writer)
+        };
 
-        if self.should_persist_session_id(session_id) {
-            let Some(workspace_path) = workspace_path.as_ref() else {
-                return Err(OpenBitFunError::Session(format!(
-                    "Workspace path is unavailable for session {}",
-                    session_id
-                )));
+        let now = SystemTime::now();
+        if !loaded || self.should_persist_session_id(session_id) {
+            let path = match storage_path {
+                Some(path) => path.to_path_buf(),
+                None => self.require_session_storage_path(session_id).await?,
             };
             let last_active_at = now
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4148,29 +4199,25 @@ impl SessionManager {
                 .as_millis() as u64;
             self.persistence_manager
                 .update_session_title_metadata(
-                    workspace_path,
+                    &path,
                     session_id,
-                    &updated_session.session_name,
+                    title,
                     last_active_at,
                     user_edited,
                 )
                 .await?;
         }
 
-        let Some(mut session) = self.sessions.get_mut(session_id) else {
-            return Err(OpenBitFunError::NotFound(format!(
-                "Session not found: {session_id}"
-            )));
-        };
-        session.session_name = updated_session.session_name;
-        session.updated_at = now;
-        session.last_activity_at = now;
-
+        if loaded {
+            let mut session = self.sessions.get_mut(session_id).ok_or_else(not_found)?;
+            session.session_name = title.to_owned();
+            session.updated_at = now;
+            session.last_activity_at = now;
+        }
         info!(
             "Session title updated: session_id={}, title={}",
-            session_id, normalized_title
+            session_id, title
         );
-
         Ok(())
     }
 
@@ -4209,7 +4256,7 @@ impl SessionManager {
         }
         drop(session);
 
-        self.update_session_title_locked(session_id, normalized_title, false)
+        self.update_session_title_locked(None, session_id, &normalized_title, false)
             .await?;
         Ok(true)
     }
@@ -5068,6 +5115,25 @@ impl SessionManager {
             .and_then(|session| session.config.permission_mode)
     }
 
+    /// Publish the fixed child context before announcing the turn. A user
+    /// selection can temporarily override it without changing the saved session.
+    pub(crate) fn track_child_turn_permissions<'a>(
+        &'a self,
+        session_id: &str,
+        turn_id: &'a str,
+        context: &std::collections::HashMap<String, String>,
+    ) -> ChildTurnPermissionGuard<'a> {
+        let fixed = TurnPermissionContext::from_context(context);
+        if let Some(mode) = fixed.inherited {
+            self.update_turn_permissions(session_id, turn_id, mode, |state| state.fixed = fixed);
+        }
+        ChildTurnPermissionGuard {
+            manager: self,
+            session_id: session_id.to_string(),
+            turn_id,
+        }
+    }
+
     /// Installs or replaces the ephemeral permission mode for one exact active
     /// turn. A stale update can never leak into a newer turn in the session.
     pub fn set_active_turn_permission_mode(
@@ -5075,6 +5141,18 @@ impl SessionManager {
         session_id: &str,
         turn_id: &str,
         permission_mode: PermissionMode,
+    ) -> bool {
+        self.update_turn_permissions(session_id, turn_id, permission_mode, |state| {
+            state.current.mode = permission_mode;
+        })
+    }
+
+    fn update_turn_permissions(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        initial: PermissionMode,
+        update: impl FnOnce(&mut TurnPermissions),
     ) -> bool {
         let Some(session) = self.sessions.get(session_id) else {
             return false;
@@ -5086,16 +5164,23 @@ impl SessionManager {
             return false;
         }
 
-        // Keep the session shard read-locked through the write. A concurrent
-        // turn-completion state update must happen after this insert, so its
-        // cleanup cannot run just before a stale override is published.
-        self.active_turn_permission_modes.insert(
-            session_id.to_string(),
-            ActiveTurnPermissionMode {
+        // Hold the session read lock through the write. Preserve an override
+        // that arrived between turn admission and child context registration.
+        let fresh = || TurnPermissions {
+            current: ActiveTurnPermissionMode {
                 turn_id: turn_id.to_string(),
-                mode: permission_mode,
+                mode: initial,
             },
-        );
+            fixed: TurnPermissionContext::default(),
+        };
+        let mut state = self
+            .active_turn_permission_modes
+            .entry(session_id.to_string())
+            .or_insert_with(fresh);
+        if state.current.turn_id != turn_id {
+            *state = fresh();
+        }
+        update(&mut state);
         true
     }
 
@@ -5113,8 +5198,8 @@ impl SessionManager {
         }
         self.active_turn_permission_modes
             .get(session_id)
-            .filter(|entry| entry.turn_id == turn_id)
-            .map(|entry| entry.mode)
+            .filter(|entry| entry.current.turn_id == turn_id)
+            .map(|entry| entry.fixed.restrict(entry.current.mode))
     }
 
     /// Clears an ephemeral override only when it belongs to the expected turn.
@@ -5123,8 +5208,14 @@ impl SessionManager {
             .active_turn_permission_modes
             .entry(session_id.to_string())
         {
-            dashmap::mapref::entry::Entry::Occupied(entry) if entry.get().turn_id == turn_id => {
-                entry.remove();
+            dashmap::mapref::entry::Entry::Occupied(mut entry)
+                if entry.get().current.turn_id == turn_id =>
+            {
+                if let Some(inherited) = entry.get().fixed.inherited {
+                    entry.get_mut().current.mode = inherited;
+                } else {
+                    entry.remove();
+                }
                 true
             }
             _ => false,

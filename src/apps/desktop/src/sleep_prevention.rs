@@ -112,6 +112,25 @@ fn run_worker(receiver: mpsc::Receiver<SleepPreventionRequest>) {
     }
 }
 
+#[cfg(target_env = "ohos")]
+fn set_inhibitor_enabled(inhibitor: &mut Option<i32>, enabled: bool) -> Result<(), String> {
+    #[link(name = "native_window_manager")]
+    extern "C" {
+        fn OH_WindowManager_SetWindowKeepScreenOn(window_id: i32, enabled: bool) -> i32;
+    }
+    let window = inhibitor.unwrap_or_else(crate::host::ohos::window_id);
+    // SAFETY: oh_window.h takes the Stage window id and a boolean by value.
+    let status = unsafe { OH_WindowManager_SetWindowKeepScreenOn(window, enabled) };
+    if status != 0 {
+        return Err(format!(
+            "Setting keep-screen-on for window {window} failed: {status}"
+        ));
+    }
+    *inhibitor = enabled.then_some(window);
+    Ok(())
+}
+
+#[cfg(not(target_env = "ohos"))]
 fn set_inhibitor_enabled(
     inhibitor: &mut Option<keepawake::KeepAwake>,
     enabled: bool,

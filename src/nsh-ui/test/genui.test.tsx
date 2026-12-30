@@ -2,6 +2,7 @@
 // interactive application in a settled turn, and a source streamed live.
 import { expect, open, test } from "nsh/test";
 import { Evaluator, initialState, parseOpenUi, type GenElement } from "../src/genui/openuiLang";
+import { svgDrawing } from "../src/genui/svgDrawing";
 import { callBuiltin } from "../src/genui/genuiFunctions";
 import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession } from "./support";
 
@@ -41,6 +42,24 @@ test("OpenUI Lang: positional props, hoisting, state, @Each and builtins", () =>
   const next = evaluator.evaluateRoot().root as GenElement;
   const minus = ((next.props.children as GenElement[])[1].props.children as GenElement[])[0];
   expect(evaluator.resolveAction(minus.props.action as never)).toEqual([{ kind: "set", name: "guests", value: 5 }]);
+});
+
+test("SVG keeps nested shapes, transforms and dimensions when replaying viewBox-first calls", () => {
+  const drawing = (source: string) => {
+    const program = parseOpenUi("root = " + source);
+    expect(program.errors).toHaveLength(0);
+    const root = new Evaluator(program, {}).evaluateRoot().root!;
+    return svgDrawing(root.props);
+  };
+  const shapes = '[Rect(0, 0, 40, 20, "accent"), [SvgText("KDA", 10, 14)]]';
+  const legacy = drawing(`Svg("0 0 100 40", 200, 80, [G("translate(5 5)", ${shapes}, 0.5)])`);
+  expect(legacy.box).toEqual([0, 0, 100, 40]);
+  expect(legacy.width).toBe(200);
+  expect(legacy.height).toBe(80);
+  expect(legacy.shapes[0].props).toMatchObject({ transform: "translate(5 5)", opacity: 0.5 });
+  expect(legacy.shapes[0].children?.map(child => child.component)).toEqual(["Rect", "SvgText"]);
+  expect(drawing(`Svg("0 0 100 40", ${shapes})`).shapes.map(child => child.component)).toEqual(["Rect", "SvgText"]);
+  expect(drawing('Svg([G([]), Rect(0, 0, 0, 0)], "0 0 100 40")').shapes).toHaveLength(0);
 });
 
 test("OpenUI Lang: a streamed source renders what is complete", () => {
@@ -224,12 +243,14 @@ test("a GenerativeUI source streamed live renders as it arrives", async () => {
       roundId: "r1",
       toolEvent: { event_type: "GenUIStream", tool_id: "gen-live", tool_name: "GenerativeUI", message_id: "m", seq, format: "openui-lang", text, reset, title: "Report" },
     });
-  await delta(0, 'root = Card([head, chart])\nhead = Title("Weekly report")\n', true);
+  await delta(0, 'root = Card([head, chart, diagram])\ndiagram = Svg("0 0 200 80", shapes)\nhead = Title("Weekly report")\n', true);
   await app.waitFor("Weekly report");
+  expect(app.shows("label:genui-svg-unavailable")).toBe(false);
   // A repeated delta is ignored; the next one completes the chart.
-  await delta(0, 'root = Card([head, chart])\nhead = Title("Weekly report")\n');
-  await delta(1, 'chart = Chart("bar", [{day: "Mon", sales: 3}, {day: "Tue", sales: 5}], "day", ["sales"])\n');
+  await delta(0, 'root = Card([head, chart, diagram])\ndiagram = Svg("0 0 200 80", shapes)\nhead = Title("Weekly report")\n');
+  await delta(1, 'shapes = [Rect(0, 0, 200, 80, "accent")]\nchart = Chart("bar", [{day: "Mon", sales: 3}, {day: "Tue", sales: 5}], "day", ["sales"])\n');
   await app.waitFor("label:genui-chart-bar");
+  await app.waitFor("label:genui-svg-s:diagram/Svg");
   expect(app.texts().filter(text => text === "Weekly report")).toHaveLength(1);
 });
 

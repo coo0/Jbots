@@ -63,6 +63,7 @@ async fn probe_for_config(
     .await;
     Some(ConnectionTestResult {
         success: result.is_ok(),
+        image_input_success: None,
         response_time_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
         model_response: None,
         message_code: None,

@@ -3,6 +3,7 @@
 import { computed, signal } from "nsh";
 import { onAccountRecordsApplied } from "./accountRecordsStore";
 import { fleetActive, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
+import { fleetDeviceById } from "./fleetStore";
 import { formatTime, formatTimestamp } from "./format";
 import { tr } from "./i18n";
 import { isCommandUnavailable } from "./hostCommands";
@@ -102,6 +103,8 @@ export interface CalendarCell {
 }
 
 export const routines = signal<CronJobRecord[]>([]);
+/** A loaded empty list stays on screen during refresh, just like a populated one. */
+export const routinesLoaded = signal(false);
 export const routinesBusy = signal(false);
 export const routinesError = signal("");
 export const routineFilter = signal<RoutineFilter>("all");
@@ -116,7 +119,7 @@ export const calendarMonth = signal(initialNow.getMonth());
 /** With no date picked the agenda shows the next 24 hours. */
 export const selectedCalendarDay = signal("");
 
-function defaultAtIso(): string {
+export function defaultAtIso(): string {
   const future = new Date(Date.now() + 3600_000);
   return future.toISOString().slice(0, 16) + ":00Z";
 }
@@ -454,6 +457,8 @@ export function routineIssueText(code: string, fallback: string): string {
       return tr("routines.store.cronInvalid");
     case "invalid_timezone":
       return tr("routines.issueInvalidTimezone");
+    case "expired_timestamp":
+      return tr("routines.expiredTimestamp");
     case "invalid_timestamp":
       return tr("routines.store.timestampInvalid");
     case "no_future_run":
@@ -658,6 +663,7 @@ export async function loadRoutines(workspaceId?: string): Promise<void> {
   const ticket = ++routinesLoadTicket;
   if (scope !== routinesScope) {
     routinesScope = scope;
+    routinesLoaded.set(false);
     routines.set([]);
     selectedCalendarDay.set("");
     const today = new Date();
@@ -682,12 +688,23 @@ export async function loadRoutines(workspaceId?: string): Promise<void> {
     if (!isCurrent()) return;
     const list = (Array.isArray(raw) ? raw : []).map(item => normalizeJob(item ?? {}));
     routines.set(list);
+    routinesLoaded.set(true);
     if (!workspaceId) void refreshRoutineOccurrences();
   } catch (error) {
     if (isCurrent()) routinesError.set(error instanceof Error ? error.message : String(error));
   } finally {
     if (isCurrent()) routinesBusy.set(false);
   }
+}
+
+const BACKGROUND_RESULT_DELIVERY_CAPABILITY = "background_result_delivery_v1";
+
+/** Whether the targeted host advertises `background_result_delivery_v1` for routine report policies. */
+export function routineReportPolicySupported(): boolean {
+  if (!fleetActive()) return true;
+  // Both the device-wide task board and workspace schedules route mutations
+  // to the device in context. An entry can also be an older remote host.
+  return fleetDeviceById(deviceContext())?.hostCapabilities.includes(BACKGROUND_RESULT_DELIVERY_CAPABILITY) === true;
 }
 
 export async function toggleRoutineEnabled(job: CronJobRecord): Promise<void> {
@@ -697,7 +714,21 @@ export async function toggleRoutineEnabled(job: CronJobRecord): Promise<void> {
   routinesBusy.set(true);
   routinesError.set("");
   try {
-    const includePolicy = Boolean(job.reportPolicy);
+    if (!job.enabled && job.schedule.kind === "at") {
+      const verdict = await invokeCommand<{ issues?: Array<{ code: string; message: string }> }>(
+        "validate_cron_job_draft", { name: job.name, payload: job.payload, schedule: job.schedule }, options,
+      ).catch(error => {
+        if (!isCommandUnavailable(error, "validate_cron_job_draft")) throw error;
+        return undefined;
+      });
+      if (scope !== routineScopeKey()) return;
+      const issue = verdict?.issues?.[0];
+      if (issue) {
+        routinesError.set(routineIssueText(issue.code, issue.message));
+        return;
+      }
+    }
+    const includePolicy = routineReportPolicySupported() && Boolean(job.reportPolicy);
     const updated = await invokeCommand<Record<string, unknown>>("update_cron_job", {
       jobId: job.id,
       name: job.name,
@@ -809,6 +840,7 @@ const SCHEDULE_DRAFT_FIELDS: ReadonlyArray<keyof RoutineDraft> = [
 ];
 
 export function updateRoutineDraft(patch: Partial<RoutineDraft>): void {
+  routineFormError.set("");
   const scheduleChanged = SCHEDULE_DRAFT_FIELDS.some(field => field in patch);
   routineDraft.update(current => {
     const nextWorkspaceId = "workspaceId" in patch ? (patch.workspaceId ?? "") : current.workspaceId;
@@ -897,10 +929,6 @@ export async function saveRoutineDraft(): Promise<void> {
           },
         };
 
-  const reportPolicyPayload = draft.reportPolicy
-    ? { reportPolicy: draft.reportPolicy }
-    : {};
-
   routineFormError.set("");
   routinesBusy.set(true);
   routinesError.set("");
@@ -920,6 +948,10 @@ export async function saveRoutineDraft(): Promise<void> {
       return;
     }
 
+    const reportPolicyPayload =
+      routineReportPolicySupported() && draft.reportPolicy
+        ? { reportPolicy: draft.reportPolicy }
+        : {};
     if (draft.editingJobId) {
       const updated = await invokeCommand<Record<string, unknown>>("update_cron_job", {
         jobId: draft.editingJobId,

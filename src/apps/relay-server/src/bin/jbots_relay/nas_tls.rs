@@ -21,10 +21,7 @@ use tokio::{
     time::timeout,
 };
 use tokio_rustls::{
-    rustls::{
-        self,
-        pki_types::{pem::PemObject, CertificateDer, PrivatePkcs8KeyDer},
-    },
+    rustls::pki_types::{pem::PemObject, CertificateDer, PrivatePkcs8KeyDer},
     TlsAcceptor,
 };
 
@@ -168,13 +165,8 @@ fn tls_acceptor(
     let cert_der = cert.as_ref().to_vec();
     let key = PrivatePkcs8KeyDer::from_pem_file(&key_path)
         .with_context(|| format!("Read {tls_dir} private key"))?;
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(vec![cert], key.into())
-    .with_context(|| format!("Configure {tls_dir} identity"))?;
+    let config = openbitfun_relay_service::nas_server_config(cert, key.into())
+        .with_context(|| format!("Configure {tls_dir} identity"))?;
     Ok((TlsAcceptor::from(Arc::new(config)), cert_path, cert_der))
 }
 

@@ -26,8 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use openbitfun_core::service::fleet::{
-    is_digest_relevant_event, CoreFleetDigestSource, FleetDigestProducer, FleetDispatchPrompt,
-    FleetDispatchPromptSource,
+    CoreFleetDigestSource, FleetDigestProducer, FleetDispatchPrompt, FleetDispatchPromptSource,
 };
 use openbitfun_link::session::Link;
 use openbitfun_obp::client::cloud::{self, CloudStreamOpener};
@@ -346,6 +345,12 @@ struct CliCloudStream {
     runtime: Weak<CliRuntimeContext>,
 }
 
+fn cloud_endpoint(directory: &str, independent: bool) -> Result<String, String> {
+    cloud::cloud_node_url(directory)
+        .or_else(|| (!independent).then(|| cloud::DEFAULT_CLOUD_NODE_URL.to_string()))
+        .ok_or_else(|| "Cloud directory is disabled.".to_string())
+}
+
 impl CloudStreamOpener for CliCloudStream {
     fn open(&self) -> openbitfun_obp::client::MeshOpenFuture<'_> {
         Box::pin(async move {
@@ -354,12 +359,8 @@ impl CloudStreamOpener for CliCloudStream {
                 .upgrade()
                 .ok_or_else(|| "the CLI runtime is shutting down".to_string())?;
             // The cloud node lives with the new-version account directory.
-            let url = cloud::cloud_node_url(runtime.account_runtime().directory_url())
-                .or_else(|| {
-                    (option_env!("JBOTS_SERVICES") != Some("1"))
-                        .then(|| cloud::DEFAULT_CLOUD_NODE_URL.to_string())
-                })
-                .ok_or_else(|| "Cloud directory is disabled.".to_string())?;
+            let directory = runtime.account_runtime().directory_sessions().current_url();
+            let url = cloud_endpoint(&directory, option_env!("JBOTS_SERVICES") == Some("1"))?;
             cloud::open_websocket(url).await
         })
     }
@@ -428,10 +429,8 @@ pub(crate) fn start(start: CliFleetStart) {
     crate::self_update::start_peer_update_checks(&digest);
     // The digest follows model changes too (its catalog).
     spawn_model_config_follower(&digest);
-    let on_local_event: LocalEventHook = Arc::new(move |event: &str| {
-        if is_digest_relevant_event(event) {
-            digest.notify_changed();
-        }
+    let on_local_event: LocalEventHook = Arc::new(move |event, payload| {
+        digest.notify_event(event, payload);
         if event == openbitfun_product_domains::fleet::FLEET_INDEX_CHANGED_EVENT {
             schedule_model_sync();
         }
@@ -647,12 +646,17 @@ pub(crate) fn notify_digest_changed() {
 /// immediately after explicit mutations such as `mark_session_seen` or
 /// `save_session_metadata`.
 pub(crate) async fn refresh_local_now() {
+    refresh_workspace_now(None).await;
+}
+
+/// Publish a session mutation before the controller reads the navigator again.
+pub(crate) async fn refresh_workspace_now(workspace_id: Option<&str>) {
     let digest = DIGEST
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
     if let Some(digest) = digest {
-        if let Err(error) = digest.refresh_and_announce().await {
+        if let Err(error) = digest.refresh_workspace_and_announce(workspace_id).await {
             tracing::debug!("Immediate CLI fleet digest refresh failed: {error}");
         }
     }
@@ -917,6 +921,22 @@ pub(crate) async fn forward_agent_product_control(
     .map_err(|error| format!("{error:#}"))
 }
 
+/// Runs `paste_files` on this CLI runtime, pulling files/folders directly from another fleet
+/// device over EasyTier Link when `source_device_id` points to a peer.
+pub(crate) async fn paste_files_with_fleet(
+    request: openbitfun_core::service::filesystem::local_copy::PasteFilesRequest,
+) -> Result<openbitfun_core::service::filesystem::clipboard::PasteFilesResponse, String> {
+    if let Some(host) = current() {
+        return openbitfun_core::service::filesystem::clipboard::paste_files_with_fleet(
+            &CliFleetControlHost { host },
+            request,
+            |_, _, _| {},
+        )
+        .await;
+    }
+    openbitfun_core::service::filesystem::local_copy::paste_files(request).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -937,6 +957,19 @@ mod tests {
         FLEET_V1_CAPABILITY,
     };
     use serde_json::json;
+
+    #[test]
+    fn independent_cloud_endpoint_never_falls_back_to_the_official_server() {
+        assert!(super::cloud_endpoint("", true).is_err());
+        assert_eq!(
+            super::cloud_endpoint("https://directory.example/directory", true).unwrap(),
+            "wss://directory.example/agent/obp"
+        );
+        assert_eq!(
+            super::cloud_endpoint("", false).unwrap(),
+            super::cloud::DEFAULT_CLOUD_NODE_URL
+        );
+    }
 
     struct SharedKey(&'static str);
 

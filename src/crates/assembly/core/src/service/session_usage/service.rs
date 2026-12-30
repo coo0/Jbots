@@ -717,7 +717,11 @@ fn max_optional_end(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 }
 
 fn build_token_breakdown(token_records: &[TokenUsageRecord]) -> UsageTokenBreakdown {
-    if token_records.is_empty() {
+    let known_records: Vec<&TokenUsageRecord> = token_records
+        .iter()
+        .filter(|record| record.usage_is_known())
+        .collect();
+    if known_records.is_empty() {
         return UsageTokenBreakdown {
             source: UsageTokenSource::Unavailable,
             input_tokens: None,
@@ -732,39 +736,39 @@ fn build_token_breakdown(token_records: &[TokenUsageRecord]) -> UsageTokenBreakd
     UsageTokenBreakdown {
         source: UsageTokenSource::TokenUsageRecords,
         input_tokens: Some(
-            token_records
+            known_records
                 .iter()
                 .map(|record| record.input_tokens as u64)
                 .sum(),
         ),
         output_tokens: Some(
-            token_records
+            known_records
                 .iter()
                 .map(|record| record.output_tokens as u64)
                 .sum(),
         ),
         total_tokens: Some(
-            token_records
+            known_records
                 .iter()
                 .map(|record| record.total_tokens as u64)
                 .sum(),
         ),
-        cached_tokens: token_records
+        cached_tokens: known_records
             .iter()
             .any(|record| record.cached_tokens_available)
             .then(|| {
-                token_records
+                known_records
                     .iter()
                     .filter(|record| record.cached_tokens_available)
                     .map(|record| record.cached_tokens as u64)
                     .sum()
             }),
-        cache_coverage: if token_records
+        cache_coverage: if known_records
             .iter()
             .all(|record| record.cached_tokens_available)
         {
             UsageCacheCoverage::Available
-        } else if token_records
+        } else if known_records
             .iter()
             .any(|record| record.cached_tokens_available)
         {
@@ -772,7 +776,7 @@ fn build_token_breakdown(token_records: &[TokenUsageRecord]) -> UsageTokenBreakd
         } else {
             UsageCacheCoverage::Unavailable
         },
-        cache_hit_rate: compute_cache_hit_rate(token_records.iter()),
+        cache_hit_rate: compute_cache_hit_rate(known_records.iter().copied()),
     }
 }
 
@@ -793,9 +797,9 @@ fn build_model_breakdown(
             .or_insert_with(|| UsageModelBreakdown {
                 model_id: record.effective_model_name.clone(),
                 call_count: 0,
-                input_tokens: Some(0),
-                output_tokens: Some(0),
-                total_tokens: Some(0),
+                input_tokens: None,
+                output_tokens: None,
+                total_tokens: None,
                 cached_tokens: None,
                 // Filled in by P2-2.
                 cache_hit_rate: None,
@@ -805,11 +809,14 @@ fn build_model_breakdown(
             });
 
         row.call_count += 1;
-        row.input_tokens = Some(row.input_tokens.unwrap_or(0) + record.input_tokens as u64);
-        row.output_tokens = Some(row.output_tokens.unwrap_or(0) + record.output_tokens as u64);
-        row.total_tokens = Some(row.total_tokens.unwrap_or(0) + record.total_tokens as u64);
-        if record.cached_tokens_available {
-            row.cached_tokens = Some(row.cached_tokens.unwrap_or(0) + record.cached_tokens as u64);
+        if record.usage_is_known() {
+            row.input_tokens = Some(row.input_tokens.unwrap_or(0) + record.input_tokens as u64);
+            row.output_tokens = Some(row.output_tokens.unwrap_or(0) + record.output_tokens as u64);
+            row.total_tokens = Some(row.total_tokens.unwrap_or(0) + record.total_tokens as u64);
+            if record.cached_tokens_available {
+                row.cached_tokens =
+                    Some(row.cached_tokens.unwrap_or(0) + record.cached_tokens as u64);
+            }
         }
         set_turn_anchor_if_missing(
             &mut row.sample_turn_id,
@@ -861,7 +868,10 @@ fn build_model_breakdown(
     // Per-model hit rate: group records by model_id, then apply the same
     // numerator/denominator policy as the session-level rate.
     let mut records_by_model: HashMap<&str, Vec<&TokenUsageRecord>> = HashMap::new();
-    for record in token_records {
+    for record in token_records
+        .iter()
+        .filter(|record| record.usage_is_known())
+    {
         records_by_model
             .entry(record.effective_model_name.as_str())
             .or_default()
@@ -3298,5 +3308,32 @@ mod tests {
         let b = models.iter().find(|m| m.model_id == "model-b").unwrap();
         assert!((a.cache_hit_rate.unwrap() - 0.4).abs() < 1e-9);
         assert!((b.cache_hit_rate.unwrap() - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn failed_unknown_usage_attempt_does_not_downgrade_cache_coverage_to_partial() {
+        let mut unknown_failed = test_token_record("model-a", 0, 0, 0);
+        unknown_failed.cached_tokens_available = false;
+        unknown_failed.token_details = Some(serde_json::json!({
+            "openbitfunModelRequest": {
+                "version": 1,
+                "roundId": "round-1",
+                "attemptId": "attempt-failed",
+                "attemptIndex": 1,
+                "startedAt": chrono::Utc::now(),
+                "authentication": "api_key",
+                "requestedModel": "model-a",
+                "outcome": "failed",
+                "usageKnown": false
+            }
+        }));
+        let records = vec![
+            reported_token_record("model-a", 1000, 100, 800),
+            unknown_failed,
+        ];
+        let breakdown = build_token_breakdown(&records);
+        assert_eq!(breakdown.cache_coverage, UsageCacheCoverage::Available);
+        assert_eq!(breakdown.cached_tokens, Some(800));
+        assert!((breakdown.cache_hit_rate.unwrap() - 0.8).abs() < 1e-9);
     }
 }

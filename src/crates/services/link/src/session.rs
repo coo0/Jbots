@@ -18,10 +18,11 @@ use tokio::sync::{mpsc, watch, Notify};
 
 use crate::config::DeviceNodeConfig;
 use crate::credentials::{MeshCredentials, DEFAULT_MESH_API_URL};
-use crate::issuer::{fetch_with_issuer, FetchError, Issuer};
-use crate::node::{LinkNode, NodeOptions};
+use crate::issuer::{issue_credentials, FetchError, Issuance, Issuer};
+use crate::node::LinkNode;
 use crate::status::{MeshState, MeshStatus, NodeRole};
 use crate::stream::LinkStream;
+use crate::udp::LinkUdpSocket;
 use crate::{MESH_OBP_PORT_FIRST, MESH_OBP_PORT_LAST};
 
 const CREDENTIALS_FILE: &str = "credentials.json";
@@ -35,6 +36,17 @@ fn credentials_file(issuer: &Issuer) -> &'static str {
     }
 }
 
+fn rejection_file(issuer: &Issuer) -> &'static str {
+    match issuer {
+        Issuer::Nas(_) => "nas-credentials.rejected",
+        Issuer::Configured(_) => "credentials.rejected",
+    }
+}
+
+/// Physical TCP and UDP listeners for desktop, CLI and mobile. Leave the
+/// standalone EasyTier client's default port (11010) available in either
+/// startup order. Peers discover the selected port through the relay.
+pub const DEFAULT_LISTENER_PORT: u16 = 19731;
 /// Refresh the join token when less than this much validity remains.
 const TOKEN_REFRESH_MARGIN_SECS: i64 = 10 * 60;
 /// Inbound OBP streams waiting for the host.
@@ -68,6 +80,12 @@ pub trait AccountSession: Send + Sync + 'static {
     fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>>;
     /// A current OpenBitFun identity access token (`None`: signed out).
     fn access_token(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
+
+    /// Retire host resources that can outlive the transport. Only an explicit
+    /// identity rejection reaches this hook, never an offline retry.
+    fn credentials_rejected<'a>(&'a self, _account: &'a AccountIdentity) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// How a host runs Link.
@@ -117,7 +135,7 @@ impl LinkOptions {
                     .unwrap_or_else(|| DEFAULT_MESH_API_URL.to_string())
             },
             client_version: client_version.to_string(),
-            preferred_listener_port: Some(11010),
+            preferred_listener_port: Some(DEFAULT_LISTENER_PORT),
             disable_p2p: std::env::var("OPENBITFUN_MESH_DISABLE_P2P")
                 .is_ok_and(|value| value == "1"),
             role: NodeRole::Device,
@@ -185,11 +203,12 @@ fn classify_session_token_error(error: String) -> FetchError {
 }
 
 struct Running {
-    account: AccountIdentity,
     issuer: Issuer,
     pinned_tls: Option<Arc<rustls::ClientConfig>>,
+    account: AccountIdentity,
     node: Arc<LinkNode>,
     credentials: MeshCredentials,
+    verifying_cache: bool,
     needs_rejoin: bool,
     auth_refused: Option<String>,
     relay_only: bool,
@@ -204,6 +223,8 @@ pub struct Link {
     running: tokio::sync::Mutex<Option<Running>>,
     node: Mutex<Option<Arc<LinkNode>>>,
     wake: Notify,
+    cache_rejected: AtomicBool,
+    nas_cache_rejected: AtomicBool,
     controller_relay_fallback: AtomicBool,
     stopping: watch::Sender<bool>,
     restarts: Mutex<u32>,
@@ -256,7 +277,7 @@ pub fn free_listener_port(preferred: u16) -> std::io::Result<u16> {
         return Ok(port);
     }
     for _ in 0..16 {
-        if let Some(port) = free(0) {
+        if let Some(port) = free(0).filter(|port| *port != 11010) {
             return Ok(port);
         }
     }
@@ -276,6 +297,8 @@ impl Link {
             running: tokio::sync::Mutex::new(None),
             node: Mutex::new(None),
             wake: Notify::new(),
+            cache_rejected: AtomicBool::new(false),
+            nas_cache_rejected: AtomicBool::new(false),
             controller_relay_fallback: AtomicBool::new(false),
             stopping: watch::channel(false).0,
             restarts: Mutex::new(0),
@@ -386,6 +409,55 @@ impl Link {
         node.connect(device_id, port, timeout).await
     }
 
+    /// Binds a virtual UDP socket on this device's EasyTier virtual IP.
+    ///
+    /// Pass `port == 0` for an ephemeral port.
+    pub async fn bind_udp(&self, port: u16, timeout: Duration) -> Result<LinkUdpSocket, String> {
+        let node = self.node().ok_or_else(|| self.unavailable())?;
+        node.bind_udp(port, timeout).await
+    }
+
+    /// Binds a virtual UDP socket on the first free port in `[first, last]` (inclusive).
+    pub async fn bind_udp_in_range(
+        &self,
+        first: u16,
+        last: u16,
+        timeout: Duration,
+    ) -> Result<LinkUdpSocket, String> {
+        let node = self.node().ok_or_else(|| self.unavailable())?;
+        node.bind_udp_in_range(first, last, timeout).await
+    }
+
+    /// Binds a virtual TCP listener on exact `port` of this device's EasyTier virtual IP.
+    pub async fn bind_tcp(
+        &self,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<crate::LinkListener, String> {
+        let node = self.node().ok_or_else(|| self.unavailable())?;
+        node.wait_for_address(timeout).await?;
+        node.bind(port, timeout).await
+    }
+
+    /// Returns this node's current EasyTier virtual IPv4 address.
+    pub async fn virtual_ip(&self) -> Option<std::net::Ipv4Addr> {
+        let node = self.node()?;
+        node.virtual_ip().await
+    }
+
+    /// Returns the EasyTier virtual IPv4 address of `device_id`, if reachable.
+    pub async fn peer_virtual_ip(&self, device_id: &str) -> Option<std::net::Ipv4Addr> {
+        let node = self.node()?;
+        node.peer_virtual_ip(device_id).await
+    }
+
+    /// Returns the current route snapshot for `device_id` (`direct_lan`, `direct_ipv4`,
+    /// `relayed_peer`, `relayed_server`, latency).
+    pub fn peer_route(&self, device_id: &str) -> Option<crate::MeshRoute> {
+        let node = self.node()?;
+        node.peer_route(device_id)
+    }
+
     /// The next inbound stream on this device's OBP listener (labelled with
     /// the peer device when the route table names it). `None` after
     /// [`Link::shutdown`]. A controller has no listener: this only returns
@@ -481,17 +553,25 @@ impl Link {
             }
             return;
         }
+        let current = self.running.lock().await.as_ref().map(|running| {
+            (
+                (running.account.clone(), running.issuer == issuer),
+                running.auth_refused.clone(),
+            )
+        });
+        // A cached startup may have already failed verification. Shut it down
+        // before the host attempts another (possibly offline) directory read.
+        if let Some((_, Some(reason))) = current {
+            self.stop_running_with_reason(MeshState::Failed, Some(reason))
+                .await;
+            return;
+        }
+        let current = current.map(|(account, _)| account);
         let account = self.session.identity().await;
         if self.current_issuer() != issuer {
             self.wake();
             return;
         }
-        let current = self
-            .running
-            .lock()
-            .await
-            .as_ref()
-            .map(|running| (running.account.clone(), running.issuer == issuer));
         match (account, current) {
             (None, None) => self.set_state(MeshState::SignedOut, None),
             (None, Some(_)) => self.stop_running(MeshState::SignedOut).await,
@@ -552,7 +632,17 @@ impl Link {
 
     /// Keeps a running node's token fresh and replaces a node that stopped.
     async fn maintain(self: &Arc<Self>) {
-        let (account, node, credentials, issuer, tls, needs_rejoin, auth_refused, relay_only) = {
+        let (
+            account,
+            node,
+            credentials,
+            issuer,
+            tls,
+            verifying_cache,
+            needs_rejoin,
+            auth_refused,
+            relay_only,
+        ) = {
             let running = self.running.lock().await;
             let Some(running) = running.as_ref() else {
                 return;
@@ -563,6 +653,7 @@ impl Link {
                 running.credentials.clone(),
                 running.issuer.clone(),
                 running.pinned_tls.clone(),
+                running.verifying_cache,
                 running.needs_rejoin,
                 running.auth_refused.clone(),
                 running.relay_only,
@@ -598,12 +689,18 @@ impl Link {
         let needs_token = credentials
             .usable_join_token(now_secs(), TOKEN_REFRESH_MARGIN_SECS)
             .is_none();
-        if !needs_token {
+        // The initial verifier already refreshes an expired fallback token.
+        // Do not race a later renewal against its pending auth decision.
+        if !needs_token || verifying_cache {
             return;
         }
-        match self.fetch(&account, &issuer, tls.as_deref()).await {
+        let result = self.fetch(&account, &issuer, tls.as_deref()).await;
+        if let Ok(fresh) = &result {
+            self.save_credentials(&account, &issuer, fresh);
+        }
+        match result {
             Ok(fresh) if same_network(&fresh, &credentials) => {
-                node.set_join_token(fresh.join_token.as_deref());
+                node.refresh_join_token(&fresh);
                 if let Some(running) = self.running.lock().await.as_mut() {
                     running.credentials = fresh;
                 }
@@ -616,6 +713,7 @@ impl Link {
             }
             Err(FetchError::Refused(error)) if is_signed_out_error(&error) => {
                 log::warn!("Link join token refresh refused: {}", error);
+                self.reject_cache(&account, &issuer);
                 self.stop_running_with_reason(MeshState::Failed, Some(error))
                     .await;
             }
@@ -623,34 +721,67 @@ impl Link {
         }
     }
 
+    // Match the two on-disk slots even if writing a rejection marker fails.
+    fn rejection_flag(&self, issuer: &Issuer) -> &AtomicBool {
+        match issuer {
+            Issuer::Nas(_) => &self.nas_cache_rejected,
+            Issuer::Configured(_) => &self.cache_rejected,
+        }
+    }
+
     fn load_cached(&self, account: &AccountIdentity, issuer: &Issuer) -> Option<CachedCredentials> {
         if !self.session.allow_file_cache() {
+            return None;
+        }
+        if self.rejection_flag(issuer).load(Ordering::Acquire)
+            || self
+                .options
+                .data_dir
+                .join(rejection_file(issuer))
+                .try_exists()
+                .unwrap_or(true)
+        {
             return None;
         }
         std::fs::read(self.options.data_dir.join(credentials_file(issuer)))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CachedCredentials>(&bytes).ok())
             .filter(|cached| cached.user_id == account.user_id)
-            .filter(|cached| cached.issuer_pin == issuer.cache_pin())
             .filter(|cached| {
-                option_env!("JBOTS_SERVICES") != Some("1")
-                    || cached.issuer_url.as_deref() == Some(issuer.base())
+                cached
+                    .issuer_url
+                    .as_deref()
+                    .is_none_or(|url| url == issuer.base())
             })
-            .filter(|cached| match issuer {
-                Issuer::Nas(_) => {
-                    cached.issuer_url.as_deref() == Some(issuer.base())
-                        && cached.device_id.as_deref() == Some(account.device_id.as_str())
-                }
-                Issuer::Configured(_) => true,
-            })
-            .filter(|cached| issuer.check_peers(&cached.credentials.peers).is_ok())
             .filter(|cached| {
                 cached
                     .device_id
                     .as_deref()
                     .is_none_or(|device_id| device_id == account.device_id)
             })
+            .filter(|cached| cached.issuer_pin == issuer.cache_pin())
+            .filter(|cached| {
+                option_env!("JBOTS_SERVICES") != Some("1") || cached.issuer_url.is_some()
+            })
+            .filter(|cached| {
+                !matches!(issuer, Issuer::Nas(_))
+                    || (cached.issuer_url.is_some() && cached.device_id.is_some())
+            })
+            .filter(|cached| issuer.check_peers(&cached.credentials.peers).is_ok())
             .filter(|cached| cached.credentials.validate().is_ok())
+    }
+
+    /// A matching rejected cache must not fast-start again on the next poll
+    /// or supply offline fallback after a process restart. Keep the original
+    /// record intact until the issuer supplies an authenticated replacement.
+    fn reject_cache(&self, account: &AccountIdentity, issuer: &Issuer) {
+        if self.load_cached(account, issuer).is_none() {
+            return;
+        }
+        self.rejection_flag(issuer).store(true, Ordering::Release);
+        if write_private(&self.options.data_dir.join(rejection_file(issuer)), b"").is_err() {
+            log::warn!("Could not persist the Link cache rejection");
+        }
     }
 
     fn fresh_cached_credentials(
@@ -679,62 +810,52 @@ impl Link {
         issuer: Issuer,
         tls: Option<Arc<rustls::ClientConfig>>,
     ) {
-        match self.fetch(&account, &issuer, tls.as_deref()).await {
-            Ok(fresh) if same_network(&fresh, &cached) => {
-                node.set_join_token(fresh.join_token.as_deref());
-                let mut running = self.running.lock().await;
-                if let Some(running) = running.as_mut() {
-                    if running.account == account && Arc::ptr_eq(&running.node, &node) {
-                        running.credentials = fresh;
-                    }
-                }
-                log::debug!("Verified cached Link credentials in background");
-            }
-            Ok(_) => {
-                log::warn!("Cached Link network parameters changed on server; scheduling rejoin");
-                let should_wake = {
-                    let mut guard = self.running.lock().await;
-                    if let Some(running) = guard.as_mut() {
-                        if running.account == account && Arc::ptr_eq(&running.node, &node) {
-                            running.needs_rejoin = true;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                };
-                if should_wake {
+        let result = self.fetch(&account, &issuer, tls.as_deref()).await;
+        let mut guard = self.running.lock().await;
+        let Some(running) = guard.as_mut() else {
+            return;
+        };
+        if running.account != account || !Arc::ptr_eq(&running.node, &node) {
+            return;
+        }
+        running.verifying_cache = false;
+        // A late verification for an old node must not update or invalidate
+        // the replacement account's cache.
+        match result {
+            Ok(fresh) => {
+                self.save_credentials(&account, &issuer, &fresh);
+                if same_network(&fresh, &cached) {
+                    node.refresh_join_token(&fresh);
+                    running.credentials = fresh;
+                    log::debug!("Verified cached Link credentials in background");
+                } else {
+                    running.needs_rejoin = true;
                     self.wake.notify_one();
                 }
             }
             Err(FetchError::Refused(error)) if is_signed_out_error(&error) => {
-                log::warn!("Cached Link credentials refused by issuer: {}", error);
-                let should_wake = {
-                    let mut guard = self.running.lock().await;
-                    if let Some(running) = guard.as_mut() {
-                        if running.account == account && Arc::ptr_eq(&running.node, &node) {
-                            running.auth_refused = Some(error);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                };
-                if should_wake {
-                    self.wake.notify_one();
-                }
+                self.reject_cache(&account, &issuer);
+                running.auth_refused = Some(error);
+                self.wake.notify_one();
             }
-            Err(error) => {
-                log::debug!(
-                    "Background Link credential verification deferred: {}",
-                    error
-                );
-            }
+            Err(error) => log::debug!(
+                "Background Link credential verification deferred: {}",
+                error
+            ),
         }
+    }
+
+    async fn access_token(&self) -> Result<String, FetchError> {
+        self.session
+            .access_token()
+            .await
+            .map_err(classify_session_token_error)?
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| {
+                FetchError::Refused(
+                    "mesh_signed_out: sign in to OpenBitFun to join your devices".into(),
+                )
+            })
     }
 
     async fn fetch(
@@ -743,37 +864,64 @@ impl Link {
         issuer: &Issuer,
         tls: Option<&rustls::ClientConfig>,
     ) -> Result<MeshCredentials, FetchError> {
-        let token = self
-            .session
-            .access_token()
-            .await
-            .map_err(classify_session_token_error)?
-            .ok_or_else(|| {
-                FetchError::Refused("sign in to OpenBitFun to join your devices".into())
-            })?;
-        // Account token resolution may have crossed a NAS rebind. Do not
-        // forward the new endpoint's token to the previous one.
-        if *issuer != self.current_issuer() {
-            return Err(FetchError::Refused(
-                "The Link issuer changed; retrying".into(),
-            ));
+        let check_issuer = || {
+            if *issuer == self.current_issuer() {
+                Ok(())
+            } else {
+                Err(FetchError::Refused(
+                    "The Link issuer changed; retrying".into(),
+                ))
+            }
+        };
+        let token = self.access_token().await;
+        check_issuer()?;
+        let mut token = token?;
+        let mut retried = false;
+        loop {
+            check_issuer()?;
+            let result = issue_credentials(
+                issuer,
+                tls,
+                &token,
+                &account.device_id,
+                &self.options.client_version,
+                self.options.tls_roots,
+            )
+            .await;
+            check_issuer()?;
+            match result? {
+                Issuance::Granted(credentials) => return Ok(credentials),
+                Issuance::Denied(status) => {
+                    // A concurrent refresh may have revoked just the earlier
+                    // access token. Retry once with its same-account successor.
+                    if !retried {
+                        let replacement = self.access_token().await;
+                        check_issuer()?;
+                        let replacement = replacement?;
+                        if token != replacement
+                            && self.session.identity().await.as_ref() == Some(account)
+                        {
+                            token = replacement;
+                            retried = true;
+                            continue;
+                        }
+                    }
+                    return Err(FetchError::Refused(format!(
+                        "mesh_signed_out: the account server refused Link credentials (HTTP {status}); sign in again"
+                    )));
+                }
+            }
         }
-        let credentials = fetch_with_issuer(
-            issuer,
-            tls,
-            &token,
-            &account.device_id,
-            &self.options.client_version,
-            self.options.tls_roots,
-        )
-        .await?;
-        if *issuer != self.current_issuer() {
-            return Err(FetchError::Refused(
-                "The Link issuer changed; retrying".into(),
-            ));
-        }
+    }
+
+    fn save_credentials(
+        &self,
+        account: &AccountIdentity,
+        issuer: &Issuer,
+        credentials: &MeshCredentials,
+    ) {
         if !self.session.allow_file_cache() {
-            return Ok(credentials);
+            return;
         }
         let cached = CachedCredentials {
             user_id: account.user_id.clone(),
@@ -786,10 +934,19 @@ impl Link {
             if let Err(error) =
                 write_private(&self.options.data_dir.join(credentials_file(issuer)), &json)
             {
-                log::warn!("Failed to cache Link credentials: {}", error);
+                log::warn!("Link credentials could not be cached: {}", error);
+                return;
             }
+            if let Err(error) =
+                std::fs::remove_file(self.options.data_dir.join(rejection_file(issuer)))
+            {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("Could not clear the Link cache rejection");
+                    return;
+                }
+            }
+            self.rejection_flag(issuer).store(false, Ordering::Release);
         }
-        Ok(credentials)
     }
 
     async fn credentials(
@@ -809,7 +966,10 @@ impl Link {
             return Ok((cached, true));
         }
         match self.fetch(account, issuer, tls).await {
-            Ok(credentials) => Ok((credentials, false)),
+            Ok(credentials) => {
+                self.save_credentials(account, issuer, &credentials);
+                Ok((credentials, false))
+            }
             Err(FetchError::Transient(error)) => match self.load_cached(account, issuer) {
                 Some(cached) => {
                     log::warn!(
@@ -820,7 +980,13 @@ impl Link {
                 }
                 None => Err((MeshState::Failed, error)),
             },
-            Err(FetchError::Refused(error)) => Err((MeshState::Failed, error)),
+            Err(FetchError::Refused(error)) => {
+                if is_signed_out_error(&error) {
+                    self.reject_cache(account, issuer);
+                    self.session.credentials_rejected(account).await;
+                }
+                Err((MeshState::Failed, error))
+            }
             Err(FetchError::Unsupported(error)) => Err((MeshState::Unsupported, error)),
         }
     }
@@ -866,21 +1032,12 @@ impl Link {
         };
         let role = self.options.role;
         let node = LinkNode::start_with_pinned_wss(
-            NodeOptions {
-                config_toml: config
-                    .render_as(role)
-                    .map_err(|error| (MeshState::Failed, error))?,
-                network_name: credentials.network_name.clone(),
-                hostname: account.device_id.clone(),
-                join_token: credentials
-                    .usable_join_token(now_secs(), 0)
-                    .map(str::to_string),
-                status_interval: self.options.status_interval,
-            },
+            config,
             crate::node::NodeProfile {
                 role,
                 display_name: self.options.display_name.clone(),
             },
+            self.options.status_interval,
             pinned_wss,
         )
         .await
@@ -912,11 +1069,12 @@ impl Link {
         }
         Ok((
             Running {
-                account,
                 issuer,
                 pinned_tls: tls,
+                account,
                 node,
                 credentials,
+                verifying_cache: from_cache,
                 needs_rejoin: false,
                 auth_refused: None,
                 relay_only,
@@ -936,6 +1094,10 @@ impl Link {
         if let Some(running) = running {
             for task in running.tasks {
                 task.abort();
+            }
+            if running.auth_refused.is_some() || reason.as_deref().is_some_and(is_signed_out_error)
+            {
+                self.session.credentials_rejected(&running.account).await;
             }
             running.node.stop().await;
             log::info!("Link stopped: reason={:?}", state);
@@ -1006,9 +1168,33 @@ mod tests {
         assert_eq!(options.issuer_url, configured_jbots_issuer());
     }
 
+    #[test]
+    fn default_listener_leaves_standalone_easytier_available() {
+        let options = LinkOptions::from_environment(PathBuf::new(), "test");
+        assert_eq!(options.preferred_listener_port, Some(19731));
+        assert_ne!(free_listener_port(DEFAULT_LISTENER_PORT).unwrap(), 11010);
+    }
+
+    #[test]
+    fn listener_falls_back_when_either_transport_is_busy() {
+        use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+
+        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        for busy in [
+            tcp.local_addr().unwrap().port(),
+            udp.local_addr().unwrap().port(),
+        ] {
+            let fallback = free_listener_port(busy).unwrap();
+            assert_ne!(fallback, busy);
+            assert_ne!(fallback, 11010);
+            assert_ne!(fallback, 0);
+        }
+    }
+
     struct StaticSession {
         identity: AccountIdentity,
-        token: Option<String>,
+        token: Result<Option<String>, String>,
         token_calls: Arc<AtomicUsize>,
     }
 
@@ -1023,7 +1209,7 @@ mod tests {
             let calls = Arc::clone(&self.token_calls);
             Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(token)
+                token
             })
         }
     }
@@ -1045,7 +1231,7 @@ mod tests {
         data_dir: PathBuf,
         issuer_url: &str,
         account_poll: Duration,
-        token: Option<String>,
+        token: Result<Option<String>, String>,
     ) -> (Arc<Link>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let (inbound_sender, inbound) = mpsc::channel(ACCEPT_QUEUE);
@@ -1076,6 +1262,8 @@ mod tests {
             running: tokio::sync::Mutex::new(None),
             node: Mutex::new(None),
             wake: Notify::new(),
+            cache_rejected: AtomicBool::new(false),
+            nas_cache_rejected: AtomicBool::new(false),
             controller_relay_fallback: AtomicBool::new(false),
             stopping: watch::channel(false).0,
             restarts: Mutex::new(0),
@@ -1086,6 +1274,106 @@ mod tests {
         (link, calls)
     }
 
+    async fn answer_issuer(
+        listener: &tokio::net::TcpListener,
+        code: u16,
+        expect_rotated: bool,
+        credentials: &MeshCredentials,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut length = 0;
+        let mut renewed = false;
+        loop {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+                if name.eq_ignore_ascii_case("authorization") {
+                    renewed = value.trim() == "Bearer renewed";
+                }
+            }
+        }
+        assert_eq!(renewed, expect_rotated);
+        reader.read_exact(&mut vec![0; length]).await.unwrap();
+        let body = serde_json::to_string(credentials).unwrap();
+        let response = format!(
+            "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        reader
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_cache_pauses_only_relay_dials_and_recovers_in_place() {
+        use tokio::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (link, _) = test_link(
+            dir.path().to_path_buf(),
+            &format!("http://{}", issuer.local_addr().unwrap()),
+            Duration::from_secs(15),
+            Ok(Some("account".into())),
+        );
+        let account = link.session.identity().await.unwrap();
+        let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut creds = sample_credentials(Some(now_secs() - 1));
+        creds.network_name = "obf-offline-cache".into();
+        creds.peers = vec![format!("tcp://{}", relay.local_addr().unwrap())];
+        link.save_credentials(&account, &link.current_issuer(), &creds);
+        // Both the blocking fetch and the cached node's background check fail.
+        let mut renewed = creds.clone();
+        renewed.join_token = Some("renewed".into());
+        renewed.join_token_expires_at = Some(now_secs() + 3600);
+        let server = tokio::spawn(async move {
+            for code in [503, 503, 200] {
+                answer_issuer(&issuer, code, false, &renewed).await;
+            }
+        });
+        link.reconcile().await;
+        let node = link.node().expect("cached network remains available");
+        node.add_direct_peer(&format!("tcp://{}", direct.local_addr().unwrap()));
+        let _direct = tokio::time::timeout(Duration::from_secs(4), direct.accept())
+            .await
+            .expect("a direct dial must not require a relay token")
+            .unwrap();
+        let quiet = || tokio::time::timeout(Duration::from_millis(1250), relay.accept());
+        assert!(quiet().await.is_err(), "expired ticket opened a socket");
+        creds.join_token = None;
+        node.refresh_join_token(&creds);
+        assert!(quiet().await.is_err(), "missing ticket opened a socket");
+        link.reconcile().await;
+        tokio::time::timeout(Duration::from_secs(4), server)
+            .await
+            .expect("issuer was not retried")
+            .unwrap();
+        assert_eq!(
+            link.load_cached(&account, &link.current_issuer())
+                .unwrap()
+                .credentials
+                .join_token
+                .as_deref(),
+            Some("renewed")
+        );
+        let _relay = tokio::time::timeout(Duration::from_secs(4), relay.accept())
+            .await
+            .expect("renewal did not resume the relay")
+            .unwrap();
+        assert!(Arc::ptr_eq(&node, &link.node().unwrap()));
+        link.shutdown().await;
+    }
+
     #[tokio::test]
     async fn controller_rejoins_relay_only_once_after_a_route_failure() {
         let dir = tempfile::tempdir().unwrap();
@@ -1093,7 +1381,7 @@ mod tests {
             dir.path().to_path_buf(),
             "https://issuer.example",
             Duration::from_secs(15),
-            None,
+            Err("temporary network error".into()),
         );
         let options = &mut Arc::get_mut(&mut link).unwrap().options;
         options.disable_p2p = false;
@@ -1136,6 +1424,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn absent_identity_revokes_fast_started_node_and_cached_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut link, _) = test_link(
+            dir.path().to_path_buf(),
+            "https://issuer.example",
+            Duration::from_secs(15),
+            Ok(None),
+        );
+        Arc::get_mut(&mut link).unwrap().options.role = NodeRole::Controller;
+        let account = link.session.identity().await.unwrap();
+        let cached = CachedCredentials {
+            user_id: account.user_id.clone(),
+            device_id: Some(account.device_id.clone()),
+            issuer_url: Some("https://issuer.example".into()),
+            issuer_pin: None,
+            credentials: sample_credentials(Some(now_secs() + 3600)),
+        };
+        write_private(
+            &dir.path().join(CREDENTIALS_FILE),
+            &serde_json::to_vec(&cached).unwrap(),
+        )
+        .unwrap();
+        link.reconcile().await;
+        assert!(link.node().is_some());
+        tokio::time::timeout(Duration::from_secs(3), link.wake.notified())
+            .await
+            .expect("the verifier must wake the supervisor after a confirmed sign-out");
+        link.reconcile().await;
+        assert!(link.node().is_none());
+        assert_eq!(link.status().state, MeshState::Failed);
+        let (restart, _) = test_link(
+            dir.path().to_path_buf(),
+            "https://issuer.example",
+            Duration::from_secs(15),
+            Ok(None),
+        );
+        assert!(restart
+            .load_cached(&account, &restart.current_issuer())
+            .is_none());
+        assert!(restart
+            .credentials(&account, &restart.current_issuer(), None)
+            .await
+            .is_err());
+        link.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn issuer_denial_rechecks_rotation_and_allows_authenticated_recovery() {
+        struct Session {
+            account: AccountIdentity,
+            rotate: bool,
+            calls: AtomicUsize,
+            rejections: AtomicUsize,
+        }
+        impl AccountSession for Session {
+            fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>> {
+                Box::pin(async { Some(self.account.clone()) })
+            }
+            fn access_token(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+                Box::pin(async {
+                    let next = self.calls.fetch_add(1, Ordering::SeqCst) != 0 && self.rotate;
+                    Ok(Some(if next { "renewed" } else { "initial" }.into()))
+                })
+            }
+            fn credentials_rejected<'a>(
+                &'a self,
+                account: &'a AccountIdentity,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    assert_eq!(account, &self.account);
+                    self.rejections.fetch_add(1, Ordering::SeqCst);
+                })
+            }
+        }
+
+        for (status, rotate) in [(401, true), (403, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let issuer = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                for code in [status, 200] {
+                    answer_issuer(
+                        &listener,
+                        code,
+                        rotate && code == 200,
+                        &sample_credentials(Some(now_secs() + 3600)),
+                    )
+                    .await;
+                }
+            });
+            let (mut link, _) = test_link(
+                dir.path().to_path_buf(),
+                &issuer,
+                Duration::from_secs(15),
+                Ok(None),
+            );
+            let account = link.session.identity().await.unwrap();
+            let session = Arc::new(Session {
+                account: account.clone(),
+                rotate,
+                calls: AtomicUsize::new(0),
+                rejections: AtomicUsize::new(0),
+            });
+            Arc::get_mut(&mut link).unwrap().session = session.clone();
+            link.save_credentials(
+                &account,
+                &link.current_issuer(),
+                &sample_credentials(Some(now_secs() - 1)),
+            );
+            let first = link
+                .credentials(&account, &link.current_issuer(), None)
+                .await;
+            if rotate {
+                assert!(!first.unwrap().1);
+                assert_eq!(session.rejections.load(Ordering::SeqCst), 0);
+            } else {
+                assert!(is_signed_out_error(&first.unwrap_err().1));
+                assert_eq!(session.rejections.load(Ordering::SeqCst), 1);
+                assert!(link.load_cached(&account, &link.current_issuer()).is_none());
+                assert!(
+                    !link
+                        .credentials(&account, &link.current_issuer(), None)
+                        .await
+                        .unwrap()
+                        .1
+                );
+            }
+            assert!(link
+                .fresh_cached_credentials(&account, &link.current_issuer())
+                .is_some());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn fast_starts_from_fresh_cached_credentials_without_blocking_on_issuer() {
         let dir = tempfile::tempdir().unwrap();
         let account = AccountIdentity {
@@ -1160,10 +1583,12 @@ mod tests {
             dir.path().to_path_buf(),
             "https://issuer.example/",
             Duration::from_secs(15),
-            Some("tok".into()),
+            Ok(Some("tok".into())),
         );
-        let issuer = Issuer::Configured(link.options.issuer_url.clone());
-        let (resolved, from_cache) = link.credentials(&account, &issuer, None).await.unwrap();
+        let (resolved, from_cache) = link
+            .credentials(&account, &link.current_issuer(), None)
+            .await
+            .unwrap();
         assert!(from_cache);
         assert_eq!(resolved, creds);
         assert_eq!(
@@ -1173,10 +1598,22 @@ mod tests {
         );
 
         // Changing issuer URL bypasses fast-start cache.
-        let other_issuer = Issuer::Configured("https://other.example".into());
-        assert!(link
-            .fresh_cached_credentials(&account, &other_issuer)
+        let (other_issuer, _) = test_link(
+            dir.path().to_path_buf(),
+            "https://other.example",
+            Duration::from_secs(15),
+            Ok(Some("tok".into())),
+        );
+        assert!(other_issuer
+            .fresh_cached_credentials(&account, &other_issuer.current_issuer())
             .is_none());
+        assert!(other_issuer
+            .load_cached(&account, &other_issuer.current_issuer())
+            .is_none());
+        other_issuer.reject_cache(&account, &other_issuer.current_issuer());
+        assert!(link
+            .fresh_cached_credentials(&account, &link.current_issuer())
+            .is_some());
 
         // Expiring token bypasses fast-start cache.
         let expiring = CachedCredentials {
@@ -1188,7 +1625,9 @@ mod tests {
             &serde_json::to_vec(&expiring).unwrap(),
         )
         .unwrap();
-        assert!(link.fresh_cached_credentials(&account, &issuer).is_none());
+        assert!(link
+            .fresh_cached_credentials(&account, &link.current_issuer())
+            .is_none());
     }
 
     #[test]
@@ -1197,7 +1636,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let origin = "https://nas.example:8443";
-        let (link, _) = test_link(dir.path().to_path_buf(), "", Duration::from_secs(15), None);
+        let (link, _) = test_link(
+            dir.path().to_path_buf(),
+            "",
+            Duration::from_secs(15),
+            Ok(None),
+        );
         let account = AccountIdentity {
             user_id: "user-1".into(),
             device_id: "dev-a".into(),
@@ -1250,6 +1694,28 @@ mod tests {
         save(&cached);
         assert!(link.load_cached(&account, &issuer).is_none());
         cached.credentials.peers = vec![issuer.relay_url().unwrap()];
+        save(&cached);
+        let configured = Issuer::Configured("https://issuer.example".into());
+        link.save_credentials(
+            &account,
+            &configured,
+            &sample_credentials(Some(now_secs() + 3600)),
+        );
+        link.reject_cache(&account, &issuer);
+        assert!(link.load_cached(&account, &configured).is_some());
+        let (restart, _) = test_link(
+            dir.path().to_path_buf(),
+            "",
+            Duration::from_secs(15),
+            Ok(None),
+        );
+        assert!(restart.load_cached(&account, &issuer).is_none());
+        assert!(restart.load_cached(&account, &configured).is_some());
+        assert!(dir.path().join(rejection_file(&issuer)).is_file());
+        assert!(!dir.path().join("credentials.rejected").exists());
+        assert!(link.load_cached(&account, &issuer).is_none());
+        link.save_credentials(&account, &issuer, &cached.credentials);
+        assert!(link.load_cached(&account, &issuer).is_some());
         cached.issuer_pin = None;
         save(&cached);
         assert!(link.load_cached(&account, &issuer).is_none());
@@ -1278,13 +1744,14 @@ mod tests {
             dir.path().to_path_buf(),
             "https://issuer.example",
             Duration::from_secs(15),
-            Some("tok".into()),
+            Ok(Some("tok".into())),
         );
-        // Legacy files don't fast-start (device binding unknown). The upstream
-        // offline fallback still supports them; JBots requires an issuer binding.
-        let issuer = Issuer::Configured(link.options.issuer_url.clone());
-        assert!(link.fresh_cached_credentials(&account, &issuer).is_none());
-        let loaded = link.load_cached(&account, &issuer);
+        // Legacy files don't fast-start. Only upstream can use offline fallback
+        // without an issuer binding.
+        assert!(link
+            .fresh_cached_credentials(&account, &link.current_issuer())
+            .is_none());
+        let loaded = link.load_cached(&account, &link.current_issuer());
         if option_env!("JBOTS_SERVICES") == Some("1") {
             assert!(loaded.is_none());
             return;
@@ -1354,57 +1821,30 @@ mod tests {
         )
         .unwrap();
 
-        struct ErrorTokenSession(&'static str);
-        impl AccountSession for ErrorTokenSession {
-            fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>> {
-                Box::pin(async {
-                    Some(AccountIdentity {
-                        user_id: "user-1".into(),
-                        device_id: "dev-a".into(),
-                    })
-                })
-            }
-            fn access_token(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
-                let msg = self.0.to_string();
-                Box::pin(async move { Err(msg) })
-            }
-        }
-
-        let make_link = |err: &'static str| {
-            let (inbound_sender, inbound) = mpsc::channel(ACCEPT_QUEUE);
-            Arc::new(Link {
-                options: LinkOptions {
-                    data_dir: dir.path().to_path_buf(),
-                    issuer_url: "https://issuer.example".into(),
-                    client_version: "2.0.0-test".into(),
-                    preferred_listener_port: None,
-                    disable_p2p: true,
-                    role: NodeRole::Controller,
-                    display_name: None,
-                    tls_roots: crate::issuer::TlsRoots::default(),
-                    account_poll: Duration::from_secs(15),
-                    status_interval: Duration::from_secs(10),
-                },
-                session: Arc::new(ErrorTokenSession(err)),
-                status: watch::channel(MeshStatus::new(MeshState::SignedOut, None)).0,
-                running: tokio::sync::Mutex::new(None),
-                node: Mutex::new(None),
-                wake: Notify::new(),
-                controller_relay_fallback: AtomicBool::new(false),
-                stopping: watch::channel(false).0,
-                restarts: Mutex::new(0),
-                inbound_sender,
-                inbound: tokio::sync::Mutex::new(inbound),
-                supervisor: Mutex::new(None),
-            })
+        let make_link = |err: &str| {
+            test_link(
+                dir.path().to_path_buf(),
+                "https://issuer.example",
+                Duration::from_secs(15),
+                Err(err.into()),
+            )
+            .0
         };
+
+        // Offline startup can reuse an unrevoked cache, including after a restart.
+        let transient_link = make_link("network: temporary DNS failure");
+        let (cached_creds, from_cache) = transient_link
+            .credentials(&account, &transient_link.current_issuer(), None)
+            .await
+            .expect("transient error should still use cached credentials");
+        assert!(from_cache);
+        assert_eq!(cached_creds, expired_cached.credentials);
 
         // Explicit signed_out error must fail with Refused and never fall back to stale cache.
         let signed_out_link =
             make_link("signed_out: The refresh token is invalid or expired. (HTTP 401)");
-        let issuer = Issuer::Configured(signed_out_link.options.issuer_url.clone());
         let err = signed_out_link
-            .credentials(&account, &issuer, None)
+            .credentials(&account, &signed_out_link.current_issuer(), None)
             .await
             .expect_err("signed_out must not fall back to cached credentials");
         assert_eq!(err.0, MeshState::Failed);
@@ -1414,13 +1854,15 @@ mod tests {
             err.1
         );
 
-        // Transient transport errors must keep offline cached-credentials fallback working.
-        let transient_link = make_link("network: temporary DNS failure");
-        let (cached_creds, from_cache) = transient_link
-            .credentials(&account, &issuer, None)
+        // A later network outage cannot bring a rejected session back.
+        let restart = make_link("network: temporary DNS failure");
+        assert!(restart
+            .credentials(&account, &restart.current_issuer(), None)
             .await
-            .expect("transient error should still use cached credentials");
-        assert!(from_cache);
-        assert_eq!(cached_creds, expired_cached.credentials);
+            .is_err());
+        assert!(restart
+            .load_cached(&account, &restart.current_issuer())
+            .is_none());
+        assert!(dir.path().join(CREDENTIALS_FILE).is_file());
     }
 }

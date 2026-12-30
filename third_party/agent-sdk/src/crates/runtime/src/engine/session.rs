@@ -97,12 +97,19 @@ pub struct CompressionState {
     pub last_compression_at: Option<SystemTime>,
     /// Compression trigger count
     pub compression_count: usize,
+    /// Sticky flag recording that earlier user-uploaded images were omitted
+    /// under context pressure. Persisting this prevents subsequent turns and
+    /// reloads from re-attaching those uploads and oscillating the KV prefix.
+    /// Cleared when a subsequent context compaction replaces the old history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_replayed_uploads: bool,
 }
 
 impl CompressionState {
     pub fn increment_compression_count(&mut self) {
         self.last_compression_at = Some(SystemTime::now());
         self.compression_count += 1;
+        self.omit_replayed_uploads = false;
     }
 }
 
@@ -799,6 +806,7 @@ mod tests {
             compression_state: CompressionState {
                 last_compression_at: None,
                 compression_count: 2,
+                omit_replayed_uploads: false,
             },
             runtime_state: SessionState::Idle,
         };

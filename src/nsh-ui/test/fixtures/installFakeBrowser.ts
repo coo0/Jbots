@@ -48,24 +48,17 @@ installBrowserViewDriver({
         visit();
       },
       stopLoading: () => report("stop"),
-      injectJavaScript: (script: string) => {
-        // A script with a result (`browser.evaluate`) answers with its
-        // envelope through the page's message channel, as a real page does.
-        const nonce = /__openbitfunEvaluation: nonce/.test(script) ? /const nonce = ("[^"]+");/.exec(script)?.[1] : undefined;
-        if (nonce) {
-          const evaluated = /\(0, eval\)\(("(?:[^"\\]|\\.)*")\)/.exec(script)?.[1];
-          const source = evaluated ? (JSON.parse(evaluated) as string) : "";
-          report("evaluate", { script: source });
-          // The element picker settles with the element the user clicked.
-          const picked = source.includes("__openbitfunPicker")
-            ? { tagName: "button", path: "main > button.primary", text: "Sign in", url: history[index] }
-            : null;
-          const envelope = source.includes("throw")
-            ? { ok: false, code: "ERR_NSH_WEBVIEW_SCRIPT", message: "boom" }
-            : { ok: true, value: picked ?? (source.includes("document.title") ? titleOf(history[index]) : true) };
-          setTimeout(() => events.message(JSON.stringify({ __openbitfunEvaluation: JSON.parse(nonce), ...envelope })), 0);
-          return;
+      evaluate: async (script, options) => {
+        report("evaluate", { script, timeout: options?.timeout });
+        if (script.includes("__openbitfunPicker")) {
+          return { value: { tagName: "button", path: "main > button.primary", text: "Sign in", url: history[index] } };
         }
+        if (script.includes("throw")) throw Object.assign(new Error("boom"), { code: "ERR_NSH_WEBVIEW_SCRIPT" });
+        if (script.includes("pendingEvaluation")) return new Promise<never>(() => {});
+        if (script.includes("document.title")) return { value: titleOf(history[index]) };
+        return { value: true };
+      },
+      injectJavaScript: (script: string) => {
         report("inject", { script });
         if (script.includes("history.back()") && index > 0) {
           index -= 1;

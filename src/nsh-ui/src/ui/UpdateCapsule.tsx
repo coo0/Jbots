@@ -1,13 +1,9 @@
 import { Animated, Canvas, cleanup, computed, createAnimatedValue, Easing, effect, lifecycle, Text, View, type CompositeAnimation } from "nsh";
-import { jbotsDesktopUpdater } from "../bridge";
-import { controllerPort } from "../controller/controllerPort";
 import { formatPercent } from "../format";
 import { tr } from "../i18n";
 import { palette, radii, space, textStyle, touchSlop } from "../theme";
 import { isHeadlessMotionSync, MOTION_DURATION, motionReduced } from "./motion";
 import { dismissAllTooltips, focusRingStyle, resolveTooltip } from "./primitives";
-
-const label = () => controllerPort()?.bindNas || jbotsDesktopUpdater() ? tr("device.update") : "Update";
 
 export function SidebarCapsule(props: {
   label: string;
@@ -44,7 +40,7 @@ export function SidebarCapsule(props: {
         paddingHorizontal: space.chip,
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: radii.pill,
+        borderRadius: radii.xs,
         borderCurve: "continuous",
         backgroundColor: palette().chromeTextMuted,
         overflow: downloading() ? "hidden" : undefined,
@@ -64,7 +60,7 @@ export function UpdateAction(props: {
   tooltip?: string;
   onPress: () => void;
 }) {
-  return <SidebarCapsule label={props.label ?? label()} testID={props.testID} accessibilityLabel={props.accessibilityLabel}
+  return <SidebarCapsule label={props.label ?? tr("device.update")} testID={props.testID} accessibilityLabel={props.accessibilityLabel}
     tooltip={props.tooltip} onPress={props.onPress} />;
 }
 
@@ -83,9 +79,7 @@ export function UpdateProgress(props: {
       accessibilityLabel={props.accessibilityLabel}
       announce={props.restarting}
       fraction={props.restarting ? undefined : fraction()}
-      label={props.restarting
-        ? (controllerPort()?.bindNas ? tr("tree.peerUpdate.restarting") : "Restarting")
-        : formatPercent(fraction()) || label()}
+      label={props.restarting ? tr("tree.peerUpdate.restarting") : formatPercent(fraction()) || tr("device.update")}
     />
   );
 }

@@ -1909,6 +1909,10 @@ fn bundled_host_entry_candidates(executable: &Path, spec: PluginHostLaunchSpec) 
         .join("ext-host")
         .join(spec.entry_filename);
     let mut candidates = vec![executable_directory.join(&relative_entry)];
+    #[cfg(target_env = "ohos")]
+    if let Some(dirs) = openbitfun_services_core::ohos::DIRECTORIES.get() {
+        candidates.push(dirs.resources.join(&relative_entry));
+    }
     if let Some(parent) = executable_directory.parent() {
         candidates.push(parent.join("Resources").join(&relative_entry));
         if let Some(binary_name) = executable.file_name() {

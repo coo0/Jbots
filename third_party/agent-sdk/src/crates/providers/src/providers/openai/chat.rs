@@ -1017,4 +1017,117 @@ mod tests {
         assert_eq!(gw_body["max_tokens"], json!(8192));
         assert!(gw_body.get("max_completion_tokens").is_none());
     }
+
+    #[tokio::test]
+    async fn refusal_before_done_or_disconnect_is_reported_without_a_finish_reason() {
+        use obf_agent_core::stream::ToolCallCompletion;
+        for tail in ["data: [DONE]\n\n", ""] {
+            let body = format!(
+                "data: {}\n\n{tail}",
+                json!({
+                    "object":"chat.completion.chunk",
+                    "choices":[{"delta":{"refusal":"blocked"},"finish_reason":null}]
+                })
+            );
+            let fixture = Fixture::new(vec![(StatusCode::OK, body)]).await;
+            let mut response =
+                send_stream(&client(&fixture.url), vec![], None, None, 1, None, None)
+                    .await
+                    .unwrap();
+            let marker = response.stream.next().await.unwrap().unwrap();
+            assert_eq!(
+                marker.tool_call_completion,
+                Some(ToolCallCompletion::Failed)
+            );
+            assert!(marker.finish_reason.is_none());
+            assert_eq!(
+                response
+                    .stream
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .text
+                    .as_deref(),
+                Some("blocked")
+            );
+            assert_eq!(
+                response
+                    .stream
+                    .next()
+                    .await
+                    .is_some_and(|item| item.is_err()),
+                tail.is_empty()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn final_message_refusal_is_detected_without_replaying_text_or_losing_usage() {
+        use obf_agent_core::stream::ToolCallCompletion;
+        for (refusal, expected) in [
+            (json!(null), ToolCallCompletion::NormalNoToolUse),
+            (json!(""), ToolCallCompletion::NormalNoToolUse),
+            (json!("blocked"), ToolCallCompletion::Failed),
+        ] {
+            let body = format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                json!({"object":"chat.completion.chunk",
+                    "choices":[{"delta":{"content":"partial","refusal":null}}]}),
+                json!({"object":"chat.completion","choices":[{
+                    "message":{"content":"partial","refusal":refusal},"finish_reason":"stop"
+                }],"usage":{"completion_tokens":3}})
+            );
+            let fixture = Fixture::new(vec![(StatusCode::OK, body)]).await;
+            let mut response =
+                send_stream(&client(&fixture.url), vec![], None, None, 1, None, None)
+                    .await
+                    .unwrap();
+            let mut text = String::new();
+            let mut terminal_count = 0;
+            while let Some(chunk) = response.stream.next().await {
+                let chunk = chunk.unwrap();
+                text.push_str(chunk.text.as_deref().unwrap_or_default());
+                if chunk.finish_reason.as_deref() == Some("stop") {
+                    terminal_count += 1;
+                    assert_eq!(chunk.tool_call_completion, Some(expected));
+                    assert_eq!(chunk.usage.unwrap().candidates_token_count, 3);
+                }
+            }
+            assert_eq!(terminal_count, 1);
+            assert_eq!(text, "partial");
+        }
+    }
+
+    #[tokio::test]
+    async fn structured_refusal_stream_keeps_visible_text_and_marks_failed_completion() {
+        let body = concat!(
+            "data: {\"id\":\"refusal\",\"model\":\"fixture-model\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"refusal\":\"I cannot help with that.\"}}]}\n\n",
+            "data: {\"id\":\"refusal\",\"model\":\"fixture-model\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let fixture = Fixture::new(vec![(StatusCode::OK, body)]).await;
+        let mut response = send_stream(&client(&fixture.url), vec![], None, None, 1, None, None)
+            .await
+            .unwrap();
+        let mut text = String::new();
+        let mut terminal = None;
+        while let Some(chunk) = response.stream.next().await {
+            let chunk = chunk.unwrap();
+            if let Some(chunk_text) = chunk.text {
+                text.push_str(&chunk_text);
+            }
+            if chunk.finish_reason.is_some() {
+                terminal = Some((chunk.finish_reason, chunk.tool_call_completion));
+            }
+        }
+        assert_eq!(text, "I cannot help with that.");
+        assert_eq!(
+            terminal,
+            Some((
+                Some("stop".to_string()),
+                Some(obf_agent_core::stream::ToolCallCompletion::Failed)
+            ))
+        );
+    }
 }

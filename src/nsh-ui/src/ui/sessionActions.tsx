@@ -5,9 +5,7 @@
 //
 // Display only: every action is one backend command, routed to the device that
 // owns the session (`fleet_call` by the session's owner key, or the explicit
-// target). A session in the open workspace goes through the same `state.ts`
-// actions the session view uses, so the open catalogue updates in place; any
-// other row calls the command and lets the next index event redraw it. "Show
+// target). A confirmed rename updates every view of that session. "Show
 // storage folder" opens a file manager, so it is offered only for a session on
 // the machine this window runs on, and says why otherwise.
 
@@ -28,7 +26,6 @@ import {
   patchSessionTitle,
   removeSessionFromEvent,
   navigateScene,
-  renameSession,
   sessionKey,
   sessions,
 } from "../state";
@@ -37,6 +34,7 @@ import { compactLayout, palette, space, textStyle } from "../theme";
 import { FloatingNotice, ModalDialog, pushToast, type DropdownMenuItem } from "./overlays";
 import { notifyExternalSessionPreferencesChanged } from "../externalSessionHistory";
 import { Button, TextField } from "./primitives";
+import { HtmlExportDialog, openHtmlExport } from "./sessionHtmlExport";
 
 /** A session anywhere on the account. `deviceId` is `""` on a backend without the fleet layer. */
 export interface SessionActionTarget {
@@ -46,6 +44,16 @@ export interface SessionActionTarget {
   title: string;
   archived?: boolean;
   followsSource?: boolean;
+}
+
+export function sessionDeleteConfirmation(target: SessionActionTarget) {
+  const title = target.title || tr("allSessions.untitled");
+  return {
+    confirmMessage: target.followsSource
+      ? tr("session.removeFromListConfirm", { title })
+      : [tr("session.deleteTitle", { title }), tr("session.deleteBody")].join(" "),
+    confirmLabel: tr(target.followsSource ? "sessions.externalHistoryRemove" : "common.delete"),
+  };
 }
 
 const renameTarget = signal<SessionActionTarget | null>(null);
@@ -68,7 +76,7 @@ function routeOptions(target: SessionActionTarget): { target: string } | undefin
   return fleetActive() && target.deviceId ? { target: target.deviceId } : undefined;
 }
 
-/** After a change to a row outside the open catalogue: the navigator answers the new state. */
+/** Refresh the owning device's index after a confirmed change. */
 function afterRemoteChange(): void {
   if (fleetActive()) void refreshFleetNavigator();
 }
@@ -111,25 +119,22 @@ export async function setSessionArchived(target: SessionActionTarget, archived: 
 
 async function performRenameSessionTarget(target: SessionActionTarget, next: string): Promise<void> {
   if (!next || next === target.title) return;
-  if (inOpenCatalogue(target)) {
-    if (!await renameSession(target.sessionId, next)) return;
-  } else {
-    await invokeCommand<unknown>(
-      "update_session_title",
-      { sessionId: target.sessionId, title: next, workspaceId: target.workspaceId },
-      routeOptions(target),
-    );
-    patchSessionTitle(target.sessionId, next, target.deviceId, target.workspaceId);
-    afterRemoteChange();
-  }
+  // The next turn saves the loaded session, so a catalogue-only edit would be lost.
+  const connection = backendConnection();
+  const title = await invokeCommand<string>(
+    "update_session_title",
+    { sessionId: target.sessionId, title: next, workspaceId: target.workspaceId },
+    routeOptions(target),
+  );
+  if (backendConnection() !== connection) return;
+  patchSessionTitle(target.sessionId, title, target.deviceId, target.workspaceId);
+  afterRemoteChange();
   refreshLoadedWorkspacePage(target.deviceId, target.workspaceId);
 }
 
 export async function renameSessionTarget(target: SessionActionTarget, name: string): Promise<void> {
-  const next = name.trim();
-  if (!next || next === target.title) return;
   try {
-    await performRenameSessionTarget(target, next);
+    await performRenameSessionTarget(target, name.trim());
   } catch (error) {
     pushToast(errorText(error), "error");
   }
@@ -175,13 +180,13 @@ async function revealSessionStorage(target: SessionActionTarget): Promise<void> 
   }
 }
 
-function sessionMarkdownFileName(target: SessionActionTarget): string {
+function sessionExportFileName(target: SessionActionTarget, extension: "html" | "md"): string {
   const title = Array.from(target.title || target.sessionId)
     .map(char => char < " " || '\\/:*?"<>|'.includes(char) ? " " : char)
     .join("").replace(/\s+/g, " ").trim();
   const stem = Array.from(title || "session").slice(0, 60).join("").trimEnd();
   const stamp = new Date().toISOString().slice(0, 19).replace("T", "_").replace(/:/g, "-");
-  return `${stem}_${stamp}.md`;
+  return `${stem}_${stamp}.${extension}`;
 }
 
 /** The owning runtime renders the conversation. Only this controller saves it. */
@@ -194,7 +199,7 @@ async function exportSessionMarkdown(target: SessionActionTarget): Promise<void>
       { session_id: target.sessionId, workspace_id: target.workspaceId },
       routeOptions(target),
     );
-    const fileName = sessionMarkdownFileName(target);
+    const fileName = sessionExportFileName(target, "md");
     const outcome = await exporter.run({
       title: tr("shell.session.exportMarkdown"), fileName, text, mimeType: "text/markdown",
     });
@@ -217,7 +222,7 @@ export function openSessionRename(target: SessionActionTarget): void {
 
 /**
  * The session ⋯ menu: Rename…, Archive (Restore when archived), Copy session
- * ID, Export as Markdown, Show storage folder, then Delete… last (spec §3 Menus).
+ * ID, Export as Markdown or HTML, Show storage folder, then Delete… last (spec §3 Menus).
  * `omit` drops items a surface already offers elsewhere.
  */
 export function sessionMenuItems(
@@ -279,6 +284,13 @@ export function sessionMenuItems(
       onSelect: () => void exportSessionMarkdown(target),
     },
     {
+      id: `session-html-${key}`,
+      label: tr("shell.session.exportHtml"),
+      icon: "download",
+      accessibilityLabel: `session-menu-html-${key}`,
+      onSelect: () => openHtmlExport(target, routeOptions(target), sessionIsOnThisMachine(target), sessionExportFileName(target, "html")),
+    },
+    {
       id: `session-storage-${key}`,
       label: tr("session.revealStorage"),
       icon: "folder-open",
@@ -296,6 +308,7 @@ export function sessionMenuItems(
       danger: true,
       separator: true,
       confirmDelete: true,
+      ...sessionDeleteConfirmation(target),
       confirmAccessibilityLabel: "session-delete-confirm",
       cancelAccessibilityLabel: "session-delete-cancel",
       accessibilityLabel: `session-menu-delete-${key}`,
@@ -305,8 +318,12 @@ export function sessionMenuItems(
   return items;
 }
 
-/** The rename dialog the session menu opens; mounted once by the shell. */
+/** The session menu dialogs, mounted once by the shell. */
 export function SessionActionDialogs(): JSX.Element {
+  return <><HtmlExportDialog /><SessionRenameDialog /></>;
+}
+
+function SessionRenameDialog(): JSX.Element {
   const closeRename = () => {
     if (renameBusy()) return;
     renameError.set("");

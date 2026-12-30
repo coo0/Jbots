@@ -39,6 +39,7 @@ rand = { workspace = true }
 easytier = { path = "../../../../third_party/easytier/easytier", default-features = false, features = ["upnp"] }
 
 [dev-dependencies]
+socket2 = "0.6.5"
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 

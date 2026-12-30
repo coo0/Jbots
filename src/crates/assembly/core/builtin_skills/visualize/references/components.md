@@ -1,6 +1,6 @@
 # FlowChat figure component contract
 
-Use the v2 visualization artifact namespace (`openbitfun://current-session/artifacts/visualizations/v2/<slug>.html`) for every new figure. Never write a new figure under `visualizations/v1/`.
+Use the session-relative v2 visualization path (`artifacts/visualizations/v2/<slug>.html`) for every new figure. Never write a new figure under `visualizations/v1/` or construct an internal runtime URL.
 
 ---
 
@@ -125,11 +125,37 @@ Use the OpenUI envelope for custom interactive dashboards, timelines, KPI strips
     </figure>
 
 - Requires `kind: "openui-lang"` and a non-empty `content` string.
-- Uses positional component arguments from `src/nsh-ui/src/genui/genuiSignatures.ts`, `$state` variables, `@Each` for derived lists, and actions `@Set`, `@Reset`, `@ToAssistant`, `@OpenUrl`, `@CopyToClipboard`.
+- Uses positional component arguments, `$state` variables, `@Each` for derived lists, and actions `@Set`, `@Reset`, `@ToAssistant`, `@OpenUrl`, `@CopyToClipboard`.
 - **Timelines**: pass `timeline = true` to `List(items, true)` — each item can be `ListItem(title, subtitle, marker)` to render an editorial vertical timeline rail with aligned step/date markers instead of a card wall.
 - **Responsive grids**: use `Grid(cards, 2, 260)` (`Grid(children, columns, minChildWidth, gap)`) for 3+ cards; use `Row([cardA, cardB])` for balanced 2-column pairs (cards automatically match width and height).
 - **Charts**: `Chart("line" | "bar" | "area" | "pie" | "donut" | "scatter", rows, xKey, yKeys, xLabel, yLabel)` computes clean rounded axis ticks automatically.
-- **Diagrams & maps**: use `Svg`, `G`, `Rect`, `Circle`, `Line`, `Path`, `Polygon`, `SvgText` with semantic theme colors (`surface`, `card`, `border`, `foreground`, `muted`, `accent`, `blue`, `green`, `orange`, `red`), and `MapMarker(label, latitude, longitude)` for saved places.
+- **Maps**: use `MapMarker(label, latitude, longitude)` for saved places.
+
+### Native SVG diagrams
+
+Put the list of shapes first in both `Svg` and `G`. Use a quoted viewBox with positive width and height. Keep the drawing inside its bounds. Omit trailing optional arguments or use `null` to skip a position. Use semantic colors such as `surface`, `card`, `border`, `foreground`, `muted`, `accent`, `blue`, `green`, `orange` and `red`.
+
+```text
+Svg(children, viewBox, width, height)
+G(children, transform, opacity)
+Rect(x, y, width, height, fill, stroke, strokeWidth, opacity, rx)
+Circle(cx, cy, r, fill, stroke, strokeWidth, opacity)
+Ellipse(cx, cy, rx, ry, fill, stroke, strokeWidth, opacity)
+Line(x1, y1, x2, y2, stroke, strokeWidth, opacity)
+Path(d, fill, stroke, strokeWidth, opacity)
+Polygon(points, fill, stroke, strokeWidth, opacity)
+Polyline(points, stroke, strokeWidth, fill, opacity)
+SvgText(text, x, y, size, fill, anchor, weight)
+```
+
+Use `SvgText` for labels inside the drawing. For polygons and polylines, write points as `"0,0 20,10 0,20"`. To fit the conversation width, omit the outer width and height as in this complete artifact.
+
+    <figure data-openbitfun-visualize>
+      <figcaption>Request flow</figcaption>
+      <script type="application/json" data-openbitfun-openui>
+      {"kind":"openui-lang","content":"root = Svg([client, link, server], \"0 0 360 80\")\nclient = G([Rect(0, 0, 120, 48, \"card\", \"accent\", 2, 1, 8), SvgText(\"Client\", 60, 29, 16, \"foreground\", \"middle\")], \"translate(8 16)\")\nlink = Line(128, 40, 232, 40, \"accent\", 2)\nserver = G([Rect(0, 0, 120, 48, \"card\", \"green\", 2, 1, 8), SvgText(\"Server\", 60, 29, 16, \"foreground\", \"middle\")], \"translate(232 16)\")"}
+      </script>
+    </figure>
 
 ---
 

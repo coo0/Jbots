@@ -10,7 +10,7 @@
 //! (systemd user unit / LaunchAgent) so it survives reboots.
 
 pub(crate) mod control;
-mod pid;
+pub(crate) mod pid;
 mod runner;
 mod service;
 

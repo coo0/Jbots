@@ -8,6 +8,8 @@
 //! [`UNSUPPORTED_IN_NATIVE_HOST`] when no UI shell offers an operation.
 
 mod native;
+#[cfg(target_env = "ohos")]
+pub(crate) mod ohos;
 pub mod shell;
 mod transport;
 

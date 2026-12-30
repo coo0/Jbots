@@ -64,6 +64,9 @@ pub enum WorkspaceNavigatorSelection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceNavigator<T> {
+    /// Single-device clients have no fleet entry to advertise this capability.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_workspace_sort: bool,
     pub opened: Vec<T>,
     /// Remembered but not opened; never contains an opened workspace.
     pub recent: Vec<T>,
@@ -126,6 +129,7 @@ pub fn project_workspace_navigator<T>(
         .flatten();
 
     WorkspaceNavigator {
+        supports_workspace_sort: true,
         opened,
         recent,
         selected_id,
@@ -221,9 +225,22 @@ mod tests {
     fn serializes_camel_case_with_snake_case_selection() {
         let view = project(&["a"], &[], None, None);
         let value = serde_json::to_value(&view).unwrap();
+        assert_eq!(value["supportsWorkspaceSort"], true);
         assert_eq!(value["selectedId"], "a");
         assert_eq!(value["selection"], "first_opened");
         assert!(value.get("reopenCandidateId").is_none());
+    }
+
+    #[test]
+    fn legacy_navigator_does_not_advertise_sorting() {
+        let mut legacy = serde_json::to_value(project(&["a"], &[], None, None)).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("supportsWorkspaceSort");
+        let view: WorkspaceNavigator<String> = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!view.supports_workspace_sort);
+        assert_eq!(serde_json::to_value(view).unwrap(), legacy);
     }
 
     #[test]

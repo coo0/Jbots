@@ -97,6 +97,40 @@ test("repeated file opens share a pending preview and a late diff cannot replace
   expect(openFile()).toMatchObject({ path: "/tabs/new.docx", content: "New document" });
 });
 
+test("file collisions keep the submitted name editable and regex errors clear on input", async () => {
+  const { cancelEdit, commitEdit, fileSearchError, pendingEdit, runFileSearch, setFileSearchQuery } = await import("../src/fileStore");
+  const { backendConnection } = await import("../src/bridge");
+  const previous = backendConnection();
+  const workspace = activeWorkspaceKey();
+  const host = scriptedHost(command => {
+    if (command === "create_file" || command === "create_directory" || command === "rename_file") {
+      throw new Error("FILE_ALREADY_EXISTS");
+    }
+    if (command === "search_files") throw new Error("Invalid regex pattern: regex parse error: unclosed character class");
+    return [];
+  });
+  installBackendConnection(host);
+  try {
+    activeWorkspaceKey.set({ workspaceId: "ws-files", deviceId: "" });
+    for (const mode of ["file", "directory", "rename"] as const) {
+      pendingEdit.set({ mode, base: mode === "rename" ? "/search/old.txt" : "/search", value: "" });
+      await commitEdit("existing.txt");
+      expect(pendingEdit()?.value).toBe("existing.txt");
+      expect(pendingEdit()?.error).toContain("existing.txt");
+    }
+    setFileSearchQuery("[abc");
+    await runFileSearch();
+    expect(fileSearchError()).toContain("]");
+    setFileSearchQuery("");
+    expect(fileSearchError()).toBe("");
+  } finally {
+    setFileSearchQuery("");
+    cancelEdit();
+    activeWorkspaceKey.set(workspace);
+    installBackendConnection(previous);
+  }
+});
+
 test("submitting a debounced file search only reads once and clearing discards a pending answer", async () => {
   const { clearFileSearchResults, runFileSearch, scheduleFileSearch, searchFoundNothing, searchQuery, searchResults, searchRunning } = await import("../src/fileStore");
   const { backendConnection } = await import("../src/bridge");
@@ -117,9 +151,13 @@ test("submitting a debounced file search only reads once and clearing discards a
     await runFileSearch();
     await tick(300);
     expect(host.requests.filter(request => request.command === "search_files")).toHaveLength(1);
+    expect(searchResults()).toHaveLength(1);
     searchQuery.set("old");
+    scheduleFileSearch();
+    expect(searchResults()).toEqual([]);
     const pending = runFileSearch();
     clearFileSearchResults();
+    expect(host.requests.filter(request => request.command === "cancel_search")).toHaveLength(1);
     expect(searchQuery()).toBe("old");
     release();
     await pending;
@@ -320,6 +358,54 @@ test("300 changed files: rows are virtualized, and checking, select all and stag
   // The staged files leave the selection; the one left unchecked was never in it.
   await app.waitUntil(() => !app.shows("label:git-batch-bar"));
 }, 45_000);
+
+test("landscape phone shows file search and working-copy rows, with an expandable commit form", async () => {
+  const files = Array.from({ length: 24 }, (_, i) => ({
+    name: `file-${i}.txt`, path: `/repo/file-${i}.txt`, isDirectory: false,
+  }));
+  const backend = createBackend({ files: [...files, { name: "README.md", path: "/repo/README.md", isDirectory: false }] });
+  const base = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const { action } = data as { action?: string };
+    if (action === "git_is_repository") return { ok: true, value: true, transport: "dev" };
+    if (action === "git_get_repository_trust") return { ok: true, value: { state: "trusted", repositoryPath: "/repo" }, transport: "dev" };
+    return base(data);
+  };
+  const app = await open("../App.tsx", { width: 844, height: 390, platform: "ios", host: { handlers: backend.handlers } });
+  await app.waitFor("session-list-search");
+  await app.press("session-list-search");
+  await app.type("global-search-input", ">files");
+  await app.press("id:global-search-item-command:files");
+  await app.waitFor("file-search");
+  await app.waitFor("explorer-row-file-0.txt");
+  await app.scroll("explorer-row-file-0.txt", 2000);
+  await app.waitFor("explorer-row-README.md");
+  await app.type("file-search", "readme");
+  await app.keyboard.press("Return");
+  await app.waitFor("text:1 match");
+  const match = app.layout("text:README.md")!;
+  expect(match.y + match.height).toBeLessThanOrEqual(390);
+  expect(match.clipped).toBe(false);
+  await app.press("workbench-switch-git");
+  await app.waitFor("git-toggle-commit");
+  for (const [width, height] of [[844, 390], [740, 360]]) {
+    await app.setViewport(width, height);
+    await app.waitFor("git-staged-main.rs");
+    const row = app.layout("id:git-rows-staged")!;
+    expect(app.shows("text:main.rs")).toBe(true);
+    expect(row.height).toBeGreaterThanOrEqual(44);
+    expect(row.y + row.height).toBeLessThanOrEqual(height);
+    expect(row.clipped).toBe(false);
+  }
+  await app.press("git-toggle-commit");
+  await app.type("git-commit-message", "draft");
+  await app.press("git-toggle-commit");
+  await app.waitFor("git-staged-main.rs");
+  await app.setViewport(390, 844);
+  await app.waitFor("git-commit-message");
+  expect(app.shows("git-toggle-commit")).toBe(false);
+  expect(app.shows("text:main.rs")).toBe(true);
+});
 
 test("many matches in a single file recycle individual search rows and reveal the chosen line", async () => {
   const backend = createBackend({

@@ -61,7 +61,7 @@ export const selectMeta = {
     "control.select.radius",
     "control.statusPill.gap",
     "control.statusPill.paddingInline",
-    "control.statusPill.radius",
+    "radius.pill",
     "type.meta.fontFamily",
     "type.meta.fontSize",
     "type.meta.fontWeight",

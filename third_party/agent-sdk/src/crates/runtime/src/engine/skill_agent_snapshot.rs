@@ -92,6 +92,13 @@ impl TurnSkillAgentSnapshot {
             .as_ref()
             .is_some_and(|tools| !tools.is_empty())
     }
+
+    /// Whether this snapshot explicitly tracked the deferred-tool catalog
+    /// (including an empty `Some([])` catalog at Turn 0), as opposed to a
+    /// pre-tracking legacy snapshot (`None`).
+    pub fn tracks_deferred_tools(&self) -> bool {
+        self.deferred_tools.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

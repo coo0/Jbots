@@ -238,6 +238,14 @@ pub struct ReviewPlatformRemote {
     pub repository_name: String,
     pub project_path: String,
     pub web_url: String,
+    /// A verified alias for list queries and links. The configured path remains
+    /// the workspace identity for trust checks, history and review launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_project_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pull_request_state: Option<ReviewPlatformListState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_error: Option<String>,
     pub supported: bool,
     pub auth_state: ReviewAuthState,
     pub auth_source: ReviewAuthSource,
@@ -1126,10 +1134,19 @@ impl ReviewPlatformService {
         let auth_tokens = self.load_stored_tokens().await?;
         let scope = self.workspace_git_scope(repository).await?;
         let root = scope.repository_root.clone();
-        let remotes = self.discover_remotes_in_scope(&scope, &auth_tokens).await?;
-        let selected_remote = select_remote(&remotes, remote_id).cloned();
+        let mut remotes = self.discover_remotes_in_scope(&scope, &auth_tokens).await?;
+        let selected_remote = match remote_id {
+            Some(id) => Some(
+                remotes
+                    .iter()
+                    .find(|r| r.id == id)
+                    .ok_or_else(|| ReviewPlatformError::RemoteNotFound(id.to_string()))?
+                    .clone(),
+            ),
+            None => select_remote(&remotes, None).cloned(),
+        };
 
-        let Some(remote) = selected_remote else {
+        let Some(mut remote) = selected_remote else {
             return Ok(empty_snapshot(
                 remotes,
                 None,
@@ -1191,11 +1208,11 @@ impl ReviewPlatformService {
 
         if include_pull_requests
             && remote_id.is_none()
+            && state == ReviewPlatformListState::All
             && remote.platform == ReviewPlatformKind::Github
         {
             let page = github_current_user_open_pull_requests_for_remotes(
-                &remotes,
-                &auth_tokens,
+                &mut remotes,
                 pagination_request,
             )
             .await?;
@@ -1222,6 +1239,17 @@ impl ReviewPlatformService {
             });
         }
 
+        if include_pull_requests && remote.platform == ReviewPlatformKind::Github {
+            let canonical = github_repository_path(&remote).await?;
+            remote.canonical_project_path = Some(canonical);
+            for entry in &mut remotes {
+                if same_github_repository(entry, &remote) {
+                    entry
+                        .canonical_project_path
+                        .clone_from(&remote.canonical_project_path);
+                }
+            }
+        }
         let ctx = provider_context(remote.clone(), &auth_tokens)?;
         let provider = provider_for(ctx.remote.platform);
         let repository = Some(repository_ref(&ctx.remote, Some(root)));
@@ -2202,7 +2230,23 @@ impl ReviewProvider for GithubProvider {
         ctx: &ProviderContext,
         pagination: PullRequestPagination,
     ) -> Result<ReviewPlatformPullRequestPage, ReviewPlatformError> {
-        github_current_user_open_pull_requests(ctx, pagination).await
+        self.list_pull_requests_with_state(ctx, pagination, ReviewPlatformListState::All)
+            .await
+    }
+
+    async fn list_pull_requests_with_state(
+        &self,
+        ctx: &ProviderContext,
+        pagination: PullRequestPagination,
+        state: ReviewPlatformListState,
+    ) -> Result<ReviewPlatformPullRequestPage, ReviewPlatformError> {
+        let items = github_pull_request_values(
+            &ctx.remote,
+            GithubList::Repository(state),
+            github_pull_request_list_limit(pagination),
+        )
+        .await?;
+        Ok(paginate_github_pull_requests(items, pagination))
     }
 
     async fn pull_request_detail(
@@ -4177,6 +4221,9 @@ fn provider_context_for_identity_with_trust(
             repository_name,
             project_path,
             web_url,
+            canonical_project_path: None,
+            default_pull_request_state: None,
+            list_error: None,
             supported: true,
             auth_state,
             auth_source,
@@ -4788,62 +4835,97 @@ async fn github_api_get_text(
     })
 }
 
-async fn github_current_user_open_pull_requests(
-    ctx: &ProviderContext,
-    pagination: PullRequestPagination,
-) -> Result<ReviewPlatformPullRequestPage, ReviewPlatformError> {
-    let limit = github_pull_request_list_limit(pagination);
-    let items = github_current_user_open_pull_request_values(ctx, limit).await?;
-    Ok(paginate_github_pull_requests(items, pagination))
+fn same_github_repository(a: &ReviewPlatformRemote, b: &ReviewPlatformRemote) -> bool {
+    a.platform == ReviewPlatformKind::Github
+        && a.host == b.host
+        && a.project_path.eq_ignore_ascii_case(&b.project_path)
+}
+
+async fn github_repository_path(
+    remote: &ReviewPlatformRemote,
+) -> Result<String, ReviewPlatformError> {
+    // GitHub redirects repository reads after transfers. Search qualifiers
+    // (author, draft, etc.) do not follow the old owner/name.
+    let path = normalize_project_path(ReviewPlatformKind::Github, &remote.project_path)?;
+    let args = [
+        "api".into(),
+        "--hostname".into(),
+        remote.host.clone(),
+        format!("repos/{path}"),
+        "--jq".into(),
+        ".full_name".into(),
+    ];
+    let output = execute_gh(&args, None, 4096).await?;
+    normalize_project_path(
+        ReviewPlatformKind::Github,
+        &String::from_utf8_lossy(&output),
+    )
 }
 
 async fn github_current_user_open_pull_requests_for_remotes(
-    remotes: &[ReviewPlatformRemote],
-    auth_tokens: &ReviewPlatformAuthTokens,
+    remotes: &mut [ReviewPlatformRemote],
     pagination: PullRequestPagination,
 ) -> Result<ReviewPlatformPullRequestPage, ReviewPlatformError> {
-    let mut seen_repositories = HashSet::new();
-    let contexts = remotes
+    let mut seen = HashSet::new();
+    let repositories = remotes
         .iter()
-        .filter(|remote| {
-            remote.platform == ReviewPlatformKind::Github
-                && remote.supported
-                && remote.auth_state == ReviewAuthState::Connected
-        })
-        .filter(|remote| {
-            seen_repositories.insert(format!("{}:{}", remote.host, remote.project_path))
-        })
-        .filter_map(|remote| provider_context(remote.clone(), auth_tokens).ok())
+        .filter(|r| r.platform == ReviewPlatformKind::Github && r.supported)
+        .filter(|r| seen.insert((r.host.clone(), r.project_path.to_ascii_lowercase())))
+        .cloned()
         .collect::<Vec<_>>();
     let limit = github_pull_request_list_limit(pagination);
-    let results =
-        stream::iter(contexts.into_iter().map(|ctx| async move {
-            github_current_user_open_pull_request_values(&ctx, limit).await
-        }))
-        .buffered(PROVIDER_ENRICH_CONCURRENCY)
-        .collect::<Vec<_>>()
+    let results = stream::iter(repositories.into_iter().map(|mut remote| async move {
+        let result = async {
+            if remote.auth_state != ReviewAuthState::Connected {
+                return Err(ReviewPlatformError::Api(
+                    github_cli_auth_challenge(&remote).message,
+                ));
+            }
+            remote.canonical_project_path = Some(github_repository_path(&remote).await?);
+            github_pull_request_values(&remote, GithubList::Mine, limit).await
+        }
         .await;
+        (remote, result)
+    }))
+    .buffered(PROVIDER_ENRICH_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    github_workspace_results(remotes, results, pagination)
+}
 
+fn github_workspace_results(
+    remotes: &mut [ReviewPlatformRemote],
+    results: Vec<(
+        ReviewPlatformRemote,
+        Result<Vec<ReviewPlatformPullRequest>, ReviewPlatformError>,
+    )>,
+    pagination: PullRequestPagination,
+) -> Result<ReviewPlatformPullRequestPage, ReviewPlatformError> {
     let mut pull_requests = Vec::new();
-    let mut first_error = None;
-    let mut successful_repositories = 0usize;
-    for result in results {
+    let mut failures = Vec::new();
+    let count = results.len();
+    for (remote, result) in results {
+        let error = result.as_ref().err().map(ToString::to_string);
+        for entry in remotes
+            .iter_mut()
+            .filter(|r| same_github_repository(r, &remote))
+        {
+            entry
+                .canonical_project_path
+                .clone_from(&remote.canonical_project_path);
+            entry.list_error.clone_from(&error);
+        }
         match result {
-            Ok(items) => {
-                successful_repositories += 1;
-                pull_requests.extend(items);
-            }
-            Err(error) => {
-                first_error.get_or_insert(error);
-            }
+            Ok(items) => pull_requests.extend(items),
+            Err(error) => failures.push(format!(
+                "{} ({}): {error}",
+                remote.name, remote.project_path
+            )),
         }
     }
-    if successful_repositories == 0 {
-        if let Some(error) = first_error {
-            return Err(error);
-        }
+    if !failures.is_empty() && failures.len() == count {
+        return Err(ReviewPlatformError::Api(failures.join("\n")));
     }
-
     Ok(aggregate_github_pull_requests(pull_requests, pagination))
 }
 
@@ -4865,23 +4947,35 @@ fn github_pull_request_list_limit(pagination: PullRequestPagination) -> u32 {
         .min(1_000)
 }
 
-async fn github_current_user_open_pull_request_values(
-    ctx: &ProviderContext,
-    limit: u32,
-) -> Result<Vec<ReviewPlatformPullRequest>, ReviewPlatformError> {
-    let repository = format!(
-        "{}/{}/{}",
-        ctx.remote.host, ctx.remote.owner, ctx.remote.repository_name
-    );
-    let args = vec![
-        "pr".to_string(),
-        "list".to_string(),
-        "--repo".to_string(),
-        repository,
-        "--author".to_string(),
-        "@me".to_string(),
-        "--state".to_string(),
-        "open".to_string(),
+#[derive(Clone, Copy)]
+enum GithubList {
+    Mine,
+    Repository(ReviewPlatformListState),
+}
+
+fn github_list_args(remote: &ReviewPlatformRemote, list: GithubList, limit: u32) -> Vec<String> {
+    use ReviewPlatformListState::*;
+    let path = remote
+        .canonical_project_path
+        .as_deref()
+        .unwrap_or(&remote.project_path);
+    let mut args = vec![
+        "pr".into(),
+        "list".into(),
+        "--repo".into(),
+        format!("{}/{path}", remote.host),
+    ];
+    let filters: &[&str] = match list {
+        GithubList::Mine => &["--author", "@me", "--state", "open"],
+        GithubList::Repository(All) => &["--state", "all"],
+        GithubList::Repository(Open) => &["--state", "open", "--draft=false"],
+        GithubList::Repository(Draft) => &["--state", "open", "--draft"],
+        GithubList::Repository(Merged) => &["--state", "merged"],
+        // gh includes merged PRs under --state closed unless explicitly excluded.
+        GithubList::Repository(Closed) => &["--state", "closed", "--search", "is:unmerged"],
+    };
+    args.extend(filters.iter().map(|arg| arg.to_string()));
+    args.extend([
         "--limit".to_string(),
         limit.to_string(),
         "--json".to_string(),
@@ -4905,7 +4999,16 @@ async fn github_current_user_open_pull_request_values(
             "statusCheckRollup",
         ]
         .join(","),
-    ];
+    ]);
+    args
+}
+
+async fn github_pull_request_values(
+    remote: &ReviewPlatformRemote,
+    list: GithubList,
+    limit: u32,
+) -> Result<Vec<ReviewPlatformPullRequest>, ReviewPlatformError> {
+    let args = github_list_args(remote, list, limit);
     let output = execute_gh(&args, None, DEFAULT_GH_OUTPUT_MAX_BYTES).await?;
     let value: Value = serde_json::from_slice(&output)
         .map_err(|error| ReviewPlatformError::Parse(format!("Invalid GitHub CLI JSON: {error}")))?;
@@ -4914,7 +5017,7 @@ async fn github_current_user_open_pull_request_values(
     })?;
     Ok(items
         .iter()
-        .map(|value| github_pull_request_from_gh_cli_value(value, Some(&ctx.remote.id)))
+        .map(|value| github_pull_request_from_gh_cli_value(value, Some(&remote.id)))
         .collect())
 }
 
@@ -4951,14 +5054,11 @@ fn github_pull_request_from_gh_cli_value(
     provider_id: Option<&str>,
 ) -> ReviewPlatformPullRequest {
     let number = value_i64(value, "number");
-    let state = if value_bool(value, "isDraft") {
-        ReviewItemState::Draft
-    } else {
-        match value_string(value, "state").to_ascii_uppercase().as_str() {
-            "MERGED" => ReviewItemState::Merged,
-            "CLOSED" => ReviewItemState::Closed,
-            _ => ReviewItemState::Open,
-        }
+    let state = match value_string(value, "state").to_ascii_uppercase().as_str() {
+        "MERGED" => ReviewItemState::Merged,
+        "CLOSED" => ReviewItemState::Closed,
+        _ if value_bool(value, "isDraft") => ReviewItemState::Draft,
+        _ => ReviewItemState::Open,
     };
     let review_decision = match value_string(value, "reviewDecision").as_str() {
         "APPROVED" => ReviewDecision::Approved,
@@ -5294,6 +5394,7 @@ fn hydrate_github_remote_auth(remote: &mut ReviewPlatformRemote, status: GhAuthS
         );
         remote.supported = true;
     }
+    remote.default_pull_request_state = Some(ReviewPlatformListState::Open);
     remote.auth_state = if status.connected {
         ReviewAuthState::Connected
     } else {
@@ -5710,7 +5811,10 @@ fn capabilities_for_remote(_remote: &ReviewPlatformRemote) -> ReviewPlatformCapa
         can_request_changes: matches!(platform, ReviewPlatformKind::Github),
         can_merge: false,
         supports_draft_review: matches!(platform, ReviewPlatformKind::Github),
-        supported_pull_request_states: if platform == ReviewPlatformKind::Gitee {
+        supported_pull_request_states: if matches!(
+            platform,
+            ReviewPlatformKind::Gitee | ReviewPlatformKind::Github
+        ) {
             vec![
                 ReviewPlatformListState::All,
                 ReviewPlatformListState::Open,
@@ -6440,6 +6544,9 @@ fn parse_remote(
         repository_name,
         project_path,
         web_url,
+        canonical_project_path: None,
+        default_pull_request_state: None,
+        list_error: None,
         supported,
         auth_state,
         auth_source,
@@ -6871,15 +6978,14 @@ fn issue_fingerprint(
 
 fn github_pull_request_from_value(value: &Value) -> ReviewPlatformPullRequest {
     let number = value_i64(value, "number");
-    let state = if value_bool(value, "draft") {
-        ReviewItemState::Draft
-    } else if !value_string(value, "merged_at").is_empty() {
+    let state = if !value_string(value, "merged_at").is_empty() {
         ReviewItemState::Merged
+    } else if value_string(value, "state") == "closed" {
+        ReviewItemState::Closed
+    } else if value_bool(value, "draft") {
+        ReviewItemState::Draft
     } else {
-        match value_string(value, "state").as_str() {
-            "closed" => ReviewItemState::Closed,
-            _ => ReviewItemState::Open,
-        }
+        ReviewItemState::Open
     };
 
     ReviewPlatformPullRequest {

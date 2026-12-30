@@ -224,3 +224,37 @@ test("an unanswerable prompt shows its reason and keeps only Open", async () => 
   expect(app.shows("id:prompt-item-dev-b/perm-x >> label:Open")).toBe(true);
   expect(app.shows("id:prompt-item-dev-b/perm-x >> text:Wants to edit 2 files")).toBe(true);
 });
+
+test("long commands expand and scroll without moving the approval buttons", async () => {
+  const data = prompts();
+  const command = Array.from({ length: 50 }, (_, i) => `echo ${i}`).join("\n");
+  data.prompts = [{ ...data.prompts[0], payload: { action: "run_command", resources: [command] } }];
+  const host = promptHost(data);
+  const app = await open(APP, { ...DESKTOP, height: 600, host: { handlers: host.handlers } });
+  const allow = "label:allow-once-perm-1";
+  await app.waitFor("id:prompt-item-dev-a/perm-1");
+  const preview = app.layout(allow)!;
+  expect(app.layout("id:permission-command-preview")!.height).toBe(100);
+  expect(preview.y + preview.height).toBeLessThan(600);
+  await app.press("label:Show all");
+  const expanded = app.layout(allow)!;
+  expect(expanded.y).toBeGreaterThan(preview.y);
+  expect(expanded.y + expanded.height).toBeLessThan(600);
+  const body = "id:permission-command";
+  const start = app.layout(body)!.y;
+  await app.scroll(body, 300);
+  await app.waitUntil(() => app.layout(body)!.y < start);
+  expect(app.layout(allow)!.y).toBe(expanded.y);
+  await app.press("label:Show less");
+  expect(app.layout(allow)!.y).toBe(preview.y);
+});
+
+test("five command lines fit without an expansion control", async () => {
+  const data = prompts();
+  data.prompts = [{ ...data.prompts[0], payload: { action: "run_command", resources: ["echo 1\necho 2\necho 3\necho 4\necho 5"] } }];
+  const host = promptHost(data);
+  const app = await open(APP, { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.waitFor("id:prompt-item-dev-a/perm-1");
+  expect(app.shows("label:Show all")).toBe(false);
+  expect(app.layout("id:permission-command")!.height).toBe(app.layout("id:permission-command-preview")!.height);
+});

@@ -291,6 +291,12 @@ fn summary_response_distinguishes_truncation_reasoning_only_and_success() {
     for (text, finish, expected) in [
         ("partial", "length", Some("output_limit")),
         ("partial", "MAX_TOKENS", Some("output_limit")),
+        (
+            "partial",
+            "incomplete:max_output_tokens",
+            Some("output_limit"),
+        ),
+        ("partial", "refusal", Some("refusal")),
         ("", "stop", Some("empty_text")),
         ("   ", "stop", Some("empty_text")),
         ("Complete factual summary", "stop", None),

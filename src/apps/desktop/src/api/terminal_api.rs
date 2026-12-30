@@ -53,6 +53,14 @@ impl TerminalState {
         if !*initialized {
             let mut config = TerminalConfig::default();
 
+            #[cfg(target_env = "ohos")]
+            {
+                config
+                    .env
+                    .extend(openbitfun_core::util::process_manager::stage_child_env());
+                config.default_cwd = config.env.get("HOME").cloned();
+            }
+
             match try_get_path_manager_arc() {
                 Ok(path_manager) => {
                     // The shell resolves its startup script from its workspace cwd.
@@ -72,16 +80,23 @@ impl TerminalState {
                 }
             }
 
-            // Prepend OpenBitFun-managed runtime dirs to PATH so Bash/Skill commands can
-            // run on machines without preinstalled dev tools.
+            // Windows refreshes the OS baseline per session; only directory anchors are
+            // snapshotted here (new managed installations require host restart).
+            // Other platforms retain their original process-PATH merge.
             if let Ok(runtime_manager) = RuntimeManager::new() {
-                let current_path = std::env::var("PATH").ok();
-                if let Some(merged_path) = runtime_manager.merged_path_env(current_path.as_deref())
+                #[cfg(windows)]
                 {
-                    config.env.insert("PATH".to_string(), merged_path.clone());
-                    #[cfg(windows)]
-                    {
-                        config.env.insert("Path".to_string(), merged_path);
+                    let path_entries = runtime_manager.terminal_path_entries();
+                    config.set_session_path_entries(
+                        path_entries.managed_prefix,
+                        path_entries.platform_suffix,
+                    );
+                }
+                #[cfg(not(windows))]
+                {
+                    let process_path = std::env::var("PATH").ok();
+                    if let Some(path) = runtime_manager.merged_path_env(process_path.as_deref()) {
+                        config.env.insert("PATH".to_string(), path);
                     }
                 }
             }
@@ -347,7 +362,7 @@ pub async fn terminal_get_shells(
 async fn is_remote_session(session_id: &str) -> bool {
     if let Some(manager) = get_remote_workspace_manager() {
         if let Some(terminal_manager) = manager.get_terminal_manager().await {
-            return terminal_manager.get_session(session_id).await.is_some();
+            return terminal_manager.has_session(session_id).await;
         }
     }
     false

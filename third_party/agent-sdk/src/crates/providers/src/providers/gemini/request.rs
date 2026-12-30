@@ -1,5 +1,4 @@
 use super::GeminiMessageConverter;
-use crate::client::sse::execute_sse_request;
 use crate::client::{AIClient, StreamResponse};
 use crate::providers::reasoning::{
     self, resolve_reasoning_rule, ReasoningApiFormat, ReasoningRule,
@@ -665,6 +664,7 @@ pub(crate) async fn send_stream(
         client.config.model, url, max_tries
     );
 
+    let raw_tool_args = shared::RawToolArgsIndex::from_messages(&messages);
     let (system_instruction, contents) =
         GeminiMessageConverter::convert_messages(messages, &client.config.model);
     let gemini_tools = GeminiMessageConverter::convert_tools(tools);
@@ -680,11 +680,12 @@ pub(crate) async fn send_stream(
     let idle_timeout = client.stream_options.idle_timeout;
     let ttft_timeout = client.stream_options.ttft_timeout;
 
-    execute_sse_request(
+    crate::client::sse::execute_sse_request_with_raw_tool_args(
         Some(client),
         "Gemini Streaming API",
         &url,
         &request_body,
+        Some(&raw_tool_args),
         max_tries,
         ttft_timeout,
         trace,

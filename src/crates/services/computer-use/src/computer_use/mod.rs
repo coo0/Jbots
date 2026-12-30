@@ -1,5 +1,6 @@
 //! Desktop Computer Use: portable admission/observation lifecycle, native OS providers.
 
+#[cfg(not(target_env = "ohos"))]
 mod ax_snapshot_digest;
 mod ax_tree_diff;
 pub mod control_session;
@@ -9,13 +10,13 @@ mod displays;
 pub mod grants;
 mod input_gap;
 mod interactive_filter;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_ax_ui;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_control;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_control_ax;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_native;
 #[cfg(target_os = "macos")]
 mod macos_ax_dispatch;
@@ -32,11 +33,19 @@ mod macos_bg_input;
 #[cfg(target_os = "macos")]
 mod macos_capture;
 #[cfg(target_os = "macos")]
+pub mod macos_grant;
+#[cfg(target_os = "macos")]
 mod macos_input_focus;
 #[cfg(target_os = "macos")]
 mod macos_list_apps;
 #[cfg(target_os = "macos")]
 mod macos_skylight;
+#[cfg(target_env = "ohos")]
+pub(crate) mod ohos;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+use linux_control as surface_control;
+#[cfg(target_env = "ohos")]
+use ohos as surface_control;
 mod observation_cache;
 mod ocr_context;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -49,6 +58,7 @@ mod screen_ocr;
 pub mod share_grants;
 mod som_overlay;
 mod terminal_detect;
+#[cfg(not(target_env = "ohos"))]
 mod ui_locate_common;
 #[cfg(target_os = "windows")]
 mod windows_ax_shortcuts;

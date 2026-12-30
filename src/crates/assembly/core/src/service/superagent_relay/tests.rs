@@ -590,3 +590,26 @@ async fn model_relay_evicts_oldest_finished_rounds_when_byte_cap_is_exceeded() {
     let latest = poll(&relay, "cap-3", 0, 0).await;
     assert_eq!(latest["done"], true);
 }
+
+#[test]
+fn relay_usage_preserves_cache_write_tokens_and_deserializes_legacy_payloads() {
+    let legacy: super::RelayUsage = serde_json::from_value(json!({
+        "inputTokens": 500,
+        "outputTokens": 40,
+        "cachedTokens": 300
+    }))
+    .expect("legacy payload without cacheWriteTokens must deserialize");
+    assert_eq!(legacy.cached_tokens, Some(300));
+    assert_eq!(legacy.cache_write_tokens, None);
+
+    let with_writes = super::RelayUsage {
+        input_tokens: 500,
+        output_tokens: 40,
+        cached_tokens: Some(300),
+        cache_write_tokens: Some(120),
+    };
+    let encoded = serde_json::to_value(with_writes).expect("serialize");
+    assert_eq!(encoded["cacheWriteTokens"], 120);
+    let round_tripped: super::RelayUsage = serde_json::from_value(encoded).expect("round-trip");
+    assert_eq!(round_tripped, with_writes);
+}

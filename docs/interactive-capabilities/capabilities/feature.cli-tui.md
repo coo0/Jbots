@@ -11,27 +11,27 @@ title_en: "OpenBitFun CLI & interactive TUI"
 
 > 功能 / Feature
 
-在系统终端直接运行 `openbitfun`：既有快捷键顺手的全屏交互式 TUI（含 `!` Shell 模式、图片粘贴与多窗口共享运行时），也支持可写进脚本与 CI 的 `exec`、后台 `daemon` 与远程派发。
+在系统终端直接运行 `openbitfun`：既有全屏交互式 TUI（含 `!` Shell 模式、`/prune`、`/timeline`、`/fork`、`/goal`、`/queue` 与图片粘贴），也内置 `web` 浏览器界面、`daemon` 后台常驻、`remote-control [desktop]` 远控与远程桌面托管、`computer-use`、`dispatch`、`update` 与 stdio `server`。
 
-Run `openbitfun` right in your system terminal: enjoy a full-featured interactive TUI (with `!` Shell mode, image paste, and `--shared` multi-terminal sessions) plus scriptable `exec`, `daemon`, `dispatch`, and stdio `server` commands.
+Run `openbitfun` directly in your terminal: enjoy a full-screen interactive TUI (`!` Shell mode, `/prune`, `/timeline`, `/fork`, `/goal`, `/queue`, image paste) plus `web` browser serving, always-on `daemon`, `remote-control [desktop]` hosting, `computer-use`, `dispatch`, `update`, and stdio `server`.
 
 ## 适用场景 / When to use it
 
-- SSH 登录到一台没有图形界面的 Linux 开发机：装上 `openbitfun` 二进制就能直接在终端里用 TUI 结对写代码，甚至开启 Remote Connect 用手机和本机桌面端连上来可视操控。
-  - Logged into a headless Linux box over SSH? Run `openbitfun` for a rich terminal coding session — or start `daemon` so your phone and laptop Desktop app can connect to it remotely.
-- 写了一半复杂提示词，突然要先插一句别的命令：打开 TUI 命令面板执行「Stash prompt」把包含 `@` 文件引用的草稿暂存起来，忙完再「Stash pop」一键取回。
-  - Halfway through drafting a detailed prompt with `@` file references when an urgent question pops up? Use Stash prompt in the TUI command palette and Stash pop it back later.
-- 想在自动化脚本里调用智能体检查变更并拿结构化 JSON 结果：运行 `openbitfun exec "检查本次改动风险" --output-format json`，标准输出只输出干净 JSON，日志走 stderr 绝不污染管道。
-  - Automating checks in a shell script? Run `openbitfun exec "Audit staged changes" --output-format json` — stdout emits pure structured JSON while logs stay on stderr.
+- SSH 登录无图形界面的 Linux 开发机：装上 `openbitfun` 并运行 `/login` + `openbitfun daemon install`，就能在终端用 TUI 结对编程，或从手头的桌面端、手机应用与 `super.openbitfun.com` 经 Link 直接操控它（还能在侧边栏一键远程升级 CLI）。
+  - Working on a headless Linux server over SSH: install `openbitfun`, run `/login` and `openbitfun daemon install`, then code in the TUI or drive that machine from desktop, phone, or `super.openbitfun.com` over Link (with one-click sidebar updates).
+- 想在图形会话主机上允许自己出差时远程连桌面：在该机器终端运行 `openbitfun remote-control desktop on` 并输入系统密码确认，即可在另一台电脑或手机的设备菜单打开低延迟远程桌面。
+  - Want to reach a graphical workstation’s full screen while traveling? Run `openbitfun remote-control desktop on` on that host and confirm with your OS login password, then open Remote Desktop from your other computer or phone.
+- 在 CI 或自动化脚本中调用智能体检查改动：运行 `openbitfun exec "检查本次改动风险" --output-format json`（需要放行工具审批时显式加 `--auto`），stdout 只输出结构化 JSON，日志走 stderr。
+  - Calling the agent from scripts or CI: run `openbitfun exec "Audit these changes" --output-format json` (add `--auto` only when approvals may run unattended)—stdout emits clean JSON while logs stay on stderr.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态
-  - Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 安装、校验更新 `openbitfun` 命令行工具，并用 `doctor` / `health` 自检环境
+  - Install and update `openbitfun`, and verify environment health with `doctor` and `health`
   - 说明：官方发行包直接附带 `openbitfun` 可执行文件，源码环境运行 `pnpm run cli:install` 即可安装到 `~/.local/bin`（Windows 为 `%LOCALAPPDATA%\OpenBitFun\bin`），并支持安全自更新。
   - Why & how: Included in official release archives or installed via `pnpm run cli:install` to `~/.local/bin` (or `%LOCALAPPDATA%\OpenBitFun\bin` on Windows), with lock-protected self-update and `openbitfun doctor` diagnostics.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器
-  - Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/timeline`、`/prune`、`/diff`、`/undo`、`/editor`、`/login` 与子智能体树检视器
+  - Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/timeline`, `/prune`, `/diff`, `/undo`, `/editor`, `/login`, prompt stash, and subagent tree view
   - 说明：延续熟悉的终端快捷键习惯：支持用外部编辑器（`$VISUAL` / `$EDITOR`）撰写长提示词、用 `/queue` 上下移动调整待发送消息队列、只读展开查看并行子智能体的对话树，以及跨进程保留草稿暂存（Prompt Stash）。
   - Why & how: Compose long prompts in `$VISUAL`/`$EDITOR`, reorder queued messages with `/queue`, inspect read-only child subagent transcripts without losing your draft, and stash prompts across CLI runs.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径
@@ -46,23 +46,23 @@ Run `openbitfun` right in your system terminal: enjoy a full-featured interactiv
   - Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`
   - 说明：开多个终端分屏分别盯不同会话时，`--shared` 可复用同一个后台工作区运行时节省资源，同时保证每个会话同一时刻只有一个控制端不冲突。
   - Why & how: Open multiple terminal panes against one shared workspace runtime while preserving single-controller safety per session.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务
-  - Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 使用 `web` 开启浏览器界面、`daemon` 与 `remote-control [desktop]` 托管远控及远程桌面、`computer-use` 自检、`dispatch outbound` 派发，或启动 stdio `server`
+  - Serve browser UI via `web`, host Link/bots/Remote Desktop via `daemon` & `remote-control [desktop]`, inspect `computer-use`, submit `dispatch outbound`, or run stdio `server`
   - 说明：CLI 不仅能交互聊天，还提供完整的管理子命令群（`agents`、`models`、`mcp`、`plugins`、`hooks`、`config`、`acp`、`computer-use`），退出 TUI 后守护进程仍能继续替你监听微信/飞书/Telegram 机器人和定时任务。
   - Why & how: Manage `agents`, `models`, `mcp`, `plugins`, `hooks`, `config`, `acp`, and `computer-use` from the terminal, keep bots and scheduled jobs alive in `daemon`, dispatch jobs to other machines, or spawn `openbitfun server` over JSON-RPC stdio.
 
 ## 怎么用 / How to use it
 
-1. 从官方发行包获取 `openbitfun`，或在仓库根目录运行 `pnpm run cli:install` 后重开一个终端窗口使 `PATH` 生效
-   Install `openbitfun` from an official release archive or run `pnpm run cli:install` and open a fresh terminal so `PATH` updates
-2. 进入任意项目目录，直接输入 `openbitfun` 启动交互式 TUI（首次使用可先跑 `openbitfun doctor` 检查环境）
-   cd into any project directory and run `openbitfun` to launch the interactive TUI (run `openbitfun doctor` anytime to verify setup)
-3. 在 TUI 中直接打字对话，输入 `/` 浏览 `/goal`、`/fork`、`/diff`、`/queue` 等命令，或在空行按 `!` 快速运行 Shell 命令
-   Chat naturally, type `/` for `/goal`, `/fork`, `/diff`, `/queue`, and `/compact`, or type `!` on an empty line for quick shell commands
-4. 需要脚本化批处理时运行 `openbitfun exec "你的指令" --output-format json`；需要后台长驻远控或定时任务时启用远控渠道自动拉起 `daemon`
-   Use `openbitfun exec "your prompt" --output-format json` in scripts and CI, or start Remote Connect channels so the background `daemon` stays listening after you exit
+1. 从官方发行包完整解压 `openbitfun`（保留同级 `resources` 目录以支持插件宿主与远程桌面），或在源码根目录运行 `pnpm run cli:install`
+   Extract an official archive intact (keeping the adjacent `resources` directory for plugin host and Remote Desktop), or run `pnpm run cli:install` from source
+2. 进入项目目录运行 `openbitfun` 启动交互式 TUI（首次使用可跑 `openbitfun doctor` 检查环境，输入 `/login` 登录账号）
+   Run `openbitfun` inside any project for the interactive TUI (run `openbitfun doctor` to inspect health, and `/login` to sign in)
+3. 在 TUI 中直接对话，用 `/` 调用 `/goal`、`/fork`、`/timeline`、`/prune`、`/queue`、`/diff` 等斜杠命令，或在空行按 `!` 进入 Shell 模式
+   Chat normally, use `/` for `/goal`, `/fork`, `/timeline`, `/prune`, `/queue`, and `/diff`, or press `!` on an empty prompt for Shell mode
+4. 需要浏览器界面时运行 `openbitfun web`；需要脚本批处理运行 `openbitfun exec "..." --output-format json`；需要常驻远控与远程桌面时运行 `openbitfun daemon install` 与 `openbitfun remote-control desktop on`
+   Run `openbitfun web` for browser access, `openbitfun exec "..." --output-format json` for scripts, `openbitfun daemon install` for always-on Link hosting, and `openbitfun remote-control desktop on` to opt into Remote Desktop
 
-入口 / Entry: 在系统终端运行 `openbitfun` 进入交互式 TUI，或运行 `openbitfun exec "..."` 执行单次非交互任务（源码仓库内可通过 `pnpm run cli:install` 安装） / Run `openbitfun` in any terminal for the interactive TUI, or `openbitfun exec "..."` for non-interactive runs (install from repo with `pnpm run cli:install` or release archives) (`openbitfun · !（Shell 模式）`)
+入口 / Entry: 在系统终端运行 `openbitfun` 进入交互式 TUI、`openbitfun web` 开启浏览器访问，或运行 `openbitfun exec "..."` 执行单次任务（源码安装：`pnpm run cli:install`） / Run `openbitfun` for the interactive TUI, `openbitfun web` for browser access, or `openbitfun exec "..."` for non-interactive runs (from source: `pnpm run cli:install`) (`openbitfun`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -87,12 +87,12 @@ Run `openbitfun` right in your system terminal: enjoy a full-featured interactiv
 
 ## 实用贴士 / Good to know
 
-- 在 CLI 配置里加上 `[ui] notifications = true`，当长任务跑完、报错或等待你审批权限时，iTerm2 / Ghostty / WezTerm 等终端会自动弹出系统提醒或响铃，不用一直盯着屏幕。
-  - Set `notifications = true` under `[ui]` in your CLI config to get OSC 9 / bell terminal alerts whenever a long turn finishes or needs permission approval.
-- `openbitfun mcp import` 采用安全的先预览后应用机制，不会偷偷拷贝外部环境变量里的敏感密钥，新导入的服务默认保持关闭等你确认后再启用。
-  - `openbitfun mcp import` uses an explicit preview-then-apply flow without copying secret env vars, keeping newly imported servers disabled until you review them.
-- 同一用户数据目录下同一时刻只有一个实例（桌面版或 CLI 守护进程）持有定时任务调度租约，避免同一个定时任务被重复执行两次。
-  - Only one Desktop or CLI process holds the Cron scheduling lease per user data directory at a time, preventing duplicate runs of scheduled jobs.
+- 使用 `openbitfun update --check` 与 `openbitfun update` 可校验官方签名并安全升级；在线的 CLI 守护进程也可以直接在桌面端或浏览器侧边栏点下载徽章一键更新。
+  - Run `openbitfun update --check` and `openbitfun update` for signature-verified upgrades; online CLI daemons can also be updated in one click from the sidebar badge on desktop or web.
+- 对话上下文变长又不想触发模型摘要压缩时，试试 `/prune [N]`（默认保留最近 3 轮，将旧图片替换为文字占位，不消耗模型调用且保留完整历史记录）。
+  - Need to trim context without spending a model call? Use `/prune [N]` (keeps the latest 3 turns by default and replaces older images with text while keeping the saved transcript intact).
+- 同一用户数据目录下同一时刻只有一个进程（桌面端或 CLI daemon）持有定时任务调度租约；在 CLI 配置中开启 `[ui] notifications = true` 可在长任务完成或待审批时触发终端提醒。
+  - Only one process per user data directory owns the Routine scheduler at a time (desktop or CLI daemon); enable `[ui] notifications = true` in CLI config for OSC 9 / bell attention alerts.
 
 关联条目 / Related: `feature.terminal`, `feature.detached-dispatch`, `feature.remote-connect`, `setting.tools.acp`
 

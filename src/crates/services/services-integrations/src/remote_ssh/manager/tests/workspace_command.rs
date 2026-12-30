@@ -267,7 +267,6 @@ struct DelayedWorkspaceOpenServer {
     keep_exec_open: bool,
 }
 
-#[async_trait]
 impl russh::server::Handler for DelayedWorkspaceOpenServer {
     type Error = russh::Error;
 
@@ -278,13 +277,15 @@ impl russh::server::Handler for DelayedWorkspaceOpenServer {
     async fn channel_open_session(
         &mut self,
         channel: russh::Channel<russh::server::Msg>,
+        reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         if let Some((requested, release)) = self.first_open.take() {
             requested.send(channel.id()).unwrap();
             release.await.unwrap();
         }
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     async fn channel_close(
@@ -303,17 +304,14 @@ impl russh::server::Handler for DelayedWorkspaceOpenServer {
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
         self.executions.fetch_add(1, Ordering::SeqCst);
-        session.channel_success(channel);
+        session.channel_success(channel)?;
         if self.keep_exec_open {
             return Ok(());
         }
-        session.data(
-            channel,
-            russh::CryptoVec::from_slice(b"sibling command output"),
-        );
-        session.exit_status_request(channel, 0);
-        session.eof(channel);
-        session.close(channel);
+        session.data(channel, "sibling command output")?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
         Ok(())
     }
 }
@@ -331,10 +329,7 @@ async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup
         executions: executions.clone(),
         keep_exec_open: false,
     };
-    let server_config = Arc::new(russh::server::Config {
-        keys: vec![KeyPair::generate_ed25519().unwrap()],
-        ..Default::default()
-    });
+    let server_config = Arc::new(crate::remote_ssh::test_ssh_server_config());
     let server_task = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         russh::server::run_stream(server_config, socket, server)
@@ -349,7 +344,11 @@ async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup
     )
     .await
     .unwrap();
-    assert!(handle.authenticate_none("workspace-test").await.unwrap());
+    assert!(handle
+        .authenticate_none("workspace-test")
+        .await
+        .unwrap()
+        .success());
     let handle = Arc::new(handle);
     let cancellation = tokio_util::sync::CancellationToken::new();
     let options = SSHCommandOptions {
@@ -508,10 +507,7 @@ async fn workspace_exec_channel_closes_when_completed_handoff_is_not_consumed() 
         executions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         keep_exec_open: true,
     };
-    let server_config = Arc::new(russh::server::Config {
-        keys: vec![KeyPair::generate_ed25519().unwrap()],
-        ..Default::default()
-    });
+    let server_config = Arc::new(crate::remote_ssh::test_ssh_server_config());
     let server_task = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         russh::server::run_stream(server_config, socket, server)
@@ -526,7 +522,11 @@ async fn workspace_exec_channel_closes_when_completed_handoff_is_not_consumed() 
     )
     .await
     .unwrap();
-    assert!(handle.authenticate_none("workspace-test").await.unwrap());
+    assert!(handle
+        .authenticate_none("workspace-test")
+        .await
+        .unwrap()
+        .success());
     let handle = Arc::new(handle);
     let owner_handle = handle.clone();
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();

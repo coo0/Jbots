@@ -200,7 +200,7 @@ async fn main() -> anyhow::Result<()> {
                 let issuer = MeshIssuerConfig {
                     key,
                     peers,
-                    easytier_version: "2.7.1".into(),
+                    easytier_version: "2.7.2".into(),
                 };
                 let mut app = build_jbots_router(
                     origin.as_deref().context("Missing HTTPS origin")?,

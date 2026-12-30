@@ -54,10 +54,8 @@ type CopyAssociatedWindowsFn = unsafe extern "C" fn(u32, u32) -> *const c_void;
 // ── Focus-without-raise SPIs ──────────────────────────────────────────────────
 
 /// `OSStatus SLPSPostEventRecordTo(const void *psn, const uint8_t *bytes)`
-/// Posts a 248-byte synthetic event record into the target process's Carbon
-/// event queue. Build the buffer with bytes[0x04]=0xf8, bytes[0x08]=0x0d,
-/// target window id at bytes 0x3c-0x3f (little-endian), focus/defocus marker
-/// at bytes[0x8a] (0x01 = focus, 0x02 = defocus), all other bytes zero.
+/// Posts a synthetic event record into the target process's Carbon event queue.
+/// See [`EventRecord::activation`].
 type PostEventRecordToFn = unsafe extern "C" fn(*const c_void, *const u8) -> i32;
 
 /// `OSStatus _SLPSGetFrontProcess(void *psn)`
@@ -222,17 +220,79 @@ fn class_responds_to_selector(cls: *mut c_void, sel: *mut c_void) -> bool {
 // Never probe opaque CGEvent object offsets: a different runtime layout can
 // turn a non-null integer into a pointer and crash the automation host.
 type CopyEventRecordFn = unsafe extern "C" fn(*mut c_void, *mut c_void, u32) -> i32;
+
+/// `uint32_t SLSEventRecordLength(void)`
+type EventRecordLengthFn = unsafe extern "C" fn() -> u32;
+
+/// Length of an event record on systems that do not report it.
+const DEFAULT_EVENT_RECORD_LENGTH: usize = 248;
+/// Room for records of later systems. macOS 27 uses 288 bytes.
+const EVENT_RECORD_CAPACITY: usize = 1024;
+
+/// One `SLSEventRecord`. Its length belongs to the running system, and SkyLight
+/// aborts the process when a caller passes another one.
 #[repr(C, align(16))]
-struct EventRecord([u8; 248]);
+struct EventRecord {
+    bytes: [u8; EVENT_RECORD_CAPACITY],
+    length: usize,
+}
+
+impl EventRecord {
+    /// `None` when the system reports a length this code cannot hold.
+    fn zeroed() -> Option<Self> {
+        static LENGTH: OnceLock<Option<usize>> = OnceLock::new();
+        let length = (*LENGTH.get_or_init(|| {
+            let reported = find_sym(b"SLSEventRecordLength\0").map(|p| {
+                // SAFETY: `EventRecordLengthFn` matches the SPI, which only
+                // returns a constant.
+                let length: EventRecordLengthFn = unsafe { as_fn(p) };
+                // SAFETY: as above.
+                unsafe { length() }
+            });
+            usable_event_record_length(reported)
+        }))?;
+        Some(Self {
+            bytes: [0; EVENT_RECORD_CAPACITY],
+            length,
+        })
+    }
+
+    /// AppKit activation (`active`) or deactivation of `window`.
+    fn activation(window: u32, active: bool) -> Option<Self> {
+        let mut record = Self::zeroed()?;
+        let length = u32::try_from(record.length).ok()?;
+        record.bytes[0x04..0x08].copy_from_slice(&length.to_le_bytes());
+        record.bytes[0x08] = 0x0d; // NSEventTypeAppKitDefined
+        record.bytes[0x3c..0x40].copy_from_slice(&window.to_le_bytes());
+        record.bytes[0x8a] = if active { 1 } else { 2 };
+        Some(record)
+    }
+}
+
+fn usable_event_record_length(reported: Option<u32>) -> Option<usize> {
+    let length = match reported {
+        Some(length) => usize::try_from(length).ok()?,
+        None => DEFAULT_EVENT_RECORD_LENGTH,
+    };
+    (DEFAULT_EVENT_RECORD_LENGTH..=EVENT_RECORD_CAPACITY)
+        .contains(&length)
+        .then_some(length)
+}
+
 fn copy_event_record(event: *mut c_void) -> Option<EventRecord> {
     static COPY: OnceLock<Option<CopyEventRecordFn>> = OnceLock::new();
-    let copy =
-        (*COPY.get_or_init(|| find_sym(b"SLEventGetEventRecord\0").map(|p| unsafe { as_fn(p) })))?;
+    let copy = (*COPY.get_or_init(|| {
+        // SAFETY: `CopyEventRecordFn` matches the SPI's C signature.
+        find_sym(b"SLEventGetEventRecord\0").map(|p| unsafe { as_fn(p) })
+    }))?;
     if event.is_null() {
         return None;
     }
-    let mut record = EventRecord([0; 248]);
-    (unsafe { copy(event, record.0.as_mut_ptr().cast(), 248) } == 0).then_some(record)
+    let mut record = EventRecord::zeroed()?;
+    let length = u32::try_from(record.length).ok()?;
+    // SAFETY: `event` is a live CGEvent, and the buffer holds `length` bytes.
+    let status = unsafe { copy(event, record.bytes.as_mut_ptr().cast(), length) };
+    (status == 0).then_some(record)
 }
 
 // ── Public entry points ────────────────────────────────────────────────────
@@ -267,7 +327,13 @@ pub(super) fn post_to_pid(pid: i32, event_ptr: *mut c_void, attach_auth_message:
             if let Some(factory_fn) = factory {
                 if let Some(record) = owned_record.as_mut() {
                     let msg = unsafe {
-                        factory_fn(cls, sel, record.0.as_mut_ptr().cast(), pid as c_int, 0u32)
+                        factory_fn(
+                            cls,
+                            sel,
+                            record.bytes.as_mut_ptr().cast(),
+                            pid as c_int,
+                            0u32,
+                        )
                     };
                     if !msg.is_null() {
                         if let Some(set_auth) = set_auth_msg_fn() {
@@ -379,12 +445,11 @@ pub(super) fn set_local_activation(identity: ProcessIdentity, window: u32, activ
     let Some(post) = post_event_record_to_fn() else {
         return false;
     };
-    let mut record = [0u8; 248];
-    record[4] = 248;
-    record[8] = 13;
-    record[0x3c..0x40].copy_from_slice(&window.to_le_bytes());
-    record[0x8a] = if active { 1 } else { 2 };
-    unsafe { post(identity.0.as_ptr().cast(), record.as_ptr()) == 0 }
+    let Some(record) = EventRecord::activation(window, active) else {
+        return false;
+    };
+    // SAFETY: a process serial number and a record of the system's own length.
+    unsafe { post(identity.0.as_ptr().cast(), record.bytes.as_ptr()) == 0 }
 }
 
 /// Activate `target_pid`'s window `target_wid` without raising any windows
@@ -394,9 +459,8 @@ pub(super) fn set_local_activation(identity: ProcessIdentity, window: u32, activ
 /// Recipe:
 /// 1. `_SLPSGetFrontProcess` -> capture current front PSN.
 /// 2. `GetProcessForPID(target_pid)` -> target PSN.
-/// 3. Post 248-byte defocus record to front PSN (`bytes[0x8a] = 0x02`).
-/// 4. Post 248-byte focus record to target PSN (`bytes[0x8a] = 0x01`,
-///    `bytes[0x3c..0x3f]` = `target_wid` little-endian).
+/// 3. Post a deactivation record to the front PSN.
+/// 4. Post an activation record to the target PSN.
 ///
 /// Returns `true` when all SPIs resolved and both posts succeeded.
 pub(super) fn activate_without_raise(target_pid: i32, target_wid: u32) -> bool {
@@ -426,19 +490,16 @@ pub(super) fn activate_without_raise(target_pid: i32, target_wid: u32) -> bool {
         return false;
     }
 
-    let mut buf = [0u8; 0xF8];
-    buf[0x04] = 0xF8;
-    buf[0x08] = 0x0D;
-    buf[0x3C] = (target_wid & 0xFF) as u8;
-    buf[0x3D] = ((target_wid >> 8) & 0xFF) as u8;
-    buf[0x3E] = ((target_wid >> 16) & 0xFF) as u8;
-    buf[0x3F] = ((target_wid >> 24) & 0xFF) as u8;
-
-    buf[0x8A] = 0x02;
-    let defocus_ok = unsafe { post_fn(prev_psn.as_ptr() as *const c_void, buf.as_ptr()) == 0 };
-
-    buf[0x8A] = 0x01;
-    let focus_ok = unsafe { post_fn(target_psn.as_ptr() as *const c_void, buf.as_ptr()) == 0 };
+    let (Some(defocus), Some(focus)) = (
+        EventRecord::activation(target_wid, false),
+        EventRecord::activation(target_wid, true),
+    ) else {
+        return false;
+    };
+    // SAFETY: a process serial number and a record of the system's own length.
+    let defocus_ok = unsafe { post_fn(prev_psn.as_ptr().cast(), defocus.bytes.as_ptr()) == 0 };
+    // SAFETY: as above.
+    let focus_ok = unsafe { post_fn(target_psn.as_ptr().cast(), focus.bytes.as_ptr()) == 0 };
 
     defocus_ok && focus_ok
 }
@@ -446,24 +507,100 @@ pub(super) fn activate_without_raise(target_pid: i32, target_wid: u32) -> bool {
 #[cfg(test)]
 mod event_record_tests {
     use super::*;
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use foreign_types::ForeignType;
+
+    fn keyboard_event() -> CGEvent {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        CGEvent::new_keyboard_event(source, 0, true).unwrap()
+    }
+
     #[test]
     fn copy_owned_keyboard_record_without_posting_input() {
         assert!(copy_event_record(std::ptr::null_mut()).is_none());
         if find_sym(b"SLEventGetEventRecord\0").is_none() {
             return;
         }
-        let event = core_graphics::event::CGEvent::new_keyboard_event(
-            core_graphics::event_source::CGEventSource::new(
-                core_graphics::event_source::CGEventSourceStateID::Private,
-            )
-            .unwrap(),
-            0,
-            true,
-        )
-        .unwrap();
-        let record =
-            copy_event_record(event.as_ptr().cast()).expect("valid local CGEvent must copy");
-        assert!(record.0.iter().any(|value| *value != 0));
+        let record = copy_event_record(keyboard_event().as_ptr().cast())
+            .expect("valid local CGEvent must copy");
+        // The record names its own length.
+        let length = u32::from_le_bytes(record.bytes[4..8].try_into().unwrap());
+        assert_eq!(length as usize, record.length);
+    }
+
+    #[test]
+    fn unknown_record_lengths_are_never_used() {
+        assert_eq!(usable_event_record_length(None), Some(248));
+        assert_eq!(usable_event_record_length(Some(248)), Some(248));
+        assert_eq!(usable_event_record_length(Some(288)), Some(288));
+        for length in [0, 247, 1025, u32::MAX] {
+            assert_eq!(usable_event_record_length(Some(length)), None);
+        }
+    }
+
+    /// Compares the hand-written activation record with one AppKit creates.
+    #[test]
+    fn activation_record_matches_the_layout_of_this_system() {
+        #[repr(C)]
+        struct Point(f64, f64);
+        type OtherEventFn = unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            usize, // type
+            Point,
+            usize, // modifier flags
+            f64,   // timestamp
+            isize, // window number
+            *mut c_void,
+            i16,   // subtype
+            isize, // data1
+            isize, // data2
+        ) -> *mut c_void;
+        type GetFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+
+        if find_sym(b"SLEventGetEventRecord\0").is_none() {
+            return;
+        }
+        // Links AppKit, which defines NSEvent.
+        let _ = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        let send = find_sym(b"objc_msgSend\0").unwrap();
+        let window = 0x0102_0304;
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: the signature matches the AppKit factory method.
+            let create: OtherEventFn = unsafe { as_fn(send) };
+            // SAFETY: a property getter returning a CGEvent.
+            let get: GetFn = unsafe { as_fn(send) };
+            // SAFETY: documented AppKit calls. The pool keeps both objects alive.
+            let event = unsafe {
+                let event = create(
+                    objc_class(c"NSEvent"),
+                    sel_register(
+                        c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+                    ),
+                    13,
+                    Point(0.0, 0.0),
+                    0,
+                    0.0,
+                    window as isize,
+                    std::ptr::null_mut(),
+                    1,
+                    0,
+                    0,
+                );
+                assert!(!event.is_null());
+                get(event, sel_register(c"CGEvent"))
+            };
+            let system = copy_event_record(event).unwrap();
+            let ours = EventRecord::activation(window, true).unwrap();
+            assert_eq!(ours.length, system.length);
+            for field in [0x04..0x0c, 0x3c..0x40, 0x8a..0x8c] {
+                assert_eq!(
+                    ours.bytes[field.clone()],
+                    system.bytes[field.clone()],
+                    "{field:x?}"
+                );
+            }
+        });
     }
 }

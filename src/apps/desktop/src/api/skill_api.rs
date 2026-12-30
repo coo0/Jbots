@@ -2,6 +2,9 @@
 
 use crate::host::State;
 use log::info;
+use openbitfun_core::service::config::settings_mutations::skill_market::{
+    SetSkillMarketSourcesRequest, SkillMarketSaveResult, SkillMarketSettings,
+};
 use openbitfun_core::service::workspace::{WorkspaceInfo, WorkspaceKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1540,6 +1543,30 @@ mod tests {
         assert!(!can_delete_owned_skill("", "future", false));
         assert!(!can_delete_owned_skill("", "", false));
     }
+}
+
+#[derive(Deserialize)]
+pub struct GetSkillMarketSettingsRequest {}
+
+// @backend-command
+pub async fn get_skill_market_settings(
+    state: State<'_, AppState>,
+    request: GetSkillMarketSettingsRequest,
+) -> Result<SkillMarketSettings, String> {
+    let _ = request;
+    Ok(state.config_service.skill_market_settings().await)
+}
+
+// @backend-command
+pub async fn set_skill_market_sources(
+    state: State<'_, AppState>,
+    request: SetSkillMarketSourcesRequest,
+) -> Result<SkillMarketSaveResult, String> {
+    state
+        .config_service
+        .set_skill_market_sources(request)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 // @backend-command

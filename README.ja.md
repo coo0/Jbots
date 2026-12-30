@@ -9,8 +9,8 @@
 <h3>完了まで、着実に進む。</h3>
 
 <p>
-  <b>ネイティブ級の速さを備えたオープンソース Agent ワークスペース。</b><br />
-  軽快でなめらか。PC、スマートフォン、ブラウザーがリアルタイムに同期し、どこからでも作業を続けられます。
+  <b>OpenBitFun は、ソフトウェア開発向けのオープンソース AI エージェントワークスペースです。</b><br />
+  デスクトップアプリや CLI でコードの編集、テストの実行、変更のレビューをエージェントに任せ、スマートフォンやブラウザーから同じセッションを続けられます。
 </p>
 
 <p>
@@ -31,6 +31,7 @@
   <a href="https://openbitfun.com/"><b>公式サイト</b></a> &nbsp;·&nbsp;
   <a href="https://openbitfun.com/download"><b>2.0 をダウンロード</b></a> &nbsp;·&nbsp;
   <a href="https://market.openbitfun.com/miniapp/"><b>Mini App マーケット</b></a> &nbsp;·&nbsp;
+  <a href="https://docs.openbitfun.com/"><b>ドキュメント（英語）</b></a> &nbsp;·&nbsp;
   <a href="#コミュニティに参加"><b>コミュニティ</b></a> &nbsp;·&nbsp;
   <a href="./CONTRIBUTING.md"><b>コントリビュート</b></a>
 </p>
@@ -80,7 +81,7 @@
 
 自宅の PC、職場のマシン、サーバーにサインインするだけで自動接続。クリック一つで相手のファイル、ターミナル、セッションをそのまま手元のアプリのように軽快に操作できます。
 
-席を離れても、スマートフォンやブラウザー（[super.openbitfun.com](https://super.openbitfun.com/)）、WeChat / Feishu / Telegram からリアルタイムに進捗確認・承認・指示出しが可能。画面を閉じてもタスクは対象マシンで進み続けます。
+外出先でも、スマートフォンや[ブラウザー](https://super.openbitfun.com/)、WeChat、Feishu、Telegram から進捗の確認や操作の承認ができます。スマートフォンやブラウザーの接続を切っても、タスクは実行先の PC で続きます。PC はオンラインに保ち、デスクトップアプリまたは CLI デーモンを起動したままにしてください。承認が必要な操作では、タスクは返答を待ちます。
 
 <div align="center">
   <img src="./png/openbitfun-multi-device.png" alt="複数 PC の切り替えとスマートフォンからのリモート操作" width="100%" />
@@ -90,7 +91,7 @@
 <summary>接続方式・リモート開発環境・プライバシーについて</summary>
 
 - **サーバー構築不要**：各端末で同じアカウントにサインインするだけで OpenBitFun Link により自動接続（同一ネットワークは直接接続、外部ネットワークも自動貫通）。詳しくは[接続 FAQ](./src/apps/relay-server/FAQ.md)および[セルフホストガイド](./src/apps/relay-server/README.md#for-community-developers-and-forks)をご覧ください。
-- **リモート開発とオフライン委任**：SSH / Docker / WSL ワークスペースへの直接接続、常時稼働マシンへのタスク委任、デバイス間のモデル共有に対応。詳しくは[リモートワークスペース](./docs/features/remote-workspaces.md)を参照してください。
+- **リモート開発・オフライン委任・リモートデスクトップ**：SSH / Docker / WSL ワークスペースへの直接接続（[リモートワークスペース](./docs/features/remote-workspaces.md)）、常時稼働マシンへのタスク委任（[オフライン委任](./docs/architecture/detached-task-dispatch.md)）、デバイス間のモデル共有に加え、画面全体の操作が必要な場合は OS 認証付きの Link リモートデスクトップもオプトインで利用できます。
 - **エンドツーエンド暗号化**：通信はエンドツーエンドで暗号化され、セッションやファイルは自身の端末内に保持されます。設定同期でも秘密鍵は外に出ません。詳しくは[プライバシーの境界](./src/apps/relay-server/FAQ.md#what-can-the-services-see)および[アーキテクチャ](./docs/architecture/unified-client-architecture.md)をご覧ください。
 
 </details>
@@ -106,7 +107,7 @@
 | **Ultimate** | 複雑な課題を分解し、複数エージェントで解決する |
 | **Creative** | Mini App を作る、あるいは OpenBitFun 自体を改造する |
 
-<sub>Deep Research、Computer Use、パーソナルアシスタントなどの専用モードや、継続実行の <code>/goal</code>・セッション分岐にも対応しています。</sub>
+<sub>Deep Review、Deep Research、Computer Use、パーソナルアシスタントなどの専用モードや、継続実行の <code>/goal</code>・セッション分岐にも対応しています。</sub>
 
 ## ひとことで、自分だけの Mini App に
 
@@ -130,7 +131,7 @@ Git インサイトパネル、スライド作業場、定型フォーム——�
   <tr>
     <td width="50%" valign="top">
       <b>既存エコシステムとも調和</b><br />
-      Claude Code / Codex / OpenCode を並べて使え、既存の設定や履歴もワンクリックで取り込めます。
+      Claude Code / Codex / OpenCode / Cursor / DeepSeek Harness / Pi / Zcode を並べて利用可能——検出された Skills はそのまま使え、MCP・Hooks・セッション履歴もワンクリックで取り込めます。
     </td>
     <td width="50%" valign="top">
       <b>自分自身を書き換える</b><br />
@@ -139,7 +140,7 @@ Git インサイトパネル、スライド作業場、定型フォーム——�
   </tr>
 </table>
 
-<sub>さらに詳しく：<a href="./docs/interactive-capabilities/capabilities/feature.agents.md">エージェント管理</a> · <a href="./docs/features/agent-hooks.md">Hooks</a> · <a href="./docs/architecture/product-architecture.md">プロダクト設計</a></sub>
+<sub>さらに詳しく：<a href="./docs/interactive-capabilities/capabilities/feature.agents.md">エージェント管理</a> · <a href="./docs/architecture/deep-review.md">Deep Review</a> · <a href="./docs/features/agent-hooks.md">Hooks</a> · <a href="./docs/features/remote-workspaces.md">リモートワークスペース</a> · <a href="./docs/architecture/product-architecture.md">プロダクト設計</a></sub>
 
 ## 長く走らせても、ブレない安定感
 
@@ -176,13 +177,24 @@ Git インサイトパネル、スライド作業場、定型フォーム——�
 <summary><b>ダウンロードとソースからの実行（Desktop · CLI · Mobile）</b></summary>
 
 - **ダウンロード**：[公式ダウンロードページ](https://openbitfun.com/download) または [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases) から macOS / Windows / Linux 版を入手できます（[ユーザーガイド](https://playbook.openbitfun.com) · [署名検証](./docs/verify-downloads.md)）。
-- **デスクトップをソースから実行**：Node.js 22.12+、pnpm 12.26.0、Rust 1.97+ が必要です（Linux は GTK4 / libadwaita / WebKitGTK 6.0 開発パッケージも必要）。`pnpm install` で NSH CLI（`v0.10.0`）が自動導入されます：
+- **デスクトップをソースから実行**：Node.js 22.12+、pnpm 12.26.0、Rust 1.97+ が必要です（Linux は GTK4 / libadwaita / WebKitGTK 6.0 開発パッケージも必要）。`pnpm install` で NSH CLI（`v0.11.1`）が自動導入され、`pnpm run check:build-prereqs` で環境を事前確認できます。普段のデータと分けて試すには `-- --isolated-data` を付けます：
   ```bash
   pnpm install
   pnpm run desktop:dev
+  # 開発用の分離データディレクトリで起動する場合：
+  pnpm run desktop:dev -- --isolated-data
   ```
-- **CLI / TUI**：`pnpm run cli:install` で導入できます。詳細は [CLI ガイド](./src/apps/cli/README.md) をご覧ください。
+- **CLI / TUI とブラウザー接続**：`pnpm run cli:install` で導入できます（詳細は [CLI ガイド](./src/apps/cli/README.md)）。`openbitfun web` でローカル / LAN ブラウザー接続を開けるほか、[super.openbitfun.com](https://super.openbitfun.com/) からエンドツーエンド暗号化で操作できます。
 - **2.0 ネイティブモバイル（iOS / Android / HarmonyOS）**：デスクトップと同じ NSH UI を共有しています。ビルド手順は [モバイルガイド](./src/apps/mobile-nsh/README.md) を参照してください（1.x の旧モバイル版は [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile) で管理されています）。
+
+</details>
+
+<details>
+<summary><b>アーキテクチャ・開発者ドキュメント</b></summary>
+
+- **リポジトリガイド**：[`AGENTS.md`](./AGENTS.md)（[中文](./AGENTS-CN.md)） · [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- **コアアーキテクチャ**：[プロダクト設計](./docs/architecture/product-architecture.md) · [統一クライアントと OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [NSH ネイティブフロントエンド](./docs/architecture/nsh-frontend.md) · [Rust ビルドと依存境界](./docs/architecture/rust-build-dependency-boundaries.md)
+- **主要機能**：[Deep Review](./docs/architecture/deep-review.md) · [Computer Use](./docs/architecture/computer-use-control.md) · [リモートワークスペース](./docs/features/remote-workspaces.md) · [オフラインタスク委任](./docs/architecture/detached-task-dispatch.md) · [Agent Hooks](./docs/features/agent-hooks.md) · [外部 AI エコシステム連携](./docs/architecture/extensions/external-ai-work-sources-design.md)
 
 </details>
 
@@ -205,9 +217,9 @@ Git インサイトパネル、スライド作業場、定型フォーム——�
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=gcwing%2Fopenbitfun&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=openBitFun%2FOpenBitFun&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=gcwing/openbitfun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
-    <img alt="OpenBitFun Star History Chart" src="https://api.star-history.com/chart?repos=gcwing/openbitfun&amp;type=date&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
+    <img alt="OpenBitFun Star History Chart" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>

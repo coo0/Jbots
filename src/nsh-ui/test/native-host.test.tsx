@@ -141,6 +141,64 @@ test("session export uses Save As on the controller and cancellation stays silen
   expect(backend.reveals.length).toBe(0);
 });
 
+test("HTML export removes hidden options, saves on the controller and resets sensitive choices", async () => {
+  const wire = wireHost(createBackend());
+  const dialogs: Array<Record<string, unknown>> = [];
+  wire.handlers["openbitfun.wireSaveTextFile"] = data => {
+    dialogs.push(data as Record<string, unknown>);
+    return "saved";
+  };
+  const app = await open("./fixtures/nativeApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await showAllSessions(app, "Terminal migration");
+  await app.press("label:sidebar-device-tree >> Terminal migration >> nth=0");
+  const show = async () => {
+    await app.press("thread-actions-trigger >> nth=0");
+    await app.press("session-menu-html-session-2");
+    await app.waitFor("session-html-save");
+  };
+  await show();
+  await app.press("session-html-details");
+  await app.press("session-html-thinking");
+  expect(app.shows("text:Collapsed details are still in the file. Check for credentials and private data before sharing.")).toBe(false);
+  await app.press("session-html-final");
+  await app.press("session-html-save");
+  await app.waitUntil(() => dialogs.length === 1);
+  expect(dialogs[0]).toMatchObject({ mimeType: "text/html;charset=utf-8", text: "<!doctype html><title>Terminal migration</title>" });
+  expect(String(dialogs[0].fileName).endsWith(".html")).toBe(true);
+  const calls = () => wire.invokes.filter(c => c.command === "render_session_html");
+  expect(calls()[0].args.request).toMatchObject({ session_id: "session-2", workspace_id: "workspace-1",
+    operation: { action: "start", options: { scope: "final", details: false, thinking: false, tools: false } } });
+  await show();
+  await app.press("session-html-save");
+  await app.waitUntil(() => dialogs.length === 2);
+  expect(calls()[1].args.request).toMatchObject({ operation: { options: { scope: "full", tools: true, images: true,
+    details: false, thinking: false, zip: false } } });
+});
+
+test("cancelling a ZIP save releases the owner handle without requesting any bytes", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  const actions: string[] = [];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const call = data as { action: string; request: { operation: { action: string } } };
+    if (call.action !== "render_session_html") return invoke(data);
+    actions.push(call.request.operation.action);
+    return { ok: true, value: { kind: "file", id: "zip", size: 1024, missing: 0 } };
+  };
+  const wire = wireHost(backend);
+  wire.handlers["openbitfun.wireSaveStream"] = () => "";
+  const app = await open("./fixtures/nativeApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await showAllSessions(app, "Terminal migration");
+  await app.press("label:sidebar-device-tree >> Terminal migration >> nth=0");
+  await app.press("thread-actions-trigger >> nth=0");
+  await app.press("session-menu-html-session-2");
+  await app.press("session-html-zip");
+  await app.press("session-html-save");
+  await app.waitUntil(() => actions.length >= 2);
+  expect(actions).toEqual(["start", "release"]);
+  expect(app.shows("session-html-save")).toBe(true);
+});
+
 test("seq-numbered events reach the scenes once, and positional commands stay unwrapped", async () => {
   const backend = createBackend();
   const wire = wireHost(backend);
@@ -238,7 +296,10 @@ test("the NSH desktop shell owns the window: menu shortcuts, close press, About 
   // macOS keeps the system's traffic lights; the page draws no window buttons.
   expect(app.shows("label:window-minimize")).toBe(false);
 
-  // Command-B is the View menu's item, not a second page binding: one press, one toggle.
+  // The focused RichEditor passes unused keys to the app keymap. The
+  // matching View menu accelerator must still toggle the sidebar just once.
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "Keep this draft");
   expect(app.shows("label:nav-split-handle")).toBe(true);
   await app.keyboard.press("mod+b");
   await app.waitUntil(() => !app.shows("label:nav-split-handle"));
@@ -255,6 +316,8 @@ test("the NSH desktop shell owns the window: menu shortcuts, close press, About 
   });
   await app.host.send("openbitfun.wireEvents", wire.batch([{ event: "account://settings-applied", payload: { keys: ["app.keybindings"] } }]));
   await app.wait(80);
+  await app.keyboard.press("mod+b");
+  expect(app.shows("label:nav-split-handle")).toBe(true);
   await app.keyboard.press("mod+shift+b");
   await app.waitUntil(() => !app.shows("label:nav-split-handle"));
   await app.keyboard.press("mod+shift+b");

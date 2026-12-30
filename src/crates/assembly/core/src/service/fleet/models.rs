@@ -625,7 +625,7 @@ pub fn finish_response(result: RelayResult) -> anyhow::Result<UnifiedResponse> {
             total_token_count: usage.input_tokens.saturating_add(usage.output_tokens),
             reasoning_token_count: None,
             cached_content_token_count: usage.cached_tokens,
-            cache_creation_token_count: None,
+            cache_creation_token_count: usage.cache_write_tokens,
         }),
         tool_call_completion: Some(completion),
         finish_reason: Some(finish_reason),

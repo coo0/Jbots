@@ -6,16 +6,16 @@ import { backendConnection, fleetActive, invokeCommand } from "../bridge";
 import { forgetComposerDraft } from "../composerDraftStore";
 import { refreshLoadedWorkspacePage } from "../deviceTree";
 import { refreshFleetNavigator } from "../fleetStore";
-import { formatRelativeTime } from "../format";
+import { formatCount, formatRelativeTime } from "../format";
 import { tr } from "../i18n";
 import { phoneUiError } from "./phone/phoneUiError";
 import {
   activeWorkspaceId, applySessionArchive, refreshSessionsSilently, removeSessionFromEvent, sessionKey,
 } from "../state";
-import { layout, palette, radii, space, textStyle } from "../theme";
+import { compactLayout, controlHeight, layout, palette, radii, space, textStyle } from "../theme";
 import { Icon } from "./icons";
 import { FloatingNotice, ModalDialog, pushToast } from "./overlays";
-import { Badge, Button, focusRingStyle, InlineDeleteConfirm, SkeletonBlock } from "./primitives";
+import { Badge, Button, focusRingStyle, InlineDeleteConfirm, LoadingSpinner } from "./primitives";
 import { externalSessionSourceLabel } from "../externalSession";
 import type { WorkspaceActionTarget } from "./workspaceActions";
 
@@ -146,6 +146,8 @@ async function run(kind: "archive" | "delete"): Promise<void> {
   }
 }
 
+const sessionRowMinHeight = () => compactLayout() ? layout.touchTarget : controlHeight.sm;
+
 function SessionRow(props: { row: SessionSummary }): JSX.Element {
   const checked = () => selected().has(props.row.sessionId);
   return (
@@ -158,7 +160,7 @@ function SessionRow(props: { row: SessionSummary }): JSX.Element {
       hoverStyle={{ backgroundColor: palette().panelHover }}
       style={{
         flexDirection: "row", alignItems: "center", gap: space.sm,
-        minHeight: layout.touchTarget, padding: space.sm, borderRadius: radii.md,
+        minHeight: sessionRowMinHeight(), paddingHorizontal: space.sm, paddingVertical: space.xs, borderRadius: radii.md,
         backgroundColor: checked() ? palette().panelHover : "transparent",
         opacity: busy() ? 0.6 : 1, cursor: busy() ? "default" : "pointer",
       }}
@@ -206,6 +208,7 @@ export function WorkspaceSessionBatchDialog(): JSX.Element {
           />
           <InlineDeleteConfirm
             label={tr("sessionBatch.delete")} variant="danger"
+            confirmLabel={tr("sessionBatch.deleteCount", { count: formatCount(selected().size) })}
             size="sm"
             accessibilityLabel="session-batch-delete"
             confirmAccessibilityLabel="session-batch-delete-confirm"
@@ -242,7 +245,7 @@ export function WorkspaceSessionBatchDialog(): JSX.Element {
             {tr("sessionBatch.selection", { count: selected().size, total: rows().length })}
           </Text>
         </View>
-        <If when={loading()}><SkeletonBlock height={layout.touchTarget} /></If>
+        <If when={loading()}><LoadingSpinner /></If>
         <If when={notice()}>
           {message => <FloatingNotice tone="danger" message={message()} />}
         </If>
@@ -254,7 +257,7 @@ export function WorkspaceSessionBatchDialog(): JSX.Element {
           <Text style={textStyle("body", { color: palette().textSecondary })}>{tr("sessionBatch.empty")}</Text>
         </If>
         <List<SessionSummary> viewport="parent" each={rows()} keyExtractor={row => row.sessionId}
-          estimatedItemSize={layout.touchTarget} contentStyle={{ gap: space.md }}>
+          estimatedItemSize={sessionRowMinHeight()} contentStyle={{ gap: space.xs }}>
           {row => <SessionRow row={row()} />}
         </List>
       </View>

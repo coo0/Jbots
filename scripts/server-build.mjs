@@ -34,6 +34,7 @@ function run() {
     cwd: ROOT,
     env: process.env,
     stdio: 'inherit',
+    windowsHide: true,
   });
   if (result.error || result.status !== 0) {
     throw result.error ?? new Error(`Server cargo build exited with status ${result.status}`);

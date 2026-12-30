@@ -8,7 +8,7 @@ import type { MarketListingDetail, Me, MiniAppPermissions } from "../src/types";
 import type { MarketAction, MarketFailure } from "./marketContracts";
 import {
   AppGlyph, compactMarket, DownloadClient, errorText, MarketActionButton, MarketChip, MarketImage,
-  MarketNotice, marketPanel, marketRow, marketWidth, narrowMarket, navigateMarket, requestMarket,
+  MarketLoading, MarketNotice, marketPanel, marketRow, marketWidth, narrowMarket, navigateMarket, requestMarket,
   splitMarket, toMarketFailure, type Translate,
 } from "./marketUi";
 
@@ -142,7 +142,7 @@ export function MarketDetail(props: {
         <Icon name="arrow-left" size={14} tone="muted" /><TextLabel tone="muted" size={11.5}>{t("back")}</TextLabel>
       </Link>
       <If when={failure()} else={
-        <If when={app()} else={<View accessibilityLiveRegion="polite" style={{ padding: 30 }}><TextLabel tone="muted">{t("loading")}</TextLabel></View>}>
+        <If when={app()} else={<MarketLoading t={t} />}>
           {listing => {
             const facts = () => [
               { label: t("requires"), value: `v${listing().minOpenBitFunVersion}+` },

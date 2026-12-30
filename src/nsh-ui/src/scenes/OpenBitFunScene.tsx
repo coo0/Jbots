@@ -452,6 +452,7 @@ function UserBubble(props: { text: string; pending?: boolean }) {
           <View
             role="button"
             accessibilityLabel={expanded() ? tr("session.showLess") : tr("session.showMore")}
+            accessibilityState={{ expanded: expanded() }}
             onPress={() => expanded.set(!expanded())}
             style={{
               alignSelf: "flex-start",
@@ -459,6 +460,7 @@ function UserBubble(props: { text: string; pending?: boolean }) {
               justifyContent: "center",
               paddingHorizontal: space.xs,
               borderRadius: radii.sm,
+              borderCurve: "continuous",
               cursor: "pointer",
               userSelect: "none",
               ...pressTransition(MOTION_DURATION.fast),
@@ -749,7 +751,8 @@ function Thread(props: { height: number }) {
                 height: compactLayout() ? layout.touchTarget : controlHeight.md,
                 alignItems: "center",
                 justifyContent: "center",
-                borderRadius: radii.pill,
+                borderRadius: radii.md,
+                borderCurve: "continuous",
                 borderWidth: 1,
                 borderColor: palette().border,
                 backgroundColor: palette().surfaceElevated,

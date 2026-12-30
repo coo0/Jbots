@@ -2,23 +2,373 @@ use crate::client::utils::{
     build_request_body_subset, is_trim_custom_request_body_mode, merge_json_value,
 };
 use crate::client::AIClient;
-use crate::types::{ReasoningPresetAction, ReasoningPresetDescriptor};
+use crate::types::{Message, ReasoningPresetAction, ReasoningPresetDescriptor};
 use anyhow::{anyhow, Result};
 use reqwest::RequestBuilder;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+/// Recursive key-order skeleton parsed from a validated raw JSON string so
+/// provider serializers (Anthropic `tool_use.input`, Gemini `functionCall.args`)
+/// can replay object properties in the exact order the model emitted rather than
+/// `BTreeMap` alphabetical order.
+#[derive(Debug, Clone)]
+pub(crate) enum JsonKeyOrderNode {
+    Object(Vec<(String, JsonKeyOrderNode)>),
+    Array(Vec<JsonKeyOrderNode>),
+    Primitive,
+}
+
+impl JsonKeyOrderNode {
+    pub(crate) fn parse_str(raw: &str) -> Option<Self> {
+        let mut parser = JsonOrderParser {
+            bytes: raw.as_bytes(),
+            pos: 0,
+        };
+        let node = parser.parse_value(0)?;
+        parser.skip_ws();
+        (parser.pos == parser.bytes.len()).then_some(node)
+    }
+}
+
+struct JsonOrderParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonOrderParser<'a> {
+    const MAX_DEPTH: usize = 64;
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<JsonKeyOrderNode> {
+        if depth > Self::MAX_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        match self.peek()? {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => {
+                self.parse_string()?;
+                Some(JsonKeyOrderNode::Primitive)
+            }
+            b't' => self.consume_literal(b"true").map(|()| JsonKeyOrderNode::Primitive),
+            b'f' => self.consume_literal(b"false").map(|()| JsonKeyOrderNode::Primitive),
+            b'n' => self.consume_literal(b"null").map(|()| JsonKeyOrderNode::Primitive),
+            b'-' | b'0'..=b'9' => {
+                self.skip_number()?;
+                Some(JsonKeyOrderNode::Primitive)
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<JsonKeyOrderNode> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Some(JsonKeyOrderNode::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return None;
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            entries.push((key, val));
+            self.skip_ws();
+            match self.peek()? {
+                b',' => {
+                    self.pos += 1;
+                }
+                b'}' => {
+                    self.pos += 1;
+                    return Some(JsonKeyOrderNode::Object(entries));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<JsonKeyOrderNode> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Some(JsonKeyOrderNode::Array(items));
+        }
+        loop {
+            let item = self.parse_value(depth)?;
+            items.push(item);
+            self.skip_ws();
+            match self.peek()? {
+                b',' => {
+                    self.pos += 1;
+                }
+                b']' => {
+                    self.pos += 1;
+                    return Some(JsonKeyOrderNode::Array(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.peek() != Some(b'"') {
+            return None;
+        }
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b'\\' => {
+                    self.pos += 2;
+                    if self.pos > self.bytes.len() {
+                        return None;
+                    }
+                }
+                b'"' => {
+                    self.pos += 1;
+                    let slice = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+                    return serde_json::from_str::<String>(slice).ok();
+                }
+                _ => self.pos += 1,
+            }
+        }
+        None
+    }
+
+    fn consume_literal(&mut self, lit: &[u8]) -> Option<()> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn skip_number(&mut self) -> Option<()> {
+        let start = self.pos;
+        while self.pos < self.bytes.len()
+            && matches!(
+                self.bytes[self.pos],
+                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
+            )
+        {
+            self.pos += 1;
+        }
+        (self.pos > start).then_some(())
+    }
+}
+
+/// Lookup table of model-emitted raw tool argument key orders derived from
+/// `Message.tool_calls[].raw_arguments`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct RawToolArgsIndex {
+    by_id: HashMap<String, (Value, JsonKeyOrderNode)>,
+    by_name: HashMap<String, Vec<(Value, JsonKeyOrderNode)>>,
+}
+
+impl RawToolArgsIndex {
+    pub(crate) fn from_messages(messages: &[Message]) -> Self {
+        let mut index = Self::default();
+        for msg in messages {
+            let Some(tool_calls) = msg.tool_calls.as_deref() else {
+                continue;
+            };
+            for tc in tool_calls {
+                let Some(raw) = tc.raw_arguments.as_deref() else {
+                    continue;
+                };
+                let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+                    continue;
+                };
+                if !parsed.is_object() {
+                    continue;
+                }
+                let Some(order) = JsonKeyOrderNode::parse_str(raw) else {
+                    continue;
+                };
+                if !tc.id.is_empty() {
+                    index
+                        .by_id
+                        .insert(tc.id.clone(), (parsed.clone(), order.clone()));
+                }
+                if !tc.name.is_empty() {
+                    index
+                        .by_name
+                        .entry(tc.name.clone())
+                        .or_default()
+                        .push((parsed, order));
+                }
+            }
+        }
+        index
+    }
+
+    fn is_empty(&self) -> bool {
+        self.by_id.is_empty() && self.by_name.is_empty()
+    }
+
+    fn lookup(&self, id: Option<&str>, name: Option<&str>, value: &Value) -> Option<&JsonKeyOrderNode> {
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            if let Some((expected, order)) = self.by_id.get(id) {
+                if expected == value {
+                    return Some(order);
+                }
+            }
+        }
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            if let Some(candidates) = self.by_name.get(name) {
+                for (expected, order) in candidates {
+                    if expected == value {
+                        return Some(order);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+struct OrderedRawJsonValue<'a>(&'a Value, &'a JsonKeyOrderNode);
+
+impl Serialize for OrderedRawJsonValue<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match (self.0, self.1) {
+            (Value::Object(map), JsonKeyOrderNode::Object(order)) => {
+                let mut ser = serializer.serialize_map(Some(map.len()))?;
+                let mut emitted = HashSet::with_capacity(map.len());
+                for (key, child_order) in order {
+                    if let Some((k, v)) = map.get_key_value(key) {
+                        if emitted.insert(k.as_str()) {
+                            ser.serialize_entry(k, &OrderedRawJsonValue(v, child_order))?;
+                        }
+                    }
+                }
+                for (k, v) in map {
+                    if emitted.insert(k.as_str()) {
+                        ser.serialize_entry(k, v)?;
+                    }
+                }
+                ser.end()
+            }
+            (Value::Array(items), JsonKeyOrderNode::Array(order_items))
+                if items.len() == order_items.len() =>
+            {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for (item, child_order) in items.iter().zip(order_items.iter()) {
+                    seq.serialize_element(&OrderedRawJsonValue(item, child_order))?;
+                }
+                seq.end()
+            }
+            (other, _) => other.serialize(serializer),
+        }
+    }
+}
+
+struct OrderedMessagesValue<'a>(&'a Value, &'a RawToolArgsIndex);
+
+impl Serialize for OrderedMessagesValue<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self.0 {
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&OrderedMessagesValue(item, self.1))?;
+                }
+                seq.end()
+            }
+            Value::Object(obj) => {
+                // Anthropic `{"type": "tool_use", "id": ..., "name": ..., "input": {...}}`
+                let is_anthropic_tool_use =
+                    obj.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && obj.get("input").is_some_and(Value::is_object);
+                // Gemini `{"name": ..., "id": ..., "args": {...}}` inside `functionCall`
+                let is_gemini_function_call = obj.contains_key("name")
+                    && obj.get("args").is_some_and(Value::is_object)
+                    && obj.len() <= 3;
+
+                let mut map = serializer.serialize_map(Some(obj.len()))?;
+                for (k, v) in obj {
+                    if is_anthropic_tool_use && k == "input" {
+                        let id = obj.get("id").and_then(Value::as_str);
+                        let name = obj.get("name").and_then(Value::as_str);
+                        if let Some(order) = self.1.lookup(id, name, v) {
+                            map.serialize_entry(k, &OrderedRawJsonValue(v, order))?;
+                            continue;
+                        }
+                    } else if is_gemini_function_call && k == "args" {
+                        let id = obj.get("id").and_then(Value::as_str);
+                        let name = obj.get("name").and_then(Value::as_str);
+                        if let Some(order) = self.1.lookup(id, name, v) {
+                            map.serialize_entry(k, &OrderedRawJsonValue(v, order))?;
+                            continue;
+                        }
+                    } else if matches!(k.as_str(), "content" | "parts" | "functionCall" | "contents")
+                    {
+                        map.serialize_entry(k, &OrderedMessagesValue(v, self.1))?;
+                        continue;
+                    }
+                    map.serialize_entry(k, v)?;
+                }
+                map.end()
+            }
+            other => other.serialize(serializer),
+        }
+    }
+}
 
 /// Wire serializer wrapper for provider request bodies that preserves intentional
 /// JSON Schema property ordering inside `tools` and `response_format` (`x-property-order`
-/// first, then `required` order, then remaining keys alphabetically) while leaving
-/// message arrays untouched. Strips internal `x-property-order` metadata before emission.
-pub(crate) struct OrderedRequestBody<'a>(pub(crate) &'a Value);
+/// first, then `required` order, then remaining keys alphabetically) and optionally
+/// preserves model-emitted key ordering in replayed Anthropic/Gemini tool arguments.
+/// Strips internal `x-property-order` metadata before emission.
+pub(crate) struct OrderedRequestBody<'a> {
+    value: &'a Value,
+    raw_tool_args: Option<&'a RawToolArgsIndex>,
+}
 
 impl<'a> OrderedRequestBody<'a> {
     pub(crate) fn new(value: &'a Value) -> Self {
-        Self(value)
+        Self {
+            value,
+            raw_tool_args: None,
+        }
+    }
+
+    pub(crate) fn with_raw_tool_args(
+        value: &'a Value,
+        raw_tool_args: Option<&'a RawToolArgsIndex>,
+    ) -> Self {
+        Self {
+            value,
+            raw_tool_args: raw_tool_args.filter(|idx| !idx.is_empty()),
+        }
     }
 }
 
@@ -125,20 +475,37 @@ impl Serialize for OrderedRequestBody<'_> {
     where
         S: serde::Serializer,
     {
-        match self.0 {
+        match self.value {
             Value::Object(obj) => {
                 let mut map = serializer.serialize_map(Some(obj.len()))?;
                 for (k, v) in obj {
-                    if matches!(
+                    if k == "request" {
+                        if let Some(raw_args) = self.raw_tool_args {
+                            map.serialize_entry(
+                                k,
+                                &OrderedRequestBody {
+                                    value: v,
+                                    raw_tool_args: Some(raw_args),
+                                },
+                            )?;
+                        } else {
+                            map.serialize_entry(k, &OrderedSchemaValue(v))?;
+                        }
+                    } else if matches!(
                         k.as_str(),
                         "tools"
                             | "response_format"
-                            | "request"
                             | "text"
                             | "output_config"
                             | "generationConfig"
                     ) {
                         map.serialize_entry(k, &OrderedSchemaValue(v))?;
+                    } else if matches!(k.as_str(), "messages" | "contents") {
+                        if let Some(raw_args) = self.raw_tool_args {
+                            map.serialize_entry(k, &OrderedMessagesValue(v, raw_args))?;
+                        } else {
+                            map.serialize_entry(k, v)?;
+                        }
                     } else {
                         map.serialize_entry(k, v)?;
                     }
@@ -159,36 +526,24 @@ pub(crate) fn is_generic_reasoning_preset(preset: &ReasoningPresetDescriptor) ->
     preset.execution_provider.as_deref() == Some(GENERIC_REASONING_PROVIDER_ID)
 }
 
-pub(crate) fn is_https_endpoint(raw: &str, host: &str, path: &str) -> bool {
-    reqwest::Url::parse(raw).ok().is_some_and(|url| {
+pub(super) fn official_https_url(raw: &str, host: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(raw).ok().filter(|url| {
         url.scheme() == "https"
             && url.host_str() == Some(host)
             && url.port_or_known_default() == Some(443)
             && url.username().is_empty()
             && url.password().is_none()
-            && (url.path() == path
-                || url
-                    .path()
-                    .strip_prefix(path)
-                    .is_some_and(|suffix| suffix.starts_with('/')))
     })
 }
 
-/// Session affinity is a protocol requirement, independent of OAuth. API-key
-/// clients opt into this header alone at the official Zen/Go inference routes.
-fn uses_opencode_affinity(url: &str) -> bool {
-    is_https_endpoint(url, "opencode.ai", "/zen")
-        && reqwest::Url::parse(url).ok().is_some_and(|url| {
-            matches!(
-                url.path(),
-                "/zen/v1/chat/completions"
-                    | "/zen/v1/responses"
-                    | "/zen/v1/messages"
-                    | "/zen/go/v1/chat/completions"
-                    | "/zen/go/v1/responses"
-                    | "/zen/go/v1/messages"
-            )
-        })
+pub(crate) fn is_https_endpoint(raw: &str, host: &str, path: &str) -> bool {
+    official_https_url(raw, host).is_some_and(|url| {
+        url.path() == path
+            || url
+                .path()
+                .strip_prefix(path)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    })
 }
 
 /// OpenCode requires an affinity header even for standalone calls such as
@@ -198,7 +553,7 @@ pub(crate) fn prepare_request_context(
     client: &AIClient,
     context: Option<crate::types::ModelRequestContext>,
 ) -> Option<crate::types::ModelRequestContext> {
-    if !uses_opencode_affinity(&client.config.request_url)
+    if !super::opencode::uses_affinity(&client.config.request_url)
         || context
             .as_ref()
             .and_then(|context| context.prompt_cache_route_key.as_deref())
@@ -244,7 +599,7 @@ pub(crate) fn apply_affinity_headers(
     else {
         return builder;
     };
-    if !uses_opencode_affinity(url) {
+    if !super::opencode::uses_affinity(url) {
         return builder;
     }
     let Ok(value) = reqwest::header::HeaderValue::from_str(key) else {
@@ -595,9 +950,18 @@ mod tests {
         use super::{apply_affinity_headers, apply_header_policy, prepare_request_context};
         use crate::types::ModelRequestContext;
         let mut generated = std::collections::HashSet::new();
-        for plan in ["zen", "zen/go"] {
-            for wire in ["chat/completions", "responses", "messages"] {
-                let url = format!("https://opencode.ai/{plan}/v1/{wire}");
+        for (chat_base, messages_base) in [
+            ("zen", "zen"),
+            ("zen/go", "zen/go"),
+            ("inference/openai", "inference/anthropic"),
+            ("inference/go/openai", "inference/go/anthropic"),
+        ] {
+            for (base, wire) in [
+                (chat_base, "chat/completions"),
+                (chat_base, "responses"),
+                (messages_base, "messages"),
+            ] {
+                let url = format!("https://opencode.ai/{base}/v1/{wire}");
                 let mut client = request_client(&url);
                 for mode in ["merge", "replace"] {
                     client.config.custom_headers_mode = Some(mode.into());
@@ -682,6 +1046,13 @@ mod tests {
             "https://opencode.ai/zen-other/v1/messages",
             "https://opencode.ai/zen/go/v1/messages/other",
             "https://opencode.ai/zen/go/v1/models",
+            "http://opencode.ai/inference/go/openai/v1/responses",
+            "https://opencode.ai:444/inference/go/openai/v1/responses",
+            "https://opencode.ai.evil.test/inference/go/openai/v1/responses",
+            "https://user:password@opencode.ai/inference/go/openai/v1/responses",
+            "https://opencode.ai/inference-other/v1/responses",
+            "https://opencode.ai/inference/go/openai/v1/models",
+            "https://opencode.ai/inference/go/v1/usage",
             "https://opencode.ai/console/api/config",
         ] {
             let client = request_client(url);
@@ -753,5 +1124,84 @@ mod tests {
                 "expected zeta before alpha inside {marker}, got {slice}"
             );
         }
+    }
+
+    #[test]
+    fn ordered_request_body_preserves_raw_tool_args_key_order_for_anthropic_and_gemini() {
+        let messages = vec![crate::types::Message {
+            role: "assistant".to_string(),
+            content: None,
+            reasoning_content: None,
+            thinking_signature: None,
+            tool_calls: Some(vec![crate::types::ToolCall {
+                id: "call_1".to_string(),
+                name: "edit_file".to_string(),
+                arguments: serde_json::json!({
+                    "alpha": "a",
+                    "zeta": { "second": 2, "first": 1 }
+                }),
+                raw_arguments: Some(
+                    r#"{"zeta":{"second":2,"first":1},"alpha":"a"}"#.to_string(),
+                ),
+            }]),
+            tool_call_id: None,
+            name: None,
+            is_error: None,
+            model_response_replay: None,
+            tool_image_attachments: None,
+        }];
+        let raw_index = super::RawToolArgsIndex::from_messages(&messages);
+
+        let anthropic_body = serde_json::json!({
+            "messages": [{
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "call_1",
+                    "name": "edit_file",
+                    "input": { "alpha": "a", "zeta": { "first": 1, "second": 2 } }
+                }]
+            }]
+        });
+        let anthropic_wire = serde_json::to_string(
+            &super::OrderedRequestBody::with_raw_tool_args(&anthropic_body, Some(&raw_index)),
+        )
+        .expect("anthropic serialize");
+        let input_slice = &anthropic_wire[anthropic_wire.find("\"input\":").unwrap()..];
+        assert!(
+            input_slice.find("\"zeta\"").unwrap() < input_slice.find("\"alpha\"").unwrap(),
+            "Anthropic tool_use.input must keep model-emitted key order: {input_slice}"
+        );
+        assert!(
+            input_slice.find("\"second\"").unwrap() < input_slice.find("\"first\"").unwrap(),
+            "Anthropic nested tool_use.input must keep model-emitted key order: {input_slice}"
+        );
+
+        let gemini_body = serde_json::json!({
+            "contents": [{
+                "role": "model",
+                "parts": [{
+                    "functionCall": {
+                        "id": "call_1",
+                        "name": "edit_file",
+                        "args": { "alpha": "a", "zeta": { "first": 1, "second": 2 } }
+                    }
+                }]
+            }]
+        });
+        let gemini_wire = serde_json::to_string(&super::OrderedRequestBody::with_raw_tool_args(
+            &gemini_body,
+            Some(&raw_index),
+        ))
+        .expect("gemini serialize");
+        let args_slice = &gemini_wire[gemini_wire.find("\"args\":").unwrap()..];
+        assert!(
+            args_slice.find("\"zeta\"").unwrap() < args_slice.find("\"alpha\"").unwrap(),
+            "Gemini functionCall.args must keep model-emitted key order: {args_slice}"
+        );
+        assert!(
+            args_slice.find("\"second\"").unwrap() < args_slice.find("\"first\"").unwrap(),
+            "Gemini nested functionCall.args must keep model-emitted key order: {args_slice}"
+        );
     }
 }

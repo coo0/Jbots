@@ -5,6 +5,7 @@ use crate::types::{
     MIN_MODEL_CONTEXT_WINDOW_TOKENS,
 };
 use log::warn;
+use openbitfun_core_types::ai::opencode;
 pub use openbitfun_core_types::AIConfig;
 
 fn append_endpoint(base_url: &str, endpoint: &str) -> String {
@@ -61,6 +62,10 @@ pub fn resolve_request_url(base_url: &str, provider: &str, model_name: &str) -> 
         return stripped.trim_end_matches('/').to_string();
     }
 
+    if let Some(route) = opencode::resolve(&trimmed, provider) {
+        return route.request_url;
+    }
+
     match provider.trim().to_ascii_lowercase().as_str() {
         "openai" | "nvidia" | "openrouter" => append_endpoint(&trimmed, "chat/completions"),
         "response" | "responses" => append_endpoint(&trimmed, "responses"),
@@ -114,6 +119,19 @@ pub fn gemini_stored_base_url(url: &str) -> String {
 /// every settings surface has written, so it is the one rule hosts apply on
 /// save (see `settings_mutations`).
 pub fn stored_request_url(base_url: &str, provider: &str) -> String {
+    stored_route(base_url, provider).1
+}
+
+/// Return a replacement base only when switching to a different protocol root.
+pub(crate) fn stored_route(base_url: &str, provider: &str) -> (Option<String>, String) {
+    if let Some(route) = opencode::resolve(base_url, provider) {
+        let changed = route.base_url != base_url.trim().trim_end_matches('/');
+        return (changed.then_some(route.base_url), route.request_url);
+    }
+    (None, generic_stored_request_url(base_url, provider))
+}
+
+fn generic_stored_request_url(base_url: &str, provider: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return String::new();
@@ -230,13 +248,22 @@ impl TryFrom<AIModelConfig> for AIConfig {
         )
         .map_err(|error| format!("Model '{}' {error}", other.name))?;
 
-        let request_url = other
-            .request_url
-            .clone()
-            .filter(|url| !url.is_empty())
-            .unwrap_or_else(|| {
+        let saved = other.request_url.as_deref().filter(|url| !url.is_empty());
+        // Older editors could append /messages to the OpenAI base (or the
+        // inverse). Repair only the previous derived value, never an override.
+        let request_url = match opencode::resolve(&other.base_url, &other.provider) {
+            Some(route)
+                if saved.is_none_or(|url| {
+                    url == route.request_url
+                        || url == generic_stored_request_url(&other.base_url, &other.provider)
+                }) =>
+            {
+                route.request_url
+            }
+            _ => saved.map(str::to_owned).unwrap_or_else(|| {
                 resolve_request_url(&other.base_url, &other.provider, &other.model_name)
-            });
+            }),
+        };
 
         let context_window = other
             .context_window
@@ -334,6 +361,59 @@ mod tests {
         model.responses = Some(provider);
         model.provider = "anthropic".into();
         assert!(AIConfig::try_from(model).unwrap().responses.is_none());
+    }
+
+    #[test]
+    fn opencode_preview_probe_and_runtime_agree_and_preserve_overrides() {
+        let openai = "https://opencode.ai/inference/go/openai/v1";
+        let messages = "https://opencode.ai/inference/go/anthropic/v1/messages";
+        for (base, format, expected) in [
+            (openai, "anthropic", messages),
+            (
+                "https://opencode.ai/inference/go/anthropic/",
+                "responses",
+                "https://opencode.ai/inference/go/openai/v1/responses",
+            ),
+            (
+                "https://opencode.ai/inference/openai/v1",
+                "anthropic",
+                "https://opencode.ai/inference/anthropic/v1/messages",
+            ),
+            (
+                "https://opencode.ai/zen/go/v1",
+                "anthropic",
+                "https://opencode.ai/zen/go/v1/messages",
+            ),
+            (
+                "https://opencode.ai/inference/go/openai/v1#",
+                "anthropic",
+                openai,
+            ),
+            (
+                "https://proxy.example/inference/go/openai/v1",
+                "anthropic",
+                "https://proxy.example/inference/go/openai/v1/messages",
+            ),
+        ] {
+            assert_eq!(super::preview_request_url(base, format, "m"), expected);
+            assert_eq!(resolve_request_url(base, format, "m"), expected);
+            assert_eq!(super::stored_request_url(base, format), expected);
+        }
+        let mut model = AIModelConfig {
+            base_url: openai.into(),
+            provider: "anthropic".into(),
+            request_url: Some(format!("{openai}/messages")),
+            ..Default::default()
+        };
+        assert_eq!(
+            AIConfig::try_from(model.clone()).unwrap().request_url,
+            messages
+        );
+        model.request_url = Some("https://proxy.example/custom".into());
+        assert_eq!(
+            AIConfig::try_from(model).unwrap().request_url,
+            "https://proxy.example/custom"
+        );
     }
 
     #[test]

@@ -442,6 +442,8 @@ where
 pub struct BotChatStateRecord {
     pub chat_id: String,
     pub paired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_inbound_ms: Option<i64>,
     #[serde(
         default,
         deserialize_with = "deserialize_workspace_ref",

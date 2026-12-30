@@ -40,26 +40,33 @@ C0a 实现一个构建期 JSONC 产品定义、严格解析器和确定性解析
 目录内）是原生桌面打包读取的品牌图标；声明后图标字节摘要进入 assembly digest（`iconDigest`）。未声明时默认产品使用
 仓库内 OpenBitFun 图标，非默认产品打包时给出明确警告。
 
-C0a 不声称生成可独立发行的完整品牌产品。`dataNamespace` 已隔离 first-party Rust consumer 的产品数据路径；其余品牌资产、
-GUI/TUI 布局、插件/内置扩展选择、Installer/Store target、更新与签名、运行时全量品牌替换仍需由各自真实 owner
-和消费者独立扩展 schema 与组装结果（例如原生更新器目录与更新通道、`sleep_prevention` 的反向域名仍是 OpenBitFun
-固定值；Windows Installer 只安装默认产品的可执行名）。
+C0a 不声称生成可独立发行的完整品牌产品。`dataNamespace` 已隔离 first-party Rust consumer 的产品数据路径，Windows Inno Setup 安装包也已通过 `identity` 参数化应用名、安装目录、图标与主可执行文件名（`${identity.binaryName}.exe`）；其余品牌资产、
+GUI/TUI 布局、插件/内置扩展选择、Store target、更新与签名、运行时全量品牌替换仍需由各自真实 owner
+和消费者独立扩展 schema 与组装结果（例如原生更新器目录与更新通道、`sleep_prevention` 的反向域名，以及辅助的 `openbitfun-rd-service.exe` 远程桌面服务文件名仍是 OpenBitFun 固定值）。
 
 ### 0.1 当前定义与解析契约
 
 产品定义描述一个 family，其中 Desktop 与 CLI 是分别命名、分别消费的成员；Installer 与 Store 是可能的 Desktop
-交付目标，不是独立成员，当前也没有对应实现。schema v1 只接受以下已消费字段：
+交付目标，不是独立成员。schema v1（`products/schemas/product-definition.schema.json`）要求 `schemaVersion`、`productId`、`dataNamespace`、`localeRoot`、`members` 必填，并只接受以下已消费字段（`members.desktop.icons` 为可选）：
 
 ```jsonc
 {
   "$schema": "../schemas/product-definition.schema.json",
   "schemaVersion": 1,
+  "productId": "acme",
+  "dataNamespace": "acme",
   "localeRoot": "./locales",
   "members": {
     "desktop": {
       "displayNameKey": "product.desktop.name",
       "binaryName": "acme-desktop",
-      "bundleId": "com.acme.desktop"
+      "bundleId": "com.acme.desktop",
+      // 可选：声明时三平台路径须同时提供且位于定义目录内
+      "icons": {
+        "macos": "./icons/acme.icns",
+        "windows": "./icons/acme.ico",
+        "linux": "./icons/acme.png"
+      }
     },
     "cli": {
       "displayNameKey": "product.cli.name",
@@ -70,8 +77,8 @@ GUI/TUI 布局、插件/内置扩展选择、Installer/Store target、更新与�
 ```
 
 解析器先校验完整 family、双方 locale key、owned path 与技术 ID，再选择命令对应成员；digest-bearing `assembly`
-只携带 schema/source digest、成员、display-name key、binary/bundle identity、
-locale contract facts 与 assembly digest。
+只携带 schema/source digest、`productId`、`dataNamespace`、成员、display-name key、binary/bundle identity、
+locale contract facts、`iconDigest`（声明 `members.desktop.icons` 时）与 assembly digest。
 构建 adapter 所需的源路径、localized 名称、输出目录和 default-product 标记保留在外围 build context，不扩展成通用
 manifest。相同输入必须产生相同摘要；非默认产品使用 digest-scoped Cargo target 目录，避免复用其他产品的编译期身份。
 
@@ -87,9 +94,7 @@ i18n locale 集合和 key parity。
 - 修改 schema、resolver 或 Desktop/CLI build adapter 行为时，再运行 `pnpm run product:test`；
 - 打包和平台矩阵只在变更触及对应交付路径时运行，不作为产品定义的默认本地预检。
 
-Data Tools 已从产品 family 与 sibling binary 投影中移除，使用自己的版本、Tauri 身份、构建与发布工作流。
-它固定面向 OpenBitFun 数据格式；工具身份与目标数据身份分开。旧定制产品定义应移除 `members.dataMigrator`。
-详见 [数据工具 README](../../src/apps/data-tools/README.zh-CN.md)。
+独立 Tauri 应用 `Data Tools`（原 `src/apps/data-tools`）已从产品 family、sibling binary 投影及仓库中彻底退役并移除（底层数据存储与迁移 library crate 保留在主 workspace 中）。旧定制产品定义应移除 `members.dataMigrator`。
 
 ## 1. 设计结论
 

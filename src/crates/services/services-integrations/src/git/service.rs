@@ -3,7 +3,6 @@ use super::*;
  * Git service implementation
  */
 use git2::{BranchType, Commit, ErrorCode, Repository, StatusOptions};
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
@@ -205,6 +204,21 @@ impl GitService {
             ));
         }
 
+        #[cfg(target_env = "ohos")]
+        if ohos::needs_embedded_git() {
+            return ohos::diff(
+                path.as_ref(),
+                GitDiffParams {
+                    source: Some(base_revision.into()),
+                    target: Some(head_revision.into()),
+                    files: Some(files.to_vec()),
+                    review_safe: Some(true),
+                    ..Default::default()
+                },
+                ohos::patch,
+            )
+            .await;
+        }
         let repo_path = path.as_ref().to_string_lossy();
         let range = format!("{}..{}", base_revision, head_revision);
         let mut args = vec![
@@ -1126,6 +1140,10 @@ impl GitService {
         path: P,
         params: &GitDiffParams,
     ) -> Result<String, GitError> {
+        #[cfg(target_env = "ohos")]
+        if ohos::needs_embedded_git() {
+            return ohos::diff(path.as_ref(), params.clone(), ohos::patch).await;
+        }
         let repo_path = path.as_ref().to_string_lossy();
         let args = build_git_diff_args(params);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1142,6 +1160,21 @@ impl GitService {
         path: P,
         params: &GitChangedFilesParams,
     ) -> Result<Vec<GitChangedFile>, GitError> {
+        #[cfg(target_env = "ohos")]
+        if ohos::needs_embedded_git() {
+            return ohos::diff(
+                path.as_ref(),
+                GitDiffParams {
+                    source: params.source.clone().or_else(|| params.target.clone()),
+                    target: params.source.as_ref().and(params.target.clone()),
+                    staged: params.staged,
+                    review_safe: params.review_safe,
+                    ..Default::default()
+                },
+                ohos::changed,
+            )
+            .await;
+        }
         let repo_path = path.as_ref().to_string_lossy();
         let args = build_git_changed_files_args(params);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1172,6 +1205,10 @@ impl GitService {
 
         let commit_ref = commit.unwrap_or("HEAD");
         let object_spec = format!("{}:{}", commit_ref, file_path);
+        #[cfg(target_env = "ohos")]
+        if ohos::needs_embedded_git() {
+            return ohos::file(path.as_ref(), object_spec).await;
+        }
 
         let args = vec!["show", &object_spec];
 
@@ -1401,24 +1438,21 @@ impl GitService {
         Ok(parse_worktree_list(&output))
     }
 
-    /// Adds a new worktree.
-    ///
-    /// # Parameters
-    /// - `path`: Repository path
-    /// - `branch`: Branch name
-    /// - `create_branch`: Whether to create a new branch
-    ///
-    /// # Returns
-    /// - Newly created worktree information
-    pub async fn add_worktree<P: AsRef<Path>>(
-        path: P,
+    /// Check out a new or existing branch at the absolute path selected by the caller.
+    pub async fn add_worktree(
+        path: &Path,
+        target: &Path,
         branch: &str,
         create_branch: bool,
     ) -> Result<GitWorktreeInfo, GitError> {
-        let repo_path = path.as_ref().to_string_lossy();
-        let repository_path = path.as_ref().to_path_buf();
-        let repository_info = Self::resolve_worktree_repository(path.as_ref()).await?;
-
+        if !target.is_absolute() {
+            return Err(GitError::InvalidPath(
+                "Worktree target must be absolute".into(),
+            ));
+        }
+        let repo_path = path.to_string_lossy();
+        let repository_path = path.to_path_buf();
+        let worktree_path = target.to_path_buf();
         task::spawn_blocking(move || {
             let repository = discover_repository(&repository_path)?;
             match repository.head() {
@@ -1441,23 +1475,16 @@ impl GitService {
                     )));
                 }
             }
-            ensure_worktree_directory_excluded(&repository_info.common_git_dir)
+            Ok::<(), GitError>(())
         })
         .await
         .map_err(|error| GitError::CommandFailed(format!("spawn_blocking join: {error}")))??;
 
-        let worktree_dir = path.as_ref().join(".worktrees");
-        let worktree_path = worktree_dir.join(branch);
-        let worktree_path_str = worktree_path.to_string_lossy().to_string();
-
-        if !worktree_dir.exists() {
-            std::fs::create_dir_all(&worktree_dir).map_err(GitError::IoError)?;
-        }
-
+        let worktree_path_str = worktree_path.to_string_lossy();
         let args = if create_branch {
-            vec!["worktree", "add", "-b", branch, &worktree_path_str]
+            vec!["worktree", "add", "-b", branch, "--", &worktree_path_str]
         } else {
-            vec!["worktree", "add", &worktree_path_str, branch]
+            vec!["worktree", "add", "--", &worktree_path_str, branch]
         };
 
         execute_git_command(&repo_path, &args).await?;
@@ -1535,35 +1562,6 @@ impl GitService {
             duration: Some(duration),
         })
     }
-}
-
-fn ensure_worktree_directory_excluded(common_git_dir: &Path) -> Result<(), GitError> {
-    const WORKTREE_EXCLUDE_PATTERN: &str = ".worktrees/";
-
-    let info_dir = common_git_dir.join("info");
-    std::fs::create_dir_all(&info_dir).map_err(GitError::IoError)?;
-    let exclude_path = info_dir.join("exclude");
-    let existing = match std::fs::read_to_string(&exclude_path) {
-        Ok(existing) => existing,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(GitError::IoError(error)),
-    };
-    if existing
-        .lines()
-        .any(|line| line.trim() == WORKTREE_EXCLUDE_PATTERN)
-    {
-        return Ok(());
-    }
-
-    let mut exclude = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(exclude_path)
-        .map_err(GitError::IoError)?;
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        writeln!(exclude).map_err(GitError::IoError)?;
-    }
-    writeln!(exclude, "{WORKTREE_EXCLUDE_PATTERN}").map_err(GitError::IoError)
 }
 
 #[cfg(test)]
@@ -1727,23 +1725,18 @@ mod review_path_tests {
             "2025-01-01T00:00:00Z",
         );
 
-        let worktree = GitService::add_worktree(directory.path(), "feature-test", true)
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("external checkout");
+        let worktree = GitService::add_worktree(directory.path(), &target, "feature/test", true)
             .await
             .expect("worktree should be created");
 
-        assert_eq!(worktree.branch.as_deref(), Some("feature-test"));
+        assert_eq!(worktree.branch.as_deref(), Some("feature/test"));
         assert!(!worktree.head.is_empty());
         assert!(!worktree.is_main);
-        assert!(Path::new(&worktree.path).is_dir());
-        let exclude = fs::read_to_string(directory.path().join(".git/info/exclude"))
-            .expect("Git exclude file should be readable");
-        assert_eq!(
-            exclude
-                .lines()
-                .filter(|line| line.trim() == ".worktrees/")
-                .count(),
-            1
-        );
+        assert_eq!(Path::new(&worktree.path), target);
+        assert!(target.join("tracked.txt").is_file());
+        assert!(!directory.path().join(".worktrees").exists());
     }
 
     #[tokio::test]
@@ -1751,12 +1744,13 @@ mod review_path_tests {
         let directory = tempfile::tempdir().expect("temporary repository should be created");
         git(directory.path(), &["init"], None);
 
-        let error = GitService::add_worktree(directory.path(), "unborn-test", true)
+        let target = directory.path().join("unborn-test");
+        let error = GitService::add_worktree(directory.path(), &target, "unborn-test", true)
             .await
             .expect_err("unborn worktree creation should be rejected");
 
         assert!(error.to_string().contains("initial commit"));
-        assert!(!directory.path().join(".worktrees").exists());
+        assert!(!target.exists());
         let worktrees = GitService::list_worktrees(directory.path())
             .await
             .expect("worktree list should remain readable");

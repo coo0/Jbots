@@ -622,7 +622,7 @@ async fn run_local_process(
 mod ssh_channel_tests {
     use super::*;
     use russh::server::{Auth, Msg as ServerMsg, Server as _, Session};
-    use russh::{Channel as RusshChannel, ChannelId, CryptoVec};
+    use russh::{Channel as RusshChannel, ChannelId};
     use std::net::SocketAddr;
     use tokio::net::TcpListener;
 
@@ -654,7 +654,6 @@ mod ssh_channel_tests {
         }
     }
 
-    #[async_trait::async_trait]
     impl russh::server::Handler for TestServer {
         type Error = russh::Error;
 
@@ -673,9 +672,11 @@ mod ssh_channel_tests {
         async fn channel_open_session(
             &mut self,
             _channel: RusshChannel<ServerMsg>,
+            reply: russh::server::ChannelOpenHandle,
             _session: &mut Session,
-        ) -> Result<bool, Self::Error> {
-            Ok(true)
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
         }
 
         async fn exec_request(
@@ -687,9 +688,7 @@ mod ssh_channel_tests {
             let handle = session.handle();
             let report = self.report;
             tokio::spawn(async move {
-                let _ = handle
-                    .data(channel, CryptoVec::from_slice(b"workspace output\n"))
-                    .await;
+                let _ = handle.data(channel, "workspace output\n").await;
                 let settle = || tokio::time::sleep(Duration::from_millis(30));
                 match report {
                     ExitReport::EofBeforeExitStatus => {
@@ -730,13 +729,12 @@ mod ssh_channel_tests {
 
     struct TestClient;
 
-    #[async_trait::async_trait]
     impl russh::client::Handler for TestClient {
         type Error = russh::Error;
 
         async fn check_server_key(
             &mut self,
-            _key: &russh_keys::key::PublicKey,
+            _key: &russh::keys::PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
@@ -761,11 +759,7 @@ mod ssh_channel_tests {
         let address = listener
             .local_addr()
             .expect("test SSH listener should report its address");
-        let server_config = Arc::new(russh::server::Config {
-            keys: vec![russh_keys::key::KeyPair::generate_ed25519()
-                .expect("test host key should generate")],
-            ..Default::default()
-        });
+        let server_config = Arc::new(crate::remote_ssh::test_ssh_server_config());
         tokio::spawn(async move {
             let mut server = TestServer { report };
             let _ = server.run_on_socket(server_config, &listener).await;
@@ -779,7 +773,8 @@ mod ssh_channel_tests {
             handle
                 .authenticate_password("tester", "tester")
                 .await
-                .expect("test authentication should complete"),
+                .expect("test authentication should complete")
+                .success(),
             "test server should accept the password"
         );
         let channel = handle

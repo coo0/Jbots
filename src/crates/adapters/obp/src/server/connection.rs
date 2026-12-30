@@ -25,7 +25,7 @@ use super::protocol::{
     HELLO_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     OBP_PROTOCOL_VERSION, PARSE_ERROR, PROTOCOL_MISMATCH, SERVER_CAPABILITIES,
 };
-use super::scope::{check_cloud_agent_call, check_command_rpc, event_visible, Scope};
+use super::scope::{check_cloud_agent_call, check_wire_command_rpc, event_visible, Scope};
 use super::ObpBackend;
 use crate::events::{BackendEvent, EventHub, EVENTS_DROPPED_EVENT};
 
@@ -136,6 +136,8 @@ pub(crate) fn mesh_capabilities(backend: &dyn ObpBackend) -> Vec<&'static str> {
 pub(crate) struct ConnectionContext {
     pub backend: Arc<dyn ObpBackend>,
     pub scope: Scope,
+    /// True only for a direct connection to the local web listener.
+    pub direct_loopback: bool,
     pub instance_id: String,
     pub registry_digest: String,
     pub limits: ConnectionLimits,
@@ -616,6 +618,19 @@ pub(crate) async fn serve(socket: WebSocket, context: ConnectionContext) {
     serve_split(sink, stream, context).await;
 }
 
+// A detached RPC can enqueue a reply before the reader queues its close frame.
+// Check the connection's own stop signal at dequeue, including on global disable.
+async fn next_outgoing(
+    outgoing: &mut mpsc::Receiver<Message>,
+    stop: &watch::Receiver<Option<StopReason>>,
+) -> Option<Message> {
+    let message = outgoing.recv().await?;
+    Some(match *stop.borrow() {
+        Some(reason) => Message::Close(Some(reason.close_frame())),
+        None => message,
+    })
+}
+
 /// Serves one OBP connection over any message transport (a WebSocket's two
 /// halves, or the end-to-end channel of a browser controller, `mesh::e2e`).
 pub(crate) async fn serve_split<K, S, E>(mut sink: K, mut stream: S, context: ConnectionContext)
@@ -624,8 +639,9 @@ where
     S: futures::Stream<Item = Result<Message, E>> + Unpin + Send,
 {
     let (outbox, mut outgoing) = mpsc::channel::<Message>(256);
+    let writer_stop = context.stop.clone();
     let mut writer = tokio::spawn(async move {
-        while let Some(message) = outgoing.recv().await {
+        while let Some(message) = next_outgoing(&mut outgoing, &writer_stop).await {
             let closing = matches!(message, Message::Close(_));
             if sink.send(message).await.is_err() || closing {
                 break;
@@ -1047,7 +1063,12 @@ async fn handle_message(
             }
             let backend = Arc::clone(&context.backend);
             let host_verb = |command: &str| backend.is_account_device_host_verb(command);
-            if let Err(error) = check_command_rpc(&context.scope, &params.command, &host_verb) {
+            if let Err(error) = check_wire_command_rpc(
+                &context.scope,
+                &params.command,
+                &host_verb,
+                context.direct_loopback,
+            ) {
                 log::info!(
                     "OBP call refused for scope: scope={}, command={}",
                     context.scope.wire_name(),
@@ -1492,6 +1513,23 @@ async fn pump_fleet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_preempts_queued_replies() {
+        for reason in [StopReason::Revoked, StopReason::Shutdown] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let (stop, state) = watch::channel(None);
+            tx.send(Message::Text("ok".into())).await.unwrap();
+            assert!(matches!(
+                next_outgoing(&mut rx, &state).await,
+                Some(Message::Text(_))
+            ));
+            tx.send(Message::Text("queued".into())).await.unwrap();
+            stop.send_replace(Some(reason));
+            assert!(matches!(next_outgoing(&mut rx, &state).await,
+                Some(Message::Close(Some(frame))) if frame.code == reason.close_frame().code));
+        }
+    }
 
     fn chunk(seq: u64, session: &str, text: &str) -> Arc<BackendEvent> {
         Arc::new(BackendEvent {

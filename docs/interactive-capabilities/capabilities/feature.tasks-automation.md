@@ -66,7 +66,7 @@ Schedule one-time, interval, or Cron jobs for a workspace. Check the next 24 hou
 4. 在日历上选择日期查看当天的安排，或在任务列表中编辑、暂停和恢复任务
    Select a date on the calendar to see planned runs, or edit, pause, and resume routines in the list
 
-入口 / Entry: 侧栏或手机底部「定时任务」，也可按 ⌘K / Ctrl+K 搜索「定时任务」 / Select Routines in the sidebar or phone tab bar, or press ⌘K / Ctrl+K and search for Routines (`⌘K / Ctrl+K`)
+入口 / Entry: 左侧边栏或手机底部导航「定时任务（Routines）」，也可按 ⌘K / Ctrl+K 搜索「定时任务」 / Select Routines in the left sidebar or phone tab bar, or press ⌘K / Ctrl+K and search "Routines" (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -93,8 +93,8 @@ Schedule one-time, interval, or Cron jobs for a workspace. Check the next 24 hou
 
 - 保持执行宿主在线：定时任务由所属主机（打开中的桌面端，或在后台运行 `openbitfun daemon` 的 CLI）按时触发；电脑关机期间不会隔空运行，重新启动后会恢复后续计划。
   - Keep the host running: schedules fire on the owning machine (an open Desktop app or `openbitfun daemon` on CLI); if the machine was asleep, scheduling resumes cleanly once it starts again.
-- 单次失败不盲目死循环重试：某次定时触发若因模型网络或环境报错失败，会如实记录状态并等待下一次计划时间，不会无限刷爆你的 Token。
-  - No runaway retry storms: if a scheduled occurrence fails, OpenBitFun records the failure cleanly rather than endlessly retrying and burning tokens.
+- 静默报告与失败兜底：将巡检类任务的报告策略设为「按条件静默（conditional）」后，正常无异常的跑批不会打扰你；一旦执行失败、中断或需要审批权限，系统仍会第一时间发出通知。连接旧版对端设备时会自动兼容省略报告策略字段。
+  - Quiet runs with safe fallback: set a monitoring Routine’s report policy to Conditional so uneventful runs stay quiet without unread noise, while failures, interruptions, and permission requests always notify you. Older peer hosts gracefully omit the policy field.
 - 助理也有专属日程：在「个人助理」详情页和「项目资源」页，都可以只看归属于该助理或该项目的定时任务。
   - Scoped views everywhere: both Personal Assistant pages and Project Resources show filtered views of just the jobs owned by that assistant or project.
 

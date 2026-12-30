@@ -1,7 +1,7 @@
 import { effect, reduceMotion, signal, untracked, View, type JSX, type StyleProp, type TextStyle, type ViewProps, type ViewRef, type ViewStyle } from "nsh";
 import { focusPaint, ink, lineBoxHeight, selectedRowFontWeight, sizeToken, space, TextLabel, token, uiFontWeight, useAppearance, type Tone } from "./appearance";
 import { Icon, type LibraryIconName } from "./icon";
-import { MOTION_DURATION, paintTransition, tactileActiveStyle } from "./motion";
+import { MOTION_DURATION, MOTION_SPRING, paintTransition, tactileActiveStyle } from "./motion";
 
 export interface SegmentOption<T extends string> {
   value: T;
@@ -46,11 +46,7 @@ export function SegmentedControl<T extends string>(props: {
   const segmented = () => props.variant === "segmented";
   const border = () => segmented() ? 1 : 0;
   const pad = () => pills() ? 0 : metric(large() || (segmented() && !small()) ? "paddingMd" : "padding");
-  const trackRadius = () => {
-    if (!segmented()) return metric("radius");
-    if (small()) return sizeToken("radius.sm");
-    return sizeToken(large() ? "radius.lg" : "radius.md");
-  };
+  const trackRadius = () => small() ? sizeToken("radius.sm") : metric("radius");
   const itemHeight = () => {
     if (small()) return sizeToken("control.button.xsHeight") - 2 * (pad() + border());
     if (segmented()) {
@@ -61,9 +57,7 @@ export function SegmentedControl<T extends string>(props: {
   };
   const radius = () => {
     if (pills()) return large() ? sizeToken("radius.pill") : metric("pillSegmentRadius");
-    if (!segmented()) return metric("segmentRadius");
-    if (small()) return sizeToken("radius.xs");
-    return sizeToken(large() ? "radius.md" : "radius.sm");
+    return small() ? sizeToken("radius.xs") : metric("segmentRadius");
   };
   const frames = signal<Readonly<Record<string, { x: number; width: number }>>>({});
   const pointer = signal<ViewRef | null>(null);
@@ -74,7 +68,7 @@ export function SegmentedControl<T extends string>(props: {
   let lastAnimatedSelection = untracked(selection);
   const moveThumb = () => {
     if (untracked(frame) && !reduceMotion()) {
-      pointer()?.animateLayout({ type: "linear", duration: MOTION_DURATION.fast });
+      pointer()?.animateLayout({ type: "spring", ...MOTION_SPRING.control });
     }
   };
   // Animate controlled external `props.value` updates as smoothly as pointer presses.
@@ -182,7 +176,7 @@ export function SegmentedControl<T extends string>(props: {
               minWidth: large() ? 18 : 16,
               minHeight: large() ? 18 : 16,
               paddingHorizontal: large() ? 5 : 4,
-              borderRadius: sizeToken("radius.pill"),
+              borderRadius: sizeToken("radius.xs"), borderCurve: "continuous",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,

@@ -7,11 +7,11 @@
 
 import { productService } from "./productLinks";
 import { computed, signal } from "nsh";
-import { invokeCommand, invokeRawCommand } from "./bridge";
+import { backendConnection, invokeCommand, invokeRawCommand } from "./bridge";
 import { tr } from "./i18n";
 import { currentDeviceScopeKey } from "./shared/deviceScope";
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
-import { activeWorkspace, activeWorkspaceId, activeWorkspaceRoot } from "./state";
+import { activeWorkspace, activeWorkspaceId, activeWorkspaceRoot, deviceContext } from "./state";
 
 export type SkillTab = "installed" | "groups" | "marketplace";
 export type SkillScopeFilter = "all" | "builtin" | "user" | "project";
@@ -48,6 +48,7 @@ export interface SkillDiagnostic {
 }
 
 export interface SkillMarketRecord {
+  key: string;
   id: string;
   name: string;
   description: string;
@@ -55,6 +56,7 @@ export interface SkillMarketRecord {
   installs: number;
   url: string;
   installId: string;
+  sourceId?: string;
   marketName?: string;
 }
 
@@ -183,8 +185,10 @@ function normalizeMarketRow(raw: unknown): SkillMarketRecord | null {
   const id = readString(record, ["id", "installId", "install_id"]);
   const name = readString(record, ["name"]) || id;
   const installId = readString(record, ["installId", "install_id"]) || id;
+  const sourceId = readOptionalString(record, ["sourceId", "source_id"]);
   if (!id && !name) return null;
   return {
+    key: sourceId ? `${encodeURIComponent(sourceId)}:${installId}` : id || name,
     id: id || name,
     name,
     description: readString(record, ["description"]),
@@ -192,6 +196,7 @@ function normalizeMarketRow(raw: unknown): SkillMarketRecord | null {
     installs: readNumber(record, ["installs"], 0),
     url: readString(record, ["url"]),
     installId,
+    sourceId,
     marketName: readOptionalString(record, ["marketName", "market_name"]),
   };
 }
@@ -243,7 +248,7 @@ export const marketLoading = signal(false);
 export const marketError = signal<string | null>(null);
 export const marketSourceErrors = signal<string[]>([]);
 export const marketSkills = signal<SkillMarketRecord[]>([]);
-export const marketLoadedKey = signal<string | null>(null);
+let marketDevice: string | undefined;
 export const downloadingPackage = signal<string | null>(null);
 export const recentlyInstalledPackages = signal<string[]>([]);
 
@@ -268,12 +273,7 @@ export const filteredInstalledSkills = computed<SkillRecord[]>(() => {
   });
 });
 
-export const folderInstallUnsupportedReason = computed<string | null>(() => {
-  if (isRemoteWorkspace(activeWorkspace())) {
-    return tr("skills.folderInstallRemoteWorkspace");
-  }
-  return null;
-});
+export const folderInstallUnsupportedReason = computed<string | null>(() => null);
 
 export const installedMarketIds = computed<Set<string>>(() => {
   const ids = new Set<string>(recentlyInstalledPackages());
@@ -485,7 +485,7 @@ export async function inspectSkill(skill: SkillRecord): Promise<void> {
 
   const basePath = skill.path.replace(/\/+$/, "");
   const skillMdPath = `${basePath}/SKILL.md`;
-  const workspaceId = activeWorkspaceId();
+  const workspaceId = !skill.isBuiltin && skill.level === "project" ? activeWorkspaceId() : "";
 
   inspectedSkillLoading.set(true);
   try {
@@ -507,6 +507,7 @@ export async function inspectSkill(skill: SkillRecord): Promise<void> {
 
 export async function removeInstalledSkill(skill: SkillRecord): Promise<void> {
   if (!canDeleteInstalledSkill(skill)) return;
+  const device = deviceContext();
   const workspace = activeWorkspace();
   const workspaceId = workspace?.id ?? activeWorkspaceId() ?? null;
   const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || null;
@@ -519,6 +520,7 @@ export async function removeInstalledSkill(skill: SkillRecord): Promise<void> {
       workspacePath: workspacePath ?? null,
       expectedImportId: null,
     });
+    if (device !== deviceContext()) return;
     confirmDeleteSkillKey.set(null);
     if (inspectedSkillKey() === skill.key) {
       closeSkillInspector();
@@ -526,7 +528,7 @@ export async function removeInstalledSkill(skill: SkillRecord): Promise<void> {
     skillsNotice.set(tr("skills.store.deleted", { name: skill.name }));
     await loadSkillsCatalog(true);
   } catch (error) {
-    skillsNotice.set(error instanceof Error ? error.message : String(error));
+    if (device === deviceContext()) skillsNotice.set(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -568,8 +570,9 @@ export async function validateFolderSkillPath(): Promise<void> {
     return;
   }
   const workspace = activeWorkspace();
-  const workspaceId = workspace?.id ?? activeWorkspaceId() ?? null;
-  const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || null;
+  const remoteWorkspace = isRemoteWorkspace(workspace);
+  const workspaceId = remoteWorkspace ? null : (workspace?.id ?? activeWorkspaceId() ?? null);
+  const workspacePath = remoteWorkspace ? null : (workspace?.rootPath || activeWorkspaceRoot() || null);
 
   validatingFolder.set(true);
   folderInstallError.set(null);
@@ -589,7 +592,10 @@ export async function validateFolderSkillPath(): Promise<void> {
       valid: Boolean(result?.valid),
       name: result?.name,
       description: result?.description,
-      error: result?.error,
+      error: result?.error === "Path does not exist" ? tr("error.notFound")
+        : result?.error === "Path is not a directory" ? tr("skills.notDirectory")
+        : result?.error === "Directory is missing SKILL.md file" ? tr("skills.missingDocument")
+        : result?.error,
     });
   } catch (error) {
     folderValidation.set({
@@ -613,14 +619,20 @@ export async function installFolderSkill(): Promise<void> {
   }
   const level = folderLevel();
   const workspace = activeWorkspace();
-  const workspaceId = workspace?.id ?? activeWorkspaceId() ?? null;
-  const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || null;
+  const remoteWorkspace = isRemoteWorkspace(workspace);
+  const workspaceId = remoteWorkspace ? null : (workspace?.id ?? activeWorkspaceId() ?? null);
+  const workspacePath = remoteWorkspace ? null : (workspace?.rootPath || activeWorkspaceRoot() || null);
 
+  if (level === "project" && remoteWorkspace) {
+    folderInstallError.set(tr("skills.store.remoteProjectUnsupported"));
+    return;
+  }
   if (level === "project" && !workspaceId) {
     folderInstallError.set(tr("skills.store.projectNeedsWorkspace"));
     return;
   }
 
+  const device = deviceContext();
   addingFolderSkill.set(true);
   folderInstallError.set(null);
   try {
@@ -633,11 +645,12 @@ export async function installFolderSkill(): Promise<void> {
       targetName: null,
       expectedSourceFingerprint: null,
     });
+    if (device !== deviceContext()) return;
     const addedName = folderValidation()?.name || sourcePath;
     folderPathInput.set("");
     folderValidation.set(null);
     installDrawerOpen.set(false);
-    skillsNotice.set(tr("skills.store.installed", { name: addedName, level }));
+    skillsNotice.set(tr("skills.store.installed", { name: addedName, level: tr(level === "project" ? "common.project" : "common.user") }));
     await loadSkillsCatalog(true);
   } catch (error) {
     folderInstallError.set(error instanceof Error ? error.message : String(error));
@@ -647,51 +660,44 @@ export async function installFolderSkill(): Promise<void> {
 }
 
 function normalizeMarketResponse(raw: unknown): { skills: SkillMarketRecord[]; sourceErrors: string[] } {
-  if (Array.isArray(raw)) {
-    return {
-      skills: raw.map(normalizeMarketRow).filter((item): item is SkillMarketRecord => item !== null),
-      sourceErrors: [],
-    };
+  // Older hosts answer with a bare array even when diagnostics are requested.
+  const result = (Array.isArray(raw) ? { skills: raw, sourceErrors: [] } : raw) as Record<string, unknown> | null;
+  if (!Array.isArray(result?.skills) || !Array.isArray(result.sourceErrors ?? result.source_errors)) {
+    throw new Error(tr("skills.marketInvalidResponse"));
   }
-  if (raw && typeof raw === "object") {
-    const obj = raw as Record<string, unknown>;
-    const rawSkills = Array.isArray(obj.skills) ? obj.skills : [];
-    const rawErrors = readStringList(obj, ["sourceErrors", "source_errors"]);
-    return {
-      skills: rawSkills.map(normalizeMarketRow).filter((item): item is SkillMarketRecord => item !== null),
-      sourceErrors: rawErrors,
-    };
-  }
-  return { skills: [], sourceErrors: [] };
+  return {
+    skills: result.skills.map(normalizeMarketRow).filter((item): item is SkillMarketRecord => item !== null),
+    sourceErrors: readStringList(result, ["sourceErrors", "source_errors"]),
+  };
 }
 
-export async function loadSkillMarketCatalog(query?: string): Promise<void> {
+export async function loadSkillMarketCatalog(query?: string, sourcesChanged = false): Promise<void> {
   if (!productService("skills")) return;
   const ticket = ++marketLoadTicket;
+  const target = deviceContext();
+  const connection = backendConnection();
+  const isCurrent = () => ticket === marketLoadTicket && target === deviceContext() && connection === backendConnection();
+  const route = { target, requireFleet: Boolean(target), isCurrent };
   const trimmed = (query ?? marketSearchQuery()).trim();
+  if (marketDevice !== target || sourcesChanged) marketSkills.set([]);
+  if (marketDevice !== target) recentlyInstalledPackages.set([]);
+  marketDevice = target;
   marketLoading.set(true);
   marketError.set(null);
   marketSourceErrors.set([]);
 
   try {
-    const raw = trimmed
-      ? await invokeCommand<unknown>("search_skill_market", {
-          query: trimmed,
-          limit: 30,
-          includeDiagnostics: false,
-        })
-      : await invokeCommand<unknown>("list_skill_market", {
-          query: null,
-          limit: 30,
-          includeDiagnostics: false,
-        });
-    if (ticket !== marketLoadTicket) return;
+    const raw = await invokeCommand<unknown>(trimmed ? "search_skill_market" : "list_skill_market", {
+      query: trimmed || null,
+      limit: 30,
+      includeDiagnostics: true,
+    }, route);
+    if (!isCurrent()) return;
     const normalized = normalizeMarketResponse(raw);
     marketSkills.set(normalized.skills);
     marketSourceErrors.set(normalized.sourceErrors);
-    marketLoadedKey.set(`${trimmed}:local`);
   } catch (error) {
-    if (ticket !== marketLoadTicket) return;
+    if (!isCurrent()) return;
     marketSkills.set([]);
     marketError.set(error instanceof Error ? error.message : String(error));
   } finally {
@@ -706,32 +712,40 @@ export async function installMarketSkill(
   level: SkillScopeLevel,
 ): Promise<void> {
   const workspace = activeWorkspace();
-  const workspaceId = workspace?.id ?? activeWorkspaceId() ?? undefined;
-  const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || undefined;
+  const remoteWorkspace = isRemoteWorkspace(workspace);
+  const workspaceId = level === "project"
+    ? (workspace?.id ?? activeWorkspaceId() ?? undefined)
+    : (remoteWorkspace ? undefined : (workspace?.id ?? activeWorkspaceId() ?? undefined));
+  const workspacePath = level === "project"
+    ? (workspace?.rootPath || activeWorkspaceRoot() || undefined)
+    : (remoteWorkspace ? undefined : (workspace?.rootPath || activeWorkspaceRoot() || undefined));
 
   if (level === "project" && !workspaceId) {
     skillsNotice.set(tr("skills.store.openWorkspaceFirst"));
     return;
   }
-  if (level === "project" && workspace?.workspaceKind === "remote") {
+  if (level === "project" && remoteWorkspace) {
     skillsNotice.set(tr("skills.store.remoteProjectUnsupported"));
     return;
   }
 
+  const device = deviceContext();
   const pkg = item.installId || item.id;
-  downloadingPackage.set(pkg);
+  downloadingPackage.set(item.key);
   skillsNotice.set(null);
   marketError.set(null);
   try {
     await invokeCommand<unknown>("download_skill_market", {
       package: pkg,
+      ...(item.sourceId ? { sourceId: item.sourceId } : {}),
       level,
       ...(workspaceId ? { workspaceId, workspacePath } : {}),
     });
+    if (device !== deviceContext()) return;
     recentlyInstalledPackages.update(current =>
       current.includes(pkg) ? current : [...current, pkg],
     );
-    skillsNotice.set(tr("skills.store.marketInstalled", { name: item.name, level }));
+    skillsNotice.set(tr("skills.store.marketInstalled", { name: item.name, level: tr(level === "project" ? "common.project" : "common.user") }));
     await loadSkillsCatalog(true);
   } catch (error) {
     marketError.set(error instanceof Error ? error.message : String(error));

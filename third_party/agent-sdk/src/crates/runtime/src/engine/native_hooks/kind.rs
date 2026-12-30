@@ -21,6 +21,7 @@ pub enum RuntimeHookSource {
         priority: u16,
     },
     UserCommand,
+    ImportedUserCommand,
     ProjectCommand,
     ImportedCommand,
     /// Command handlers activated by a skill invocation in one session.
@@ -41,6 +42,7 @@ impl fmt::Display for RuntimeHookSource {
         match self {
             Self::Builtin { .. } => f.write_str("builtin"),
             Self::UserCommand => f.write_str("user-command"),
+            Self::ImportedUserCommand => f.write_str("imported-user-command"),
             Self::ProjectCommand => f.write_str("project-command"),
             Self::ImportedCommand => f.write_str("imported-command"),
             Self::SkillCommand => f.write_str("skill-command"),

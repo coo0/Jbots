@@ -17,7 +17,9 @@ platform. The default install directory is `~/.local/bin` on macOS/Linux and
 `%LOCALAPPDATA%\OpenBitFun\bin` on Windows. Open a new terminal after installation
 so the updated `PATH` is visible.
 
-Official release archives contain the same `openbitfun` executable.
+Extract an official archive as a whole. Keep its `resources` directory next to
+`openbitfun` or `openbitfun.exe`. It contains the plugin host and the Remote
+Desktop helper, viewer and third-party notices.
 
 The executable carries the web UI that browsers load when they control this
 CLI as a device (`https://super.openbitfun.com/`). The installer and
@@ -100,9 +102,48 @@ commands from starting. Source builds additionally need `pkg-config`,
 SSH/headless sessions and remote workspaces do not fall back to the controller's
 desktop. Detached jobs, ACP and the stdio server do not acquire an implicit GUI
 provider. Peer/mobile control can use the executing CLI host's Agent only when
-that host has a graphical provider and local OS consent; Desktop sharing/preview
-commands are not added to CLI peer capabilities. Shared TUI uses the Shared
-Runtime host's provider, never the controller process's desktop.
+that host has a graphical provider and local OS consent. Shared TUI uses the
+Shared Runtime host's provider.
+
+## Remote Desktop
+
+A signed-in CLI peer can share its own graphical session with another device on
+the same account. This is off by default. Turn it on in a terminal on the host:
+
+```bash
+openbitfun remote-control desktop on      # confirms that it is you
+openbitfun remote-control desktop status
+openbitfun remote-control desktop off     # ends open sessions
+```
+
+The switch is shared with OpenBitFun Desktop for the same OS account and
+profile. On macOS and Linux it asks for this device's login password, typed
+without echo, checked once and not saved. It is never accepted as an argument
+or from a pipe. On Windows, approve the administrator prompt for the OpenBitFun
+remote desktop service instead.
+
+On macOS the command then prints the steps for each missing permission, opens
+the first list in System Settings and shows the file to drag into it in Finder.
+Over SSH it only prints the steps.
+
+Also check `openbitfun daemon remote-control`. Then select the host in the
+controller's device list. When the host is locked, type its password on the
+lock screen in the picture. Linux on Wayland cannot show its lock screen and
+refuses the connection until it is unlocked. A Windows session disconnected by
+closing Remote Desktop or switching the user shows the Windows sign-in screen,
+unless another account is using the screen. A headless server has no screen to
+share.
+
+Remote desktop streaming is powered by the standalone `openbitfun-rustdesk`
+sidecar (built from `https://github.com/bobleer/rustdesk`, branch `openbitfun`),
+supporting HEVC, H.264, VP9, VP8, AV1, and JPEG fallback with adaptive
+resolution, frame rate, and bitrate over OpenBitFun Link.
+
+For a source installation with remote desktop support, set
+`OPENBITFUN_CLI_REMOTE_DESKTOP=1` before running `pnpm run cli:install`. The
+installer downloads the pinned `openbitfun-rustdesk` release, or uses the file
+in `OPENBITFUN_RUSTDESK_BIN`. When installing from a release archive, extract
+the full archive so the executable can find `resources/openbitfun-rustdesk/`.
 
 ## Interactive TUI
 
@@ -486,11 +527,20 @@ openbitfun doctor
 openbitfun health
 ```
 
-Official Linux archive installations perform a small, rate-limited update check
-before interactive startup. Set `behavior.auto_update = false` in CLI config or
-`OPENBITFUN_CLI_DISABLE_AUTO_UPDATE=1` to disable it. Stable updates verify the
-published checksum and, in official builds, the compiled release signing key
-before replacing either entrypoint.
+Official Linux, macOS and Windows archive installations perform a rate-limited
+update check before interactive startup. Set `behavior.auto_update = false` in
+CLI config or `OPENBITFUN_CLI_DISABLE_AUTO_UPDATE=1` to disable it. Updates
+verify the published checksum and archive signature before replacing files.
+
+If Remote Desktop is unavailable after upgrading from an older CLI, run
+`openbitfun update --check` followed by `openbitfun update` on the host. When
+the installed executable matches the current signed release, the updater can
+restore missing or mismatched media files without replacing the executable or
+restarting the daemon. If the release has no media manifest, extract the full
+matching archive again. A `current` link can select an entire installed version.
+Keep `resources`, the media helper and its viewer files inside that installation.
+If they are links or junctions, reinstall the full archive in a fresh directory.
+For a Homebrew installation, use Homebrew to reinstall.
 
 Use `doctor` for product/runtime assembly diagnostics and `health` for required
 capability registration. They do not claim that external Network, Git, or MCP

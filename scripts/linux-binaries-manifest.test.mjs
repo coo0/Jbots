@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { makeReleaseArchives } from './cli/release-fixture.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 
@@ -58,15 +60,13 @@ test('CLI preparation checks all five archive names and hashes, including Window
     'scripts/cli/prepare-release.sh', assets, '2.0.0', 'v2.0.0', 'example/OpenBitFun',
   ], { cwd: repoRoot, encoding: 'utf8', windowsHide: true, env: { ...process.env, OPENBITFUN_SIGNING_KEY: '' } });
   const expected = [];
+  makeReleaseArchives(assets, '2.0.0');
   for (const suffix of ['linux-arm64.tar.gz', 'linux-x64.tar.gz', 'macos-arm64.tar.gz', 'macos-x64.tar.gz', 'windows-x64.zip']) {
     const name = `OpenBitFun-CLI-2.0.0-${suffix}`;
     const file = path.join(assets, name);
-    const line = `${createHash('sha256').update(name).digest('hex')}  ${name}`;
+    const line = `${createHash('sha256').update(fs.readFileSync(file)).digest('hex')}  ${name}`;
     expected.push(line);
-    fs.writeFileSync(file, name);
     fs.writeFileSync(`${file}.sha256`, line + (name.endsWith('.zip') ? '\r\n' : '\n'));
-    fs.writeFileSync(`${file}.sig`, 'archive signature');
-    fs.writeFileSync(`${file}.sha256.sig`, 'checksum signature');
   }
   const result = prepare();
   assert.equal(result.status, 0, result.stderr);
@@ -113,6 +113,7 @@ test('release sync pins Linux metadata to the updater release during latest rota
     source "$SYNC_SCRIPT"
     flock() { return 0; }
     curl() { printf '%s' "$TEST_LATEST_JSON"; }
+    fetch_release_assets() { RELEASE_METADATA_STATUS="ok"; return 0; }
     mirror_linux_binaries() { printf '%s\\n' "$GITHUB_LINUX_BINARIES_URL" >> "$TEST_URLS"; }
     mirror_cli_binaries() { printf '%s\\n' "$GITHUB_CLI_BINARIES_URL" >> "$TEST_URLS"; }
     mirror_dispatch_macos_cli_archives() { :; }
@@ -675,4 +676,513 @@ test('openbitfun sync uses the in-repo script and an overridable lock', () => {
     /LOCK_FILE="\$\{OPENBITFUN_RELEASE_SYNC_LOCK:-\/var\/lock\/openbitfun-release-sync\.lock\}"/,
     'default lock must stay off the Nginx /release/ alias'
   );
+});
+
+function sha256Hex(content) {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+async function createMockGitHubMirrorEnv(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'openbitfun-release-e2e-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+
+  const releases = new Map();
+  let latestTag = null;
+  let nextAssetId = 1000;
+  const downloads = [];
+  const apiStatuses = [];
+  let corruptAssetName = null;
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/releases/latest/download/latest-v1.json') {
+      const rel = latestTag ? releases.get(latestTag) : null;
+      const asset = rel?.assets.get('latest-v1.json');
+      if (!asset) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(asset.body);
+      return;
+    }
+
+    const dlMatch = /^\/releases\/download\/([^/]+)\/(.+)$/.exec(url.pathname);
+    if (dlMatch) {
+      const [, tag, name] = dlMatch;
+      const rel = releases.get(decodeURIComponent(tag));
+      const asset = rel?.assets.get(decodeURIComponent(name));
+      if (!asset) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'Content-Length': String(asset.body.length) });
+        res.end();
+        return;
+      }
+      downloads.push(`${tag}/${name}`);
+      const payload = corruptAssetName === name ? Buffer.from('CORRUPTED-BYTES') : asset.body;
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(payload);
+      return;
+    }
+
+    const apiMatch = /^\/api\/repos\/([^/]+\/[^/]+)\/releases\/tags\/([^/]+)$/.exec(url.pathname);
+    if (apiMatch) {
+      const tag = decodeURIComponent(apiMatch[2]);
+      const rel = releases.get(tag);
+      if (!rel) {
+        apiStatuses.push(404);
+        res.writeHead(404);
+        res.end(JSON.stringify({ message: 'Not Found' }));
+        return;
+      }
+      const payload = JSON.stringify({
+        id: rel.id,
+        tag_name: rel.tag,
+        draft: false,
+        assets: [...rel.assets.values()].map((a) => ({
+          id: a.id,
+          name: a.name,
+          size: a.body.length,
+          state: a.state,
+          updated_at: a.updated_at,
+          digest: a.includeDigest ? `sha256:${sha256Hex(a.body)}` : null,
+          browser_download_url: `${baseUrl}/releases/download/${rel.tag}/${a.name}`,
+        })),
+      });
+      const etag = `W/"${sha256Hex(payload)}"`;
+      if (req.headers['if-none-match'] === etag) {
+        apiStatuses.push(304);
+        res.writeHead(304, { ETag: etag });
+        res.end();
+        return;
+      }
+      apiStatuses.push(200);
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: etag });
+      res.end(payload);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('unhandled');
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(resolve);
+  }));
+
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const releaseDir = path.join(temp, 'release');
+  const lockFile = path.join(temp, 'sync.lock');
+
+  function makeAsset(name, content, opts = {}) {
+    const body = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    return {
+      id: ++nextAssetId,
+      name,
+      body,
+      state: opts.state ?? 'uploaded',
+      updated_at: opts.updated_at ?? `2026-12-12T00:00:${String(nextAssetId % 60).padStart(2, '0')}Z`,
+      includeDigest: opts.includeDigest ?? true,
+    };
+  }
+
+  function addRelease({ id, tag, version, files = {}, notes = 'release notes', includeCliManifest = false, includeX64Dmg = false, overrideLinuxSha256 = null, includeDigest = true }) {
+    const relBase = `${baseUrl}/releases/download/${tag}`;
+    const assets = new Map();
+    const put = (name, content, opts = {}) => {
+      assets.set(name, makeAsset(name, content, { includeDigest, ...opts }));
+    };
+
+    const linuxCliName = `OpenBitFun-CLI-${version}-linux-x64.tar.gz`;
+    const linuxCliBytes = Buffer.from(files[linuxCliName] ?? `linux-cli-${version}-v1`);
+    put(linuxCliName, linuxCliBytes);
+    put(`${linuxCliName}.sha256`, `${overrideLinuxSha256 ?? sha256Hex(linuxCliBytes)}  ${linuxCliName}\n`);
+    put(`${linuxCliName}.sig`, `sig-${linuxCliName}`);
+    put(`${linuxCliName}.sha256.sig`, `sig-sha-${linuxCliName}`);
+
+    const linuxManifest = {
+      schemaVersion: 1,
+      version,
+      tag,
+      platforms: {
+        'linux-x86_64': {
+          target: 'x86_64-unknown-linux-gnu',
+          cli: {
+            filename: linuxCliName,
+            url: `${relBase}/${linuxCliName}`,
+            sha256Url: `${relBase}/${linuxCliName}.sha256`,
+            sigUrl: `${relBase}/${linuxCliName}.sig`,
+            sha256SigUrl: `${relBase}/${linuxCliName}.sha256.sig`,
+          },
+        },
+      },
+    };
+    put('linux-binaries-v1.json', `${JSON.stringify(linuxManifest, null, 2)}\n`);
+
+    if (includeCliManifest) {
+      const winCliName = `OpenBitFun-CLI-${version}-windows-x64.zip`;
+      const winCliBytes = Buffer.from(files[winCliName] ?? `win-cli-${version}-v1`);
+      put(winCliName, winCliBytes);
+      put(`${winCliName}.sha256`, `${sha256Hex(winCliBytes)}  ${winCliName}\n`);
+      put(`${winCliName}.sig`, `sig-${winCliName}`);
+      put(`${winCliName}.sha256.sig`, `sig-sha-${winCliName}`);
+      const cliManifest = {
+        schemaVersion: 1,
+        version,
+        tag,
+        platforms: {
+          'windows-x86_64': {
+            target: 'x86_64-pc-windows-msvc',
+            cli: {
+              filename: winCliName,
+              url: `${relBase}/${winCliName}`,
+              sha256Url: `${relBase}/${winCliName}.sha256`,
+              sigUrl: `${relBase}/${winCliName}.sig`,
+              sha256SigUrl: `${relBase}/${winCliName}.sha256.sig`,
+            },
+          },
+        },
+      };
+      put('cli-binaries-v1.json', `${JSON.stringify(cliManifest, null, 2)}\n`);
+    }
+
+    const macAppName = `OpenBitFun-Desktop-${version}-macos-arm64.app.tar.gz`;
+    const dmgName = `OpenBitFun-Desktop-${version}-macos-arm64.dmg`;
+    const winZipName = `OpenBitFun-Desktop-${version}-windows-x64.zip`;
+    const winExeName = `OpenBitFun-Desktop-${version}-windows-x64.exe`;
+    put(macAppName, files[macAppName] ?? `mac-app-${version}-v1`);
+    put(dmgName, files[dmgName] ?? `mac-dmg-${version}-v1`);
+    put(`${dmgName}.sig`, files[`${dmgName}.sig`] ?? `mac-dmg-sig-${version}-v1`);
+    put(winZipName, files[winZipName] ?? `win-zip-${version}-v1`);
+    put(winExeName, files[winExeName] ?? `win-exe-${version}-v1`);
+    put(`${winExeName}.sig`, files[`${winExeName}.sig`] ?? `win-exe-sig-${version}-v1`);
+
+    const manualInstallers = {
+      'windows-x86_64': {
+        url: `${relBase}/${winExeName}`,
+        signature_url: `${relBase}/${winExeName}.sig`,
+      },
+      'darwin-aarch64': {
+        url: `${relBase}/${dmgName}`,
+        signature_url: `${relBase}/${dmgName}.sig`,
+      },
+    };
+
+    if (includeX64Dmg) {
+      const x64Dmg = `OpenBitFun-Desktop-${version}-macos-x64.dmg`;
+      put(x64Dmg, files[x64Dmg] ?? `mac-x64-dmg-${version}-v1`);
+      put(`${x64Dmg}.sig`, files[`${x64Dmg}.sig`] ?? `mac-x64-dmg-sig-${version}-v1`);
+      manualInstallers['darwin-x86_64'] = {
+        url: `${relBase}/${x64Dmg}`,
+        signature_url: `${relBase}/${x64Dmg}.sig`,
+      };
+    }
+
+    const latestManifest = {
+      version,
+      notes,
+      pub_date: '2026-12-22T00:00:00Z',
+      platforms: {
+        'darwin-aarch64': { url: `${relBase}/${macAppName}`, signature: 'sig-v1' },
+        'darwin-aarch64-nsh': { url: `${relBase}/${macAppName}`, signature: 'sig-v1' },
+        'windows-x86_64-nsh': {
+          url: `${relBase}/${winZipName}`,
+          signature: 'sig-win-zip',
+          setup: { url: `${relBase}/${winExeName}`, signature: 'sig-win-exe' },
+        },
+      },
+      manual_installers: manualInstallers,
+    };
+    put('latest-v1.json', `${JSON.stringify(latestManifest, null, 2)}\n`);
+
+    const rel = { id, tag, version, assets, put };
+    releases.set(tag, rel);
+    latestTag = tag;
+    return rel;
+  }
+
+  function runSync(extraEnv = {}) {
+    return new Promise((resolve, reject) => {
+      const child = spawn('bash', [path.join(repoRoot, 'scripts/openbitfun-release-sync.sh')], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          OPENBITFUN_RELEASE_CHANNEL: 'stable',
+          OPENBITFUN_GITHUB_RELEASE_ROOT: `${baseUrl}/releases/latest/download`,
+          OPENBITFUN_GITHUB_API_URL: `${baseUrl}/api`,
+          OPENBITFUN_GITHUB_REPOSITORY: 'openBitFun/OpenBitFun',
+          OPENBITFUN_MIRROR_BASE_URL: 'https://openbitfun.test/release',
+          WEBSITE_RELEASE_DIR: releaseDir,
+          OPENBITFUN_RELEASE_SYNC_LOCK: lockFile,
+          OPENBITFUN_MAX_RETRIES: '2',
+          OPENBITFUN_RETRY_DELAY: '0',
+          ...extraEnv,
+        },
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+      child.on('error', reject);
+      child.on('close', (status) => resolve({ status, stdout, stderr }));
+    });
+  }
+
+  return {
+    baseUrl,
+    releaseDir,
+    releases,
+    downloads,
+    apiStatuses,
+    addRelease,
+    makeAsset,
+    runSync,
+    setLatestTag(tag) { latestTag = tag; },
+    setCorruptAsset(name) { corruptAssetName = name; },
+  };
+}
+
+test('release sync refreshes partially replaced assets in place without re-downloading unchanged files', async (t) => {
+  const env = await createMockGitHubMirrorEnv(t);
+  const rel = env.addRelease({ id: 1001, tag: 'v2.0.0', version: '2.0.0' });
+
+  const first = await env.runSync();
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.equal(
+    env.downloads.filter((d) => d === 'v2.0.0/OpenBitFun-Desktop-2.0.0-macos-arm64.app.tar.gz').length,
+    1,
+    'duplicate platform URL must only download once'
+  );
+  assert.equal(
+    env.downloads.filter((d) => d === 'v2.0.0/OpenBitFun-Desktop-2.0.0-windows-x64.exe').length,
+    1,
+    'setup + manual_installers shared Windows installer must only download once'
+  );
+  assert.equal(
+    fs.readFileSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-arm64.dmg'), 'utf8'),
+    'mac-dmg-2.0.0-v1'
+  );
+
+  env.downloads.length = 0;
+  env.apiStatuses.length = 0;
+  const second = await env.runSync();
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.deepEqual(env.apiStatuses, [304]);
+  assert.deepEqual(env.downloads, []);
+  assert.match(second.stdout, /Already mirroring 2\.0\.0; nothing to fetch/);
+
+  env.downloads.length = 0;
+  env.apiStatuses.length = 0;
+  rel.put('OpenBitFun-Desktop-2.0.0-macos-arm64.dmg', 'mac-dmg-2.0.0-FIXED');
+  rel.put('OpenBitFun-Desktop-2.0.0-macos-arm64.dmg.sig', 'mac-dmg-sig-2.0.0-FIXED');
+  const fixedLinuxCli = Buffer.from('linux-cli-2.0.0-FIXED');
+  rel.put('OpenBitFun-CLI-2.0.0-linux-x64.tar.gz', fixedLinuxCli);
+  rel.put(
+    'OpenBitFun-CLI-2.0.0-linux-x64.tar.gz.sha256',
+    `${sha256Hex(fixedLinuxCli)}  OpenBitFun-CLI-2.0.0-linux-x64.tar.gz\n`
+  );
+  const updatedLatest = JSON.parse(rel.assets.get('latest-v1.json').body.toString('utf8'));
+  updatedLatest.notes = 'hotfix notes';
+  rel.put('latest-v1.json', `${JSON.stringify(updatedLatest, null, 2)}\n`);
+
+  const third = await env.runSync();
+  assert.equal(third.status, 0, third.stdout + third.stderr);
+  assert.deepEqual(env.apiStatuses, [200]);
+  assert.deepEqual(
+    env.downloads.filter((d) => !d.endsWith('-v1.json')).sort(),
+    [
+      'v2.0.0/OpenBitFun-CLI-2.0.0-linux-x64.tar.gz',
+      'v2.0.0/OpenBitFun-CLI-2.0.0-linux-x64.tar.gz.sha256',
+      'v2.0.0/OpenBitFun-Desktop-2.0.0-macos-arm64.dmg',
+      'v2.0.0/OpenBitFun-Desktop-2.0.0-macos-arm64.dmg.sig',
+    ]
+  );
+  assert.equal(
+    fs.readFileSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-arm64.dmg'), 'utf8'),
+    'mac-dmg-2.0.0-FIXED'
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(env.releaseDir, 'latest-v1.json'), 'utf8')).notes,
+    'hotfix notes'
+  );
+
+  env.downloads.length = 0;
+  env.apiStatuses.length = 0;
+  const fourth = await env.runSync();
+  assert.equal(fourth.status, 0, fourth.stdout + fourth.stderr);
+  assert.deepEqual(env.apiStatuses, [304]);
+  assert.deepEqual(env.downloads, []);
+});
+
+test('release sync detects same-size asset replacement even when GitHub digest is null', async (t) => {
+  const env = await createMockGitHubMirrorEnv(t);
+  const rel = env.addRelease({
+    id: 1002,
+    tag: 'v2.0.0',
+    version: '2.0.0',
+    includeDigest: false,
+    files: { 'OpenBitFun-Desktop-2.0.0-macos-arm64.dmg': 'AAAA' },
+  });
+
+  assert.equal((await env.runSync()).status, 0);
+  env.downloads.length = 0;
+  rel.put('OpenBitFun-Desktop-2.0.0-macos-arm64.dmg', 'BBBB', { includeDigest: false });
+  const second = await env.runSync();
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.deepEqual(
+    env.downloads.filter((d) => !d.endsWith('-v1.json')),
+    ['v2.0.0/OpenBitFun-Desktop-2.0.0-macos-arm64.dmg']
+  );
+  assert.equal(
+    fs.readFileSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-arm64.dmg'), 'utf8'),
+    'BBBB'
+  );
+});
+
+test('release sync handles a deleted and recreated release under the same tag and prunes removed assets', async (t) => {
+  const env = await createMockGitHubMirrorEnv(t);
+  env.addRelease({ id: 2001, tag: 'v2.0.0', version: '2.0.0', includeX64Dmg: true });
+
+  assert.equal((await env.runSync()).status, 0);
+  assert.equal(fs.existsSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-x64.dmg')), true);
+
+  env.downloads.length = 0;
+  env.addRelease({
+    id: 2002,
+    tag: 'v2.0.0',
+    version: '2.0.0',
+    includeX64Dmg: false,
+    files: {
+      'OpenBitFun-Desktop-2.0.0-windows-x64.exe': 'win-exe-2.0.0-RECREATED',
+      'OpenBitFun-Desktop-2.0.0-macos-arm64.app.tar.gz': 'mac-app-2.0.0-RECREATED',
+    },
+  });
+
+  const recreated = await env.runSync();
+  assert.equal(recreated.status, 0, recreated.stdout + recreated.stderr);
+  assert.deepEqual(
+    env.downloads.filter((d) => !d.endsWith('-v1.json')).sort(),
+    [
+      'v2.0.0/OpenBitFun-Desktop-2.0.0-macos-arm64.app.tar.gz',
+      'v2.0.0/OpenBitFun-Desktop-2.0.0-windows-x64.exe',
+    ]
+  );
+  assert.equal(fs.existsSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-x64.dmg')), false);
+  const state = JSON.parse(
+    fs.readFileSync(path.join(env.releaseDir, '2.0.0', '.openbitfun-release-assets.json'), 'utf8')
+  );
+  assert.equal(state.release.id, 2002);
+});
+
+test('release sync refreshes stale files after rollback and same-tag recreation', async (t) => {
+  const env = await createMockGitHubMirrorEnv(t);
+  env.addRelease({ id: 3001, tag: 'v1.0.13', version: '1.0.13' });
+  assert.equal((await env.runSync()).status, 0);
+
+  env.addRelease({ id: 3002, tag: 'v2.0.0', version: '2.0.0' });
+  assert.equal((await env.runSync()).status, 0);
+
+  env.releases.delete('v2.0.0');
+  env.setLatestTag('v1.0.13');
+  env.downloads.length = 0;
+  const rollback = await env.runSync();
+  assert.equal(rollback.status, 0, rollback.stdout + rollback.stderr);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(env.releaseDir, 'latest-v1.json'), 'utf8')).version,
+    '1.0.13'
+  );
+  assert.deepEqual(env.downloads.filter((d) => !d.endsWith('-v1.json')), []);
+
+  env.downloads.length = 0;
+  env.addRelease({
+    id: 3003,
+    tag: 'v2.0.0',
+    version: '2.0.0',
+    files: { 'OpenBitFun-Desktop-2.0.0-windows-x64.exe': 'win-exe-2.0.0-REBUILT' },
+  });
+  const republish = await env.runSync();
+  assert.equal(republish.status, 0, republish.stdout + republish.stderr);
+  assert.equal(
+    fs.readFileSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-windows-x64.exe'), 'utf8'),
+    'win-exe-2.0.0-REBUILT'
+  );
+});
+
+test('release sync keeps the live mirror intact when an update is still uploading, corrupted, or checksum-mismatched', async (t) => {
+  const env = await createMockGitHubMirrorEnv(t);
+  const rel = env.addRelease({ id: 4001, tag: 'v2.0.0', version: '2.0.0' });
+  assert.equal((await env.runSync()).status, 0);
+
+  const winExePath = path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-windows-x64.exe');
+  const linuxCliPath = path.join(env.releaseDir, '2.0.0', 'OpenBitFun-CLI-2.0.0-linux-x64.tar.gz');
+
+  rel.put('OpenBitFun-Desktop-2.0.0-windows-x64.exe', 'win-exe-uploading', { state: 'starter' });
+  const uploading = await env.runSync();
+  assert.notEqual(uploading.status, 0);
+  assert.equal(fs.readFileSync(winExePath, 'utf8'), 'win-exe-2.0.0-v1');
+  assert.equal(
+    fs.readdirSync(path.join(env.releaseDir, '2.0.0')).some((f) => f.startsWith('.staging-')),
+    false
+  );
+
+  rel.put('OpenBitFun-Desktop-2.0.0-windows-x64.exe', 'win-exe-2.0.0-v2');
+  env.setCorruptAsset('OpenBitFun-Desktop-2.0.0-windows-x64.exe');
+  const corrupted = await env.runSync();
+  assert.notEqual(corrupted.status, 0);
+  assert.equal(fs.readFileSync(winExePath, 'utf8'), 'win-exe-2.0.0-v1');
+  env.setCorruptAsset(null);
+
+  rel.put('OpenBitFun-Desktop-2.0.0-windows-x64.exe', 'win-exe-2.0.0-v1');
+  rel.put('OpenBitFun-CLI-2.0.0-linux-x64.tar.gz', 'linux-cli-2.0.0-bad-sha');
+  rel.put(
+    'OpenBitFun-CLI-2.0.0-linux-x64.tar.gz.sha256',
+    `${'0'.repeat(64)}  OpenBitFun-CLI-2.0.0-linux-x64.tar.gz\n`
+  );
+  const badSha = await env.runSync();
+  assert.notEqual(badSha.status, 0);
+  assert.equal(fs.readFileSync(linuxCliPath, 'utf8'), 'linux-cli-2.0.0-v1');
+});
+
+test('release sync migrates a legacy mirror without state file and picks up async cli-binaries-v1.json', async (t) => {
+  const env = await createMockGitHubMirrorEnv(t);
+  env.addRelease({ id: 5001, tag: 'v2.0.0', version: '2.0.0', includeCliManifest: false });
+  assert.equal((await env.runSync()).status, 0);
+
+  fs.rmSync(path.join(env.releaseDir, '2.0.0', '.openbitfun-release-assets.json'));
+  fs.writeFileSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-arm64.dmg'), 'STALE-DMG');
+
+  env.downloads.length = 0;
+  const migrated = await env.runSync();
+  assert.equal(migrated.status, 0, migrated.stdout + migrated.stderr);
+  assert.deepEqual(
+    env.downloads.filter((d) => !d.endsWith('-v1.json')),
+    ['v2.0.0/OpenBitFun-Desktop-2.0.0-macos-arm64.dmg']
+  );
+  assert.equal(
+    fs.readFileSync(path.join(env.releaseDir, '2.0.0', 'OpenBitFun-Desktop-2.0.0-macos-arm64.dmg'), 'utf8'),
+    'mac-dmg-2.0.0-v1'
+  );
+
+  env.downloads.length = 0;
+  env.addRelease({ id: 5001, tag: 'v2.0.0', version: '2.0.0', includeCliManifest: true });
+  const cliLanded = await env.runSync();
+  assert.equal(cliLanded.status, 0, cliLanded.stdout + cliLanded.stderr);
+  assert.deepEqual(
+    env.downloads.filter((d) => !d.endsWith('-v1.json')).sort(),
+    [
+      'v2.0.0/OpenBitFun-CLI-2.0.0-windows-x64.zip',
+      'v2.0.0/OpenBitFun-CLI-2.0.0-windows-x64.zip.sha256',
+      'v2.0.0/OpenBitFun-CLI-2.0.0-windows-x64.zip.sha256.sig',
+      'v2.0.0/OpenBitFun-CLI-2.0.0-windows-x64.zip.sig',
+    ]
+  );
+  assert.equal(fs.existsSync(path.join(env.releaseDir, 'cli-binaries-v1.json')), true);
 });

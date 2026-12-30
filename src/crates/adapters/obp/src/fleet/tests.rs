@@ -1032,6 +1032,59 @@ async fn legacy_index_cache_round_trip() {
 }
 
 #[tokio::test]
+async fn navigator_sort_is_per_request_and_preserves_assistants() {
+    let fleet = fleet();
+    let mut assistant = workspace("p", "Personal");
+    assistant.kind = FleetWorkspaceKind::Assistant;
+    fleet.local.put_workspace(assistant);
+    // ws-a (alpha) has no creation timestamp, like a legacy owner.
+    for (id, name, opened, accessed) in [
+        ("b", "Bravo", 20, 10),
+        ("c", "charlie", 10, 30),
+        ("d", "Delta", 30, 20),
+    ] {
+        let mut row = workspace(id, name);
+        row.opened_at_ms = Some(opened);
+        row.last_accessed_ms = accessed;
+        fleet.local.put_workspace(row);
+    }
+    fleet.sync.refresh_local().await.unwrap();
+    for (request, expected) in [
+        (
+            json!({"workspaceSort":"nameAsc"}),
+            ["p", "ws-a", "b", "c", "d"],
+        ),
+        (
+            json!({"workspaceSort":"nameDesc"}),
+            ["p", "d", "c", "b", "ws-a"],
+        ),
+        (
+            json!({"workspaceSort":"createdAsc"}),
+            ["p", "c", "b", "d", "ws-a"],
+        ),
+        (
+            json!({"workspaceSort":"createdDesc"}),
+            ["p", "d", "b", "c", "ws-a"],
+        ),
+        (json!({}), ["p", "c", "d", "b", "ws-a"]),
+    ] {
+        let result = fleet
+            .router
+            .handle("fleet_navigator", json!({"request": request}))
+            .await
+            .unwrap()
+            .unwrap();
+        let view: FleetNavigator = serde_json::from_value(result).unwrap();
+        let ids: Vec<_> = device(&view, "dev-a")
+            .workspaces
+            .iter()
+            .map(|w| w.workspace_id.as_str())
+            .collect();
+        assert_eq!(ids, expected, "{request}");
+    }
+}
+
+#[tokio::test]
 async fn router_serves_navigator_prompts_and_digest() {
     let fleet = fleet();
     with_peer(&fleet, "dev-b", "B", &[("ws-1", "s1")]).await;
@@ -1066,6 +1119,43 @@ async fn router_serves_navigator_prompts_and_digest() {
         .unwrap();
     assert!(prompts["prompts"].as_array().unwrap().is_empty());
     let _ = &fleet.local;
+}
+
+#[tokio::test]
+async fn router_never_sends_local_unlock_settings_to_a_peer() {
+    use crate::server::Scope;
+
+    let fleet = fleet();
+    with_peer(&fleet, "dev-b", "B", &[]).await;
+    fleet.sync.refresh_local().await.unwrap();
+    fleet.transport.calls.lock().unwrap().clear();
+    for scope in [
+        Scope::Owner,
+        Scope::AccountDevice {
+            device_id: "dev-c".into(),
+        },
+    ] {
+        for command in [
+            "remote_desktop_set_unlock",
+            "remote_desktop_unlock_status",
+            "remote_desktop_local_setup",
+            "permission_guide",
+        ] {
+            let request = FleetCallRequest {
+                target: Some("dev-b".into()),
+                command: command.into(),
+                args: json!({ "request": { "password": "test-only" } }),
+            };
+            let err = fleet
+                .router
+                .fleet_call_for_scope(&scope, request)
+                .await
+                .unwrap_err();
+            assert!(err.message.starts_with(FLEET_NESTED_CALL));
+            assert!(!err.message.contains("test-only"));
+        }
+    }
+    assert!(fleet.transport.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

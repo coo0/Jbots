@@ -11,16 +11,16 @@ title_en: "Editor"
 
 > 设置 / Setting
 
-按外观、行为、显示、高级四大分区精细调校代码字体、缩进换行、Minimap 缩略图与自动格式化，并支持通过智能体调整底层自动保存策略。
+调校代码编辑器字体、字号、行高、缩进换行、行号、空白字符、当前行高亮与自动格式化，并支持通过智能体调整底层自动保存策略。
 
-Tune code typography, indentation, word wrap, minimap, and auto-formatting across Appearance, Behavior, Display, and Advanced sections, plus underlying autosave policy via Agent.
+Tune code editor font, size, line height, indentation, word wrap, line numbers, whitespace markers, active-line highlight, and auto-formatting, plus underlying autosave via Agent.
 
 ## 适用场景 / When to use it
 
 - 审查智能体生成的宽行 Diff 或阅读 Markdown 文档时不想频繁左右拖滚动条，开启“自动换行（on）”并把编辑器字号调到顺眼的 15 px。
   - Reviewing wide diffs or Markdown docs alongside chat? Enable Word Wrap (`on`) and bump editor font size to 15 px so you never have to scroll horizontally.
-- 在分栏模式下右边开着聊天、左边看代码觉得横向空间寸土寸金，关掉 Minimap 缩略图立刻给代码正文多腾出一截视野。
-  - Working in a side-by-side split pane on a laptop? Turn off the Minimap to reclaim extra horizontal room for code.
+- 在分栏模式下右边开着聊天、左边看代码觉得横向空间紧张：开启「自动换行（on）」并把字号调到 13–14 px，不用反复左右横滚。
+  - Working in a narrow side-by-side split pane? Enable word wrap and dial in a crisp 13–14 px font size so wide lines stay readable without horizontal scrolling.
 - 同时维护 2 空格前端仓库与 4 空格后端仓库，保持“自动检测缩进”开启，打开旧文件按原仓库规矩走，新建文件则使用你设定的默认缩进。
   - Juggling 2-space frontend repos and 4-space backend repos? Keep Detect Indentation enabled so existing files keep their native style while new files use your default tab size.
 
@@ -34,10 +34,10 @@ Tune code typography, indentation, word wrap, minimap, and auto-formatting acros
   - Configure editor behavior: tab size, space indentation, auto-detected indentation, word wrap, line numbers, and smooth scrolling
   - 说明：对应“行为”分区：默认 4 空格缩进、开启自动识别已有文件缩进、关闭长行换行、显示常规行号并启用平滑滚动（Vim 习惯用户可将行号切为 `relative` 相对行号）。
   - Why & how: Matches the Behavior section: defaults to 4-space indentation, auto-detect indentation on open, word wrap off, standard line numbers (switchable to `relative`), and smooth scrolling.
-- **智能体可直接控制 / Direct Agent control** · 调整编辑器显示：Minimap 缩略图、空白字符渲染、当前行高亮与底部滚动边界
-  - Control editor display: minimap, whitespace rendering, current-line highlight, and scroll-beyond-last-line
-  - 说明：对应“显示”分区：Minimap 默认停靠右侧（支持按比例/填充/适配三种尺寸），空白字符默认仅在选中文本时显现（`selection`），“滚过最后一行”默认关闭（可在“行为”分区切换）。
-  - Why & how: Matches Display controls: right-docked minimap (on by default with proportional/fill/fit modes), selection-only whitespace markers, active-line highlight, and scroll-beyond-last-line.
+- **智能体可直接控制 / Direct Agent control** · 调整编辑器显示：空白字符渲染、当前行高亮、底部滚动边界（及 Minimap 兼容项）
+  - Control editor display: whitespace rendering, current-line highlight, scroll-beyond-last-line (and Minimap compat)
+  - 说明：对应「显示」分区：控制空白字符显现策略、当前行高亮与底部留白；缩略图（Minimap）在原生 NSH 编辑器中当前显示为不可用，底层配置仍为兼容保留。
+  - Why & how: Matches Display controls for whitespace rendering, active-line highlight, and scroll-beyond-last-line; Minimap is currently marked unavailable in the native NSH editor while retaining its config fields for compatibility.
 - **智能体可直接控制 / Direct Agent control** · 调整高级编辑能力：语义高亮、括号配色、保存/粘贴格式化、空白清理与底层自动保存
   - Control advanced editing: semantic highlighting, bracket colors, format on save/paste, whitespace trimming, and underlying autosave
   - 说明：对应“高级”分区的 5 个可视化开关（默认均开启）；此外底层自动保存默认采用延迟 1000 ms（`afterDelay`）策略，虽不在本设置页展示图形开关，但可直接让智能体或通过配置文件修改。
@@ -45,14 +45,14 @@ Tune code typography, indentation, word wrap, minimap, and auto-formatting acros
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“编程与开发 → 编辑器”
-   Open Settings (⌘, / Ctrl+,) and go to Programming & Development → Editor
-2. 依次在“外观、行为、显示、高级”四个分区调整字体、缩进、Minimap 与格式化开关
-   Adjust font, indentation, minimap, and formatting controls across Appearance, Behavior, Display, and Advanced
-3. 所有控件修改后会自动保存，并即时同步到已打开的代码编辑器标签页
-   Every change saves automatically and updates open code editor tabs immediately
+1. 打开设置（⌘, / Ctrl+,），进入「设备 → 编辑器」
+   Open Settings (⌘, / Ctrl+,) and go to Device → Editor
+2. 依次在「外观、行为、显示」分区调整字体、缩进、自动换行、行号与空白字符渲染
+   Adjust typography, indentation, word wrap, line numbers, and whitespace display across Appearance, Behavior, and Display
+3. 所有修改即时保存并同步到已打开的编辑器标签页
+   Every change saves immediately and updates open code editor tabs
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 编程与开发 → 编辑器 / Settings (⌘, / Ctrl+,) → Programming & Development → Editor (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 编辑器 / Settings (⌘, / Ctrl+,) → Device → Editor (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -76,9 +76,9 @@ Tune code typography, indentation, word wrap, minimap, and auto-formatting acros
 | 自动换行 / Word wrapping | `off` / `on` / `wordWrapColumn` / `bounded` | 选择不换行（off，默认）、按视口换行（on）、按固定列宽换行（wordWrapColumn）或取较小值（bounded）。 | Choose `off` (default), viewport wrap (`on`), `wordWrapColumn`, or `bounded`. |
 | 行号显示 / Line numbers | `on` / `off` / `relative` / `interval` | 选择常规行号（on，默认）、隐藏（off）、相对行号（relative）或每 10 行间隔显示（interval）。 | Choose `on` (default), `off`, `relative`, or 10-line `interval` numbering. |
 | 平滑滚动 / Smooth scrolling | `boolean` | 为代码滚动启用平滑过渡动画（默认开启）。 | Animate vertical scrolling smoothly inside code buffers (on by default). |
-| 显示 Minimap / Show minimap | `boolean` | 显示或隐藏代码侧边全景缩略图（默认开启）。 | Show or hide the code overview minimap (on by default). |
-| Minimap 位置 / Minimap side | `left` / `right` | 将代码缩略图停靠在编辑器右侧（right，默认）或左侧（left）。 | Dock the minimap on the `right` (default) or `left` edge of the editor. |
-| Minimap 大小 / Minimap size | `proportional` / `fill` / `fit` | 选择按比例缩放（proportional，默认）、填满高度（fill）或自适应高度（fit）。 | Choose `proportional` (default), `fill`, or `fit` minimap scaling. |
+| 显示 Minimap / Show minimap | `boolean` | 兼容保留项：记录代码缩略图开关（当前原生 NSH 编辑器暂不渲染 Minimap）。 | Compatibility option storing the minimap toggle (currently marked unavailable in the native NSH editor). |
+| Minimap 位置 / Minimap side | `left` / `right` | 兼容保留项：记录缩略图停靠方向 `right` / `left`（当前原生 NSH 编辑器暂不渲染 Minimap）。 | Compatibility option storing minimap docking side (`right` / `left`; currently unavailable in the native NSH editor). |
+| Minimap 大小 / Minimap size | `proportional` / `fill` / `fit` | 兼容保留项：记录缩略图缩放模式 `proportional` / `fill` / `fit`（当前原生 NSH 编辑器暂不渲染 Minimap）。 | Compatibility option storing minimap scaling (`proportional` / `fill` / `fit`; currently unavailable in the native NSH editor). |
 | 显示空白字符 / Render whitespace | `none` / `boundary` / `selection` / `trailing` / `all` | 选择仅选区显示（selection，默认）、不显示（none）、行尾/词间边界（boundary）、行尾（trailing）或全部（all）。 | Render spaces and tabs for `selection` only (default), `none`, `boundary`, `trailing`, or `all`. |
 | 当前行高亮 / Current-line highlight | `none` / `gutter` / `line` / `all` | 选择仅高亮代码行（line，默认）、仅行号栏（gutter）、整行（all）或关闭（none）。 | Highlight `line` (default), `gutter`, `all`, or `none` for the active cursor line. |
 | 滚过最后一行 / Scroll beyond last line | `boolean` | 允许将文件末尾继续向上滚动到视口中部（默认关闭，位于“行为”分区）。 | Allow scrolling past the final line of a file (off by default, shown under Behavior in the UI). |
@@ -94,8 +94,8 @@ Tune code typography, indentation, word wrap, minimap, and auto-formatting acros
 
 - “把编辑器字号改成 15，开启自动换行”
   - “Set the editor font size to 15 and turn on word wrap”
-- “关闭编辑器的 Minimap 缩略图”
-  - “Hide the code editor minimap”
+- “把代码编辑器字号调到 15 px 并开启自动换行”
+  - “Set the code editor font size to 15 px and enable word wrap”
 - “把自动保存延迟改成 2000 毫秒”
   - “Change the editor autosave delay to 2000 ms”
 
@@ -105,8 +105,8 @@ Tune code typography, indentation, word wrap, minimap, and auto-formatting acros
   - Wondering why Autosave has no toggle on this page? Delayed autosave (`afterDelay`, `1000` ms) is active under the hood by default — if you prefer strictly manual `⌘S / Ctrl+S` saves, just ask the Agent to set editor autosave to `off`.
 - 当“自动检测缩进”开启时，已有文件会优先沿用文件自身的 2 空格或 Tab 风格；只有新建空文件或无法判断时才会回退到你设定的 Tab 宽度。
   - While Detect Indentation is enabled, existing files preserve their own 2-space or tab style; your configured Tab Size acts as the fallback for brand-new files.
-- 这里的字号只作用于代码编辑器；想把左侧目录树和聊天气泡的字一起调大，请去“应用与界面 → 外观 → 界面字号”。
-  - Editor Font Size affects code buffers only; to scale sidebar labels and chat messages, adjust UI Font Size in Application & Interface → Appearance.
+- 这里的字号只作用于代码编辑器；想把侧边栏和聊天气泡的字一起调大，请去「设置 → 偏好设置 → 外观 → 界面字号」。另外，缩略图（Minimap）目前在原生 NSH 编辑器中暂不可用，相关配置字段仅为兼容保留。
+  - Editor Font Size affects code buffers only; scale sidebar and chat text under Settings → Preferences → Appearance. Note that Minimap is currently marked unavailable in the native NSH editor, while its config keys remain preserved for compatibility.
 
 关联条目 / Related: `feature.files-editor`, `setting.application.appearance`, `setting.application.shortcuts`, `setting.application.terminal`
 

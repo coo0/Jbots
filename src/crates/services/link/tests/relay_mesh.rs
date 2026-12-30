@@ -11,13 +11,8 @@ use openbitfun_link::config::{DeviceNodeConfig, RelayNodeConfig};
 use openbitfun_link::{LinkNode, MeshCredentials, MeshRoute, NodeOptions, NodeProfile, NodeRole};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+mod support;
+use support::free_port;
 
 fn random_hex(len: usize) -> String {
     use rand::Rng;
@@ -118,6 +113,35 @@ async fn wait_for_peer(node: &LinkNode, device: &str, within: Duration) -> bool 
     false
 }
 
+/// Waits until `from` knows `to` under the address `to` holds and nobody else holds it.
+/// Two devices joining at the same moment can pick one DHCP address; the next allocation
+/// round moves them apart, and a stream opened before that reaches the wrong node.
+async fn wait_for_unique_address(
+    from: &LinkNode,
+    to: &LinkNode,
+    to_device: &str,
+    within: Duration,
+) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        let own = to.refresh_status().await.virtual_ip;
+        let status = from.refresh_status().await;
+        if let Some(own) = own {
+            let holders: Vec<&str> = status
+                .peers
+                .iter()
+                .filter(|peer| peer.virtual_ip == own)
+                .map(|peer| peer.hostname.as_str())
+                .collect();
+            if holders == [to_device] && status.virtual_ip.as_ref() != Some(&own) {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
+}
+
 async fn echo_round_trip(from: &LinkNode, to: &LinkNode, to_device: &str) -> Duration {
     let mut listener = to
         .bind(
@@ -146,11 +170,19 @@ async fn echo_round_trip(from: &LinkNode, to: &LinkNode, to_device: &str) -> Dur
         .await
         .unwrap();
     assert_eq!(stream.peer_device(), Some(to_device));
-    let payload: Vec<u8> = (0..200_000u32).map(|value| (value % 251) as u8).collect();
+    // Larger than both TCP windows. Drain the echo while writing, otherwise
+    // neither endpoint can advance once its receive buffer fills.
+    let payload: Vec<u8> = (0..1_048_577u32).map(|value| (value % 251) as u8).collect();
     let started = Instant::now();
-    stream.write_all(&payload).await.unwrap();
     let mut echoed = vec![0u8; payload.len()];
-    stream.read_exact(&mut echoed).await.unwrap();
+    let (mut rx, mut tx) = tokio::io::split(&mut stream);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(tx.write_all(&payload), rx.read_exact(&mut echoed))
+    })
+    .await
+    .expect("bidirectional Link transfer stalled")
+    .unwrap();
+    drop((rx, tx));
     let elapsed = started.elapsed();
     assert_eq!(echoed, payload);
     stream.shutdown().await.unwrap();
@@ -221,7 +253,7 @@ async fn devices_meet_through_a_gated_relay_and_exchange_streams() {
     assert_eq!(peer.route, Some(MeshRoute::RelayedServer), "{status:?}");
     assert_eq!(status.relay_nodes.len(), 1, "{status:?}");
     let relayed = echo_round_trip(&a, &b, "dev-b").await;
-    eprintln!("relayed 200 KB echo: {relayed:?}");
+    eprintln!("relayed 1 MiB + 1 byte echo: {relayed:?}");
 
     // 1b. The server-side gateway joins the account network as its own
     // member and opens a stream to a device (the browser path).
@@ -338,6 +370,12 @@ async fn devices_meet_through_a_gated_relay_and_exchange_streams() {
         a_status.peer("dev-b").map(|peer| peer.role),
         Some(NodeRole::Device)
     );
+    assert_eq!(
+        a.controller_peer_id("phone-1").await,
+        Some(a_status.peer("phone-1").unwrap().peer_id.parse().unwrap())
+    );
+    assert_eq!(a.controller_peer_id("dev-b").await, None);
+    assert_eq!(a.controller_peer_id("unknown").await, None);
     // The controller's advertised name reaches the devices.
     assert_eq!(
         a_status
@@ -367,7 +405,7 @@ async fn devices_meet_through_a_gated_relay_and_exchange_streams() {
     assert!(wait_for_peer(&phone, "dev-b", Duration::from_secs(40)).await);
     assert_eq!(phone.refresh_status().await.role, NodeRole::Controller);
     let from_phone = echo_round_trip(&phone, &b, "dev-b").await;
-    eprintln!("controller 200 KB echo: {from_phone:?}");
+    eprintln!("controller 1 MiB + 1 byte echo: {from_phone:?}");
     phone.stop().await;
 
     // 2. Inbound virtual TCP reaches only the OBP port range: a service on
@@ -417,24 +455,27 @@ async fn devices_meet_through_a_gated_relay_and_exchange_streams() {
         false,
     )
     .await;
+    // Link ids are also registry keys. A 32-byte hostname truncation would
+    // silently lose both this member's ticket and its route identity.
+    let long_device = "d".repeat(64);
     let d = start_device(
         &network,
         &secret,
         &relay_url,
-        "dev-d",
-        Some(good_token(&network, "dev-d")),
+        &long_device,
+        Some(good_token(&network, &long_device)),
         Some(free_port()),
         false,
     )
     .await;
-    assert!(wait_for_peer(&c, "dev-d", Duration::from_secs(40)).await);
+    assert!(wait_for_peer(&c, &long_device, Duration::from_secs(40)).await);
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut route = None;
     while Instant::now() < deadline {
         route = c
             .refresh_status()
             .await
-            .peer("dev-d")
+            .peer(&long_device)
             .and_then(|peer| peer.route);
         if matches!(route, Some(MeshRoute::DirectLan)) {
             break;
@@ -442,8 +483,39 @@ async fn devices_meet_through_a_gated_relay_and_exchange_streams() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert_eq!(route, Some(MeshRoute::DirectLan), "{:?}", c.status());
+    // `c` and `d` joined together, and `d` dials next.
+    assert!(
+        wait_for_unique_address(&d, &c, "dev-c", Duration::from_secs(40)).await,
+        "dev-d never saw dev-c at an address of its own: {:?}",
+        d.status()
+    );
     let direct = echo_round_trip(&d, &c, "dev-c").await;
-    eprintln!("direct 200 KB echo: {direct:?}");
+    eprintln!("direct 1 MiB + 1 byte echo: {direct:?}");
+
+    // 5. Virtual UDP datagrams over the direct LAN path used by native RustDesk.
+    let c_udp = c
+        .bind_udp(
+            openbitfun_link::MESH_REMOTE_DESKTOP_PORT_FIRST,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    let d_udp = d.bind_udp(0, Duration::from_secs(10)).await.unwrap();
+    let c_addr = c_udp.local_addr();
+    let payload = vec![0x5Au8; openbitfun_link::LINK_UDP_SAFE_PAYLOAD_BYTES];
+    d_udp.send_to(&payload, c_addr).await.unwrap();
+    let mut recv_buf = vec![0u8; 2048];
+    let (n, from) = tokio::time::timeout(Duration::from_secs(10), c_udp.recv_from(&mut recv_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&recv_buf[..n], payload.as_slice());
+    c_udp.send_to(b"pong-rd", from).await.unwrap();
+    let (n2, _) = tokio::time::timeout(Duration::from_secs(10), d_udp.recv_from(&mut recv_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&recv_buf[..n2], b"pong-rd");
 
     for node in [a, b, c, d, relay] {
         node.stop().await;

@@ -19,7 +19,7 @@ export function toolInputRecord(input: unknown): Record<string, unknown> {
 
 const reviewWorkerTools = new Set(["task", "agentspawn", "agentfork"]);
 
-export function reviewProgressTool(name: string, input: unknown): { kind: "report" } | { kind: "check"; label: string } | null {
+export function reviewProgressTool(name: string, input: unknown): { kind: "report" } | { kind: "check" } | null {
   const tool = normalizeToolName(name);
   if (tool === "submitcodereview") return { kind: "report" };
   if (tool !== "launchreviewagent" && !reviewWorkerTools.has(tool)) return null;
@@ -27,8 +27,9 @@ export function reviewProgressTool(name: string, input: unknown): { kind: "repor
   const role = args.subagent_type ?? args.subagentType ?? args.agent_type ?? args.agentType;
   const reviewer = typeof role === "string" ? role.trim() : "";
   if (tool !== "launchreviewagent" && !reviewer.startsWith("Review")) return null;
-  const description = typeof args.description === "string" ? args.description.trim() : "";
-  return { kind: "check", label: description || reviewer };
+  // Review progress titles must come only from runtime-sanitized `focusedReviewDisplayLabel`
+  // (or a generic localized check title), never raw model launch arguments.
+  return { kind: "check" };
 }
 
 /** The gateway's target is a display identity. Keep the original call id for detail reads. */

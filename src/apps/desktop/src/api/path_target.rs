@@ -160,6 +160,7 @@ pub async fn resolve_desktop_path_target(
         return Err(unresolved_openbitfun_uri_error(raw_path));
     }
 
+    let workspace_id = workspace_id.map(str::trim).filter(|id| !id.is_empty());
     let connection = match workspace_id {
         Some(id) => app_state
             .workspace_service
@@ -723,7 +724,7 @@ pub async fn rename_path(
 
             app_state
                 .filesystem_service
-                .move_file(
+                .rename_new(
                     &old_resolved_path.to_string_lossy(),
                     &new_resolved_path.to_string_lossy(),
                 )
@@ -736,7 +737,7 @@ pub async fn rename_path(
                 .await
                 .map_err(|e| format!("Remote file service not available: {}", e))?;
             remote_fs
-                .rename(&entry.connection_id, old_path, new_path)
+                .rename_new(&entry.connection_id, old_path, new_path)
                 .await
                 .map_err(|e| format!("Failed to rename remote file: {}", e))
         }
@@ -835,15 +836,11 @@ pub async fn create_empty_file(
     )
     .await?
     {
-        DesktopPathTarget::Local { resolved_path, .. } => {
-            let options = FileOperationOptions::default();
-            app_state
-                .filesystem_service
-                .write_file_with_options(&resolved_path.to_string_lossy(), "", options)
-                .await
-                .map(|_| ())
-                .map_err(|e| format!("Failed to create file: {}", e))
-        }
+        DesktopPathTarget::Local { resolved_path, .. } => app_state
+            .filesystem_service
+            .create_empty_file(&resolved_path.to_string_lossy())
+            .await
+            .map_err(|e| format!("Failed to create file: {}", e)),
         DesktopPathTarget::Remote {
             requested_path,
             entry,
@@ -853,7 +850,7 @@ pub async fn create_empty_file(
                 .await
                 .map_err(|e| format!("Remote file service not available: {}", e))?;
             remote_fs
-                .write_file(&entry.connection_id, &requested_path, b"")
+                .create_empty_file(&entry.connection_id, &requested_path)
                 .await
                 .map_err(|e| format!("Failed to create remote file: {}", e))
         }
@@ -888,7 +885,7 @@ pub async fn create_directory(
                 .await
                 .map_err(|e| format!("Remote file service not available: {}", e))?;
             remote_fs
-                .create_dir_all(&entry.connection_id, &requested_path)
+                .create_dir_with_parents(&entry.connection_id, &requested_path)
                 .await
                 .map_err(|e| format!("Failed to create remote directory: {}", e))
         }

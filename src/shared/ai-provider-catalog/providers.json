@@ -391,8 +391,9 @@
           "label": "default",
           "id": "default",
           "api_format": "openai",
-          "base_url": "https://opencode.ai/zen/go/v1",
+          "base_url": "https://opencode.ai/inference/go/openai/v1",
           "trusted_for_auto_detection": true,
+          "trusted_aliases": ["https://opencode.ai/zen/go/v1"],
           "is_default": true
         }
       ],

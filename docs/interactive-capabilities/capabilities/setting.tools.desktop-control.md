@@ -11,9 +11,9 @@ title_en: "Desktop control (Computer Use)"
 
 > 设置 / Setting
 
-管理智能体操作原生桌面应用界面的“允许桌面控制”总开关，清晰核查并引导授予系统“辅助功能”与“屏幕录制”权限，在可控安全边界内完成跨应用自动化。
+管理智能体操作原生桌面界面的「允许桌面控制」总开关、系统「辅助功能 / 屏幕录制」权限，以及面向本机脚本与外部集成的本地 HTTP 任务控制端口与工作区 Token 授权。
 
-Manage the Allow desktop control master switch for native desktop GUI automation, inspect Accessibility and Screen Recording OS grants, and jump straight to system privacy settings.
+Manage the Allow desktop control switch and OS Accessibility / Screen Recording grants, plus the desktop Local HTTP external task-control endpoint and per-workspace Bearer tokens.
 
 ## 适用场景 / When to use it
 
@@ -21,13 +21,15 @@ Manage the Allow desktop control master switch for native desktop GUI automation
   - Testing a native desktop app, mobile simulator, or GUI tool that has no CLI or web port: verify both Accessibility and Screen Recording show Granted here, then turn on Allow desktop control.
 - 平时只写代码、希望彻底杜绝智能体触碰鼠标键盘：直接关闭本页的“允许桌面控制”开关，即使系统层面曾经授过权，智能体也无法发起桌面控制。
   - Locking down desktop input during regular coding: turn off Allow desktop control on this page—agents immediately lose desktop control even if OS permissions remain granted.
+- 想让本机 CI 钩子、Raycast 或浏览器扩展向特定工作区安全提交任务：在页面底部开启「本机外部控制」，只勾选目标工作区并签发独立 Token，用完随时一键撤销。
+  - Need a local script, launcher, or extension to submit tasks to one specific repo? Enable Local external control at the bottom of this page, scope a named token to that workspace only, and revoke it anytime.
 
 ## 完整功能清单 / Everything included
 
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 为本机集成授权工作区
   - Authorize workspaces for local integrations
-  - 说明：启用本机 HTTP 接口，为每个集成创建或撤销令牌。外部任务在桌面会话中运行。
-  - Why & how: Enable local HTTP access and issue or revoke workspace-scoped integration tokens. Submitted tasks run in desktop sessions.
+  - 说明：仅在本机桌面宿主提供：开启 localhost HTTP 端口后，可按名称与工作区集合签发一次性可见的 Bearer Token（可选来源限制），并随时撤销单条授权。
+  - Why & how: Available on local desktop hosts: enable a localhost HTTP listener, issue workspace-scoped Bearer tokens with an optional origin restriction, and revoke grants individually anytime.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 查看“允许桌面控制”开关及“辅助功能”、“屏幕录制”系统授权状态并完成授权
   - Inspect Allow desktop control plus Accessibility and Screen Recording grants and authorize in OS settings
   - 说明：在 macOS 上需同时授予“辅助功能”（用于模拟点击与键盘输入）和“屏幕录制”（用于截取目标画面）才能完整运行桌面自动化；未就绪时可直接点击“系统设置”跳转授权。
@@ -39,14 +41,14 @@ Manage the Allow desktop control master switch for native desktop GUI automation
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“工具与集成 → 浏览器与桌面控制”并查看“桌面控制”区块
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, go to Tools & Integrations → Browser & Desktop Control, and locate Desktop control
-2. 检查“辅助功能”与“屏幕录制”两项状态；若有未授权项，点击“系统设置”在“隐私与安全性”中勾选允许 OpenBitFun（macOS 修改屏幕录制权限后按提示重新打开应用生效）
-   Check Accessibility and Screen Recording status; if either is missing, click System settings to enable OpenBitFun under Privacy & Security (reopening the app if macOS prompts after granting Screen Recording)
-3. 返回本页开启“允许桌面控制”开关；实际会话中优先共享单个目标应用窗口（App Sharing），并在用完后随时关闭
-   Turn on Allow desktop control here; during tasks, prefer single-window App Sharing over full-screen control and switch Allow desktop control off anytime you finish
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 浏览器与桌面控制」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings and go to Device → Browser and desktop control
+2. 在「桌面控制」区块核查「辅助功能」与「屏幕录制」授权状态并开启「允许桌面控制」开关
+   Under Computer Use, verify Accessibility and Screen Recording permissions and enable Allow desktop control
+3. 如需允许本机脚本或外部工具触发工作区任务，向下滚动至「本机外部控制」开启本地 HTTP 监听、选择允许的工作区并签发具名 Token（可随时撤销）
+   To let local scripts trigger workspace tasks over HTTP, enable Local external control below, pick allowed workspaces, and issue a named Bearer token (revocable anytime)
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 工具与集成 → 浏览器与桌面控制 / Settings (⌘, / Ctrl+,) → Tools & Integrations → Browser & Desktop Control (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 浏览器与桌面控制 / Settings (⌘, / Ctrl+,) → Device → Browser and desktop control (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -71,7 +73,7 @@ Manage the Allow desktop control master switch for native desktop GUI automation
 
 - macOS 常见卡点：在“系统设置 → 隐私与安全性 → 屏幕录制”里勾选 OpenBitFun 后，macOS 通常要求退出并重新打开应用，状态卡片才会更新为“已授权”；开发调试模式下实际授权主体可能是启动它的终端应用。
   - macOS tip: after enabling OpenBitFun under System Settings → Privacy & Security → Screen Recording, macOS typically requires quitting and reopening the app before Screen Recording shows as Granted.
-- 不想把整块桌面暴露给智能体？发起任务时优先使用“共享单个应用窗口（App Sharing）”，把视觉捕获和点击严格限定在目标窗口内，配合默认“需要确认”权限模式更安心。
+- 如果只需要操作一个应用，发起任务时可选择“共享单个应用窗口（App Sharing）”，将截图和点击限制在目标窗口内。
   - Prefer sharing a single application window (App Sharing) rather than the entire screen whenever possible so visual capture and clicks stay scoped to that app.
 - 如果只是操作网页或本地前端项目，优先使用内置浏览器或 CDP 浏览器控制——基于 DOM 元素的自动化比桌面截图像素点击更快、更稳且不占用你的鼠标焦点。
   - If your target is a website or localhost web app, use the Built-in browser or Chrome/Edge CDP instead—DOM-level browser actions are faster, sharper, and do not steal your mouse cursor.

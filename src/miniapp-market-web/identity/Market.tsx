@@ -6,11 +6,11 @@ import type { Theme } from "../src/theme";
 import type { MarketConfig, Me } from "../src/types";
 import { MarketCatalog } from "./MarketCatalog";
 import { MarketDetail } from "./MarketDetail";
-import { MarketSubmit, MarketSubmissions, PublisherAuthGate, PublisherLoading } from "./MarketPublisher";
+import { MarketSubmit, MarketSubmissions, PublisherAuthGate } from "./MarketPublisher";
 import { MarketReview } from "./MarketReview";
 import type { MarketPage } from "./marketContracts";
 import {
-  compactMarket, MarketActionButton, MarketImage, marketLocales, marketPanel, marketRow, marketWidth, narrowMarket, splitMarket,
+  compactMarket, MarketActionButton, MarketImage, MarketLoading, marketLocales, marketPanel, marketRow, marketWidth, narrowMarket, splitMarket,
   navigateMarket, requestMarket, type Translate,
 } from "./marketUi";
 
@@ -111,7 +111,7 @@ function MarketScreen(props: {
     case "submit": return <MarketSubmit t={props.t} page={page} me={props.me} login={props.login} enabled={enabled()}
       configResolved={props.configResolved} authResolved={props.authResolved} />;
     default: return (
-      <If when={props.authResolved} else={<PublisherLoading t={props.t} />}>
+      <If when={props.authResolved} else={<MarketLoading t={props.t} />}>
         <If when={props.me} else={<PublisherAuthGate t={props.t} login={props.login} />}>
           {signedIn => page.kind === "admin" ? <MarketReview t={props.t} locale={props.locale} me={signedIn()} />
             : <MarketSubmissions t={props.t} enabled={enabled()} me={signedIn()} />}

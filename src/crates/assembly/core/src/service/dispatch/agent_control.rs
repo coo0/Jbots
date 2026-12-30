@@ -178,6 +178,12 @@ pub fn resolve_dispatch_target(
         }
     };
     match matches.as_slice() {
+        [device] if device.compatible == Some(false) => {
+            bail!("Dispatch device {selector} is incompatible; no local fallback was attempted")
+        }
+        [device] if matches!(device.device_kind.as_deref(), Some("mobile" | "watch")) => {
+            bail!("Dispatch device {selector} is a controller, not a runtime")
+        }
         [device] if device.online => Ok(ResolvedDispatchTarget::Device {
             device_id: device.device_id.clone(),
             display_name: device_label(device),
@@ -1035,6 +1041,20 @@ mod tests {
             device_client_protocol: None,
             compatible: None,
             online,
+        }
+    }
+
+    #[test]
+    fn target_selector_refuses_incompatible_and_controller_peers_but_accepts_legacy() {
+        let mut peer = device("peer", "Laptop", None, true);
+        peer.device_kind = None;
+        assert!(resolve_dispatch_target("peer", &[peer.clone()]).is_ok());
+        peer.compatible = Some(false);
+        assert!(resolve_dispatch_target("device:peer", &[peer.clone()]).is_err());
+        peer.compatible = Some(true);
+        for kind in ["mobile", "watch"] {
+            peer.device_kind = Some(kind.into());
+            assert!(resolve_dispatch_target("Laptop", &[peer.clone()]).is_err());
         }
     }
 

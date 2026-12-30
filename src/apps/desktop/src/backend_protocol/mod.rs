@@ -69,6 +69,9 @@ impl BackendService {
     /// Runs one command. Unknown and retired commands fail with
     /// `unsupported_in_native_host: <command>` (retired ones name the reason).
     pub fn dispatch<'a>(&'a self, command: &'a str, args: Value) -> DispatchFuture<'a> {
+        if crate::jbots::command_disabled(command) {
+            return Box::pin(async move { dispatch::unsupported(command) });
+        }
         dispatch_generated::dispatch(&self.host, command, args)
     }
 
@@ -98,9 +101,10 @@ impl BackendService {
         self.host.info()
     }
 
-    /// Whether the command is registered (a typed handler or a host adapter).
+    /// Whether this product serves the registered handler or host adapter.
     pub fn supports(command: &str) -> bool {
-        NATIVE_COMMANDS.iter().any(|(name, _)| *name == command)
+        !crate::jbots::command_disabled(command)
+            && NATIVE_COMMANDS.iter().any(|(name, _)| *name == command)
     }
 }
 

@@ -5,6 +5,9 @@
 //!   cargo run --features runner --example genui_card_preview -- <bundle.js>
 
 #[cfg(target_os = "macos")]
+#[path = "../src/runner/file_drag.rs"]
+mod file_drag;
+#[cfg(target_os = "macos")]
 #[path = "../src/runner/genui_card.rs"]
 mod genui_card;
 
@@ -35,7 +38,10 @@ fn main() -> std::process::ExitCode {
         });
     }
     nsh_platform_macos::set_ui_sets(vec![nsh_base::registry()]);
-    nsh_platform_macos::set_components(genui_card::register);
+    nsh_platform_macos::set_components(|components| {
+        file_drag::register(components);
+        genui_card::register(components);
+    });
     let options = AppOptions {
         title: "NativeUI card preview".to_owned(),
         size: (560, 760),
@@ -62,6 +68,7 @@ fn plain(code: String, host: nsh_engine::HostChannel) -> std::process::ExitCode 
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let frame = NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(560.0, 760.0));
+    // SAFETY: on the main thread (`mtm`), with a freshly allocated window that stays alive for the run.
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),

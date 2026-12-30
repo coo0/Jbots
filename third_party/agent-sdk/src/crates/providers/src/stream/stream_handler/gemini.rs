@@ -342,6 +342,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gemini_stream_marks_safety_finish_and_prompt_block_as_content_filtered() {
+        for payload in [
+            serde_json::json!({
+                "candidates": [{
+                    "content": {"parts": [{"text": "partial"}]},
+                    "finishReason": "SAFETY"
+                }]
+            }),
+            serde_json::json!({
+                "promptFeedback": {"blockReason": "BLOCKLIST"}
+            }),
+        ] {
+            let (events, _) = parse_http_event(payload).await;
+            assert!(events.iter().all(Result::is_ok));
+            let events: Vec<_> = events.into_iter().map(Result::unwrap).collect();
+            assert!(events.iter().any(|event| {
+                event.finish_reason.is_some()
+                    && event.tool_call_completion
+                        == Some(obf_agent_core::stream::ToolCallCompletion::ContentFiltered)
+            }));
+        }
+    }
+
+    #[tokio::test]
     async fn public_gemini_rejects_an_unexpected_envelope() {
         let (events, _) = parse_http_event(
             serde_json::json!({"response":{"candidates":[{"finishReason":"STOP"}]}}),

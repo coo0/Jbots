@@ -6,7 +6,7 @@ export function listTrackedRustRepoPaths(root) {
   const result = spawnSync(
     'git',
     ['-C', root, 'ls-files', '-z', '--', '*.rs'],
-    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true },
   );
   if (result.status !== 0) {
     throw new Error(result.stderr.trim() || 'git ls-files failed');

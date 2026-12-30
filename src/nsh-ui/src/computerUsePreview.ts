@@ -56,10 +56,12 @@ export function observeComputerUse(session: () => string, device: () => string) 
   let epoch = 0;
   let readOnExpand = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pollNow: (() => void) | undefined;
   function invalidate() {
     ++epoch;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
+    pollNow = undefined;
   }
   cleanup(invalidate);
   effect(() => {
@@ -84,6 +86,7 @@ export function observeComputerUse(session: () => string, device: () => string) 
     let previous: ControlStatus | undefined;
     readOnExpand = true;
     const poll = async () => {
+      timer = undefined;
       if (!current()) return;
       const wait = previous && ["idle", "stopped"].includes(previous.state) &&
         previous.capabilities?.includes("control-status-wait-v1")
@@ -144,6 +147,12 @@ export function observeComputerUse(session: () => string, device: () => string) 
       }
       if (current()) timer = setTimeout(() => void poll(), status() && expanded() ? 450 : 1000);
     };
+    pollNow = () => {
+      // Without a timer a read is already on its way.
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      void poll();
+    };
     untracked(() => void poll());
   });
 
@@ -176,6 +185,8 @@ export function observeComputerUse(session: () => string, device: () => string) 
       if (!expanded()) {
         readOnExpand = true;
         frame.set(null);
+      } else {
+        pollNow?.();
       }
     },
   };

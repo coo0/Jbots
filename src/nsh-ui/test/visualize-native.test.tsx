@@ -287,3 +287,16 @@ test("Native specialist widgets and advanced charts mount and interact natively 
   await app.press("text:macOS");
   expect(app.shows("text:Baseline")).toBe(true);
 });
+
+test("OpenUI SVG recovers misplaced shapes and offers regeneration for an undrawable group", async () => {
+  const app = await open("./fixtures/openUiSvg.tsx", { width: 760, height: 900, platform: "windows" });
+  await app.waitFor("Architecture");
+  const drawing = (name: string) => app.layout(`label:genui-svg-s:${name}/Svg`);
+  expect(drawing("original")).toMatchObject({ width: 300, height: 120 });
+  expect(drawing("swapped")).toMatchObject({ width: 300, height: 120 });
+  expect(drawing("sized")).toMatchObject({ width: 250, height: 100 });
+  expect(drawing("broken")).toBeNull();
+  expect(app.shows("label:genui-svg-unavailable")).toBe(true);
+  await app.press("Regenerate native figure");
+  await app.waitFor("Regeneration requested");
+});

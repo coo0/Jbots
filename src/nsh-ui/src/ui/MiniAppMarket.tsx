@@ -3,7 +3,8 @@
 // (`src/miniAppMarketStore.ts`); this file draws it.
 
 import { productService } from "../productLinks";
-import { openUrl, Scroll, Text, View, type ViewRef } from "nsh";
+import { openUrl, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { deviceContext } from "../state";
 import { Icon as LibraryIcon } from "../../../../design-system/packages/nsh-ui/src/icon";
 import { formatCount, formatDate } from "../format";
 import { localizeHostError, tr } from "../i18n";
@@ -105,10 +106,9 @@ import { Icon } from "./icons";
 import { SpaceIcon } from "./SpaceIcon";
 import { pressTransition, Spinner, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
 import { FloatingNotice, ModalDialog, pushToast, SelectDropdown, type SelectDropdownOption } from "./overlays";
-import { resolveTooltip, Badge, Button, focusRingStyle, InlineBanner, InlineConfirmBar, InlineDeleteConfirm, InputBox, SearchField } from "./primitives";
+import { resolveTooltip, Badge, Button, focusRingStyle, InlineBanner, InlineConfirmBar, InlineDeleteConfirm, InputBox, LoadingSpinner, SearchField } from "./primitives";
 import {
   GalleryGrid,
-  GallerySkeleton,
   InsetGroup,
   InsetRow,
   StudioBody,
@@ -357,7 +357,7 @@ export function MiniAppMarketView(props: { onCardRef: (slug: string, node: ViewR
       />
 
       <If when={marketLoading() && marketItems().length === 0 && !marketError()}>
-        <GallerySkeleton count={4} height={148} minColumn={280} />
+        <LoadingSpinner />
       </If>
       <If when={!marketLoading() ? marketError() : ""}>
         {error => (
@@ -1036,7 +1036,44 @@ export function MiniAppSubmissionsView() {
 
 // ── Package import ────────────────────────────────────────────────────────────
 
+function packageFailureMessage(raw: string): string {
+  if (raw === tr("market.hostOutdated")) return raw;
+  if (/not found|no such file|does not exist|os error 2\b/i.test(raw)) return tr("market.import.notFound");
+  if (/permission denied|access denied/i.test(raw)) return tr("error.permissionDenied");
+  return tr("market.import.failed");
+}
+
+function PackageFailure(props: { message: string }) {
+  const showDetails = signal(false);
+  return (
+    <View style={{ gap: space.sm }}>
+      <InlineBanner tone="danger" message={packageFailureMessage(props.message)} />
+      <Button label={tr(showDetails() ? "common.showLess" : "common.details")} variant="ghost" size="sm"
+        accessibilityLabel="package-import-details"
+        onPress={() => showDetails.set(!showDetails())} />
+      <If when={showDetails()}>
+        <Text style={{ ...textStyle("smallBody"), userSelect: "text" }}>{props.message}</Text>
+      </If>
+    </View>
+  );
+}
+
 export function PackageImportModal() {
+  async function browsePackage() {
+    const device = deviceContext();
+    const { openHostFileBrowser } = await import("../sshRemoteStore");
+    if (device !== deviceContext() || !packageImportOpen()) return;
+    await openHostFileBrowser({
+      deviceId: device || undefined,
+      title: tr("market.import.subtitle"),
+      confirmLabel: tr("ssh.selectItem"),
+      selectDirectoriesOnly: false,
+      onSelect: path => {
+        if (device === deviceContext() && packageImportOpen()) setPackageImportPath(path);
+      },
+    });
+  }
+
   return (
     <ModalDialog
       open={packageImportOpen()}
@@ -1090,21 +1127,29 @@ export function PackageImportModal() {
     >
       <View style={{ gap: space.lg }}>
         <LibraryModalField label={tr("market.import.subtitle")}>
-          <InputBox
-            size="md"
-            variant="soft"
-            leadingIcon="package"
-            value={packageImportPath()}
-            placeholder={tr("market.import.pathPlaceholder")}
-            accessibilityLabel="package-import-path"
-            onChange={value => setPackageImportPath(value)}
-            onSubmit={() => {
-              if (packageImportPath().trim() && !packageImportBusy()) void inspectPackage();
-            }}
-          />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <InputBox
+                size="md"
+                variant="soft"
+                leadingIcon="package"
+                value={packageImportPath()}
+                placeholder={tr("market.import.pathPlaceholder")}
+                accessibilityLabel="package-import-path"
+                disabled={packageImportBusy()}
+                onChange={value => setPackageImportPath(value)}
+                onSubmit={() => {
+                  if (packageImportPath().trim() && !packageImportBusy()) void inspectPackage();
+                }}
+              />
+            </View>
+            <Button label={tr("common.browse")} variant="secondary" size="sm"
+              accessibilityLabel="package-import-browse" disabled={packageImportBusy()}
+              onPress={() => void browsePackage()} />
+          </View>
         </LibraryModalField>
         <If when={packageImportError()}>
-          {error => <FloatingNotice tone="danger" message={localizeHostError(error())} />}
+          {error => <PackageFailure message={error()} />}
         </If>
         <If when={packageInspection()}>
           {inspection => (

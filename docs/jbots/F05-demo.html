@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>JBots · F05 离线开发原型</title>
+<style>
+:root{color-scheme:light;--bg:#f3f5f9;--paper:#fff;--ink:#172237;--sub:#52627a;--line:#dce3ed;--accent:#234eac;--soft:#eaf0ff;--warn:#805000;--bad:#a12742;--good:#166343}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}main{max-width:1080px;margin:auto;padding:36px 20px 60px}h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,5vw,36px);margin:6px 0}h2{font-size:22px}h3{font-size:17px}small,.muted{color:var(--sub)}small{display:block}button,select,input,textarea{font:inherit;color:inherit}button,select,input[type=number]{border:1px solid var(--line);border-radius:9px;background:var(--paper);padding:6px 11px}button{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{cursor:not-allowed;opacity:.6}button[aria-pressed=true],.active{background:var(--soft);color:var(--accent);border-color:#b9cafa}.primary{background:var(--accent);color:white;border-color:var(--accent)}button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}[hidden]{display:none!important}.badge{display:inline-block;border-radius:999px;padding:2px 9px;background:var(--soft);color:var(--accent);font-size:13px}.bar,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.scenes{margin:22px 0 12px}.panel{background:var(--paper);padding:20px;border:1px solid var(--line);border-radius:17px}.trail{margin-bottom:14px;color:var(--sub)}.rows{margin-top:12px}.row{padding:12px 0;border-top:1px solid var(--line)}.row-main{min-width:0;flex:1;overflow-wrap:anywhere}.disclosure{padding:4px 8px}.value{min-width:74px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}.warn{color:var(--warn)}.bad{color:var(--bad)}.good{color:var(--good)}.theme{color:var(--accent);background:var(--soft)}.inset{background:var(--bg);border-radius:9px;padding:10px 12px;margin:0 0 10px}.phone{max-width:390px;margin-inline:auto;padding:14px}.phone .row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px}.phone .row-main small{white-space:normal}.phone .value{min-width:0}.phone .scope{width:100%}.library-nav{margin:12px 0;border-bottom:1px solid var(--line);padding-bottom:8px}.notice{color:var(--sub);margin-top:10px;min-height:1.55em}.emphasis{color:var(--accent)}dialog{width:min(790px,calc(100% - 24px));max-height:calc(100dvh - 24px);border:1px solid var(--line);border-radius:16px;color:var(--ink);padding:0;background:var(--paper)}dialog::backdrop{background:#18223880}.dialog-body{padding:18px}.dialog-head{padding-bottom:12px;border-bottom:1px solid var(--line)}.dialog-foot{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin:12px 0}.fields label{display:grid;gap:4px}.editor{width:100%;min-height:175px;resize:vertical;border:1px solid var(--line);border-radius:10px;background:#f7f9fd;padding:10px;tab-size:2}.editor.large{min-height:340px}pre,.editor,code{font-family:ui-monospace,monospace;font-size:13px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);padding:10px;border-radius:8px;margin:8px 0}details{border-top:1px solid var(--line);padding:9px 0}summary{cursor:pointer;font-weight:600}dl{display:grid;grid-template-columns:max-content 1fr;gap:5px 12px}dd{margin:0;overflow-wrap:anywhere}.skip-note{margin-top:12px}.quota-detail{overflow-wrap:anywhere}.quota-detail .row{display:flex}
+@media(max-width:620px){main{padding:22px 12px}.panel,.dialog-body{padding:12px}.providers .row>.group{margin-left:auto}.fields{grid-template-columns:1fr}.row-main{flex-basis:120px}}
+</style>
+</head>
+<body>
+<main>
+<header><span class="badge">F05 · 开发原型 / 非产品</span><h1>供应商用量与空间订阅</h1><p class="muted">单文件离线预览。数据、设备与请求均为模拟；不联网、不执行编辑区代码、不保存到浏览器。请勿输入真实凭据。</p></header>
+<nav id="scenes" class="group scenes" aria-label="原型场景">
+  <button type="button" data-scene="providers" aria-pressed="true">供应商设置</button>
+  <button type="button" data-scene="desktop" aria-pressed="false">桌面 · 空间订阅</button>
+  <button type="button" data-scene="phone" aria-pressed="false">手机 · 空间订阅</button>
+</nav>
+<section id="providers" class="panel providers" aria-labelledby="providersTitle">
+  <p class="trail">设置 / 模型 / 模型供应商</p><h2 id="providersTitle">模型供应商</h2>
+  <small>本机：Ubuntu 工作站。订阅跟随启用设置；已有三条模拟快照供预览，未配置供应商默认关闭。</small>
+  <div id="providerRows" class="rows"></div><p id="providerNote" class="notice" role="status"></p>
+</section>
+<section id="library" class="panel" aria-labelledby="libraryTitle" hidden>
+  <div class="bar"><h2 id="libraryTitle">资源库</h2><label class="group scope">当前设备 <select id="device">
+    <option value="local">Ubuntu 工作站</option><option value="remote">书房电脑</option><option value="empty">新设备</option><option value="offline">离线电脑</option><option value="denied">禁控电脑</option><option value="legacy">旧版电脑</option>
+  </select></label></div>
+  <nav class="group library-nav" aria-label="资源库栏目"><span class="muted">助手</span><span class="muted">智能体</span><span class="muted">技能</span><span class="badge">空间</span></nav>
+  <div class="bar"><div class="group"><span class="muted">应用</span><span class="muted">卡片</span><span class="badge" aria-current="page">订阅</span></div><button type="button" id="refreshAll">全部刷新</button></div>
+  <div id="subscriptionRows" class="rows"></div><p id="libraryNote" class="notice" role="status"></p>
+</section>
+<p class="muted skip-note">范围：供应商、桌面订阅、手机订阅和脚本说明；输入框双胶囊由独立原型说明，不在此页演示。</p>
+</main>
+
+<dialog id="config" aria-labelledby="configTitle">
+<div class="dialog-body">
+  <header class="bar dialog-head"><div><h2 id="configTitle">配置用量查询</h2><small id="identity"></small></div><button type="button" id="closeConfig" aria-label="关闭配置">×</button></header>
+  <div class="bar fields"><label><span><input id="enabled" type="checkbox"> 启用用量查询</span></label><small>关闭停止刷新并移出订阅，保留配置。</small></div>
+  <div class="group" id="templates" aria-label="脚本模板"></div><small id="recommend"></small>
+  <div class="fields"><label>请求超时（秒）<input type="number" id="timeout" min="1" max="60" step="1"></label><label>自动查询间隔（分钟，0 为手动）<input type="number" id="interval" min="0" max="1440" step="1"></label></div>
+  <div class="bar"><label for="source"><strong>提取器代码 JavaScript</strong></label><div class="group"><button type="button" id="import">导入</button><input type="file" id="file" accept=".js,.txt,.json,text/plain" hidden><button type="button" id="export">导出</button><button type="button" id="copy">复制</button><button type="button" id="reset">恢复</button><button type="button" id="undo" hidden>撤销恢复</button></div></div>
+  <textarea id="source" class="editor" spellcheck="false" autocapitalize="off" autocomplete="off" maxlength="16384" aria-describedby="placeholders"></textarea>
+  <div class="bar"><small id="placeholders"></small><button type="button" id="expand" aria-pressed="false">展开编辑器</button></div>
+  <details id="guideSection"><summary>脚本编写说明</summary>
+    <p class="muted">参考 CC Switch：先定义请求，再将响应映射为用量项。以下为本原型自编示例，不代表站点接口契约。</p>
+    <h3>完整配置</h3><pre id="guideCode"></pre><button type="button" id="tryExample">试用示例字段</button><small>仅替换当前模板的编辑区草稿，不改变开关、刷新间隔或已保存配置。</small>
+    <h3>占位符与取值</h3><p id="guideVars"></p><h3>样例响应</h3><pre id="guideSample"></pre><p id="guidePath"></p>
+    <h3>返回字段</h3><dl><dt>isValid</dt><dd>该条是否有效；无效不能展示为零。</dd><dt>invalidMessage</dt><dd>失败或失效原因，例如授权失效。</dd><dt>remaining / unit</dt><dd>剩余量与单位；0 是有效余额，未知或无限量单独表示。</dd><dt>planName</dt><dd>额度名称，只有确认服务端提供真实周窗口才标「每周」。</dd><dt>total / used</dt><dd>同一额度的总量和已用量；余额未知总量时不得推算百分比。</dd><dt>extra</dt><dd>额外说明，例如重置时间；多项额度分别返回，不能求和。</dd></dl>
+    <h3>排错顺序</h3><p>先检查供应商与授权域，再检查授权状态与必要的账户参数，最后比对响应路径、单位与换算倍率。超时、限流、授权失效和空字段不等于 0。测试结果只用于本机临时诊断；原型仅回放固定样本，不验证脚本语法或线上接口。</p>
+    <p class="muted">实现约束：仅请求已授权地址、禁止跳转、限制方法及响应大小；不把代理 Key 发给官方接口，不把凭据交给 SSH 工作区或远端控制端。</p>
+  </details>
+  <details id="advanced"><summary>高级设置</summary><div class="fields">
+    <label>主要显示项<select id="mainItem"><option value="auto">自动</option><option value="balance">账户可用余额</option><option value="weekly">每周额度</option><option value="key">Key 限额</option><option value="used">累计用量</option><option value="hidden">隐藏主值</option></select></label>
+    <label>低额阈值（可选）<input type="number" id="threshold" min="0" step="any" placeholder="跟随默认规则"></label>
+  </div><small>阈值按主要额度单位解释。百分比低于 20% 警示、低于 10% 危急；金额不猜总量。颜色仅提醒，不阻断聊天。</small></details>
+  <details id="response"><summary>脱敏响应</summary><pre id="responseText">尚未观察样本。点击「测试脚本」查看固定脱敏响应。</pre></details>
+  <p id="configNote" class="notice" role="status"></p>
+  <footer class="bar dialog-foot"><div class="group"><button type="button" id="testScript">测试脚本</button><button type="button" id="format">格式化</button></div><div class="group"><button type="button" id="cancel">取消</button><button type="button" id="save" class="primary">保存</button></div></footer>
+</div>
+</dialog>
+<dialog id="confirmClose" aria-labelledby="confirmTitle"><div class="dialog-body"><h2 id="confirmTitle">放弃未保存修改？</h2><p>离开后本次草稿不会写入供应商配置。</p><div class="group dialog-foot"><button type="button" id="keepDraft" autofocus>继续编辑</button><button type="button" id="discard" class="primary">放弃修改</button></div></div></dialog>
+<dialog id="detail" aria-labelledby="detailTitle"><div class="dialog-body quota-detail"><header class="bar dialog-head"><h2 id="detailTitle">用量详情</h2><button type="button" id="closeDetail" aria-label="关闭详情">×</button></header><div id="detailBody"></div></div></dialog>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const baseVars = '{{baseUrl}} · {{apiKey}}';
+const standard = (url, header, body) => `({\n  request: {\n    url: "${url}",\n    method: "GET",\n    headers: ${header}\n  },\n  extractor: function (response) {\n${body}\n  }\n})`;
+const bearer = '{ Authorization: "Bearer {{apiKey}}" }';
+const own = (name, url, field, unit) => standard(url, bearer, `    const amount = response.${field};\n    if (typeof amount !== "number") return { isValid: false, invalidMessage: "余额未知" };\n    return { isValid: true, planName: "${name}", remaining: amount, unit: "${unit}" };`);
+const templates = {
+  sub: {label:'Sub2API', code:standard('{{baseUrl}}/api/v1/usage', bearer, `    if (response.unlimited === true) return { isValid: true, planName: "无限量", extra: "不显示数值" };\n    const week = response.week;\n    if (!week || typeof week.used !== "number" || !(week.total > 0) || !week.resetIn) {\n      return { isValid: false, invalidMessage: "没有可用的周额度" };\n    }\n    return { isValid: true, planName: "每周额度", remaining: 100 * Math.max(0, week.total - week.used) / week.total, unit: "%", total: week.total, used: week.used, extra: week.resetIn };`),
+    sample:{week:{total:100,used:32,resetIn:'3 天后重置'},unlimited:false}, path:'week.total 与 week.used 使用同一额度单位；本例 (100 − 32) ÷ 100 × 100 = 68%。产品应先归一化端点末尾 /v1，不能重复拼接；unlimited 不转换为负数余额。', result:'每周额度 · 68% · 3 天后重置'},
+  new: {label:'New API', vars:'{{baseUrl}} · {{accessToken}} · {{userId}}', code:standard('{{baseUrl}}/api/user/self','{ Authorization: "Bearer {{accessToken}}", "New-Api-User": "{{userId}}" }',`    if (!response.success) return { isValid: false, invalidMessage: "授权失效或账户不可用" };\n    const quota = response.data.quota;\n    if (typeof quota !== "number") return { isValid: false, invalidMessage: "余额未知" };\n    const unitsPerDollar = 500000; // 示例倍率，按站点确认\n    return { isValid: true, planName: "账户可用余额", remaining: quota / unitsPerDollar, unit: "USD" };`),
+    sample:{success:true,data:{quota:2500000,user:'[已脱敏]'}}, path:'额外需要账户令牌与用户 ID，不以模型 API Key 代替；这两项应由产品的本机私有存储提供。data.quota ÷ 本站每美元额度；示例倍率 500000 不可跨站通用。', result:'账户可用余额 · 5 USD'},
+  generic: {label:'通用', code:own('账户可用余额','{{baseUrl}}/balance','balance','CNY'), sample:{balance:86.32}, path:'balance 已是人民币，倍率为 1。/balance 只是示例；域名识别不等于授权。',result:'账户可用余额 · ¥86.32'},
+  official: {label:'通用', code:standard('https://api.deepseek.com/user/balance',bearer,`    const raw = response.balance_infos?.find(item => item.currency === "CNY")?.total_balance;\n    const amount = typeof raw === "string" && raw.trim() ? Number(raw) : NaN;\n    if (!Number.isFinite(amount)) return { isValid: false, invalidMessage: "人民币余额未知" };\n    return { isValid: true, planName: "账户可用余额", remaining: amount, unit: "CNY" };`), sample:{balance_infos:[{currency:'CNY',total_balance:'86.32'}]}, path:'DeepSeek 示例：仅对 api.deepseek.com 推荐，不向官方发送代理密钥。从 balance_infos 选择 CNY 条目，转为数值，倍率为 1；多币种应逐项处理，不得相加。', result:'账户可用余额 · ¥86.32'},
+  custom: {label:'自定义', code:own('账户可用余额','{{baseUrl}}/example/balance','credits','credits'), sample:{credits:12}, path:'先从本站文档确认授权与路径，再从 credits 提取数值。单位是站点积分，不推断货币或百分比。', result:'账户可用余额 · 12 credits'}
+};
+const quota = (id, label, value, unit, extra = '') => ({id,label,value,unit,extra});
+const balance = quota('balance','账户可用余额',86.32,'CNY');
+const week = quota('weekly','每周额度',68,'%', '3 天后重置');
+const key = quota('key','Key 限额',12,'%', '独立于账户余额');
+const used = quota('used','累计用量',24,'USD', '已用量，不是可用余额');
+function provider(id,name,host,template,enabled,items,issue='', account='', models=['chat']) {
+  return {id,name,host,template,items,issue,account,models, config:{enabled,template, drafts:{[template]:templates[template].code},timeout:10,interval:5,mainItem:'auto',threshold:''}};
+}
+const devices = {
+  local:{label:'Ubuntu 工作站',rows:[
+    provider('deepseek','DeepSeek','api.deepseek.com','official',true,[balance], '', '', ['deepseek-chat','deepseek-reasoner']),
+    provider('relay','星河中转','relay.example','sub',true,[week,key,used]),
+    provider('backup','备用代理','backup.example','custom',true,[],'授权失效'),
+    provider('new','新建供应商','new.example','generic',false,[])
+  ]},
+  remote:{label:'书房电脑',rows:[
+    provider('relay-a','星河中转','relay.example','sub',true,[quota('weekly','每周额度',0,'%','1 天后重置')],'','账号 A'),
+    provider('relay-b','星河中转','relay.example','new',true,[quota('balance','账户可用余额',null,'USD')],'','账号 B'),
+    provider('stale','研发代理','dev.example','custom',true,[balance],'已过期'),
+    provider('error','离线代理','down.example','generic',true,[],'请求超时')
+  ]},
+  empty:{label:'新设备',rows:[]},
+  offline:{label:'离线电脑',issue:'设备已离线，无法查看或刷新订阅。没有回退到本机。'},
+  denied:{label:'禁控电脑',issue:'设备未允许远程查看用量，聊天权限不等于用量权限。'},
+  legacy:{label:'旧版电脑',issue:'该节点不支持供应商用量能力，请在目标电脑升级后重试。'}
+};
+let scene = 'providers', epoch = 0, configProvider, draft, undoCode;
+const openModels = new Set();
+const pending = new Map();
+const cache = new Map();
+const snapshot = p => cache.get(p.id) || {items:p.items,issue:p.issue,time:p.config.enabled?'10:24（模拟）':''};
+const copyState = value => JSON.parse(JSON.stringify(value));
+function node(tag,text,cls) {const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
+function button(text, fn, cls) {const b=node('button',text,cls);b.type='button';b.onclick=fn;return b;}
+function primaryItem(p,s) {return p.config.mainItem==='hidden'?null:p.config.mainItem==='auto'?s.items[0]:s.items.find(i=>i.id===p.config.mainItem);}
+function amount(q) {return !q || q.value==null?'未知':q.unit==='%'?`${q.value}%`:q.unit==='CNY'?`¥${q.value.toFixed(2)}`:`${q.value} ${q.unit}`;}
+function tone(p,q) {
+  if (!q || q.value==null || q.id==='used') return '';
+  if (q.unit==='%' && q.value<10) return 'bad';
+  return ((q.unit==='%' && q.value<20) || (p.config.threshold!=='' && q.value<Number(p.config.threshold)))?'warn':'';
+}
+function nameOf(p) {return p.account?`${p.name} · ${p.account}`:p.name;}
+function showDetail(p) {
+  const s=snapshot(p), body=$('detailBody');
+  $('detailTitle').textContent=nameOf(p)+' · 用量详情';
+  body.replaceChildren(node('p',s.issue|| (s.items.length?'按额度分别展示，不合并。':'暂无快照。'),s.issue?'bad':'muted'));
+  for(const q of s.items){const row=node('div',null,'row');const label=node('div',null,'row-main');label.append(node('strong',q.label));if(q.extra)label.append(node('small',q.extra));row.append(label,node('span',amount(q),`value ${s.issue?'muted':tone(p,q)}`));body.append(row);}
+  if(s.issue==='已过期') body.append(node('small','以上为历史值，不作为当前可用额度。'));
+  body.append(node('small',`自动刷新：${p.config.interval?`每 ${p.config.interval} 分钟（模拟配置，不启动周期任务）`:'关闭，仅手动'}`),node('small',`最近更新时间：${s.time||'尚未更新'}`));
+  if(!$('detail').open)$('detail').showModal();
+}
+function renderProviders() {
+  $('providerRows').replaceChildren();
+  for(const p of devices.local.rows){
+    const s=snapshot(p), q=primaryItem(p,s), row=node('div',null,'row'), title=node('div',null,'row-main'), actions=node('div',null,'group');
+    const toggle=button(openModels.has(p.id)?'⌄':'›',()=>{if(!openModels.delete(p.id))openModels.add(p.id);renderProviders();$('providerRows').querySelector(`[data-id="${p.id}"]`).focus();},'disclosure');
+    toggle.dataset.id=p.id;toggle.setAttribute('aria-label',`展开或收起 ${p.name} 模型`);toggle.setAttribute('aria-expanded',String(openModels.has(p.id)));
+    title.append(node('strong',p.name),node('small',`${p.host} · OpenAI`));
+    const summary=p.config.enabled?(s.issue|| (q?amount(q):'')):'';
+    if(summary)actions.append(button(summary,()=>showDetail(p),`value ${s.issue?'bad':tone(p,q)}`));
+    const usage=button('统计',()=>openConfig(p),p.config.enabled?'theme':'muted');
+    usage.title=p.config.enabled?'已启用用量查询':'用量查询未启用';
+    actions.append(usage,button('设置',()=>{$('providerNote').textContent='原有供应商设置入口；本原型不实现模型设置。';}),button('+',()=>{$('providerNote').textContent='原有添加模型入口；本原型不改动模型列表。';}));
+    row.append(toggle,title,actions);$('providerRows').append(row);
+    if(openModels.has(p.id))$('providerRows').append(node('div',p.models.join(' · '),'inset'));
+  }
+}
+function renderLibrary() {
+  const d=devices[$('device').value], rows=(d.rows||[]).filter(p=>p.config.enabled), target=$('subscriptionRows');
+  target.replaceChildren();$('library').classList.toggle('phone',scene==='phone');
+  $('refreshAll').disabled=!rows.some(p=>!pending.has(p.id));
+  if(!rows.length){target.append(node('p',d.issue||`暂未订阅。请到「${d.label}」的模型供应商设置启用用量查询。`,'inset'));return;}
+  for(const p of rows){
+    const s=snapshot(p), q=primaryItem(p,s), row=node('div',null,'row'), title=node('div',null,'row-main');
+    title.append(node('strong',nameOf(p)),node('small',s.issue || (q?[q.label,q.extra].filter(Boolean).join(' · '):p.config.mainItem==='hidden'?'主要显示项已隐藏':'暂无主要额度')));
+    const value=s.issue?(s.issue==='已过期'?'已过期':'查询失败'):q?amount(q):'详情';
+    const detail=button(value,()=>showDetail(p),`value ${s.issue?(s.issue==='已过期'?'warn':'bad'):tone(p,q)}`);
+    detail.setAttribute('aria-label',`${nameOf(p)}：${value}，查看用量详情`);
+    const refresh=button(pending.has(p.id)?'…':'↻',()=>refreshRows([p]));refresh.disabled=pending.has(p.id);refresh.setAttribute('aria-label',`刷新 ${nameOf(p)}`);
+    row.append(title,detail,refresh);target.append(row);
+  }
+}
+function refreshRows(rows) {
+  const generation=epoch, active=$('device').value;
+  const queue=rows.filter(p=>p.config.enabled&&!pending.has(p.id));
+  if(!queue.length)return;
+  $('libraryNote').textContent='正在刷新模拟快照…';
+  for(const p of queue) {
+    const request={};pending.set(p.id,request);
+    setTimeout(()=>{
+      if(pending.get(p.id)!==request)return;
+      pending.delete(p.id);
+      if(epoch!==generation||$('device').value!==active||!p.config.enabled)return;
+      const previous=snapshot(p);
+      cache.set(p.id,{items:p.items,issue:p.issue,time:p.issue?previous.time:new Date().toTimeString().slice(0,8)+'（模拟）'});
+      renderProviders();renderLibrary();if(!pending.size)$('libraryNote').textContent='刷新完成；结果为模拟数据。';
+    },650);
+  }
+  renderLibrary();
+}
+$('scenes').onclick=e=>{
+  const next=e.target.dataset.scene;if(!next)return;scene=next;
+  for(const b of $('scenes').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.scene===scene));
+  $('providers').hidden=scene!=='providers';$('library').hidden=scene==='providers';renderLibrary();
+};
+$('device').onchange=()=>{epoch++;pending.clear();$('libraryNote').textContent='';renderLibrary();};
+$('refreshAll').onclick=()=>refreshRows(devices[$('device').value].rows||[]);
+$('closeDetail').onclick=()=>$('detail').close();
+
+const fields=['timeout','interval','mainItem','threshold'];
+const note=text=>{$('configNote').textContent=text;};
+function openConfig(p) {
+  configProvider=p;draft=copyState(p.config);undoCode=undefined;
+  $('identity').textContent=`${nameOf(p)} · ${p.host}`;
+  $('enabled').checked=draft.enabled;for(const id of fields)$(id).value=draft[id];
+  $('source').classList.remove('large');$('expand').setAttribute('aria-pressed','false');$('expand').textContent='展开编辑器';
+  for(const id of ['guideSection','advanced','response'])$(id).open=false;
+  $('recommend').textContent=`域名推荐：${({official:'通用（DeepSeek 官方示例）',sub:'Sub2API（模拟识别）',new:'New API（需账户授权）'})[p.template]||'未识别；请按站点文档选择模板。'}`;
+  note('');renderTemplate();$('config').showModal();
+}
+function storeEditor(){draft.drafts[draft.template]=$('source').value;}
+$('source').oninput=storeEditor;
+function renderTemplate() {
+  const t=templates[draft.template];$('templates').replaceChildren();
+  for(const id of ['sub','new','generic','custom']){
+    const next=id==='generic'&&configProvider.host==='api.deepseek.com'?'official':id;
+    const b=button(templates[id].label,()=>{storeEditor();draft.template=next;undoCode=undefined;renderTemplate();$('templates').querySelector('[aria-pressed="true"]').focus();note('模板已切换；其他模板的本次草稿仍保留。');});b.setAttribute('aria-pressed',String(next===draft.template));$('templates').append(b);
+  }
+  $('source').value=draft.drafts[draft.template]??t.code;
+  $('placeholders').textContent=t.vars||baseVars;
+  $('guideCode').textContent=t.code;$('guideSample').textContent=JSON.stringify(t.sample,null,2);$('guidePath').textContent=t.path;
+  $('guideVars').textContent=(t.vars||baseVars)+' 由运行设备在授权范围内填充；导入、导出和复制不需要真实授权。';
+  $('undo').hidden=undoCode===undefined;
+  $('responseText').textContent='尚未观察样本。点击「测试脚本」查看固定脱敏响应。';
+}
+function replaceSource(text){$('source').value=text;storeEditor();}
+$('tryExample').onclick=()=>{replaceSource(templates[draft.template].code);note('已写入编辑区草稿，尚未保存。');};
+$('reset').onclick=()=>{undoCode=$('source').value;replaceSource(templates[draft.template].code);$('undo').hidden=false;note('已恢复为公用模板，可以撤销。');};
+$('undo').onclick=()=>{replaceSource(undoCode);undoCode=undefined;$('undo').hidden=true;note('已撤销恢复。');};
+$('expand').onclick=()=>{const large=$('source').classList.toggle('large');$('expand').setAttribute('aria-pressed',String(large));$('expand').textContent=large?'收起编辑器':'展开编辑器';};
+function currentDraft() {
+  const next=copyState(draft);next.enabled=$('enabled').checked;
+  for(const id of fields)next[id]=id==='mainItem'||id==='threshold'?$(id).value:$(id).valueAsNumber;
+  next.drafts[draft.template]=$('source').value;
+  // Merely visiting an untouched template does not materialize another draft.
+  for(const [id,code] of Object.entries(next.drafts))if(code===templates[id].code && !(id in configProvider.config.drafts))delete next.drafts[id];
+  return next;
+}
+function leaveConfig(){if(JSON.stringify(currentDraft())!==JSON.stringify(configProvider.config))$('confirmClose').showModal();else $('config').close();}
+$('closeConfig').onclick=$('cancel').onclick=leaveConfig;
+$('config').oncancel=e=>{e.preventDefault();leaveConfig();};
+$('keepDraft').onclick=()=>$('confirmClose').close();
+$('discard').onclick=()=>{$('confirmClose').close();$('config').close();};
+$('save').onclick=()=>{
+  for(const id of ['timeout','interval','threshold'])if(!$(id).checkValidity()||(id!=='threshold'&&!$(id).value)){$(id).focus();note('请填写有效的超时、查询间隔和低额阈值。');return;}
+  if($('enabled').checked&&!$('source').value.trim()){note('启用前请填写提取器脚本草稿。');return;}
+  const p=configProvider, wasEnabled=p.config.enabled;
+  p.config=currentDraft();
+  if(wasEnabled!==p.config.enabled){pending.delete(p.id); cache.set(p.id,{items:[],issue:'',time:''});}
+  $('providerNote').textContent=p.config.enabled?'已保存到本页模拟会话；可在桌面或手机订阅中查看。':'已关闭查询并移出订阅，配置保留在本页模拟会话。';
+  $('config').close();renderProviders();renderLibrary();
+};
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+  const file=$('file').files[0], target=draft, template=draft.template;$('file').value='';
+  if(!file)return;if(file.size>16384){note('拒绝导入：仅接受 16 KiB 以内的文本。');return;}
+  try{const text=await file.text();if(!$('config').open||draft!==target||draft.template!==template)return;
+    if(!text.trim()||text.includes('\u0000')){note('拒绝导入：请使用非空脚本文本。');return;}
+    replaceSource(text);note('已导入当前模板草稿，请先审阅；不会执行或自动保存。');
+  }catch{if(draft===target&&$('config').open)note('读取失败，原草稿未改动。');}
+};
+function publicTemplate(){
+  const code=$('source').value.trim();
+  return Object.values(templates).find(t=>t.code===code);
+}
+function exportable(){const t=publicTemplate();if(!t)note('拒绝输出：只允许复制或导出本页的公开模板；编辑稿可能包含硬编码密钥。');return t;}
+$('copy').onclick=async()=>{const t=exportable();if(!t)return;try{await navigator.clipboard.writeText(t.code);note('已复制公开模板（只有占位符）。');}catch{note('浏览器未开放剪贴板权限，可使用「导出」。');}};
+$('export').onclick=()=>{const t=exportable();if(!t)return;const url=URL.createObjectURL(new Blob([t.code],{type:'text/plain'}));const a=node('a');a.href=url;a.download='jbots-usage-template.js';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);note('已请求保存公开模板，不包含供应商配置或授权。');};
+$('format').onclick=()=>{const t=publicTemplate();if(!t){note('自定义草稿未改动：离线原型不解析或格式化任意 JavaScript。');return;}replaceSource(t.code);note('已使用公开模板的标准排版。');};
+$('testScript').onclick=()=>{
+  const t=publicTemplate();
+  if(!t){$('responseText').textContent='没有可回放的公开模板；草稿未执行。';note('自定义草稿未执行，也未验证。可通过「试用示例字段」回放公开样例。');}
+  else{$('responseText').textContent=JSON.stringify(t.sample,null,2)+'\n\n固定映射结果：'+t.result;note('已回放预置脱敏响应。未执行脚本、未发送请求，也未写入订阅快照。');}
+  $('response').open=true;
+};
+renderProviders();renderLibrary();
+</script>
+</body>
+</html>

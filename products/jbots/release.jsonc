@@ -1,6 +1,6 @@
 {
   // JBots release metadata is separate from OpenBitFun's workspace version.
-  "version": "2.0.7",
+  "version": "2.0.8",
   "channel": "preview",
-  "notes": "修复 Linux 桌面更新未读取 GNOME 手动代理导致的下载超时。桌面版启用自动检查时，每次启动都会联网检查更新；侧栏、账号菜单和关于页同步显示连接、下载进度、重试、校验和安装状态。"
+  "notes": "新增模型供应商用量查询和空间订阅，桌面与平板支持上下文、余额双环和消耗提示，桌面新增悬浮工具栏。优化跨设备用量展示，修复订阅刷新时余额被状态文字替换的问题。飞牛中继与 Link 异常退出时自动尝试恢复，连续故障时停止服务并释放端口。"
 }

@@ -48,6 +48,7 @@ impl DeepResearchMode {
                 // rather than at an hour-long turn.
                 "Cron",
                 "AskUserQuestion",
+                "NotifyUser",
             ]
             .into_iter()
             .chain(

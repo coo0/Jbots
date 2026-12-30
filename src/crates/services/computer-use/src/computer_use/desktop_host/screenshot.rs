@@ -175,6 +175,7 @@ impl PointerMap {
 
     /// Map strict window-relative thousandths (`0..=999`) to global coordinates
     /// against the full bound window frame (not just a zoomed sub-rect).
+    #[cfg(test)]
     pub(super) fn map_rel_thousandths_to_global_f64(
         &self,
         x: u16,
@@ -185,6 +186,7 @@ impl PointerMap {
             .map_err(OpenBitFunError::tool)
     }
 
+    #[cfg(test)]
     pub(super) fn window_global_bounds(&self) -> ComputerUseImageGlobalBounds {
         let b = self.geometry.bounds();
         ComputerUseImageGlobalBounds {
@@ -647,7 +649,7 @@ type DetailFrame = (
     Option<CaptureFrameInfo>,
 );
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_env = "ohos"))]
 impl NativeComputerUseHost {
     /// A zoomed observation of the bound window: a fresh capture at the
     /// highest native detail, cut to a region of an earlier observation. It is
@@ -670,7 +672,15 @@ impl NativeComputerUseHost {
         })?;
         crate::computer_use::control_session::target_allowed(&target)
             .map_err(OpenBitFunError::tool)?;
+        #[cfg(target_env = "ohos")]
+        if !app.is_empty() {
+            return Err(OpenBitFunError::tool(
+                "[TARGET_CHANGED] Zoom reads the shared HarmonyOS display only",
+            ));
+        }
+        #[cfg(not(target_env = "ohos"))]
         let (pid, window) = bound_window_identity(&target)?;
+        #[cfg(not(target_env = "ohos"))]
         if app.pid.is_some_and(|requested| requested != pid)
             || app
                 .window_id
@@ -699,8 +709,26 @@ impl NativeComputerUseHost {
             }
             (source.window_region_of(&region)?, source.window_size)
         };
+        #[cfg(not(target_env = "ohos"))]
         let (rgba, bounds, auxiliary, frame_info) = Self::window_detail_frame(pid, window).await?;
+        #[cfg(not(target_env = "ohos"))]
         let observed_at = frame_observed_at(observed_at, frame_info.as_ref());
+        #[cfg(target_env = "ohos")]
+        let (rgba, bounds) = {
+            let surface = crate::computer_use::ohos::session()
+                .map_err(OpenBitFunError::tool)?
+                .ok_or_else(|| {
+                    OpenBitFunError::tool("[CAPTURE_REQUIRED] Share a display before zooming")
+                })?;
+            let jpeg = surface.capture().await.map_err(OpenBitFunError::tool)?;
+            let image = image::load_from_memory(&jpeg)
+                .map_err(|e| OpenBitFunError::tool(format!("[CAPTURE_INVALID_FRAME] {e}")))?;
+            let d = &surface.display;
+            (
+                image.into_rgba8(),
+                [d.x as f64, d.y as f64, d.width as f64, d.height as f64],
+            )
+        };
         if bounds[2..] != window_size {
             return Err(OpenBitFunError::tool(
                 "[STALE_CAPTURE] Target resized; observe the window again before zooming",
@@ -725,9 +753,12 @@ impl NativeComputerUseHost {
             width,
             height,
         });
-        shot.capture_frame = frame_info;
-        shot.auxiliary_windows =
-            crate::computer_use::overlay_windows::auxiliary_metadata(&shot, &auxiliary);
+        #[cfg(not(target_env = "ohos"))]
+        {
+            shot.capture_frame = frame_info;
+            shot.auxiliary_windows =
+                crate::computer_use::overlay_windows::auxiliary_metadata(&shot, &auxiliary);
+        }
         let map = PointerMap::window_region(
             PointerMap::from_screenshot(&shot)?.geometry,
             [x, y],
@@ -795,7 +826,7 @@ impl NativeComputerUseHost {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 impl NativeComputerUseHost {
     /// Zoom into a region of the already-authorized Linux portal stream frame.
     /// Never captures outside the consented PipeWire surface.
@@ -907,7 +938,7 @@ impl NativeComputerUseHost {
     #[cfg(target_os = "linux")]
     async fn screenshot_portal(
         &self,
-        session: &crate::computer_use::linux_control::LinuxControlSession,
+        session: &crate::computer_use::surface_control::SurfaceSession,
         update_navigation: bool,
     ) -> OpenBitFunResult<ComputerScreenshot> {
         let observed_at = Instant::now();
@@ -924,9 +955,17 @@ impl NativeComputerUseHost {
             .filter(|(w, h)| *w > 0 && *h > 0)
             .map(|(w, h)| (w as u32, h as u32))
             .unwrap_or((rgb.width(), rgb.height()));
-        let mut shot = Self::raw_shot_from_rgb_crop(rgb, 0, 0, logical_w, logical_h)?;
+        #[cfg(target_env = "ohos")]
+        let (left, top) = (session.display.x, session.display.y);
+        #[cfg(not(target_env = "ohos"))]
+        let (left, top) = (0, 0);
+        let mut shot = Self::raw_shot_from_rgb_crop(rgb, left, top, logical_w, logical_h)?;
         shot.quadrant_navigation_click_ready = true;
-        shot.ui_tree_text = Some("Portal-selected surface. Coordinates are relative to this stream, not the entire desktop. Background app targeting is unavailable for seat input.".into());
+        shot.ui_tree_text = Some(if cfg!(target_env = "ohos") {
+            "Shared HarmonyOS display. Use screenshot coordinates for foreground input. Background app targeting is unavailable."
+        } else {
+            "Portal-selected surface. Coordinates are relative to this stream, not the entire desktop. Background app targeting is unavailable for seat input."
+        }.into());
         if size.is_none() {
             shot.image_global_bounds = None;
         }
@@ -947,7 +986,7 @@ impl NativeComputerUseHost {
             &scope,
             &shot.bytes,
             [shot.image_width, shot.image_height],
-            [0.0, 0.0, logical_w as f64, logical_h as f64],
+            [left as f64, top as f64, logical_w as f64, logical_h as f64],
         );
         Ok(shot)
     }
@@ -1003,7 +1042,7 @@ impl NativeComputerUseHost {
         }
         #[cfg(target_os = "linux")]
         {
-            let session = crate::computer_use::linux_control::session()
+            let session = crate::computer_use::surface_control::session()
                 .map_err(OpenBitFunError::tool)?
                 .ok_or_else(|| {
                     OpenBitFunError::tool(

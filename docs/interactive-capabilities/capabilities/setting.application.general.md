@@ -11,9 +11,9 @@ title_en: "General settings"
 
 > 设置 / Setting
 
-一站式调整界面语言、开机自启、长任务防休眠、窗口关闭回托盘、系统通知与应用更新。
+一站式调整界面语言、开机自启、长任务防休眠、窗口关闭回托盘、系统通知、应用更新，以及对话轮次末尾显示的模型/耗时/Token 详情。
 
-Configure interface language, launch at login, sleep prevention during active runs, close-to-tray behavior, notifications, and app updates.
+Configure interface language, launch at login, sleep prevention, close-to-tray behavior, notifications, app updates, and which details appear in each turn footer (model, duration, token usage).
 
 ## 适用场景 / When to use it
 
@@ -61,14 +61,14 @@ Configure interface language, launch at login, sleep prevention during active ru
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（macOS）或 Ctrl+,（Windows / Linux）打开设置，进入“应用与界面 → 通用”
-   Press ⌘, (macOS) or Ctrl+, (Windows / Linux) to open Settings, then go to Application & Interface → General
-2. 在顶部选择界面语言，或按需切换开机启动、防睡眠与自动更新开关
-   Pick your UI language at the top, or toggle launch at login, sleep prevention, and automatic update checks
-3. 在“窗口与通知”区设定关闭按钮默认动作与两类系统通知，所有修改即时自动保存
-   Choose close-button behavior and notification preferences under Window & Notifications — changes save automatically
+1. 按 ⌘,（macOS）或 Ctrl+,（Windows / Linux）打开设置，进入「偏好设置 → 通用」
+   Press ⌘, (macOS) or Ctrl+, (Windows / Linux) to open Settings, then go to Preferences → General
+2. 在顶部选择界面语言，或按需切换开机启动、阻止电脑睡眠与自动检查更新
+   Pick your UI language at the top, and toggle launch at login, keep computer awake, and automatic update checks
+3. 在「窗口与通知」及「轮次末尾详情」区设定关闭行为、桌面通知与回复末尾展示字段，修改即时生效
+   Configure close-button behavior, desktop notifications, and turn-footer details—changes save immediately
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 应用与界面 → 通用 / Settings (⌘, / Ctrl+,) → Application & Interface → General (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 偏好设置 → 通用 / Settings (⌘, / Ctrl+,) → Preferences → General (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -103,8 +103,8 @@ Configure interface language, launch at login, sleep prevention during active ru
 
 ## 实用贴士 / Good to know
 
-- 界面语言选择器现已放在“应用与界面 → 通用”顶部，不再藏在外观页里；你也可以直接对智能体说“把界面语言切成英文”。
-  - The UI language dropdown now lives right at the top of Application & Interface → General rather than Appearance — or simply ask the Agent to switch languages for you.
+- 界面语言位于「偏好设置 → 通用」顶部；如需把界面偏好（不含密钥）同步到同账号其他设备，可在「设置 → 账号 → 个人资料」开启账号配置同步。
+  - The UI language selector sits at the top of Preferences → General; to sync non-secret preferences across your signed-in devices, enable account sync in Settings → Account → Profile.
 - “阻止电脑睡眠”只抑制系统空闲休眠，允许屏幕正常熄灭省电；若合上笔记本盖子，系统仍会按硬件策略休眠。
   - Prevent System Sleep only blocks idle sleep so your display can still dim or turn off normally; closing a laptop lid still follows OS hardware sleep rules.
 - 如果没收到桌面通知，请检查操作系统的“通知 / 专注模式（勿扰模式）”是否允许 OpenBitFun 发送提醒。

@@ -11,23 +11,23 @@ title_en: "Archived sessions"
 
 > 设置 / Setting
 
-按工作区折叠分组盘点已归档的对话历史，支持一键恢复回原项目侧栏、单条删除或移除外部导入来源，以及二次确认清空全部归档。
+浏览当前设备各工作区的归档会话，按工作区筛选或搜索，并在原工作区恢复或删除会话。
 
-Review archived conversations grouped by collapsible workspace headers, restore sessions back to their original workspace, delete individual native or imported entries, or clear all archives.
+Browse archived sessions on the selected device, filter or search across workspaces, and restore or delete sessions in their original workspace.
 
 ## 适用场景 / When to use it
 
-- 平时在项目侧边栏随手把阶段性完结的会话归档保持列表清爽；几周后客户突然追问当时的排查细节，来此展开对应工作区分组点“恢复”，整段上下文原封不动回到项目里。
-  - Keep your daily workspace sidebar clean by archiving finished feature threads — then unfold that project here weeks later and click Restore when you need the full conversation back.
-- 大版本发布结束后想彻底清理早期废弃试验的归档记录，展开对应项目逐条删除，或确认无留存必要后一键清空全部归档释放本地存储。
-  - Do a clean sweep after a major milestone by removing obsolete archived threads individually or clicking Delete All after confirming nothing else needs to be kept.
+- 要继续几周前的讨论，可以直接搜索会话标题，确认所属工作区后点击“恢复”。
+  - To resume an old discussion, search for its title, check the workspace and choose Restore.
+- 要清理某个项目的归档，先选择工作区，再逐条删除或清空该工作区的归档。
+  - To clean up one project, select its workspace before deleting individual sessions or clearing its archives.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 按可折叠的工作区分组浏览全部已归档会话与更新时间
-  - Browse archived sessions and timestamps grouped by collapsible workspace sections
-  - 说明：自动按项目路径聚合归档记录并显示每组条数；默认折叠所有工作区，点开目标项目即可查看标题、归档时间与来源标记，右上角支持手动刷新。
-  - Why & how: Groups archived threads under collapsible project headers with session counts (collapsed by default for easy scanning) plus a top Refresh button.
+- **智能体可直接控制 / Direct Agent control** · 浏览设备上的归档会话
+  - Browse archived sessions on this device
+  - 说明：默认展示所有工作区的归档会话，可按工作区筛选，也可手动刷新。
+  - Why & how: All workspaces are shown by default. Choose a workspace to narrow the list or refresh to read recent changes.
 - **智能体可直接控制 / Direct Agent control** · 一键取消归档并将选中会话连同完整轮次恢复回原工作区
   - Unarchive and restore a selected session with all its turns back to its original workspace
   - 说明：恢复后该会话会重新出现在对应项目的会话侧栏中，过往对话轮次、工具调用记录与上下文均可继续查看或接着追问。
@@ -36,25 +36,25 @@ Review archived conversations grouped by collapsible workspace headers, restore 
   - Permanently delete a selected archived session or remove an imported external source after confirmation
   - 说明：删除原生会话会彻底清理本机持久化记录；若条目来自 Codex / Zcode 等外部工具导入视图，按钮会变为“移除来源”，只从 OpenBitFun 列表移除而不触碰外部工具的原始数据。
   - Why & how: Deleting a native session permanently removes its local persisted record; for imported external history (like Codex or Zcode), Remove Source detaches it from OpenBitFun without touching the external tool’s files.
-- **智能体可直接控制 / Direct Agent control** · 明确确认后一键永久清空全部已归档会话
-  - Permanently delete all archived sessions at once after explicit confirmation
-  - 说明：适合定期大扫除一次性清理所有项目的归档积压；正在活跃使用、尚未归档的工作区会话不受任何影响。
-  - Why & how: Clears every archived thread across workspaces in one confirmed action while leaving all active unarchived sessions completely untouched.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 通过会话侧栏或聊天框 @ 引用按标题与正文检索历史会话
-  - Search historical sessions by title and content from the session panel or `@` picker
-  - 说明：“已归档会话”设置页专注按工作区分组清点与恢复，未放置独立搜索框；想按关键词全文检索过往对话内容，可在工作区会话列表或输入框输入 `@` 调出历史会话搜索。
-  - Why & how: The Archived Sessions settings page focuses on per-workspace browsing and cleanup rather than hosting its own search box; to search session titles and full message content, use the workspace session panel or type `@` in the chat composer.
+- **智能体可直接控制 / Direct Agent control** · 清空一个工作区的归档会话
+  - Clear archived sessions in one workspace
+  - 说明：选择单个工作区并清除搜索词后，可确认删除该工作区的全部归档会话。
+  - Why & how: Select one workspace and clear the search before confirming deletion of all its archived sessions.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 搜索归档会话
+  - Search archived sessions
+  - 说明：输入会话标题、ID 或工作区名称。如需检索正文，请使用工作区会话搜索或输入框中的 @ 引用。
+  - Why & how: Search the selected scope by session title, ID, or workspace name. For message content, use workspace search or the @ picker.
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“数据与维护 → 已归档会话”
-   Open Settings (⌘, / Ctrl+,) and go to Data & Maintenance → Archived Sessions
-2. 点击任意工作区分组标题展开该项目下的已归档会话列表
-   Click any workspace header to expand the archived threads belonging to that project
-3. 对需要继续使用的会话点“恢复”，对不再保留的记录点“删除 / 移除来源”或右上角“全部删除”
-   Click Restore to return a session to its workspace, or click Delete / Remove Source (or Delete All) and confirm
+1. 打开设置中的“设备 → 已归档会话”
+   Open Settings → Device → Archived sessions
+2. 选择工作区或输入会话标题、ID 或工作区名称
+   Choose a workspace or enter a session title, ID, or workspace name
+3. 确认会话所属工作区，点击“恢复”或“删除”
+   Check the workspace and choose Restore or Delete
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 数据与维护 → 已归档会话 / Settings (⌘, / Ctrl+,) → Data & Maintenance → Archived Sessions (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 已归档会话 / Settings (⌘, / Ctrl+,) → Device → Archived sessions (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -79,12 +79,10 @@ Review archived conversations grouped by collapsible workspace headers, restore 
 
 ## 实用贴士 / Good to know
 
-- 小贴士：归档不等于删除！平时做完一个需求把会话归档，既能让项目侧栏干干净净，又能在需要时随时从这里完整恢复。
-  - Archiving is reversible! Archive completed task threads to keep your daily sidebar focused, knowing you can restore any of them in one click.
-- 本设置页没有顶部搜索框——如果你只记得以前聊过某个报错关键词，直接在会话面板搜索或在聊天输入框敲 `@` 搜历史会话会更快。
-  - Looking for a search bar? This page groups archives by project folder — to full-text search across past conversations by keyword, use the workspace session list or type `@` in the chat composer.
-- 外部导入的 Codex / Zcode 会话在这里点“移除来源”非常安全，不会删掉你电脑上外部 CLI 自己的会话记录。
-  - Clicking Remove Source on an imported Codex or Zcode entry only detaches it from OpenBitFun and never deletes the external CLI’s own transcript files.
+- 清除搜索词可回到所选工作区的完整列表。
+  - Clear the search to see all archives in the selected workspace.
+- 使用旧版设备时，可能只能查看当前工作区的归档。
+  - Older devices may only show archives for the current workspace.
 
 关联条目 / Related: `feature.ai-assistant`, `feature.projects`, `setting.workspace.session`
 

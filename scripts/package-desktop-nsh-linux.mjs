@@ -14,32 +14,33 @@
 //   <productId>-nsh.apparmor             WebKit sandbox profile for /opt/<productId>
 //
 // Usage: node scripts/package-desktop-nsh-linux.mjs [--profile release|release-fast]
-//          [--target x86_64-unknown-linux-gnu] [--skip-build] [--product-config <product.jsonc>]
+//          [--target x86_64-unknown-linux-gnu] [--skip-build] [--no-web] [--product-config <product.jsonc>]
 // Build dependencies: GTK 4, libadwaita and WebKitGTK 6 development packages
 // (see the `desktop-nsh-linux` CI job). The native updater replaces this
 // portable package in a writable installation directory.
 
-import { desktopWebSite } from "./build-desktop-web-ui.mjs";
+import { verifyMediaPackage } from "./remote-desktop-package.mjs";
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { desktopPackageFiles } from "./release-assets.mjs";
 import {
   backendResources,
-  buildAll,
+  backendEnv,
   cargoOutDir,
   copyResources,
   copyUiBundle,
   dshProfileResource,
   packageTargetTriple,
   parseArgs,
+  prepareDesktopPackage,
   preserveLegacyPackages,
   productIcon,
+  remoteDesktopResource,
   requireFiles,
   resolvePackageProduct,
   run,
   runDesktopTargetGc,
   writePackageInfo,
-  writeWebBundleManifest,
 } from "./desktop-nsh-package-common.mjs";
 
 const options = parseArgs();
@@ -50,29 +51,28 @@ if (process.platform !== "linux" && !crossTarget) {
   process.exit(1);
 }
 
-const nshOut = join(outDir, "nsh-release");
-const webOut = join(outDir, "web-release");
-if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
-const webSite = desktopWebSite(webOut, identity);
+const { nshOut, webSite } = await prepareDesktopPackage(outDir, options, productEnv, identity);
 
 const appName = identity.fileStem;
 const app = join(outDir, "linux", appName);
 rmSync(app, { recursive: true, force: true });
 mkdirSync(join(app, "nsh"), { recursive: true });
 
+const backendDir = cargoOutDir(options, backendEnv(productEnv));
 const runner = join(cargoOutDir(options, { ...process.env, ...productEnv }), "openbitfun-nsh");
-const so = join(cargoOutDir(options, productEnv), "libopenbitfun_desktop_lib.so");
+const so = join(backendDir, "libopenbitfun_desktop_lib.so");
 requireFiles([runner, so, join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(app, "openbitfun-nsh"));
 chmodSync(join(app, "openbitfun-nsh"), 0o755);
 cpSync(so, join(app, "libopenbitfun_desktop_lib.so"));
 copyUiBundle(nshOut, join(app, "nsh"), identity, "linux");
 
-writeWebBundleManifest(webSite, identity);
+const target = packageTargetTriple(options.target);
 copyResources(
   backendResources({
     webSite,
     dshProfile: dshProfileResource(),
+    remoteDesktop: identity.productId === "jbots" ? null : remoteDesktopResource({ target }),
   }),
   app,
 );
@@ -100,7 +100,8 @@ profile ${identity.productId}-nsh /opt/${identity.productId}/openbitfun-nsh flag
 }
 `);
 
-const artifact = { appName, version, os: "linux", arch: packageTargetTriple(options.target) };
+const artifact = { appName, version, os: "linux", arch: target };
+verifyMediaPackage(app, { windows: false });
 writePackageInfo(app, { ...options, identity, version, inBundle: true, executable: "openbitfun-nsh" });
 const archive = join(outDir, desktopPackageFiles(artifact).installer);
 rmSync(archive, { force: true });

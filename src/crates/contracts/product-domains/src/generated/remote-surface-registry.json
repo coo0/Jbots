@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:fb5affd7ba3d4221",
+  "digest": "fnv1a64:aff2f918e6debf60",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -13,6 +13,7 @@
       "inline_image_attachments_v1",
       "runtime_attachment_upload_v1",
       "workspace_clipboard_paste_v1",
+      "workspace_sort_v1",
       "btw_initial_model_selection_v1",
       "btw_model_pool_selection_v1",
       "btw_model_defaults_v1",
@@ -50,6 +51,7 @@
       "workspace_latex_preview_v1",
       "whole_session_copy_v1",
       "session_fork_v1",
+      "session_html_export_v1",
       "recoverable_interruption_v1",
       "session_trajectory_v1",
       "session_reference_browse_v1",
@@ -63,7 +65,9 @@
       "file_chunk_read_v1",
       "miniapp_market_listing_id_v1",
       "miniapp_market_summaries_v1",
-      "snapshot_storage_v1"
+      "snapshot_storage_v1",
+      "device_archive_v1",
+      "skill_market_settings_v1"
     ],
     "desktop": [
       "model_routing_v1",
@@ -76,6 +80,7 @@
       "inline_image_attachments_v1",
       "runtime_attachment_upload_v1",
       "workspace_clipboard_paste_v1",
+      "workspace_sort_v1",
       "btw_initial_model_selection_v1",
       "btw_model_pool_selection_v1",
       "btw_model_defaults_v1",
@@ -113,6 +118,7 @@
       "workspace_latex_preview_v1",
       "whole_session_copy_v1",
       "session_fork_v1",
+      "session_html_export_v1",
       "recoverable_interruption_v1",
       "session_trajectory_v1",
       "session_reference_browse_v1",
@@ -125,7 +131,9 @@
       "file_chunk_read_v1",
       "miniapp_market_listing_id_v1",
       "miniapp_market_summaries_v1",
-      "snapshot_storage_v1"
+      "snapshot_storage_v1",
+      "device_archive_v1",
+      "skill_market_settings_v1"
     ],
     "cli": [
       "model_routing_v1",
@@ -140,6 +148,7 @@
       "inline_image_attachments_v1",
       "runtime_attachment_upload_v1",
       "workspace_clipboard_paste_v1",
+      "workspace_sort_v1",
       "btw_initial_model_selection_v1",
       "btw_model_pool_selection_v1",
       "btw_model_defaults_v1",
@@ -155,6 +164,7 @@
       "tool_catalog",
       "whole_session_copy_v1",
       "session_fork_v1",
+      "session_html_export_v1",
       "recoverable_interruption_v1",
       "session_trajectory_v1",
       "session_reference_browse_v1",
@@ -178,7 +188,9 @@
       "terminal_cursor_replay_v1",
       "git_tracked_change_count_v1",
       "file_text_encoding_v1",
-      "file_chunk_read_v1"
+      "file_chunk_read_v1",
+      "device_archive_v1",
+      "skill_market_settings_v1"
     ]
   },
   "operations": [
@@ -3809,6 +3821,17 @@
       }
     },
     {
+      "id": "get_skill_market_settings",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "get_snapshot_sessions",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
@@ -4274,6 +4297,17 @@
       }
     },
     {
+      "id": "git_list_workspace_repositories",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "git_list_worktrees",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteUnsupported",
@@ -4710,6 +4744,30 @@
       }
     },
     {
+      "id": "jbots_usage_list",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the CLI peer host has no handler for this command"
+      }
+    },
+    {
+      "id": "jbots_usage_settings",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
       "id": "launch_review",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteUnsupported",
@@ -4793,6 +4851,17 @@
       "id": "list_cron_jobs",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "list_device_archived_sessions",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
@@ -5949,12 +6018,24 @@
     {
       "id": "paste_files",
       "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "handled"
+      }
+    },
+    {
+      "id": "permission_guide",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
       }
     },
     {
@@ -6471,6 +6552,122 @@
       }
     },
     {
+      "id": "remote_desktop_capabilities",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "remote_desktop_close",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "remote_desktop_control",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "remote_desktop_host_status",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "remote_desktop_local_setup",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "remote_desktop_local_viewer_close",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "remote_desktop_local_viewer_open",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "remote_desktop_open",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "remote_desktop_set_unlock",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "remote_desktop_unlock_status",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
       "id": "remote_download_to_local_path",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -6659,6 +6856,17 @@
     },
     {
       "id": "rename_file",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "render_session_html",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -7789,6 +7997,17 @@
       "id": "set_session_thread_goal_status",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "set_skill_market_sources",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
@@ -11075,6 +11294,12 @@
       }
     },
     {
+      "id": "get_skill_market_settings",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
       "id": "get_snapshot_sessions",
       "route": {
         "kind": "by_owner",
@@ -11377,6 +11602,14 @@
       }
     },
     {
+      "id": "git_list_workspace_repositories",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "git_list_worktrees",
       "route": {
         "kind": "by_owner",
@@ -11631,6 +11864,18 @@
       }
     },
     {
+      "id": "jbots_usage_list",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
+      "id": "jbots_usage_settings",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
       "id": "launch_review",
       "route": {
         "kind": "by_owner",
@@ -11686,6 +11931,13 @@
         "kind": "by_owner",
         "entity": "workspace",
         "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "list_device_archived_sessions",
+      "route": {
+        "kind": "by_target",
+        "reason": "The workspace filter is local to the selected device's archive catalog."
       }
     },
     {
@@ -12302,6 +12554,12 @@
       }
     },
     {
+      "id": "permission_guide",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
       "id": "plan_external_hook_import_command",
       "route": {
         "kind": "by_owner",
@@ -12584,6 +12842,68 @@
       }
     },
     {
+      "id": "remote_desktop_capabilities",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
+      "id": "remote_desktop_close",
+      "route": {
+        "kind": "by_target",
+        "reason": "remote desktop sessionId is ephemeral to the target host's media session, not an indexed fleet chat session"
+      }
+    },
+    {
+      "id": "remote_desktop_control",
+      "route": {
+        "kind": "by_target",
+        "reason": "remote desktop sessionId is ephemeral to the target host's media session, not an indexed fleet chat session"
+      }
+    },
+    {
+      "id": "remote_desktop_host_status",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
+      "id": "remote_desktop_local_setup",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
+      "id": "remote_desktop_local_viewer_close",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
+      "id": "remote_desktop_local_viewer_open",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
+      "id": "remote_desktop_open",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
+      "id": "remote_desktop_set_unlock",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
+      "id": "remote_desktop_unlock_status",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
       "id": "remote_download_to_local_path",
       "route": {
         "kind": "by_target"
@@ -12697,6 +13017,14 @@
         "kind": "by_owner",
         "entity": "workspace",
         "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "render_session_html",
+      "route": {
+        "kind": "by_owner",
+        "entity": "session",
+        "path": "request.session_id"
       }
     },
     {
@@ -13421,6 +13749,12 @@
         "kind": "by_owner",
         "entity": "session",
         "path": "request.sessionId"
+      }
+    },
+    {
+      "id": "set_skill_market_sources",
+      "route": {
+        "kind": "by_target"
       }
     },
     {
@@ -14271,6 +14605,8 @@
     "mesh://",
     "openbitfun-update-",
     "openbitfun://file-drop-preview",
+    "remote-desktop://host-indicator",
+    "remote-desktop://viewer-closed",
     "tray://",
     "update://",
     "updater://",

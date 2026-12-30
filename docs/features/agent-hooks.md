@@ -1,3 +1,5 @@
+**English** | [中文](agent-hooks.zh-CN.md)
+
 # Agent hooks
 
 Hooks let you run your own commands at fixed points in the OpenBitFun Agent's
@@ -21,8 +23,14 @@ OpenBitFun implements **the Codex hook contract**, not a OpenBitFun dialect:
 - the same JSON decision schema on stdout (`permissionDecision`,
   `updatedInput`, `additionalContext`, `decision`/`reason`, …).
 
-**A Codex hook script runs in OpenBitFun unchanged, and vice versa — there is
-nothing to port.**
+**The hook envelope matches Codex unchanged**, so event-only scripts run
+directly in both tools. Tool-level hooks (`PreToolUse`, `PostToolUse`,
+`PermissionRequest`) in native `hooks.json` use OpenBitFun's own tool names
+and `tool_input` schemas (for example `ExecCommand` with `tool_input.cmd`, and
+`Write` with path-first `tool_input.payload`) rather than Codex/Claude aliases
+such as `Bash`/`command` or `Write.file_path`. (Claude-format skill hooks apply
+the tool-name and schema adapter described in
+[Hooks declared by skills](#hooks-declared-by-skills).)
 
 So this page does not restate the reference. For event semantics, the exact
 payload fields per event, and the decision schema, use Codex's own
@@ -69,7 +77,7 @@ should only be enabled for trusted repositories.
 
 ## Turning hooks on
 
-**Settings → Agent Hooks**, or directly under the `app` section of
+**Settings → Execution → Agent hooks**, or directly under the `app` section of
 `<user config dir>/config/app.json`:
 
 ```json
@@ -141,12 +149,19 @@ Hook event; an already running Hook finishes against the snapshot it started
 with. OpenBitFun does not re-import on startup, poll, or watch Claude Code/Codex
 files. Use **Refresh** or `/hooks refresh` to check for source changes, then
 review an update explicitly. Import management remains controller-owned. Remote
-dispatch skips user/imported snapshots and runs only the manually configured
-project layer through the target workspace provider.
+workspaces skip user hooks and imported snapshots; when
+`app.hooks.project_hooks_enabled` is enabled, OpenBitFun reads the manually
+configured project `hooks.json` through the remote workspace filesystem and
+runs its commands via the target workspace shell, with no controller-local
+fallback.
 
-OpenCode plugin Hooks are intentionally excluded. Their JavaScript callbacks
-need the OpenCode plugin execution domain; the current OpenCode Hook catalog is
-still discovery/static preview and is not executable.
+OpenCode plugin Hooks are excluded from the Claude Code / Codex command-hook
+importer, and the external Hook catalog entry for OpenCode remains
+discovery/static preview only. Explicitly configured OpenCode package plugins
+execute their supported runtime hooks (`tool.execute.before`,
+`tool.execute.after`, and the `Config` hook) through the separate managed Bun
+Plugin Host (`opencode-plugin-host`, where enabled such as CLI); see
+[`opencode-extension-compatibility.md`](../architecture/extensions/opencode-extension-compatibility.md).
 
 The compatibility page also discovers **DeepSeek Harness** and **PI** Hooks.
 The Hook owner shows these sources as read-only, with their native events,
@@ -161,7 +176,7 @@ same host catalog; discovering a source never loads or imports its code.
   unresolved. Group/insert rows and disabled groups are recognized. The Codex
   bridge supports only its five native events and skips asynchronous handlers.
   Bundle composition and runtime Cordis registrations remain opaque.
-- PI: `~/.pi/agent/extensions` (or `PI_CODING_AGENT_DIR/extensions`),
+- PI: `~/.pi/agent/extensions` (or `$PI_CODING_AGENT_DIR/extensions`),
   `.pi/extensions`, and `settings.json` extension paths relative to their owning
   config directory. Single `.ts`/`.js` entries, directory `index.ts`/`index.js`,
   and local `package.json` `pi.extensions` entries are inspected without import.
@@ -217,7 +232,9 @@ declaration in the same session returns an error instead of replacing active rul
 exit 2, other failures, and timeouts leave it eligible. A skill loaded mid-batch is
 a preflight barrier: later calls see its hooks even within the same model response.
 
-The Claude adapter maps `Bash` to `ExecCommand` and `command` to `cmd`. For `Write`,
+The Claude adapter maps `Bash` to `ExecCommand` and translates bidirectionally
+between runtime `cmd` and Claude hook `command` (for both stdin payloads and
+`updatedInput`). For `Write`,
 it translates the path-first `payload` into `file_path`/`content` and converts
 `updatedInput` back before normal input validation. An ambiguous Write destination
 is blocked while a matching skill hook is active. `Edit` keeps its existing fields.
@@ -229,7 +246,8 @@ the existing session permission mailbox. An ask requires a fresh reply even in
 bypass mode; a policy deny still wins. The hook reason is included in the approval
 metadata. Native `hooks.json` keeps its Codex decision contract.
 
-The master `app.hooks.enabled` gate applies. Project skills additionally require
+The master `app.hooks.enabled` gate applies to both activation and subsequent
+dispatch. Project skills additionally require
 `app.hooks.project_hooks_enabled`, including on subsequent dispatch. Activation
 without a session/local workspace, or for a skill invocation in an SSH/remote workspace, returns an
 explicit error; no controller-local fallback executes. Native project `hooks.json` still runs through the target provider. Remote control, Peer Device,
@@ -253,11 +271,11 @@ Create `<user config dir>/config/hooks.json`:
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "ExecCommand",
         "hooks": [
           {
             "type": "command",
-            "command": "jq -r '.tool_input.command' >> ~/openbitfun-commands.log"
+            "command": "jq -r '.tool_input.cmd' >> ~/openbitfun-commands.log"
           }
         ]
       }
@@ -269,7 +287,9 @@ Create `<user config dir>/config/hooks.json`:
 Start a new session and ask the Agent to run a shell command; each command it
 runs is appended to `~/openbitfun-commands.log`.
 
-A hook that blocks — here, refusing edits under `migrations/`:
+A hook that blocks — here, refusing edits and writes under `migrations/`
+(`Edit` passes `tool_input.file_path`, while `Write` passes a path-first
+`+++ <path>` header in `tool_input.payload`):
 
 ```json
 {
@@ -288,8 +308,16 @@ A hook that blocks — here, refusing edits under `migrations/`:
 #!/usr/bin/env python3
 import json, sys
 
-payload = json.load(sys.stdin)
-if "/migrations/" in payload.get("tool_input", {}).get("file_path", ""):
+data = json.load(sys.stdin)
+tool_input = data.get("tool_input", {})
+path = tool_input.get("file_path", "")
+if data.get("tool_name") == "Write" and not path:
+    first_line = str(tool_input.get("payload", "")).splitlines()[:1]
+    if first_line and first_line[0].startswith("+++ "):
+        path = first_line[0][4:].strip()
+
+normalized = path.replace("\\", "/")
+if normalized.startswith("migrations/") or "/migrations/" in normalized:
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -312,7 +340,7 @@ Everything not listed here behaves as the Codex documentation describes.
 | `[features] hooks = false` | use `app.hooks.enabled` |
 | Plugin-bundled and managed hooks (`PLUGIN_ROOT`, `managed_dir`) | not supported |
 | `prompt` and `agent` handler types | parsed so shared files stay valid, but skipped — only `type: "command"` executes |
-| Remote workspaces | user hooks and imported Hook snapshots are skipped; when `app.hooks.project_hooks_enabled` is enabled, the project `hooks.json` is read from the remote workspace and its command handlers run through the target workspace shell with the normal JSON stdin contract. Missing remote providers fail closed without controller-local fallback. |
+| Remote workspaces | user hooks and imported Hook snapshots are skipped; when `app.hooks.project_hooks_enabled` is enabled, the project `hooks.json` is read from the remote workspace and its command handlers run through the target workspace shell, with JSON stdin, stdout/stderr, timeout, and cancellation following the Hook contract. Missing remote providers fail closed without controller-local fallback. |
 
 ### Fields not populated yet
 
@@ -339,9 +367,12 @@ Everything not listed here behaves as the Codex documentation describes.
 - `continue: false` is honored for `PreToolUse` and `UserPromptSubmit`; for
   other events use `decision: "block"`.
 - `PostToolUse` fires for error results too, not only successes.
-- Limits: 1 MiB per `hooks.json`, 2048 handlers inspected across all layers
-  (invalid and non-`command` handlers count toward it), and 10,000 bytes of
-  model-visible text per hook before truncation.
+- Limits: 1 MiB per `hooks.json`; 2048 handlers inspected per layer group
+  during dispatch (manual layers, imported layers, and session skill hooks each
+  have their own 2048-handler cap; invalid and non-`command` handlers count
+  toward the manual and imported caps, while the read-only `/hooks` overview
+  enforces a single 2048-handler cap across manual and imported layers
+  combined); and 10,000 bytes of model-visible text per hook before truncation.
 
 ## Security
 
@@ -369,7 +400,7 @@ every time its event fires. Treat `hooks.json` like a shell profile:
 | Project hooks do not run | `app.hooks.project_hooks_enabled` is `false` (the default). |
 | The whole file is ignored | Invalid JSON, or a root key other than `description`/`hooks`. |
 | One event is ignored | Misspelled event name — the names are case-sensitive. |
-| A handler never runs | Its matcher does not match, or the matcher is not a valid pattern. Matchers are regular expressions anchored to the whole value, so `Bash` matches `Bash` but not `BashOutput`. |
+| A handler never runs | Its matcher does not match, or the matcher is not a valid pattern. Matchers are regular expressions anchored to the whole value, so `Write` matches `Write` but not `WriteFile`. |
 | A `prompt`/`agent` handler never runs | Only `type: "command"` handlers execute. |
 | Blocking has no effect | Blocking needs exit code 2 (reason on stderr), or a `decision`/`permissionDecision` field on stdout with exit code 0. |
 | Plain `echo` output is not visible to the model | Only `SessionStart`, `UserPromptSubmit`, and `SubagentStart` turn plain stdout into context; elsewhere use `hookSpecificOutput.additionalContext`. |

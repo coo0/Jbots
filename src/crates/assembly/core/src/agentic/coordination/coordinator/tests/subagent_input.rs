@@ -213,8 +213,10 @@ async fn current_context_estimate_supports_fresh_reused_and_forked_subagents() {
 
 #[tokio::test]
 async fn current_context_estimate_remote_subagent_uses_cached_rules_without_local_fallback() {
-    use crate::agentic::agents::get_agent_registry;
-    use crate::agentic::session::CachedUserContext;
+    use crate::agentic::agents::{get_agent_registry, RuntimeContextNeeds};
+    use crate::agentic::session::{
+        CachedSystemPrompt, CachedUserContext, UserContextCacheIdentity,
+    };
     use crate::agentic::tools::ToolRuntimeRestrictions;
     use crate::agentic::WorkspaceBinding;
     use crate::service::remote_ssh::workspace_state::WorkspaceSessionIdentity;
@@ -263,10 +265,32 @@ async fn current_context_estimate_remote_subagent_uses_cached_rules_without_loca
                         "{}|remote:remote-host",
                         identity.scope_key
                     ));
-                    inputs.prompt_cache.user_context = Some(CachedUserContext::new(
-                        identity,
-                        "Remote child workspace rules",
-                    ));
+                    let rules = CachedUserContext::new(identity, "Remote child workspace rules");
+                    if kind == SessionKind::EphemeralChild {
+                        // Mirror the persisted key of a tools-disabled execution.
+                        inputs.session.config.enable_tools = false;
+                        let mut system = agent.system_prompt_cache_identity(Some("child-model"));
+                        let language = crate::service::config::get_app_language_code().await;
+                        system.scope_key.push_str(&format!(
+                            "|lang:{language}|remote:{}|needs:{}",
+                            u8::from(cfg!(feature = "remote-workspace")),
+                            RuntimeContextNeeds::default().cache_key_suffix()
+                        ));
+                        inputs
+                            .prompt_cache
+                            .system_prompt_variants
+                            .push(CachedSystemPrompt::new(
+                                system,
+                                "Cached child system instructions",
+                            ));
+                        inputs.prompt_cache.user_context_variants.push(rules);
+                        inputs.prompt_cache.user_context = Some(CachedUserContext::new(
+                            UserContextCacheIdentity::new("another-workspace"),
+                            "Other workspace rules",
+                        ));
+                    } else {
+                        inputs.prompt_cache.user_context = Some(rules);
+                    }
                 }
                 let result = coordinator
                     .execution_engine
@@ -287,8 +311,13 @@ async fn current_context_estimate_remote_subagent_uses_cached_rules_without_loca
                 if cached {
                     let estimate = result.unwrap();
                     assert!(estimate.composition.unwrap().rules > 0);
+                    if kind == SessionKind::EphemeralChild {
+                        assert!(estimate.contents[&UsageContextCategory::SystemPrompt]
+                            .contains("Cached child system instructions"));
+                    }
                     let rules = &estimate.contents[&UsageContextCategory::Rules];
                     assert!(rules.contains("Remote child workspace rules"));
+                    assert!(!rules.contains("Other workspace rules"));
                     assert!(!rules.contains("Controller-local private rules"));
                 } else {
                     assert!(result

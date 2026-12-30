@@ -459,8 +459,24 @@ fn core_tool_runtime_handles(
     handles
 }
 
+pub(crate) async fn deferred_tool_loading_enabled() -> bool {
+    match crate::service::config::get_global_config_service().await {
+        Ok(service) => service
+            .get_config::<bool>(Some("ai.enable_deferred_tool_loading"))
+            .await
+            .unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
 fn build_tool_context_custom_data(context: &ToolExecutionContext) -> HashMap<String, Value> {
     let mut extension_custom_data = HashMap::new();
+    if let Some(enabled) = context.context_vars.get("enable_deferred_tool_loading") {
+        extension_custom_data.insert(
+            "enable_deferred_tool_loading".into(),
+            Value::String(enabled.clone()),
+        );
+    }
     if let Some(board) = context.context_vars.get("whiteboardContext") {
         extension_custom_data.insert("whiteboardContext".into(), Value::String(board.clone()));
     }
@@ -774,35 +790,16 @@ impl ToolUseContext {
     /// Resolve a user or model-supplied path for file/shell tools. Uses POSIX semantics when the
     /// workspace is remote SSH so Windows-hosted clients still resolve `/home/...` correctly.
     pub fn resolve_workspace_tool_path(&self, path: &str) -> OpenBitFunResult<String> {
-        let workspace_root_owned = self
-            .workspace
-            .as_ref()
-            .map(|w| w.root_path_string())
-            .ok_or_else(|| {
-                OpenBitFunError::tool(format!(
-                    "A workspace path is required to resolve tool path: {}",
-                    path
-                ))
-            })?;
-        let resolved_path = crate::agentic::tools::workspace_paths::resolve_workspace_tool_path(
+        let workspace_root_owned = self.workspace.as_ref().map(|w| w.root_path_string());
+        // Both local and remote SSH sessions may address any host path the user can access
+        // (ExecCommand already has the same reach). User consent for external directories is
+        // handled by `file_permissions`, and optional `path_policy` roots still apply via
+        // `enforce_path_operation`.
+        crate::agentic::tools::workspace_paths::resolve_workspace_tool_path(
             path,
-            Some(workspace_root_owned.as_str()),
+            workspace_root_owned.as_deref(),
             self.is_remote(),
-        )?;
-
-        // Remote SSH workspaces stay contained to the opened project tree. Local desktop
-        // sessions may use any host path the OS user can access (ExecCommand already has the
-        // same reach); optional `path_policy` roots still apply via `enforce_path_operation`.
-        if self.is_remote()
-            && !is_remote_posix_path_within_root(&resolved_path, &workspace_root_owned)
-        {
-            return Err(OpenBitFunError::tool(format!(
-                "Path '{}' resolves outside current workspace '{}': {}",
-                path, workspace_root_owned, resolved_path
-            )));
-        }
-
-        Ok(resolved_path)
+        )
     }
 
     pub fn current_workspace_runtime_root(&self) -> OpenBitFunResult<PathBuf> {
@@ -952,20 +949,11 @@ impl ToolUseContext {
             .map_err(|error| OpenBitFunError::tool(error.to_string()));
         }
 
-        let workspace_root_owned = self
-            .workspace
-            .as_ref()
-            .map(|w| w.root_path_string())
-            .ok_or_else(|| {
-                OpenBitFunError::tool(format!(
-                    "A workspace path is required to resolve tool path: {}",
-                    path
-                ))
-            })?;
+        let workspace_root_owned = self.workspace.as_ref().map(|w| w.root_path_string());
 
         resolve_tool_path_with_context(
             path,
-            Some(workspace_root_owned.as_str()),
+            workspace_root_owned.as_deref(),
             self.is_remote(),
             self.current_workspace_scope().as_deref(),
             None,
@@ -1388,24 +1376,31 @@ mod path_resolution_tests {
     }
 
     #[test]
-    fn workspace_path_resolution_rejects_absolute_paths_outside_remote_workspace() {
+    fn workspace_path_resolution_allows_absolute_paths_outside_remote_workspace() {
         let context = remote_context("/home/wsp/projects/test", None);
 
-        let err = context
+        let resolved = context
             .resolve_workspace_tool_path("/tmp/pr_body.md")
-            .expect_err("remote sessions must stay within the workspace root");
+            .expect("remote sessions may resolve paths outside the workspace root");
 
-        assert!(err.to_string().contains("outside current workspace"));
+        assert_eq!(resolved, "/tmp/pr_body.md");
     }
 
     #[test]
-    fn workspace_path_resolution_rejects_root_without_workspace() {
+    fn workspace_path_resolution_allows_absolute_and_rejects_relative_without_workspace() {
         let context = context_without_workspace();
+        // Use a host-native absolute path: `/tmp/...` is not absolute on Windows.
+        let outside = std::env::temp_dir().join("pr_body.md");
+        let outside_str = outside.to_str().expect("utf-8 temp path");
+
+        let resolved = context
+            .resolve_workspace_tool_path(outside_str)
+            .expect("explicit absolute paths resolve even without a workspace");
+        assert_eq!(PathBuf::from(resolved), outside);
 
         let err = context
-            .resolve_workspace_tool_path("/")
-            .expect_err("workspace tools must not scan the host root without a workspace");
-
+            .resolve_workspace_tool_path("relative/file.md")
+            .expect_err("relative paths still require a workspace");
         assert!(err.to_string().contains("workspace path is required"));
     }
 
@@ -1908,6 +1903,7 @@ mod task_context_tests {
 
     fn task_with_context_vars() -> ToolTask {
         let mut context_vars = HashMap::new();
+        context_vars.insert("enable_deferred_tool_loading".into(), "false".into());
         context_vars.insert("turn_index".to_string(), "7".to_string());
         context_vars.insert("acp_transport".to_string(), "true".to_string());
         context_vars.insert(
@@ -2092,6 +2088,10 @@ mod task_context_tests {
             .custom_data
             .contains_key("primary_model_supports_image_understanding"));
         assert_eq!(context.custom_data["acp_transport"], json!(true));
+        assert_eq!(
+            context.custom_data["enable_deferred_tool_loading"],
+            json!("false")
+        );
         assert_eq!(
             context.custom_data[USER_INPUT_MODEL_ROUND_CONTEXT_KEY],
             json!("round_1")

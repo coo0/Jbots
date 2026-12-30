@@ -11,9 +11,9 @@ title_en: "Session & workspace search settings"
 
 > 设置 / Setting
 
-管理新建会话的默认智能体执行模式、会话标题自动生成与选型、答复后的下一步候选建议，以及本地项目的加速全文搜索开关。
+管理新建会话的默认智能体执行模式、会话标题自动生成、任务专用模型（标题、`/btw` 侧问、Git 提交信息等）、答复后候选建议，以及本地与远程 SSH 项目的 FlashGrep 加速搜索与索引管理。
 
-Configure the Default agent execution mode for new sessions, automatic session titles and their model, post-reply next-step suggestions, and accelerated local workspace search.
+Configure the default agent execution mode, automatic session titles, dedicated task models (titles, `/btw` side questions, Git commit messages), next-step suggestions, and FlashGrep accelerated search across local and remote SSH workspaces.
 
 ## 适用场景 / When to use it
 
@@ -21,8 +21,8 @@ Configure the Default agent execution mode for new sessions, automatic session t
   - Keeping dozens of parallel threads recognizable: leave Automatic session titles enabled and point the title model to your Fast slot so every new chat gets a concise topic title in seconds.
 - 习惯固定用同一种智能体执行模式开工：在“默认智能体执行模式”中从“跟随上一次选择”改为“固定默认模式”，以后每次新建普通会话都保持一致体验。
   - Starting every fresh chat in the same mode: under Default agent execution mode, switch from following your last chat input selection to a fixed default mode.
-- 本地几十万行代码仓库全文检索偏慢：前往“编程与开发 → 工作区与 Git”确认开启“启用加速工作区搜索”；连接 SSH 远程工作区时该本地开关会自动隐藏，搜索直接走远端主机。
-  - Speeding up code search across a large local monorepo: enable Accelerated workspace search under Programming & Development → Workspace & Git; on SSH remote workspaces the local-only toggle hides automatically and search runs directly on the remote host.
+- 几十万行代码仓库（无论在本地还是 SSH 远端服务器）全文检索偏慢：前往「设备 → 工作区与 Git」开启「启用加速工作区搜索」，实时查看 FlashGrep 索引进度与磁盘配额，随时手动重建或清理索引。
+  - Speeding up search across a large local or remote SSH monorepo: enable Accelerated workspace search under Device → Workspaces and Git to track FlashGrep indexing progress, monitor disk budget, and Build, Rebuild, or Clear indexes anytime.
 
 ## 完整功能清单 / Everything included
 
@@ -44,23 +44,23 @@ Configure the Default agent execution mode for new sessions, automatic session t
   - Why & how: When working in an SSH or container remote workspace, search runs in the selected remote environment. Flashgrep indexing requires a compatible OpenBitFun CLI installed there.
 - **智能体可直接控制 / Direct Agent control** · 启用 Flashgrep 加速工作区搜索
   - Enable Flashgrep-backed accelerated workspace search
-  - 说明：位于“设置 → 编程与开发 → 工作区与 Git”中的“加速工作区搜索”区块，开启“启用加速工作区搜索”即可为大型代码库加速检索。SSH、Docker 和 WSL 工作区需要在目标环境安装兼容的 OpenBitFun CLI。
-  - Why & how: Located under Settings → Programming & Development → Workspace & Git as Enable accelerated workspace search, speeding up search across large repositories. SSH, Docker, and WSL workspaces require a compatible OpenBitFun CLI in the target environment.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 后台自动维护本地 Flashgrep 搜索索引并在文件搜索入口查看状态
-  - Maintain local Flashgrep search indexes automatically and inspect status from search surfaces
-  - 说明：在文件搜索框下查看索引状态和构建进度。在“设置 → 工作区与 Git”查看本地索引占用、调整磁盘预算，或为当前工作区构建、重建和清除索引。
-  - Why & how: Check index status and progress below file search. In Settings → Workspace & Git, review local disk usage, adjust the shared budget, and build, rebuild or clear the current workspace index.
+  - 说明：位于「设置 → 设备 → 工作区与 Git」中的「工作区搜索」区块，开启后为本地及远程 SSH 大型代码库提供 FlashGrep 加速检索（SSH/Docker/WSL 需在目标环境安装兼容的 OpenBitFun CLI）。
+  - Why & how: Located under Settings → Device → Workspaces and Git to accelerate search with FlashGrep across local and remote SSH repositories (SSH/Docker/WSL require a compatible OpenBitFun CLI on the target).
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 查看 FlashGrep 实时索引进度、磁盘占用预算，并手动构建、重建或清理索引
+  - Inspect FlashGrep indexing progress and storage budget, and Build, Rebuild, or Clear indexes
+  - 说明：在「设置 → 设备 → 工作区与 Git」及搜索入口实时展示当前工作区的索引状态、已用空间与总预算，支持手动触发构建、重建、刷新与清理索引。
+  - Why & how: Displays live indexing state, workspace and total disk usage against your storage budget in Settings → Device → Workspaces and Git, with manual Build, Rebuild, Refresh, and Clear controls.
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“模型与智能体 → 会话与记忆”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Models & Agents → Sessions & Memory
-2. 在“默认智能体执行模式”中选择跟随上一次选择或固定默认模式，并按需调整自动生成会话标题（及标题模型）与候选输入建议开关
-   Under Default agent execution mode, choose whether new sessions follow your last selection or use a fixed mode, then adjust automatic session titles (and title model) and prompt suggestions
-3. 如需调整本地项目的代码加速搜索开关，切换到左侧“编程与开发 → 工作区与 Git”开启或关闭“启用加速工作区搜索”
-   To toggle accelerated local repository search, switch to Programming & Development → Workspace & Git in the sidebar and toggle Enable accelerated workspace search
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 会话与记忆」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Device → Sessions and memory
+2. 调整默认智能体执行模式、自动生成会话标题与候选输入建议，并在「任务模型」区块为标题、`/btw` 侧问或提交说明挑选合适的轻量模型
+   Configure default mode, automatic titles, and next-input suggestions, then assign lightweight models for titles, `/btw`, and commit messages under Task models
+3. 如需管理代码加速搜索，切换到「设备 → 工作区与 Git」开启「启用加速工作区搜索」，并在下方查看索引进度、磁盘预算或手动执行构建、重建与清理
+   To manage FlashGrep code search, switch to Device → Workspaces and Git to toggle accelerated search, inspect live indexing progress and storage budget, or trigger Build, Rebuild, and Clear
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 模型与智能体 → 会话与记忆（工作区搜索位于：编程与开发 → 工作区与 Git） / Settings (⌘, / Ctrl+,) → Models & Agents → Sessions & Memory (Workspace search: Programming & Development → Workspace & Git) (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 会话与记忆（FlashGrep 工作区搜索位于：设备 → 工作区与 Git） / Settings (⌘, / Ctrl+,) → Device → Sessions and memory (FlashGrep workspace search: Device → Workspaces and Git) (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -87,12 +87,12 @@ Configure the Default agent execution mode for new sessions, automatic session t
 
 ## 实用贴士 / Good to know
 
-- 原本合并展示的会话与工作区搜索项，在实际设置界面中分属两处：会话相关项都在“模型与智能体 → 会话与记忆”，而“加速工作区搜索”开关在“编程与开发 → 工作区与 Git”。
-  - In the Settings sidebar, session preferences live under Models & Agents → Sessions & Memory, whereas Accelerated workspace search lives under Programming & Development → Workspace & Git.
-- 聊天输入框出现灰色一句话候选建议时，按 Tab 或右方向键（→）才会采纳；直接打字输入自己的内容会立即覆盖它，完全不影响正常输入。
-  - When a gray follow-up suggestion appears in the chat input, press Tab or Right Arrow (→) to accept it—simply typing your own message replaces it immediately.
-- “加速工作区搜索”在界面中只有一个启用开关，开启后后台自动维护本地索引，没有手动重建按钮；在远程工作区下该区块会自动隐藏。
-  - Accelerated workspace search exposes just a clean Enable toggle in Settings (indexes maintain themselves automatically with no manual rebuild button on that page) and hides automatically on remote workspaces.
+- 两处入口对应关系：会话默认行为与任务模型（含 `/btw` 模型）在「设备 → 会话与记忆」，FlashGrep 工作区搜索开关与索引管理在「设备 → 工作区与 Git」。
+  - Where each group lives: session defaults and Task models (including `/btw`) are under Device → Sessions and memory; FlashGrep search and index controls are under Device → Workspaces and Git.
+- 聊天输入框出现灰色一句话候选建议时，按 Tab 或右方向键（→）才会采纳；直接打字会立即覆盖，不影响正常输入。
+  - Grey next-step suggestions only insert when you press Tab or →; typing normally overrides them immediately.
+- FlashGrep 索引现在同时支持本地仓库与装有兼容 OpenBitFun CLI 的 SSH 远程工作区；界面内直接提供实时进度、空间占用统计与手动构建/重建/清理按钮。
+  - FlashGrep indexing supports both local repos and remote SSH workspaces (with a compatible OpenBitFun CLI), offering live progress, storage budget usage, and Build/Rebuild/Clear buttons right in Settings.
 
 关联条目 / Related: `setting.ai.memory`, `feature.ai-assistant`, `feature.files-editor`, `feature.remote-workspaces`
 

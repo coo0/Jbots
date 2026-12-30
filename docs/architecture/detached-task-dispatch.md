@@ -53,9 +53,9 @@ stores only an outbound observer record under
 controller's normal session store. A target session is an ordinary local
 session on the target and can be resumed there.
 
-The Relay is an opaque router. Device requests, Git bundle chunks, and responses
-are encrypted with the account master key before the Relay receives them.
-Relay storage is not used for repository contents.
+Account-device transport runs exclusively over end-to-end encrypted OBP on
+OpenBitFun Link (`dispatch_target_v1`, with no 1.x Relay transport or external
+repository-content storage).
 
 ## Workspace delivery
 
@@ -139,8 +139,9 @@ provisioning. This covers unpushed commits and repositories with no usable
 remote without requiring origin write access.
 
 SSH carries large bundle bytes over the established SFTP channel. Account-device
-delivery uses bounded base64 chunks inside the end-to-end encrypted
-`HostInvoke` envelope. Both transports use the same provision, digest,
+delivery uses bounded base64 chunks via `dispatch_target_workspace_bundle_*` and
+`dispatch_target_workspace_sync_chunk` over end-to-end encrypted OBP on
+OpenBitFun Link. Both transports use the same provision, digest,
 idempotency, branch, and target-path contract. Repository caches that are no
 longer referenced are eligible for retention cleanup after 30 days.
 
@@ -193,7 +194,9 @@ synchronization request can be retried after the lock clears.
 The target CLI owns transport-independent dispatch protocol version 6 and the
 durable store; `DISPATCH_PROTOCOL_VERSION` in
 `src/crates/services/services-core/src/dispatch_contract.rs` is the single
-source, and the Web UI pins its copy against that file. Version 4 introduced
+source shared by target runners and controllers (`src/nsh-ui/src/dispatchStore.ts`
+relies on backend `dispatch_probe_target` readiness rather than pinning a
+separate frontend protocol constant). Version 4 introduced
 Git worktree delivery and is intentionally incompatible with targets that do
 not implement it; version 5 adds the target-owned reasoning catalog and
 per-turn preset selection (`reasoning_presets`). Each target must have a compatible runner before accepting a job.
@@ -210,17 +213,20 @@ Public job verbs are:
 | `answer` | Resolve one persisted permission request for `remote` approval policy. |
 | `append` | Queue an idempotent steering message for the active turn. |
 | `continue` | Queue the next turn for a job whose previous turn has finished. |
+| `query` | Read target-owned persisted or workspace state (usage reports, `resultSummary`, `readFile`, `readFileChunk`), gated by optional capabilities. |
 
 Git delivery and synchronization use these internal data-plane verbs:
 
 | Verb | Purpose |
 | --- | --- |
 | `workspace-provision` | Ensure the shared bare repository contains `baseCommit` and create the job branch and worktree, or return `needsBundle`. |
+| `workspace-provision-source` | Resolve a target-owned workspace id, remote URL, or peer-imported job into a pinned base commit and job worktree (`workspace_target_source_v1` / `workspace_peer_import_v1`). |
 | `workspace-bundle-begin` | Bind an owner-only incoming bundle to its job, size, and SHA-256 and report the retained offset. |
 | `workspace-bundle-chunk` | Append one bounded account-device bundle chunk at the expected offset. |
 | `workspace-bundle-commit` | Verify and import the completed base bundle into the target repository. |
 | `workspace-sync` | Commit target changes when needed and create the branch bundle returned to the controller. |
 | `workspace-sync-chunk` | Read one bounded account-device result chunk. |
+| `workspace-publish` | Push a finished job's `<prefix>/dispatch/<id>` branch to its workspace remote without forcing (`workspace_publish_v1`). |
 
 These verbs are not normal product commands. Account-device transport reserves
 the corresponding `dispatch_target_workspace_*` names and routes them directly
@@ -245,7 +251,12 @@ SSH model sync sends the controller's provider API models and their routing sett
 The controller checks explicit model channels against the target's
 `model_channel_routing_v1` capability before writing the target configuration.
 
-The manual target picker lists local execution and saved SSH hosts. Both the picker and submission probe the existing CLI. Install or upgrade the CLI on the target before dispatching. Agent tools can also submit to a same-account device.
+The manual target picker lists saved SSH hosts and, on the desktop controller,
+other devices on the account. Start local work in a session. The form shows
+the controller's source workspace. The target creates a managed worktree for
+the job and the job details show its actual path. Both the picker and submission
+probe the target runtime. Install or upgrade the CLI on the target before
+dispatching.
 
 Account-device transport wraps target verbs in names reserved for detached
 dispatch, such as `dispatch_target_submit`. They are handled before the
@@ -259,7 +270,7 @@ CLI daemon already satisfies this. The Desktop account host delegates to an
 installed `openbitfun` binary (including a package-manager symlink); if none is
 available, probe reports the missing runner and submission remains disabled
 rather than falling back to local execution. Device dispatch never performs
-SSH-style installation through the Relay.
+SSH-style remote CLI installation over Link.
 
 ## Cloud controller and superagent target capabilities
 
@@ -272,15 +283,19 @@ same target verbs, built from the shared wire DTOs
 write-ahead ledger: a job id (deterministic per turn, tool call and target) is
 recorded before the submit leaves, so a crash reconciles through `status` /
 `list` instead of a second submit. Jobs for an offline device wait in that
-ledger (the relay never queues) and are submitted once, with the same id, when
-the device returns.
+ledger (OpenBitFun Link never queues offline RPCs) and are submitted once, with
+the same id, when the device returns.
 
-Because it has no baseline to push, the target resolves the source. Four
-optional capabilities serve this; protocol version 6 is unchanged, none is
-required of a target by an ordinary controller, and the cloud controller sends a
-new field only after the target advertised it (target requests reject unknown
-fields). The CLI dispatch probe advertises them (`DISPATCH_SUPERAGENT_TARGET_CAPABILITIES`),
-`workspace_target_source_v1` only while the registry has the verb's row; a
+Because it has no baseline to push, the target resolves the source. Seven
+optional capabilities serve cloud-controller and phase-two workflows; protocol
+version 6 is unchanged, none is required of a target by an ordinary controller,
+and the cloud controller sends a new field only after the target advertised it
+(target requests reject unknown fields). The CLI dispatch probe advertises the
+four base superagent capabilities (`DISPATCH_SUPERAGENT_TARGET_CAPABILITIES`,
+with `workspace_target_source_v1` only while the registry has the verb's row)
+plus the three phase-two capabilities separately (`workspace_peer_bundle_v1`,
+which the host surfaces as `workspace_peer_import_v1`; `user_question_mailbox_v1`;
+and `workspace_publish_v1` while the registry has the publish verb's row); a
 desktop target delegates to its installed CLI.
 
 | Capability | Adds |
@@ -504,7 +519,8 @@ deliver.
 
 ## Failure rules
 
-- A missing or offline target fails submit; the Relay does not queue jobs.
+- A missing or offline target fails submit (`device_not_on_link` for an offline
+  account device); OpenBitFun Link does not queue jobs.
 - A target missing a required behavioral capability fails preflight before a
   durable job is created, even when its CLI package version matches.
 - A missing or incompatible target CLI fails the probe before workspace provisioning.
@@ -549,9 +565,11 @@ Images and downloads use the separate optional `query_file_chunks_v1` capability
 The target reads at most 256 KiB per request from the job's workspace or that
 session's runtime output root. It returns base64 bytes, offset, size, MIME type,
 and a revision derived from file metadata. Continuations require the first
-revision; changed files fail instead of mixing versions. Controllers retry a
-failed chunk at its existing offset, show supported images inline, and download
-other binary outputs. Preview and download budgets are 12 MiB and 128 MiB.
+revision; changed files fail instead of mixing versions. Agent and CLI
+`fetch-file` controllers stream chunks to a controller-local file with revision
+and SHA-256 checks, bounded by a 512 MiB default ceiling
+(`DEFAULT_DISPATCH_FETCH_MAX_BYTES`) and a 2 GiB hard maximum
+(`HARD_MAX_DISPATCH_FETCH_BYTES`, in `detached_dispatch_control.rs`).
 This optional capability is not a new submission requirement and does not change
 the protocol version. Older targets can still execute jobs and sync results.
 Detached projections do

@@ -14,8 +14,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::timeout;
 
-const REVIEW_GIT_TIMEOUT: Duration = Duration::from_secs(30);
-const REVIEW_GIT_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const REVIEW_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const REVIEW_GIT_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 async fn read_bounded_review_git_stream<R>(reader: R) -> Result<Vec<u8>, GitError>
 where

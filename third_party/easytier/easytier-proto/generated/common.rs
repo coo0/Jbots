@@ -359,6 +359,10 @@ pub struct PeerFeatureFlag {
     pub disable_p2p: bool,
     #[prost(bool, tag = "11")]
     pub ipv6_public_addr_provider: bool,
+    #[prost(uint32, optional, tag = "14")]
+    pub overlay_owner_peer_id: ::core::option::Option<u32>,
+    #[prost(bool, tag = "13")]
+    pub disable_relay_data: bool,
     /// OpenBitFun Link: the node joins its account network as a controller only
     /// (phone app, browser gateway session): it opens streams to devices and
     /// serves none. Unknown to upstream peers, which skip it; route reflection
@@ -366,7 +370,7 @@ pub struct PeerFeatureFlag {
     #[prost(bool, tag = "1001")]
     pub obf_controller: bool,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PortForwardConfigPb {
     #[prost(message, optional, tag = "1")]
     pub bind_addr: ::core::option::Option<SocketAddr>,
@@ -374,6 +378,12 @@ pub struct PortForwardConfigPb {
     pub dst_addr: ::core::option::Option<SocketAddr>,
     #[prost(enumeration = "SocketType", tag = "3")]
     pub socket_type: i32,
+    #[prost(string, optional, tag = "4")]
+    pub comment: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint32, tag = "5")]
+    pub bind_scope_id: u32,
+    #[prost(uint32, tag = "6")]
+    pub dst_scope_id: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ProxyDstInfo {

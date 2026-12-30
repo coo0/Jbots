@@ -11,9 +11,9 @@ title_en: "Logs & diagnostics"
 
 > 设置 / Setting
 
-即时调整运行日志级别、一键打开本机日志目录、查看上次崩溃或配置恢复提示，并在本地生成自动定位展示的可控隐私 ZIP 诊断包。
+即时调整运行日志级别、打开本机日志目录、生成可控隐私的本地 ZIP 诊断包，并支持一键导出或导入设备配置 JSON 以便备份与跨机迁移。
 
-Change backend log verbosity without restarting, open the runtime log folder, review crash or config-recovery notices, and export privacy-checked local ZIP diagnostic bundles.
+Change backend log verbosity live, open the runtime log folder, export privacy-checked local ZIP diagnostic bundles, and export or import device settings JSON for backup and migration.
 
 ## 适用场景 / When to use it
 
@@ -21,6 +21,8 @@ Change backend log verbosity without restarting, open the runtime log folder, re
   - Hit a tricky MCP connection error or reconnect hiccup? Click Export Diagnostics, confirm the privacy notice (`Continue export`), and OpenBitFun writes a timestamped ZIP into `<logs>/diagnostics/` and reveals it in Finder / Explorer so you can inspect it before sharing.
 - 开发插件或深入追查某个底层流式请求问题时，临时切到 `Trace` 并短暂勾选“包含敏感调试信息”复现一次，抓完日志立刻关回，兼顾排障效率与代码隐私。
   - Chasing a low-level streaming or plugin issue? Temporarily switch Log Level to `Trace`, reproduce the problem once, export the bundle, and turn Sensitive Debug Info right back off.
+- 换新电脑或想把调教好的编辑器、终端、权限与执行偏好快速同步到另一台离线机器：在「诊断」页底部复制导出配置 JSON，到新机器一键导入即可。
+  - Setting up a new workstation or mirroring settings to an offline machine? Copy your config JSON from the bottom of Diagnostics and import it on the target device.
 
 ## 完整功能清单 / Everything included
 
@@ -47,14 +49,14 @@ Change backend log verbosity without restarting, open the runtime log folder, re
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“数据与维护 → 日志与诊断”
-   Open Settings (⌘, / Ctrl+,) and go to Data & Maintenance → Logs & Diagnostics
-2. 遇到问题复现前可确认日志级别为 Debug（或临时调为 Trace），修改即时生效无需重启
-   Confirm Log Level is set to Debug (or temporarily switch to Trace before reproducing an issue) — no restart needed
-3. 点击“打开文件夹”查阅实时日志，或点击“导出诊断包”并在弹窗点“继续导出”，系统会在 `<logs>/diagnostics/` 生成 ZIP 并自动打开文件夹定位
-   Click Open Folder to inspect live log files, or click Export Diagnostics → Continue export to generate a `.zip` in `<logs>/diagnostics/` and reveal it automatically in Finder / Explorer
+1. 打开设置（⌘, / Ctrl+,），进入「设备 → 诊断」
+   Open Settings (⌘, / Ctrl+,) and go to Device → Diagnostics
+2. 排障复现前可按需调高日志级别（即时生效），点击「打开文件夹」查阅日志或点击「导出诊断包」生成本地 ZIP
+   Adjust log verbosity live before reproducing an issue, open the log folder, or export a local ZIP diagnostics bundle
+3. 需要备份或把当前设备设置搬到另一台电脑时，滚动至底部「配置导入导出」一键复制导出 JSON，或在目标设备上粘贴/选择文件导入
+   Scroll to Settings export & import at the bottom to copy config JSON or import from a file/text on another machine
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 数据与维护 → 日志与诊断 / Settings (⌘, / Ctrl+,) → Data & Maintenance → Logs & Diagnostics (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 诊断 / Settings (⌘, / Ctrl+,) → Device → Diagnostics (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

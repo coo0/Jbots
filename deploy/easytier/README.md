@@ -1,9 +1,10 @@
 # OpenBitFun Link: relay node and issuer
 
 OpenBitFun Link is the device network every OpenBitFun end embeds: a fork of
-[EasyTier](https://github.com/EasyTier/EasyTier) v2.7.1 (LGPL-3.0, source in
+[EasyTier](https://github.com/EasyTier/EasyTier) v2.7.2 (LGPL-3.0, source in
 `third_party/easytier`, changes in `third_party/easytier/OPENBITFUN-PATCH.md`)
-that runs inside the desktop backend, the CLI host and the relay node. Users
+that runs inside the desktop backend, CLI host, phone controller, relay node
+and browser gateway. Users
 only sign in with their OpenBitFun account; no EasyTier binary or app is used
 and no network name or secret is ever shown. Devices connect directly when
 they can (LAN, IPv4/IPv6 hole punching, relaying through another device of
@@ -37,10 +38,28 @@ public addresses with public STUN servers and exchange candidates over their
 existing connection to the node.
 
 The provider's front end closes connections idle for 180 s; Link pings every
-WebSocket tunnel at least every 15 s and redials a lost relay connection every
-second. nginx (`deploy/super/super.openbitfun.com.conf`) keeps tunnels for 3600 s,
+WebSocket tunnel at least every 15 s. Failed redials back off with jitter
+up to 60 s and reset after a successful connection. nginx (`deploy/super/super.openbitfun.com.conf`) keeps tunnels for 3600 s,
 passes the WebSocket upgrade, does not buffer, and takes the client address
 from `X-Forwarded-For` so per-client limits count devices.
+
+Desktop, CLI and mobile prefer TCP and UDP port `19731` for direct connections
+over IPv4 and IPv6. If either transport is busy, Link chooses an available
+ephemeral port. The upstream EasyTier client can keep its default `11010`.
+Peers discover the selected port automatically, including older Link clients.
+The server keeps its loopback listener on `11011`.
+
+## Rolling upgrades
+
+Build the node and gateway from the same fork and retain the running binaries
+and issuer configuration for rollback. Keep the domain, relay path, issuer
+key, public key and token format unchanged. Verify the signed join gate and
+a gateway stream with a scratch account before switching traffic. A restart
+of the single relay interrupts its tunnels until clients reconnect. Check
+admissions after the restart, the gateway session endpoint, and the version
+and public key returned by `/mesh/v1/info`. The issuer version is informational.
+The next client release also needs to ship the updated embedded fork for
+device-to-device connections.
 
 ## Join tokens
 
@@ -55,6 +74,15 @@ account network only when its handshake carries a token for that network that
 verifies and has not expired; tokenless or foreign tokens are refused before
 any relay traffic or route exchange. Established connections are not cut when
 a token expires; reconnects need a current one.
+
+Members pause new relay dials while a ticket is missing or expired. A refresh
+resumes dialing on the next connector check. Direct links and existing streams
+keep running. The relay checks admission before replying to a plain handshake.
+For older clients with a one-second retry loop it waits three seconds before
+closing a refused handshake, with at most 32 such waits and no waiting queue.
+Valid joins skip the delay. During a rolling upgrade, count the relay's
+`Link join refused` events once per attempt, including `no join token` on the
+updated node. Transport errors and WebSocket upgrades are not admission counts.
 
 ## Issuer (`openbitfun-mesh-issuer.service`)
 
@@ -74,7 +102,7 @@ chown openbitfun-mesh: /opt/openbitfun-mesh-issuer/etc/issuer.key
 MESH_ISSUER_LISTEN_ADDR=127.0.0.1:19720
 MESH_ISSUER_KEY_FILE=/opt/openbitfun-mesh-issuer/etc/issuer.key
 MESH_ISSUER_PEERS=wss://<domain>:443/mesh/et/
-MESH_ISSUER_EASYTIER_VERSION=2.7.1
+MESH_ISSUER_EASYTIER_VERSION=2.7.2
 ```
 
 The network of an account is `obf-` + 24 hex of HMAC-SHA256(key, account id)

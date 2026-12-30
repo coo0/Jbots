@@ -10,9 +10,14 @@ and report submission. The future user-facing record, revision, freshness, and
 re-review model is defined separately in
 [review-lifecycle.md](review-lifecycle.md). That lifecycle sits above the
 existing child executions; it does not create another runtime or move target
-evidence into the UI projection. Until the lifecycle contracts are implemented,
-one Review run is still represented primarily by one child session and the
-unified launch path still opens that child in the auxiliary pane.
+evidence into the UI projection. On owners that advertise
+`session_review_records_v1` (current Desktop and CLI hosts), Review now starts
+in the background and renders its latest saved revision in the parent session's
+Review record card (`SessionReviewRecords`); older owners without
+`session_review_records_v1` still open the review child directly. Each
+execution revision still runs in one isolated child session; remaining
+lifecycle contracts (finding continuity, `record_version`, and whole-record
+archive/deletion) are tracked in [review-lifecycle.md](review-lifecycle.md).
 
 Product-facing guardrails are summarized here:
 
@@ -63,15 +68,13 @@ check* only as the internal execution term.
 > The NSH review session displays live capacity waits and sends queue controls
 > to the owning runtime. It shows launched checks, their saved partial output,
 > and the runtime's checkpoint recovery in either conversation pane.
-> SSH workspaces are refused
-> (`review_remote_workspace_unsupported`). The `src/web-ui/...` paths below name
-> the last React implementation in Git history; they are not live files.
+> SSH workspaces are refused (`review_remote_workspace_unsupported`).
 
 The implementation has four layers:
 
-- Frontend launch and UI orchestration (retired `src/web-ui`; see the status note above).
-- Platform adapter commands in `src/apps/desktop/src/api/agentic_api.rs`.
-- Provider-neutral policy, admission, queue, retry, diagnostics, and report transforms in `src/crates/execution/agent-runtime/src/deep_review`.
+- NSH frontend views, stores, and event listeners in `src/nsh-ui/src/` (`reviewStore.ts`, `reviewQueueStore.ts`, `agentEvents.ts`, and UI components under `src/nsh-ui/src/ui/` such as `ReviewLauncher.tsx`, `SessionReviewRecords.tsx`, `ReviewProgress.tsx`, `ReviewQueue.tsx`, `CodeReviewReport.tsx`, `ReviewRemediation.tsx`, and `ReviewCoverageRetry.tsx`), communicating exclusively through `src/nsh-ui/src/bridge.ts`.
+- Platform adapter `@backend-command` handlers in `src/apps/desktop/src/api/review_launch_api.rs`, `src/apps/desktop/src/api/review_platform_api.rs`, and `src/apps/desktop/src/api/agentic_api.rs` (registered in `src/apps/desktop/src/lib.rs`).
+- Provider-neutral launch planning, target evidence, manifest construction, policy, admission, queue, retry, remediation projection, diagnostics, and report transforms in `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/` (re-exported via `openbitfun_agent_runtime::deep_review` in `src/crates/execution/agent-runtime/src/lib.rs`).
 - Agent definitions, tool integration, event emission, diagnostics logging, and session-metadata IO in `src/crates/assembly/core/src/agentic`.
 
 The execution adapter is on the desktop runtime. A fleet client sends a PR launch to the parent chat's runtime only when it advertises `pull_request_review_launch_v1`. Older runtime versions, CLI hosts, and SSH workspace launches are reported as unavailable.
@@ -99,27 +102,21 @@ The PR history query (`review_platform_list_pull_request_reviews`) projects a bo
 
 Review can be launched from session-file controls or `/review`. Targets up to 80 prepared files launch one standard read-only reviewer. Larger or provider-partial targets automatically enter the managed L1 path: at most eight module-aware packets of at most 40 files are prepared, at most two run concurrently, and every worker call is foreground-waited by the owning Review turn. Files beyond the run budget remain deferred coverage rather than causing launch rejection. `/review strict` explicitly requests the deep L3 path.
 
-Frontend launch code lives in `src/web-ui/src/flow_chat/deep-review/launch`:
+Host-owned launch planning and orchestration live in Rust across `src/apps/desktop/src/api/review_launch_api.rs` and `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/launch_plan.rs` (re-exported via `openbitfun_agent_runtime::deep_review::launch_plan`), with thin NSH UI triggers in `src/nsh-ui/src/reviewStore.ts` and `src/nsh-ui/src/ui/ReviewLauncher.tsx`:
 
-- `commandParser.ts` identifies canonical `/review strict` commands, transitional `/DeepReview` compatibility aliases, and optional file or git targets.
-- `targetResolver.ts` resolves slash-command target file lists, immutable base/head revisions, change statistics, and target evidence from git status, explicit ranges, and diffs when a workspace is available. Explicit file and directory targets remain exact instead of widening to the whole worktree. File-scoped evidence reads untracked content through the registered, remote-aware workspace API.
-- `launchPrompt.ts` formats the user-facing launch prompt.
-- `DeepReviewService.ts` builds the review-team manifest, creates a child session, sends the launch prompt, and inserts the parent-session summary marker. The unified `ReviewService.ts` opens the child in the existing auxiliary pane.
-- `src/web-ui/src/flow_chat/services/DeepReviewService.ts` is a compatibility re-export.
-- `src/web-ui/src/flow_chat/services/ReviewService.ts` owns the unified prepared plan and launches either one read-only CodeReview child or the existing DeepReview child runtime.
-- Fix follow-up uses the same service to re-evaluate the union of the original review files and files directly changed by `ReviewFixer`. If command, Git, or stdin tools can produce changes that cannot be attributed safely, the UI explicitly falls back to the current workspace diff instead of claiming a narrower scope. It remeasures the selected diff, preserves the original standard-or-strict intent, and opens one fresh isolated reviewer child in the existing auxiliary pane. The fixer baseline and exact selected remediation ids are persisted before remediation starts, so restart restores only unfinished items from the original selection. The follow-up reservation stores the same request id later written to the existing child relationship metadata and used to derive the backend session id. A launch acknowledgement failure preserves the stable local turn and created child, returns `uncertain`, and does not automatically or after restart resubmit the launch message. Backend creation returns an existing session only when the immutable identity (`agent_type`, relationship kind, parent session, and parent request) matches; mutable parent turn location does not break an explicit user retry. This early-return path is restricted to Review/DeepReview child relationships with a parent request, so ordinary explicit-id session restoration keeps its existing coordinator rebuild behavior. The action bar distinguishes retry, in-progress, completed, failed, cancelled, and view states instead of leaving a permanently disabled button. A metadata-only historical child is opened and hydrated before terminal state is inferred; lack of loaded turns is not treated as permission to launch a duplicate. Scope, changed-file records, and the final child id stay in session metadata so restart does not widen scope or duplicate a known run. Older sessions without recoverable scope explicitly notify the user before falling back to the current workspace diff.
+- `parse_review_command` and `parse_review_git_range` in `launch_plan.rs` identify canonical `/review` / `/review strict` commands, transitional `/DeepReview` compatibility aliases, and optional file or Git-range targets (`BASE..HEAD`, `commit REF`).
+- `launch_review` (`review_launch_api.rs`) resolves workspace diff entries, explicit file/directory scopes, or immutable Git revisions, and delegates to `plan_workspace_review`, `plan_git_range_review`, or `plan_pull_request_review` (`launch_plan.rs`) to build target evidence, the run manifest, and the launch prompt. Explicit file and directory targets remain exact instead of widening to the whole worktree.
+- `reviewStore.ts` collects the user's mode, file selection, and focus in NSH and calls `invokeCommand("launch_review", ...)` over `src/nsh-ui/src/bridge.ts` (including dry-run previews). On `session_review_records_v1` hosts (`parentReviewCard: true`), Review starts in the background and refreshes `SessionReviewRecords` in the parent session; older hosts without `parentReviewCard` open the review child directly.
+- Workspace remediation and fix follow-up are owned by `launch_review_remediation` (`review_launch_api.rs`), `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/remediation.rs`, and `src/nsh-ui/src/ui/ReviewRemediation.tsx`. Fix follow-up re-evaluates the union of the original review files and files directly changed by `ReviewFixer` (`PostFixReviewScope`). If command, Git, or stdin tools can produce changes that cannot be attributed safely, the host explicitly falls back to the current workspace diff instead of claiming a narrower scope. It remeasures the selected diff, preserves the original standard-or-strict intent, and launches one fresh isolated reviewer child. The fixer baseline and exact selected remediation ids are persisted on the fixer child before remediation starts (`reviewRemediationV1`). The follow-up reservation stores the same request id written to the child relationship metadata and used to derive the backend session id (`review_child_session_id`). A launch acknowledgement failure preserves the created child, returns `uncertain`, and does not automatically or after restart resubmit the initial turn. Backend creation returns an existing session only when the immutable identity (`agent_type`, relationship kind, parent session, and parent request) matches; mutable parent turn location does not break an explicit user retry. This early-return path is restricted to Review/DeepReview child relationships with a parent request, so ordinary explicit-id session restoration keeps its existing coordinator rebuild behavior. Older sessions without recoverable scope explicitly notify the user before falling back to the current workspace diff.
 
-`launchDeepReviewSession` creates an internal child session with:
+`launch_review` creates an internal child session with:
 
-- `sessionKind: 'deep_review'` for explicit Strict Review, or `sessionKind: 'review'` for managed L1 presentation
-- `agentType: 'DeepReview'`
-- tools enabled
-- safe mode enabled
-- auto-compaction enabled
-- context compression enabled
-- `deepReviewRunManifest` stored on the child session metadata
+- relationship `kind: "deep_review"` for explicit Strict Review, or `"review"` for ordinary / managed L1 presentation
+- `agentType: "CodeReview"` (bounded ordinary Review) or `"DeepReview"` (managed large ordinary Review and explicit Strict Review)
+- `enableTools: true`, `safeMode: true`, `autoCompact: true`, and `enableContextCompression: true`
+- `deepReviewRunManifest` and `reviewTargetEvidence` stored on the child session metadata (and `deepReviewRunManifest` attached to `userMessageMetadata` on `DeepReview` turns)
 
-If the first launch message has an uncertain outcome after the child session is created, the frontend preserves the local turn with a request-derived stable turn id, opens the child session, records an interruption marker, and returns an explicit `uncertain` launch status. It does not automatically resubmit the message or delete a possibly running backend session.
+If the first launch message has an uncertain outcome after the child session is created, the host preserves the child and deterministic turn id (`review_turn_<requestId>`) and returns an explicit `uncertain` launch status. Neither the host nor NSH automatically resubmits the initial turn or deletes a possibly running backend session.
 
 ## Target Evidence
 
@@ -134,12 +131,19 @@ Review target evidence is session-scoped and covers current workspace changes, a
 
 An explicit, complete Git range with a matching clean workspace or a provider PR with immutable base/head and complete per-file diff availability may report `complete`. Workspace evidence remains `limited` because it is mutable, even when its prepared diff coverage is complete. Limited or stale evidence does not rewrite the model's risk or recommendation; the report and UI display reliability separately. Invalid evidence fails closed, while historical manifests with no target evidence keep legacy behavior.
 
-The current report contract stores reliability in one `evidence_status` value,
-so a stale result can replace an earlier limited-coverage value. The target
-versioned Review projection in [review-lifecycle.md](review-lifecycle.md)
-requires a lossless contract change: report enrichment must preserve coverage
-and freshness independently, or emit independent structured reason codes. The
-UI must not guess the overwritten dimension from one combined label.
+Report enrichment (`third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/report.rs`)
+now emits independent `evidence_coverage` (`complete`, `limited`, `failed`, or
+`unknown`) and `target_changed_during_review` (`bool`) fields alongside the
+legacy combined `evidence_status` field so older readers stay compatible while
+runtime staleness (`apply_review_runtime_stale`) preserves an earlier
+`evidence_coverage` value (such as `limited`). If the prepared manifest itself
+already carries `ReviewTargetEvidenceCompleteness::Stale` before report
+enrichment, `evidence_coverage` is mapped to `unknown` alongside
+`target_changed_during_review: true`. Outcome projection
+(`src/crates/assembly/core/src/agentic/deep_review/outcome.rs`) reads both
+fields independently (falling back to legacy `evidence_status` only for older
+reports), so the UI never guesses an overwritten dimension from one combined
+label. See [review-lifecycle.md](review-lifecycle.md) for the projection rules.
 
 Prepared Review target evidence uses bounded `GetFileDiff` pages as changed-code evidence. Local ranges read exact Git revisions; PR targets read provider diffs on demand and revalidate base/head before each file. The parent Review has a 240,000-character aggregate allowance and admits at most 128 provider diff acquisitions before provider I/O; one acquisition normally performs one file-page request and one detail request. Repeating the same page for the same reviewer returns a compact already-served result instead of the diff again. Exhaustion and stale target bindings return structured limited evidence. Git operations remain in the target-preparation owner; Review identities cannot guess refs or widen scope. Read/Grep/Glob/LS are supplemental only for a matching clean Git-range binding, never for a provider-only PR target.
 
@@ -149,7 +153,7 @@ Deleted, renamed, binary, oversized, conflicted, or unavailable files remain vis
 
 ## Strict Review Delegation Policy
 
-The default strict-review contract is mirrored in Rust and TypeScript. New strict launches use the following fixed boundary:
+The default strict-review contract is owned solely in Rust (`third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/execution_policy.rs`, `team_definition.rs`, and `launch_plan.rs`; there is no TypeScript mirror). New strict launches use the following fixed boundary:
 
 - the `DeepReview` child performs the primary full review itself;
 - concise descriptors from compatible review capabilities form a selection catalog;
@@ -329,7 +333,7 @@ not embed an environment-bound percentage target or claim an unrecorded result.
 
 ## Manifest Shape
 
-`buildEffectiveReviewTeamManifest` in `src/web-ui/src/shared/services/review-team/index.ts` builds strict and managed manifests. `buildAdaptiveStandardReviewManifest` builds the bounded ordinary manifest without loading Review Team configuration. Every new manifest carries `adaptiveReview.version: 1`, resolved target evidence, strategy/scope metadata, execution policy, and bounded call facts.
+`third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/launch_plan.rs` (re-exported via `openbitfun_agent_runtime::deep_review::launch_plan`) owns manifest construction for ordinary, managed large L1, and strict launches (`plan_workspace_review`, `plan_git_range_review`, and `plan_pull_request_review`, delegating to `build_manifest` and `fill_managed_manifest`, invoked by `src/apps/desktop/src/api/review_launch_api.rs`; there is no frontend TypeScript manifest builder). Every new manifest carries `adaptiveReview.version: 1`, resolved target evidence, strategy/scope metadata, execution policy, and bounded call facts.
 
 For new strict launches:
 
@@ -344,7 +348,7 @@ For managed large L1 launches:
 
 - `workPackets` contains only deterministic `ReviewWorker` file batches;
 - up to two admitted questions attach to existing packets and do not create more packets;
-- packet calls are foreground-waited and may never be converted to background `Task` calls;
+- packet calls are foreground-waited `LaunchReviewAgent` calls and may never be converted to background subagent calls;
 - `managedReviewPlan` records total, planned, and deferred file counts plus batch, concurrency, and timeout bounds;
 - the final report must mark deferred, provider-omitted, timed-out, or unavailable scope as limited coverage;
 - no routine launch confirmation is shown.
@@ -373,14 +377,16 @@ Packet support is not a general fan-out policy. New packets are admitted only wh
 
 ## Task Execution and Queue State
 
-The generic `Task` tool is adapted for DeepReview across:
+Review delegation uses the dedicated `LaunchReviewAgent` tool (`LaunchReviewAgentTool`; the generic `Task` tool was retired from built-in agents and kept only as a legacy shim for custom agents) across:
 
+- `src/crates/assembly/core/src/agentic/tools/implementations/agent_collaboration/launch_review_agent.rs`
+- `src/crates/assembly/core/src/agentic/tools/implementations/agent_collaboration/execution.rs`
 - `src/crates/assembly/core/src/agentic/tools/implementations/agent_collaboration/mod.rs`
 - `src/crates/assembly/core/src/agentic/tools/implementations/agent_collaboration/deep_review.rs`
 - `src/crates/assembly/core/src/agentic/deep_review/task_adapter.rs`
-- `src/crates/execution/agent-runtime/src/deep_review/task_execution.rs`
-- `src/crates/execution/agent-runtime/src/deep_review/queue.rs`
-- `src/crates/execution/agent-runtime/src/deep_review/budget.rs`
+- `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/task_execution.rs` (re-exported via `openbitfun_agent_runtime::deep_review`)
+- `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/queue.rs`
+- `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/budget.rs`
 
 DeepReview task execution uses the manifest and tool context to:
 
@@ -422,9 +428,9 @@ Pause, continue, and cancel are scoped to a specific turn and tool id. `skip_opt
 
 ## Runtime Events
 
-Queue state events are defined in `src/crates/contracts/events/src/agentic.rs` as `AgenticEvent::DeepReviewQueueStateChanged`.
+Queue state events are defined in `third_party/agent-sdk/src/crates/core/src/events/agentic.rs` as `AgenticEvent::DeepReviewQueueStateChanged` (re-exported via `openbitfun_events` in `src/crates/contracts/events/src/lib.rs` and projected to frontend events in `src/crates/contracts/events/src/frontend_projection.rs`).
 
-The frontend listens through `AgentAPI.onDeepReviewQueueStateChanged` on `agentic://deep-review-queue-state-changed`. The TypeScript event shape mirrors the Rust event fields:
+The NSH frontend listens on `agentic://deep-review-queue-state-changed` in `src/nsh-ui/src/agentEvents.ts` and updates `src/nsh-ui/src/reviewQueueStore.ts`. The projected `queueState` payload mirrors the Rust `DeepReviewQueueState` fields:
 
 - tool id
 - subagent type
@@ -452,13 +458,13 @@ In DeepReview context, the tool requires the deep-review fields in addition to t
 - `reviewers`
 - `remediation_plan`
 
-Provider-neutral report transforms live in `src/crates/execution/agent-runtime/src/deep_review/report.rs`; `src/crates/assembly/core/src/agentic/deep_review/report.rs` bridges tool context, diagnostics logging, and session-metadata IO. Together they fill unambiguous historical packet metadata, add runtime diagnostics and reliability signals, and preserve read compatibility for historical incremental-cache data. Missing or invalid report summaries fail closed instead of defaulting to approval.
+Provider-neutral report transforms live in `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/report.rs` (re-exported via `openbitfun_agent_runtime::deep_review::report`); `src/crates/assembly/core/src/agentic/deep_review/report.rs` bridges tool context, diagnostics logging, and session-metadata IO. Together they fill unambiguous historical packet metadata, add runtime diagnostics and reliability signals, and preserve read compatibility for historical incremental-cache data. Missing or invalid report summaries fail closed instead of defaulting to approval.
 
 Report enrichment is guarded by the tool context. Standard Code Review output should not receive DeepReview-only metadata unless the active tool context proves `agent_type == 'DeepReview'`.
 
 ## Frontend Report and Action UI
 
-NSH renders a structured `submit_code_review` result in the transcript's shared tool card. Before admitting a workspace fix, its runtime saves the approved item IDs and report revision on the fixer child and links it to the source report. Opening the fix dialog projects progress from successful TodoWrite receipts in the linked fixer's original turn. During execution and recovery it also reads the owning runtime's existing turn context checkpoint. The dialog refreshes while a run is active and can reopen the fixer from saved metadata. A completed turn leaves items without a matching receipt pending. A reported completion stays distinct from a finding disposition or independent re-review. The owning runtime refreshes the workspace evidence on an explicit follow-up. It combines the original paths with the resolved file receipts from the linked fixer turns. Unknown mutation effects or incomplete receipts require the current-workspace fallback shown before confirmation. The follow-up preserves the original Review strength and records the source report, fixer and predecessor on the new revision. Retrying after a lost acknowledgement can open the reserved child, and reopening the original report restores access to its follow-up. Older fix sessions remain readable with their existing transcript. Opening a summarized card reads that turn from the session owner. The card displays the assessment, AI recommendation, findings with file and line references, remediation, strengths, and coverage notes. A truncated preview is never used to infer finding counts, and an unreadable result stays inspectable as tool output. The report does not change the PR's provider review state.
+NSH renders a structured `submit_code_review` result in the transcript's shared tool card (`src/nsh-ui/src/ui/CodeReviewReport.tsx`). Before admitting a workspace fix, its runtime saves the approved item IDs and report revision on the fixer child (`reviewRemediationV1`) and links it to the source report. `TodoWrite` has been retired from `ReviewFixerAgent` (`review_fixer.rs` / `review_fixer_agent.md`); new fixer runs report per-ID outcomes individually in their final reply per `ReviewRemediationTracking::append_progress_instructions` (`third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/remediation.rs`), while `workspace_review_remediation_progress` (`src/crates/assembly/core/src/product_runtime.rs`) preserves legacy `TodoWrite` receipt reading from the linked fixer's original turn and live/checkpoint turn context snapshot for historical runs. The dialog (`src/nsh-ui/src/ui/ReviewRemediation.tsx`) refreshes while a run is active, displays the fixer run state (`running`, `completed`, `failed`, `cancelled`, `interrupted`, `start_unconfirmed`), and can reopen the fixer transcript from saved metadata. Items without a matching structured receipt remain pending, and any reported completion stays distinct from a finding disposition or independent re-review. The owning runtime refreshes the workspace evidence on an explicit follow-up. It combines the original paths with the resolved file receipts from the linked fixer turns. Unknown mutation effects or incomplete receipts require the current-workspace fallback shown before confirmation. The follow-up preserves the original Review strength and records the source report, fixer and predecessor on the new revision. Retrying after a lost acknowledgement can open the reserved child, and reopening the original report restores access to its follow-up. Older fix sessions remain readable with their existing transcript. Opening a summarized card reads that turn from the session owner. The card displays the assessment, AI recommendation, findings with file and line references, remediation, strengths, and coverage notes. A truncated preview is never used to infer finding counts, and an unreadable result stays inspectable as tool output. The report does not change the PR's provider review state.
 
 The progress strip above either composer counts launched checks by tool invocation
 in the current review turn. Its detail dialog shows completed and partial worker
@@ -484,30 +490,20 @@ same child after a lost acknowledgement. Adaptive Strict Review runs without
 packets can resume an interrupted turn when the runtime has a checkpoint. Provider pull requests
 use full re-review from their Review history.
 
-The legacy React reference renders the report under `src/web-ui/src/flow_chat/deep-review/report` through `CodeReviewToolCard`. Its action surface is shared with standard Code Review but includes DeepReview-specific phases and capacity state:
+The live NSH surfaces for Review presentation, queue controls, remediation, and coverage recovery are:
 
-- `src/web-ui/src/flow_chat/store/deepReviewActionBarStore.ts`
-- `src/web-ui/src/flow_chat/components/btw/BtwSessionPanel.tsx`
-- `src/web-ui/src/flow_chat/deep-review/action-bar`
-
-`BtwSessionPanel` projects explicit `deep_review` children as Strict Review and managed L1 children as ordinary `review`, reads the latest code-review result, restores the matching action-bar state, and renders `ReviewActionBar` without exposing the internal executor.
-
-The action bar can show:
-
-- capacity queue notice and inline controls
-- partial results
-- recovery plan preview
-- remediation item selection
-- needs-decision gate
-- fix, independently review fixes, resume, and retry controls
-
-The action bar dispatches queue controls through `agentAPI.controlDeepReviewQueue` when backend queue-control identifiers are available. Otherwise it falls back to local/session-stop-only behavior exposed by the store.
+- `src/nsh-ui/src/ui/CodeReviewReport.tsx` — renders the structured `submit_code_review` report, findings, remediation groups, strengths, and coverage notices.
+- `src/nsh-ui/src/ui/SessionReviewRecords.tsx` — renders the parent session's Review record card (latest saved revision, status, and transcript link) in either conversation pane.
+- `src/nsh-ui/src/ui/ReviewProgress.tsx` — renders the focused-check progress strip and detail dialog using only runtime-sanitized `focusedReviewDisplayLabel` (falling back to a generic localized title).
+- `src/nsh-ui/src/ui/ReviewQueue.tsx` and `src/nsh-ui/src/reviewQueueStore.ts` — display capacity queue notices and inline controls (`pause`, `continue`, `skip_optional`, `cancel`), dispatching `invokeCommand("control_deep_review_queue", ...)` over `src/nsh-ui/src/bridge.ts` when controls are available and showing session-stop guidance otherwise.
+- `src/nsh-ui/src/ui/ReviewRemediation.tsx` — drives the shared workspace fix dialog (item selection, `needs_decision` choices, run status, reopen fixer, and explicit post-fix follow-up).
+- `src/nsh-ui/src/ui/ReviewCoverageRetry.tsx` — renders the **Review incomplete files** recovery preview and confirmation dialog.
 
 ## Persistence
 
-The DeepReview child session stores `deepReviewRunManifest` in frontend session state, session metadata, and history metadata. The backend also reads `deep_review_run_manifest` from tool context/session metadata when a DeepReview tool call needs manifest data.
+The owning backend stores `deepReviewRunManifest` and `reviewTargetEvidence` in the Review child's session and history metadata (and reads `deep_review_run_manifest` from tool context/session metadata when a DeepReview tool call needs manifest data).
 
-The review action bar persists UI state separately through `ReviewActionBarPersistenceService` so historical review sessions can restore visible remediation progress without rerunning the review.
+Remediation tracking is persisted by the owning backend in child session metadata under `REMEDIATION_TRACKING_KEY` (`reviewRemediationV1`) and projected on demand by `workspace_review_remediation_progress` (`src/crates/assembly/core/src/product_runtime.rs`), so historical review sessions restore remediation state without UI-local persistence.
 
 The target Review lifecycle keeps its record anchor, revision metadata, and
 bounded summary query in the existing session-history persistence owner. Full
@@ -519,9 +515,9 @@ invariants.
 
 ## Boundary Rules
 
-- Frontend components do not call Tauri directly; they use infrastructure APIs such as `agentAPI`.
-- Shared core stays platform-agnostic and uses event/config/tool abstractions instead of Tauri handles.
-- The frontend owns the standard, managed, or strict launch boundary, target resolution, manifest construction, strategy wording, prompt-block construction, and action UI. Size selects only the bounded L1 executor; no risk heuristic upgrades Review strength.
+- NSH UI (`src/nsh-ui`) is a display-only frontend that reaches any backend exclusively through `src/nsh-ui/src/bridge.ts` (`BackendConnection` / `invokeCommand` and event streams over OBP). There is no Tauri desktop shell or WebView-hosted UI.
+- Shared core (`src/crates/*`) stays host-agnostic and uses event/config/tool abstractions (`EventEmitter`, runtime ports) without host-window assumptions.
+- The Rust backend (`src/apps/desktop/src/api/review_launch_api.rs` and `third_party/agent-sdk/src/crates/runtime/src/engine/deep_review/launch_plan.rs`) owns the standard, managed, or strict launch boundary, target resolution, manifest construction, strategy wording, and prompt-block construction; `src/nsh-ui/src/reviewStore.ts` collects user selections and invokes `launch_review`, rendering the returned status, progress, report, and remediation UI. Size selects only the bounded L1 executor; no risk heuristic upgrades Review strength.
 - Project integration adapters own raw workspace/Git target acquisition. The artifact/evidence layer owns the fixed session target manifest and its completeness. Mutable workspace targets may have complete prepared diff coverage, but their final evidence status remains `limited`. Reviewers may not mutate or silently widen that target.
 - The backend owns policy validation, runtime admission, queue/retry state, event emission, and report enrichment.
 - Reviewer subagents and review orchestrators stay read-only. Remediation runs under `ReviewFixer` after user approval, not during the reviewer pass.
@@ -537,8 +533,8 @@ invariants.
 
 When changing DeepReview behavior, update all affected contracts together:
 
-- Backend constants, team definition, execution policy, manifest gate, task adapter, queue events, and report enrichment.
-- Frontend strict-review defaults/types, manifest builder, prompt block, launch service, action-bar store, event mapping, report rendering, and locales.
-- Desktop Tauri command DTOs when capacity controls or default review definition contracts change.
-- Tests near the touched module, especially policy tests, strict-review manifest tests, queue event tests, launch tests, action-bar tests, and locale completeness tests.
+- Backend constants, team definition, launch planner/manifest builder (`deep_review::launch_plan`), execution policy, manifest gate, `LaunchReviewAgent` / task adapter, remediation projection, queue events (`third_party/agent-sdk/src/crates/core/src/events/agentic.rs` + `frontend_projection.rs`), and report enrichment.
+- Desktop `@backend-command` handlers and DTOs (`review_launch_api.rs`, `review_platform_api.rs`, `agentic_api.rs`, `backend_commands!` in `src/apps/desktop/src/lib.rs`, plus `pnpm run desktop-nsh:generate-dispatch`, Product Operation Registry, and `fleet_routing.rs` when command contracts change).
+- NSH UI stores, event listeners, views, and locales (`reviewStore.ts`, `reviewQueueStore.ts`, `agentEvents.ts`, `ReviewLauncher.tsx`, `SessionReviewRecords.tsx`, `ReviewProgress.tsx`, `ReviewQueue.tsx`, `CodeReviewReport.tsx`, `ReviewRemediation.tsx`, `ReviewCoverageRetry.tsx`, and `src/nsh-ui` locale catalogs).
+- Tests near the touched module, especially policy tests, strict/managed manifest & launch-plan tests, queue event tests, remediation/follow-up tests, NSH presentation/store tests, and locale completeness tests.
 - For target-evidence changes, add contract coverage for workspace changes, exact file/directory scopes, explicit ranges, provider PR identity/base/head, provider diff availability, head invalidation, clean checkout, deleted/renamed/binary/oversized files, dirty-workspace isolation, exact-diff bounds, fail-closed reports, uncertain launch preservation, and unchanged ordinary Agent behavior.

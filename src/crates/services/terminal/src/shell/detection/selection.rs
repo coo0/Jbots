@@ -4,6 +4,13 @@ use super::{
     path, platform, DetectedShell, ShellCandidate, ShellDetector, ShellDiscoverySource, ShellType,
 };
 
+#[cfg(not(windows))]
+const FALLBACK_SH: &str = if cfg!(target_env = "ohos") {
+    "/system/bin/sh"
+} else {
+    "/bin/sh"
+};
+
 impl ShellDetector {
     /// Return the preferred local default shell for the current platform.
     pub fn get_default_shell() -> DetectedShell {
@@ -30,7 +37,7 @@ impl ShellDetector {
             Self::find_shell(&ShellType::Bash)
                 .or_else(|| Self::find_shell(&ShellType::Sh))
                 .unwrap_or_else(|| {
-                    DetectedShell::fallback(ShellType::Sh, PathBuf::from("/bin/sh"), "sh")
+                    DetectedShell::fallback(ShellType::Sh, PathBuf::from(FALLBACK_SH), "sh")
                 })
         }
     }
@@ -175,7 +182,7 @@ impl ShellDetector {
             Self::resolve_shell_type_without_probe(&ShellType::Bash)
                 .or_else(|| Self::resolve_shell_type_without_probe(&ShellType::Sh))
                 .unwrap_or_else(|| {
-                    DetectedShell::fallback(ShellType::Sh, PathBuf::from("/bin/sh"), "sh")
+                    DetectedShell::fallback(ShellType::Sh, PathBuf::from(FALLBACK_SH), "sh")
                 })
         }
     }

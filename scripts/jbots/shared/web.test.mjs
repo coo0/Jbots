@@ -88,6 +88,7 @@ test('brand files and compressed variants precede manifest and cross-product reu
   mkdirSync(join(outDir, 'OpenBitFun'));
   writeFileSync(join(outDir, 'OpenBitFun/index.html'), 'stale');
   assert.equal(desktopWebSite(outDir, { productId: 'jbots', displayName: 'JBots' }), dir);
+  assert.throws(() => desktopWebSite(outDir, { productId: 'jbots', displayName: 'JBots', version: '0.0.0' }), /version mismatch/);
   assert.equal(desktopWebSite(outDir, null), join(outDir, 'OpenBitFun'));
   await assert.rejects(buildDesktopWebUiAsync({ outDir, env: { OPENBITFUN_PREBUILT_UI: '1' } }), /product mismatch/);
 });

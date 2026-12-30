@@ -5,13 +5,13 @@
 桌面和 NSH 手机控制端共用同一套会话视图与能力驱动路由（`RendererCapabilities` + `resolveFigureRenderer`），遵循 **Native-first + Explicit WebView Escape Hatch**：
 
 - **标准生成式 UI 默认走 NSH 原生链路**：`visualize` 默认把 OpenUI 程序（`openui-lang`）写入 v2 会话产物，FlowChat 按来源设备、会话、轮次及 URI 读取封存的修订，通过 NSH 控件、Canvas 和 TextView 展示布局、表单、图表、公式、表格和可交互面板。见[编写示例](../../src/crates/assembly/core/builtin_skills/visualize/references/components.md)。
-- **声明式 figure 按白名单走原生渲染**：`line`、`area`、`bar`、`pie`、`donut`、`scatter`、`table`、`tabs`、`layers`、`calendar` 由 `NativeFigure` 渲染，交互状态按 `figureKey` 持久化，重挂载不丢失；尚未实现原生 renderer 的声明式图表不会误用通用图表替代。
+- **声明式 figure 按白名单走原生渲染**：`NATIVE_FIGURE_KINDS`（`src/nsh-ui/src/visualize/figureSpec.ts`）已覆盖全部 31 种 v1/v2 声明式图表与控件——包括 `NATIVE_CHART_KINDS` 的 23 种图表（`line`、`area`、`bar`、`pie`、`donut`、`scatter`、`sparkline`、`ranking`、`leaderboard`、`rankedList`、`horizontalBar`、`horizontalStackedBar`、`horizontalStackedBar100`、`stackedBar`、`stackedBar100`、`stackedArea`、`funnel`、`waterfall`、`histogram`、`heatmap`、`box-plot`、`boxPlot`、`sankey`，由 `NativeFigure` / `NativeAdvancedCharts` 渲染）以及 8 种交互与专项控件（`table`、`tabs`、`layers`、`calendar`、`simulation`、`request-waterfall`、`flame-chart`、`stack-trace`，由 `NativeFigure` / `NativeSpecialists` 渲染）。交互状态按 `figureKey` 持久化，重挂载不丢失；白名单之外尚未实现原生 renderer 的声明式类型不会误用通用图表替代。
 - **自由绘制/动画/小游戏保留显式 WebView escape hatch**：钟摆、粒子、小游戏、交互式 `<canvas>` 或显式 `HtmlView` 在宿主具备 WebView 能力时进入离线受控 WebView（`incognito`、离线 CSP、`FigureMessage` 校验、主题变量原地同步、follow-up 仅写入所属会话草稿）；在无 WebView 能力的阅读端自动降级为可恢复文本的 reference card，并支持「重新生成原生图」。
 - **历史兼容**：v1 引用在内存中按严格前缀规范化为 v2 并继续回放；机器人和旧移动中继通道继续使用工作区文件下载。
 
 ## NativeUI 卡片（试验）
 
-`NativeUI` 工具接收一个 TSX 模块，由 `openbitfun-native-ui` 在执行端编译为 NSH 卡片工厂并写入工具结果，阅读端在独立的加固沙箱引擎中运行（只开放 `genui.*` 宿主函数，无网络、文件、剪贴板）。卡片组件库为 `openbitfun/genui`（`src/nsh-ui/genui-kit/kit.tsx`）。NSH 0.7.1 在同一进程中的第二个嵌入引擎绘制位置错误，因此桌面端默认关闭卡片（`OPENBITFUN_NATIVE_UI_CARDS=1` 可开启用于验证），工具不在默认工具集中；无法运行时卡片显示标题、说明和源码。
+`NativeUI` 工具接收一个 TSX 模块，由 `openbitfun-native-ui` 在执行端编译为 NSH 卡片工厂并写入工具结果，阅读端在独立的加固沙箱引擎中运行（只开放 `genui.*` 宿主函数，无网络、文件、剪贴板）。卡片组件库为 `openbitfun/genui`（`src/nsh-ui/genui-kit/kit.tsx`）。当前仅 macOS 在 `src/apps/desktop-nsh/native/src/runner/genui_card.rs`（`#[cfg(target_os = "macos")]`）实现了嵌套 `AppView` 卡片，Windows 与 Linux 的 `register_native_cards()` 均固定返回 `false`（不支持）。在当前固定版本 NSH v0.11.1（`=0.11.1`）上，macOS 桌面端仍延续自 NSH 0.7.1 时期（同一进程中第二个嵌入引擎绘制位置错误）引入的默认关闭门控（需设置 `OPENBITFUN_NATIVE_UI_CARDS=1` 开启用于验证），`NativeUI` 工具也不在默认工具集中；不可用或未开启时（包括 Windows/Linux）卡片显示标题、说明和源码。
 
 ## 早期 visualize 会话产物
 

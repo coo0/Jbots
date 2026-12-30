@@ -270,6 +270,7 @@ jobs:
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
             libasound2-dev \
+            libpipewire-0.3-dev libclang-dev nasm \
             libxdo-dev \
             libleptonica-dev \
             libtesseract-dev \
@@ -320,6 +321,8 @@ jobs:
           fi
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             args+=(--rustflags "-C link-arg=-fuse-ld=lld")
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
+            args+=(--rustflags "-C target-feature=+crt-static")
           fi
           node scripts/ci/rust-release-cache.mjs "${args[@]}"
 
@@ -383,11 +386,41 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 6 could not be installed.' }
           }
 
+      - name: Restore remote desktop sidecar cache
+        id: remote-desktop-cache
+        if: hashFiles('scripts/ci/install-remote-desktop.mjs') != ''
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.openbitfun/remote-desktop
+          key: remote-desktop-v1-${{ matrix.platform }}-${{ hashFiles('scripts/ci/install-remote-desktop.mjs') }}
+
+      - name: Provision remote desktop sidecars
+        shell: bash
+        run: |
+          if [[ -f scripts/ci/install-remote-desktop.mjs ]]; then
+            node scripts/ci/install-remote-desktop.mjs --target "${{ env.PACKAGE_TARGET }}"
+          else
+            echo "::notice::Remote desktop sidecar provisioning is unavailable for this older source revision."
+          fi
+
+      - name: Save remote desktop sidecar cache
+        if: >-
+          success() &&
+          inputs.cache_write && github.event_name != 'pull_request' &&
+          github.event_name != 'pull_request_target' &&
+          hashFiles('scripts/ci/install-remote-desktop.mjs') != '' &&
+          steps.remote-desktop-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.openbitfun/remote-desktop
+          key: ${{ steps.remote-desktop-cache.outputs.cache-primary-key }}
+
       - name: Build desktop app
         shell: bash
         env:
-          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
           OPENBITFUN_PARALLEL_CARGO: ${{ runner.os != 'macOS' && '1' || '0' }}
+          OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL: "1"
         run: |
           case "${{ matrix.platform }}" in
             linux-x64)
@@ -440,6 +473,7 @@ jobs:
           # artifacts just compiled by `Build desktop app` instead of compiling
           # the entire workspace a second time under `target/$TARGET/release/`.
           cargo build --release -p openbitfun-cli
+          node scripts/ci/install-remote-desktop.mjs --target "$TARGET" --dir target/release
           bash scripts/cli/package-unix.sh "$ASSET_VERSION" "$TARGET" target/release
 
       - name: Package Windows CLI
@@ -450,7 +484,9 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           $version = ($env:NIGHTLY_VERSION -split '\+')[0]
-          cargo build --locked --release --target $env:PACKAGE_TARGET -p openbitfun-cli
+          cargo build --locked --release --target $env:PACKAGE_TARGET -p openbitfun-cli --bin openbitfun -p openbitfun-remote-desktop --bin openbitfun-rd-service
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/ci/install-remote-desktop.mjs --target $env:PACKAGE_TARGET --dir "target/$env:PACKAGE_TARGET/release"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/cli/package-windows.ps1 -Version $version -Target $env:PACKAGE_TARGET
 

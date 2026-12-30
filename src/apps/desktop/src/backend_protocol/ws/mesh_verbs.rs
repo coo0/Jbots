@@ -39,6 +39,9 @@ pub(crate) const CAPABILITIES: &[&str] = &[
 /// this host's fleet runs (it then serves the owner verbs).
 pub(crate) fn capabilities() -> Vec<&'static str> {
     let mut capabilities = CAPABILITIES.to_vec();
+    if crate::jbots::remote_desktop_enabled() {
+        capabilities.push(openbitfun_product_domains::remote_desktop::REMOTE_DESKTOP_CAPABILITY);
+    }
     if let Some(host) = crate::fleet::current() {
         capabilities.push(openbitfun_product_domains::fleet::FLEET_V1_CAPABILITY);
         // The account replica's verbs (`fleet::replica`), once attached.
@@ -137,6 +140,43 @@ async fn remote_command(args: Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn remote_desktop_gate_preserves_account_control() {
+        use crate::backend_protocol::{BackendService, NATIVE_COMMANDS};
+        use openbitfun_product_domains::remote_desktop::REMOTE_DESKTOP_CAPABILITY;
+
+        let enabled = option_env!("JBOTS_SERVICES") != Some("1")
+            && option_env!("OPENBITFUN_PRODUCT_ID") != Some("jbots");
+        if !enabled {
+            let command = "remote_desktop_open";
+            let request = openbitfun_product_domains::fleet::FleetCallRequest {
+                target: Some("peer".into()),
+                command: command.into(),
+                args: Value::Null,
+            };
+            assert_eq!(
+                crate::fleet::fleet_api::fleet_call(request)
+                    .await
+                    .unwrap_err(),
+                crate::host::unsupported_in_native_host(command)
+            );
+        }
+        assert_eq!(capabilities().contains(&REMOTE_DESKTOP_CAPABILITY), enabled);
+        assert!(BackendService::supports("remote_connect_set_allowed"));
+        let service = BackendService::new(crate::native_host::create_native_host());
+        for &(command, _) in NATIVE_COMMANDS {
+            if command.starts_with("remote_desktop_") {
+                assert_eq!(BackendService::supports(command), enabled);
+                if !enabled {
+                    assert_eq!(
+                        service.dispatch(command, Value::Null).await.unwrap_err(),
+                        crate::host::unsupported_in_native_host(command)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn host_verbs_are_recognized() {

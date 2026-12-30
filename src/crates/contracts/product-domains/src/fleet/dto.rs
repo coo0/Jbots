@@ -381,6 +381,9 @@ pub struct FleetWorkspace {
         deserialize_with = "null_default"
     )]
     pub last_accessed_ms: u64,
+    /// First opening of the workspace record. Older owners omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at_ms: Option<i64>,
     /// Whether this assistant workspace holds the device's primary assistant role.
     #[serde(
         default,
@@ -516,9 +519,21 @@ pub struct FleetTotals {
     pub unread: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceSort {
+    #[default]
+    Recent,
+    NameAsc,
+    NameDesc,
+    CreatedAsc,
+    CreatedDesc,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FleetNavigatorRequest {
+    pub workspace_sort: WorkspaceSort,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since_revision: Option<u64>,
 }
@@ -598,7 +613,7 @@ pub struct FleetPromptsResponse {
 // Calls, interest, events (`fleet_call`, `fleet_subscribe`, `fleet_events`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FleetCallRequest {
     /// The device that should execute; resolved from the index when absent
@@ -610,6 +625,17 @@ pub struct FleetCallRequest {
     /// Passed to the target verbatim (normally `{request: …}`).
     #[serde(deserialize_with = "null_default")]
     pub args: Value,
+}
+
+// Keep diagnostics independent of arbitrary nested arguments. In particular,
+// a rejected request can still carry an operating-system password.
+impl std::fmt::Debug for FleetCallRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FleetCallRequest")
+            .field("target", &self.target)
+            .field("command", &self.command)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a client follows on one device: an open session, terminal or file
@@ -954,6 +980,7 @@ mod tests {
                     directory_unavailable: false,
                     is_host_current: true,
                     last_accessed_ms: 0,
+                    opened_at_ms: None,
                     is_primary_assistant: false,
                     icon_glyph: Some("code".into()),
                     assistant_avatar: None,

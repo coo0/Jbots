@@ -448,6 +448,27 @@ fn main_desktop_prompts_use_direct_visual_batches_without_mandatory_delegation()
 }
 
 #[test]
+fn standard_prompt_respects_runtime_permissions_and_available_capabilities() {
+    let prompt = agent_prompt("standard_mode").expect("Standard prompt");
+    for required in [
+        "denials from policy or the user",
+        "Do not retry a denied call verbatim",
+        "When context compression is enabled",
+        "tools available this turn",
+        "deferred tools and Code Mode",
+        "`FindSkill` if exposed or consult the supplied skill list",
+        "Delegate only when available subagents",
+        "`OpenBitFunControl` when available",
+        "Never silently fall back to this host",
+    ] {
+        assert!(
+            prompt.contains(required),
+            "missing Standard guidance: {required}"
+        );
+    }
+}
+
+#[test]
 fn primary_mode_prompts_reply_briefly_in_plain_text_before_starting_work() {
     for name in [
         "claw_mode",

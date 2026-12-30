@@ -62,6 +62,37 @@ impl OpenBitFunControlTool {
         serde_json::to_string(result).unwrap_or_else(|_| result.to_string())
     }
 
+    #[cfg(feature = "remote-connect")]
+    fn attach_account_im(
+        result: &mut Value,
+        action: ProductControlAction,
+        bots: Option<&openbitfun_product_domains::fleet::FleetBotsResponse>,
+    ) {
+        let Some(result) = result.as_object_mut() else {
+            return;
+        };
+        let status = if action == ProductControlAction::Get {
+            let Some(status) = result
+                .entry("remoteConnect")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+            else {
+                return;
+            };
+            status
+        } else {
+            result
+        };
+        status.insert("botsScope".into(), json!("Executing device only. Use accountIm.boundChannels for bindings across devices and NotifyUser for notifications."));
+        status.insert(
+            "accountIm".into(),
+            json!(super::account_im::AccountImStatus::from_fleet(
+                bots,
+                chrono::Utc::now().timestamp_millis()
+            )),
+        );
+    }
+
     async fn inspect_shared_capability(&self, capability_id: &str) -> OpenBitFunResult<Value> {
         match self.shared_executor().await {
             Ok(executor) => executor
@@ -900,6 +931,26 @@ impl Tool for OpenBitFunControlTool {
         })
         .await?;
 
+        // Management runs on the requested host (or the CLI daemon). Show
+        // bindings from the agent's own NotifyUser route even if that daemon
+        // isn't running or the inspected host has no local bots.
+        #[cfg(feature = "remote-connect")]
+        let result = if Self::capability_id(input) == Some("feature.remote-connect")
+            && (typed_action == ProductControlAction::Get
+                || (typed_action == ProductControlAction::Execute
+                    && Self::operation_id(input) == Some("status")))
+        {
+            let bots = match crate::service::remote_connect::bot::bot_fleet_port() {
+                Some(port) => port.bots().await,
+                None => None,
+            };
+            let mut result = result;
+            Self::attach_account_im(&mut result, typed_action, bots.as_ref());
+            result
+        } else {
+            result
+        };
+
         // The model needs the IDs, schemas, availability, and effective values
         // to perform the second step. A prose success summary would hide the
         // structured payload because result_for_assistant is authoritative.
@@ -997,6 +1048,116 @@ mod tests {
                 Err("value_null must be true when used".to_string())
             );
         }
+    }
+
+    #[cfg(feature = "remote-connect")]
+    #[tokio::test]
+    async fn remote_connect_get_includes_account_scope_in_the_agent_payload() {
+        let (tool, _temp) = tool_with_temp_config("account-im").await;
+        let results = tool
+            .call_impl(
+                &json!({"action": "get", "capability_id": "feature.remote-connect"}),
+                &remote_context(),
+            )
+            .await
+            .unwrap();
+        let ToolResult::Result {
+            result_for_assistant: Some(text),
+            ..
+        } = &results[0]
+        else {
+            panic!("expected a structured Remote Connect result");
+        };
+        let visible: Value = serde_json::from_str(text).unwrap();
+        let status = &visible["remoteConnect"];
+        assert!(status["accountIm"]["boundChannels"].is_array());
+        assert!(status["botsScope"]
+            .as_str()
+            .unwrap()
+            .contains("Executing device only"));
+    }
+
+    #[cfg(feature = "remote-connect")]
+    #[test]
+    fn remote_connect_status_shows_remote_bindings_even_when_local_bots_are_unpaired() {
+        use openbitfun_product_domains::fleet::{
+            project_fleet_bots, BotNotificationAvailability, FleetBotChannel, FleetBotState,
+            FleetDeviceFacts, FleetDeviceInput, FleetDeviceState, FleetDigest, FleetHostKind,
+            CANONICAL_BOT_TYPES,
+        };
+        let device = FleetDeviceFacts {
+            device_id: "private-id".into(),
+            name: "Remote CLI".into(),
+            host_kind: FleetHostKind::Cli,
+            state: FleetDeviceState::Online,
+            ..Default::default()
+        };
+        let listening = |kind: &str, availability| FleetBotChannel {
+            bot_type: kind.into(),
+            state: FleetBotState::Listening,
+            configured: true,
+            enabled: true,
+            listener_running: true,
+            paired: true,
+            agent_notification: availability,
+            pairing_code: Some("private-code".into()),
+            chat_id: Some("private-chat".into()),
+            bound_session_id: Some("private-session".into()),
+            last_error: Some("private-provider-error".into()),
+            ..Default::default()
+        };
+        let digest = FleetDigest {
+            bots: Some(vec![
+                listening(
+                    "weixin",
+                    BotNotificationAvailability::WeixinWindow {
+                        last_inbound_ms: chrono::Utc::now().timestamp_millis(),
+                    },
+                ),
+                listening("feishu", BotNotificationAvailability::Ready),
+            ]),
+            ..Default::default()
+        };
+        let view = project_fleet_bots(
+            1,
+            &[FleetDeviceInput {
+                facts: &device,
+                partition: Some(&digest),
+                changed_revision: 1,
+            }],
+            &[],
+            None,
+        );
+        let local: Vec<_> = CANONICAL_BOT_TYPES
+            .iter()
+            .map(|method| json!({"method": method, "paired": false}))
+            .collect();
+        let mut get = json!({"remoteConnect": {"host":{"kind":"desktop"}, "bots": local}});
+        OpenBitFunControlTool::attach_account_im(&mut get, ProductControlAction::Get, Some(&view));
+        let result = &get["remoteConnect"];
+        assert_eq!(result["bots"], json!(local));
+        assert_eq!(result["accountIm"]["status"], "ready");
+        assert_eq!(result["accountIm"]["preferredChannel"], "feishu");
+        let bindings = result["accountIm"]["boundChannels"].as_array().unwrap();
+        assert_eq!(bindings.len(), 2);
+        for method in ["weixin", "feishu"] {
+            let binding = bindings.iter().find(|row| row["method"] == method).unwrap();
+            assert_eq!(binding["deviceName"], "Remote CLI");
+            assert_eq!(binding["notification"], "ready");
+        }
+        assert!(!result.to_string().contains("private-"));
+        let mut cli = json!({"daemonRunning":false, "state":"unavailable"});
+        OpenBitFunControlTool::attach_account_im(
+            &mut cli,
+            ProductControlAction::Execute,
+            Some(&view),
+        );
+        assert_eq!(cli["accountIm"], result["accountIm"]);
+        assert_eq!(cli["daemonRunning"], false);
+
+        let mut unknown = json!({"bots":local});
+        OpenBitFunControlTool::attach_account_im(&mut unknown, ProductControlAction::Execute, None);
+        assert_eq!(unknown["accountIm"]["status"], "incomplete");
     }
 
     #[tokio::test]

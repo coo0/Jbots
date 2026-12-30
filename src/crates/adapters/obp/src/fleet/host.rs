@@ -405,8 +405,9 @@ fn route_of(peer: &MeshPeer) -> Option<FleetDeviceRoute> {
         kind,
         latency_ms: peer
             .latency_ms
-            .filter(|latency| latency.is_finite() && *latency >= 0.0)
-            .map(|latency| latency.round().min(u32::MAX as f64) as u32),
+            // 0 means "not measured yet"; a measured sub-millisecond LAN is 1.
+            .filter(|latency| latency.is_finite() && *latency > 0.0)
+            .map(|latency| latency.round().clamp(1.0, u32::MAX as f64) as u32),
         relay_via: peer.relay_via.clone(),
     })
 }
@@ -709,8 +710,18 @@ impl LinksPeerTransport {
 fn link_info(
     hello: &Value,
     capabilities: Vec<String>,
-    host_capabilities: Vec<String>,
+    mut host_capabilities: Vec<String>,
 ) -> FleetPeerLinkInfo {
+    // JBots advertised this product capability in mesh hello before Fleet
+    // exposed it as a host capability. Do not merge unrelated mesh verbs.
+    use crate::client::links::JBOTS_USAGE_CAPABILITY;
+    if capabilities.iter().any(|key| key == JBOTS_USAGE_CAPABILITY)
+        && !host_capabilities
+            .iter()
+            .any(|key| key == JBOTS_USAGE_CAPABILITY)
+    {
+        host_capabilities.push(JBOTS_USAGE_CAPABILITY.to_owned());
+    }
     FleetPeerLinkInfo {
         instance_id: hello["backend"]["instanceId"].as_str().map(str::to_string),
         capabilities,
@@ -824,8 +835,11 @@ async fn pump_index_events(
                 break;
             }
             Wake::Batch(Ok(batch)) => {
-                if batch.instance_id.is_some() {
-                    instance = batch.instance_id.clone();
+                if batch.instance_id != instance {
+                    // Sequence numbers belong to one backend instance. A restart
+                    // batch may contain only a drop notice, which has no seq.
+                    instance = batch.instance_id;
+                    cursor = None;
                 }
                 let mut closed = false;
                 for event in batch.events {
@@ -1141,13 +1155,13 @@ pub struct FleetHostParts {
     /// `<data>/fleet/index.json` (`index::index_cache_path`).
     pub cache_path: Option<PathBuf>,
     pub config: FleetSyncConfig,
-    /// Called with the name of every event on `hub` (the host marks its
+    /// Borrows the name and payload of each event on `hub` (the host marks its
     /// digest dirty for the relevant ones).
     pub on_local_event: Option<LocalEventHook>,
 }
 
-/// A host callback for the names of its own events.
-pub type LocalEventHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// A host callback for its own events. The payload stays local.
+pub type LocalEventHook = Arc<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 
 /// The fleet of one signed-in account on this host.
 pub struct FleetHost {
@@ -1293,7 +1307,7 @@ impl FleetHost {
                 let Some(sync) = weak.upgrade() else { return };
                 if let Some(hook) = on_local_event.as_ref() {
                     for event in &batch.events {
-                        hook(&event.event);
+                        hook(&event.event, &event.payload);
                     }
                 }
                 if batch
@@ -2025,11 +2039,17 @@ impl FleetHost {
         }
         request.bot_type = bot_type.clone();
         let bots = self.bots();
+        let notification = matches!(
+            request.payload,
+            BotChannelDeliveryPayload::AgentNotification { .. }
+        );
         let owner_device_id = bots
             .channels
             .into_iter()
             .find(|ch| ch.bot_type == bot_type)
             .filter(|ch| ch.owner_online && ch.owner_supports_bots_v1 && ch.listener_running)
+            // The channel may have migrated since the caller selected it.
+            .filter(|ch| !notification || ch.can_notify_user(crate::now_ms() as i64))
             .and_then(|ch| ch.owner_device_id)
             .ok_or_else(|| {
                 format!("bot_channel_offline: Channel '{bot_type}' has no online listening host")
@@ -2038,10 +2058,12 @@ impl FleetHost {
         let raw = self
             .call_bot_device(&owner_device_id, "bot_channel_deliver", payload)
             .await?;
+        // Legacy turn pushes accepted an empty acknowledgement. A one-shot
+        // notification requires positive confirmation from the actual owner.
         let mut resp: BotChannelDeliverResponse =
-            serde_json::from_value(raw).unwrap_or(BotChannelDeliverResponse {
-                delivered: true,
-                owner_device_id: Some(owner_device_id.clone()),
+            serde_json::from_value(raw).unwrap_or_else(|_| BotChannelDeliverResponse {
+                delivered: !notification,
+                owner_device_id: None,
             });
         if resp.owner_device_id.is_none() {
             resp.owner_device_id = Some(owner_device_id);

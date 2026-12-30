@@ -208,6 +208,7 @@ pub(crate) async fn test_connection(
             if response.tool_calls.is_some() {
                 Ok(ConnectionTestResult {
                     success: true,
+                    image_input_success: None,
                     response_time_ms,
                     model_response: Some(response.text),
                     message_code: None,
@@ -218,6 +219,7 @@ pub(crate) async fn test_connection(
             } else {
                 Ok(ConnectionTestResult {
                     success: true,
+                    image_input_success: None,
                     response_time_ms,
                     model_response: Some(response.text),
                     message_code: Some(ConnectionTestMessageCode::ToolCallsNotDetected),
@@ -234,6 +236,7 @@ pub(crate) async fn test_connection(
             debug!("test connection failed: {}", error_msg);
             Ok(ConnectionTestResult {
                 success: false,
+                image_input_success: None,
                 response_time_ms,
                 model_response: None,
                 message_code: connection_error_message_code(&error_msg),
@@ -251,7 +254,7 @@ pub(crate) async fn test_image_input_connection(
 ) -> Result<ConnectionTestResult> {
     let start_time = std::time::Instant::now();
     let provider = client.config.format.to_ascii_lowercase();
-    let prompt = "Inspect the attached image and reply with exactly one 4-letter code for quadrant colors in TL,TR,BL,BR order using letters R,G,B,Y (R=red, G=green, B=blue, Y=yellow).";
+    let prompt = "Read the attached 2 by 2 image row by row. Name the two colors on the top row from left to right, then the two colors on the bottom row from left to right. Reply with just the four English color names separated by spaces.";
 
     let content = if provider == "anthropic" {
         serde_json::json!([
@@ -304,6 +307,7 @@ pub(crate) async fn test_image_input_connection(
             if image_test_response_matches_expected(&response.text) {
                 Ok(ConnectionTestResult {
                     success: true,
+                    image_input_success: Some(true),
                     response_time_ms: elapsed_ms_u64(start_time),
                     model_response: Some(response.text),
                     message_code: None,
@@ -320,6 +324,7 @@ pub(crate) async fn test_image_input_connection(
                 debug!("test image input connection failed: {}", detail);
                 Ok(ConnectionTestResult {
                     success: false,
+                    image_input_success: Some(false),
                     response_time_ms: elapsed_ms_u64(start_time),
                     model_response: Some(response.text),
                     message_code: Some(ConnectionTestMessageCode::ImageInputCheckFailed),
@@ -335,6 +340,7 @@ pub(crate) async fn test_image_input_connection(
             debug!("test image input connection failed: {}", error_msg);
             Ok(ConnectionTestResult {
                 success: false,
+                image_input_success: Some(false),
                 response_time_ms: elapsed_ms_u64(start_time),
                 model_response: None,
                 message_code: connection_error_message_code(&error_msg),
@@ -469,6 +475,36 @@ mod tests {
             format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
         )
             .into_response()
+    }
+
+    #[tokio::test]
+    async fn image_mismatch_preserves_the_successful_generation_stage() {
+        let server =
+            ProbeServer::spawn(None, Some((StatusCode::OK, "red blue green yellow"))).await;
+        let result = server.client.test_model_connection(true).await.unwrap();
+        assert!(!result.success);
+        assert_eq!(result.image_input_success, Some(false));
+        assert!(matches!(
+            result.message_code,
+            Some(ConnectionTestMessageCode::ImageInputCheckFailed)
+        ));
+        assert_eq!(server.state.requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn retry_image_probe_sends_only_the_image() {
+        let server =
+            ProbeServer::spawn(None, Some((StatusCode::OK, "blue yellow green red"))).await;
+        let result = server
+            .client
+            .test_model_connection_stage(true, true)
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert_eq!(result.image_input_success, Some(true));
+        let requests = server.state.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0]["messages"].to_string().contains("image_url"));
     }
 
     #[tokio::test]

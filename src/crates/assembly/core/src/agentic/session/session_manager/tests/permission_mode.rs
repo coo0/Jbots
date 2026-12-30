@@ -3,6 +3,8 @@ use super::support::{in_memory_test_manager, test_manager, TestWorkspace};
 use crate::agentic::core::{ProcessingPhase, Session, SessionConfig, SessionState};
 use crate::agentic::persistence::PersistenceManager;
 use crate::service::session::SessionKind;
+use openbitfun_agent_runtime::permission::PERMISSION_MODE_CONTEXT_KEY;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -227,5 +229,88 @@ async fn active_turn_permission_mode_is_exact_mutable_and_stale_safe() {
     assert_eq!(
         manager.active_turn_permission_mode(&session_id, "turn-2"),
         None,
+    );
+}
+
+#[tokio::test]
+async fn active_turn_permission_mode_tracks_child_inheritance_only_for_its_lifetime() {
+    let manager = in_memory_test_manager();
+    let id = Uuid::new_v4().to_string();
+    let mut child = Session::new_with_id(
+        id.clone(),
+        "Child".into(),
+        "GeneralPurpose".into(),
+        SessionConfig::default(),
+    );
+    child.kind = SessionKind::Subagent;
+    child.state = SessionState::Processing {
+        current_turn_id: "child-turn".into(),
+        phase: ProcessingPhase::Thinking,
+    };
+    manager.sessions.insert(id.clone(), child);
+    let read = || manager.active_turn_permission_mode(&id, "child-turn");
+    {
+        let _guard = manager.track_child_turn_permissions(
+            &id,
+            "child-turn",
+            &HashMap::from([(PERMISSION_MODE_CONTEXT_KEY.into(), "full_access".into())]),
+        );
+        assert_eq!(manager.session_permission_mode(&id), None);
+        assert_eq!(read(), Some(PermissionMode::FullAccess));
+        assert_eq!(manager.active_turn_permission_mode(&id, "stale"), None);
+        assert!(manager.set_active_turn_permission_mode(&id, "child-turn", PermissionMode::Ask));
+        assert_eq!(read(), Some(PermissionMode::Ask));
+        assert!(manager.clear_active_turn_permission_mode(&id, "child-turn"));
+        assert_eq!(read(), Some(PermissionMode::FullAccess));
+    }
+    assert_eq!(read(), None);
+    assert!(!manager.has_pending_session_tools(&id));
+    assert_eq!(manager.session_permission_mode(&id), None);
+}
+
+#[tokio::test]
+async fn active_turn_permission_mode_preserves_early_edits_recovery_limits_and_newer_turns() {
+    let manager = in_memory_test_manager();
+    let id = Uuid::new_v4().to_string();
+    let mut child = Session::new_with_id(
+        id.clone(),
+        "Child".into(),
+        "GeneralPurpose".into(),
+        SessionConfig::default(),
+    );
+    let processing = |turn: &str| SessionState::Processing {
+        current_turn_id: turn.into(),
+        phase: ProcessingPhase::Thinking,
+    };
+    child.kind = SessionKind::Subagent;
+    child.state = processing("first");
+    manager.sessions.insert(id.clone(), child);
+    assert!(manager.set_active_turn_permission_mode(&id, "first", PermissionMode::Ask));
+    let guard = manager.track_child_turn_permissions(
+        &id,
+        "first",
+        &HashMap::from([
+            (PERMISSION_MODE_CONTEXT_KEY.into(), "full_access".into()),
+            (
+                super::super::INTERRUPTED_TURN_PERMISSION_MODE_METADATA_KEY.into(),
+                "auto_approve".into(),
+            ),
+        ]),
+    );
+    assert_eq!(
+        manager.active_turn_permission_mode(&id, "first"),
+        Some(PermissionMode::Ask)
+    );
+    assert!(manager.clear_active_turn_permission_mode(&id, "first"));
+    assert_eq!(
+        manager.active_turn_permission_mode(&id, "first"),
+        Some(PermissionMode::AutoApprove)
+    );
+    manager.sessions.get_mut(&id).unwrap().state = processing("second");
+    assert!(manager.set_active_turn_permission_mode(&id, "second", PermissionMode::FullAccess));
+    drop(guard);
+    assert_eq!(
+        manager.active_turn_permission_mode(&id, "second"),
+        Some(PermissionMode::FullAccess)
     );
 }

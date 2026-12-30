@@ -30,7 +30,7 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::DeviceNodeConfig;
 use crate::credentials::MeshCredentials;
-use crate::node::{LinkNode, NodeOptions};
+use crate::node::{LinkNode, NodeProfile};
 use crate::status::{MeshPeer, MeshStatus, NodeRole};
 use crate::stream::LinkStream;
 use crate::{MESH_OBP_PORT_FIRST, MESH_OBP_PORT_LAST};
@@ -134,7 +134,7 @@ impl std::fmt::Display for GatewayError {
 }
 
 enum StreamInner {
-    Link(LinkStream),
+    Link(Box<LinkStream>),
     #[cfg(test)]
     Duplex {
         io: tokio::io::DuplexStream,
@@ -146,7 +146,7 @@ type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 trait GatewayNode: Send + Sync + 'static {
     fn has_stopped(&self) -> bool;
-    fn set_join_token(&self, token: Option<&str>);
+    fn refresh_join_token(&self, credentials: &MeshCredentials);
     fn status(&self) -> MeshStatus;
     fn refresh_status(&self) -> BoxFut<'_, MeshStatus>;
     fn resolve<'a>(&'a self, device_id: &'a str) -> BoxFut<'a, Option<Ipv4Addr>>;
@@ -172,8 +172,8 @@ impl GatewayNode for LinkNode {
         LinkNode::has_stopped(self)
     }
 
-    fn set_join_token(&self, token: Option<&str>) {
-        LinkNode::set_join_token(self, token);
+    fn refresh_join_token(&self, credentials: &MeshCredentials) {
+        LinkNode::refresh_join_token(self, credentials);
     }
 
     fn status(&self) -> MeshStatus {
@@ -197,7 +197,7 @@ impl GatewayNode for LinkNode {
         Box::pin(async move {
             LinkNode::connect(self, device_id, port, timeout)
                 .await
-                .map(StreamInner::Link)
+                .map(|stream| StreamInner::Link(Box::new(stream)))
         })
     }
 
@@ -216,9 +216,9 @@ impl NodeStarter for RealNodeStarter {
     ) -> BoxFut<'_, Result<Arc<dyn GatewayNode>, String>> {
         Box::pin(async move {
             let config = DeviceNodeConfig {
-                instance_name: format!("gateway-{}", &credentials.network_name),
-                hostname: member_id.clone(),
-                credentials: credentials.clone(),
+                instance_name: format!("gateway-{}", credentials.network_name),
+                hostname: member_id,
+                credentials,
                 listener_port: None,
                 inbound_tcp_ports: (MESH_OBP_PORT_FIRST, MESH_OBP_PORT_LAST),
                 // The gateway reaches devices through the relay on this host.
@@ -226,15 +226,13 @@ impl NodeStarter for RealNodeStarter {
             };
             // A browser session is a controller: devices list the gateway
             // member as one and never probe it.
-            let node = LinkNode::start_as(
-                NodeOptions {
-                    config_toml: config.render_as(NodeRole::Controller)?,
-                    network_name: credentials.network_name,
-                    hostname: member_id,
-                    join_token: credentials.join_token,
-                    status_interval: Duration::from_secs(10),
+            let node = LinkNode::start_member(
+                config,
+                NodeProfile {
+                    role: NodeRole::Controller,
+                    display_name: None,
                 },
-                NodeRole::Controller,
+                Duration::from_secs(10),
             )
             .await?;
             Ok(node as Arc<dyn GatewayNode>)
@@ -511,10 +509,10 @@ impl LinkGateway {
         for (account, node) in to_refresh {
             match self.networks.member(&account, &self.member_id) {
                 Ok(credentials) => {
-                    node.set_join_token(credentials.join_token.as_deref());
                     let mut state = self.lock_accounts();
                     if let Some(SlotEntry::Ready(ready)) = state.map.get_mut(&account) {
                         if Arc::ptr_eq(&ready.node, &node) {
+                            node.refresh_join_token(&credentials);
                             ready.token_expires_at = credentials.join_token_expires_at;
                         }
                     }
@@ -966,7 +964,7 @@ mod tests {
             self.stopped.load(Ordering::Acquire)
         }
 
-        fn set_join_token(&self, _token: Option<&str>) {}
+        fn refresh_join_token(&self, _credentials: &MeshCredentials) {}
 
         fn status(&self) -> MeshStatus {
             let mut status = MeshStatus::new(crate::status::MeshState::Running, None);
@@ -1018,9 +1016,12 @@ mod tests {
         }
     }
 
+    /// Notified when a start is entered, and awaited before it returns.
+    type StartGate = (Arc<Notify>, Arc<Notify>);
+
     struct ScriptedStarter {
         /// Optional gate per network_name (e.g. "obf-acc-a").
-        start_gates: Mutex<HashMap<String, (Arc<Notify>, Arc<Notify>)>>,
+        start_gates: Mutex<HashMap<String, StartGate>>,
         nodes: Mutex<HashMap<String, Arc<FakeNode>>>,
         start_calls: AtomicUsize,
         connect_gate: Option<(Arc<Notify>, Arc<AtomicUsize>, Arc<Notify>)>,
@@ -1049,7 +1050,7 @@ mod tests {
             })
         }
 
-        fn block_network(&self, network: &str) -> (Arc<Notify>, Arc<Notify>) {
+        fn block_network(&self, network: &str) -> StartGate {
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             self.start_gates.lock().unwrap().insert(

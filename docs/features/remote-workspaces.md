@@ -239,11 +239,12 @@ scoped to the executing host and session, even when the SSH workspace is offline
 An unavailable session or provider returns an error; it never borrows the
 controller's current workspace or a same-named local file.
 
-Mobile web displays supported output images in the message and offers retry or
-download when a preview cannot load. Native mobile surfaces expose output file
-cards with image preview and download. Multi-chunk reads reject incomplete or
-inconsistent transfers, and switching devices invalidates pending reads. Desktop
-image caches are isolated by the active device surface.
+The NSH client — shared across Desktop, native mobile, and the browser
+remote-control client serving the device's NSH web bundle over the HTTPS E2E
+gateway (`/app/`) — renders supported workspace output images through
+`read_file_content` over OBP (`fleet_call`) and isolates image caches by active
+device; switching devices invalidates stale reads. Multi-chunk reads
+(`read_file_chunk`) reject incomplete or inconsistent transfers.
 
 Feishu, Telegram, and WeChat bots deliver files from the originating session
 after its reply. Images use the provider's supported native image representation;
@@ -251,9 +252,12 @@ other outputs are sent as files. Duplicate image/link references are delivered
 once, and Markdown code examples are not treated as delivery requests. Missing
 files and upload failures produce an explicit reply.
 
-Account-device bot submissions retain the original device, session, and account
-identity for result polling, interactions, and attachment reads. Attachments use
-bounded chunks so encrypted relay payloads stay within the transport limit.
+Account-device bot submissions route over end-to-end encrypted OBP on OpenBitFun
+Link (`obp_remote_command` via `mesh_route`, with no 1.x relay fallback; offline
+devices return `device_not_on_link`) and retain the original device, session,
+and account identity for result polling, interactions, and attachment reads.
+Attachments use bounded chunks so OBP-over-Link payloads stay within the
+transport limit.
 New hosts include an optional file revision; supported readers reject a changed
 revision, while legacy replies without this field remain readable. A temporary
 connection failure replays the same turn query instead of resubmitting the prompt.

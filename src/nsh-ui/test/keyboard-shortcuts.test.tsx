@@ -3,13 +3,127 @@
 // - macOS Ctrl+G Go to Line without colliding with Cmd+G Find Next
 // - Ctrl+` Toggle Terminal, Mod+W Close Tab, Mod+F Find in Files & Transcript
 // - Stuck keyboard / focus / Escape LIFO stack regressions
-// - PromptReferenceEditor shell shortcut forwarding & Settings › Shortcuts
+// - Shell shortcuts in PromptReferenceEditor & Settings › Shortcuts
 
 import { expect, open, test } from "nsh/test";
-import { composerValue, createBackend, openToolScene } from "./support";
+import { composerValue, createBackend, openSession, openSessionToolTab, openToolScene } from "./support";
 
 const WINDOWS = { width: 1280, height: 820, platform: "windows" as const };
 const MACOS = { width: 1280, height: 820, platform: "macos" as const };
+
+test("Escape stops only the active turn and lets pickers and search take the first Escape", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...MACOS, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("id:session-split-toggle");
+  await app.waitFor("secondary-composer");
+  const start = async (sessionId: string, turnId: string) => {
+    backend.setRunningTurn(sessionId, turnId);
+    await app.host.send("openbitfun.event", {
+      event: "agentic://dialog-turn-started", payload: { sessionId, turnId },
+    });
+  };
+  const stops = () => backend.calls.filter(call => call.action === "stop_dialog_turn").map(call => call.request);
+  await start("session-1", "left");
+  await app.waitFor("label:Stop");
+  // A running background pane must stay untouched when the active pane is idle.
+  await app.keyboard.press("escape");
+  expect(stops()).toEqual([]);
+  await start("session-2", "right");
+  await app.waitFor("secondary-stop-turn");
+  await app.type("secondary-composer", "/");
+  await app.waitFor("id:secondary-slash-command-list");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:secondary-slash-command-list", { state: "gone" });
+  await app.keyboard.press("mod+f");
+  await app.waitFor("secondary-transcript-search-input");
+  await app.keyboard.press("x");
+  expect(app.value("secondary-transcript-search-input")).toBe("x");
+  await app.keyboard.press("escape");
+  await app.waitFor("secondary-transcript-search-input", { state: "gone" });
+  expect(stops()).toEqual([]);
+  expect(composerValue(app, "secondary-composer")).toBe("");
+
+  // Leave a query in the other pane. It must not take the next key or
+  // use Escape to return focus to its own composer.
+  await app.keyboard.press("mod+f");
+  await app.waitFor("secondary-transcript-search-input");
+  await app.keyboard.press("q");
+  await app.press("primary-pane-focus");
+  await app.keyboard.press("a");
+  expect(composerValue(app)).toBe("a");
+  expect(app.value("secondary-transcript-search-input")).toBe("q");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => stops().length > 0);
+  expect(stops()).toEqual([{ sessionId: "session-1", dialogTurnId: "left" }]);
+  expect(app.value("secondary-transcript-search-input")).toBe("q");
+  expect(app.shows("secondary-stop-turn")).toBe(true);
+});
+
+test("switching panes leaves an inactive rename draft untouched", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...MACOS, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("id:session-split-toggle");
+  await app.waitFor("secondary-composer");
+  await app.press("secondary-thread-actions-trigger");
+  await app.press("Rename");
+  await app.clear("secondary-session-rename");
+  await app.keyboard.press("r");
+  await app.press("primary-pane-focus");
+  await app.keyboard.press("a");
+  expect(app.value("secondary-session-rename")).toBe("r");
+  expect(composerValue(app)).toBe("a");
+});
+
+test("selection, menus, rename and the terminal keep their own keys during a turn", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...WINDOWS, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  backend.setRunningTurn("session-1", "live");
+  await app.host.send("openbitfun.event", {
+    event: "agentic://dialog-turn-started", payload: { sessionId: "session-1", turnId: "live" },
+  });
+  await app.waitFor("label:Stop");
+  await app.compose("composer", "ni");
+  await app.keyboard.press("escape");
+  await app.compose("composer", "");
+  expect(backend.actions()).not.toContain("stop_dialog_turn");
+  const reply = "Planned, then edited.";
+  await app.drag(reply, { x: 35 - app.layout(reply)!.width / 2 });
+  await app.waitFor("Quote");
+  await app.keyboard.press("escape");
+  await app.waitFor("Quote", { state: "gone" });
+  expect(backend.actions()).not.toContain("stop_dialog_turn");
+  await app.press("thread-actions-trigger");
+  await app.waitFor("Rename");
+  await app.keyboard.press("r");
+  await app.keyboard.press("escape");
+  await app.waitFor("Rename", { state: "gone" });
+  await app.press("thread-actions-trigger");
+  await app.press("Rename");
+  await app.clear("session-rename");
+  await app.keyboard.press("a");
+  expect(app.value("session-rename")).toBe("a");
+  await app.keyboard.press("escape");
+  await app.waitFor("session-rename", { state: "gone" });
+  expect(backend.actions()).not.toContain("stop_dialog_turn");
+  expect(composerValue(app)).toBe("");
+
+  await openSessionToolTab(app, "terminal");
+  await app.waitFor("terminal-1 %");
+  await app.press("terminal-viewport");
+  await app.keyboard.press("t");
+  await app.keyboard.press("escape");
+  expect(backend.actions()).not.toContain("stop_dialog_turn");
+  expect(composerValue(app)).toBe("");
+  await app.press("aux-close");
+  await app.keyboard.press("shift+a");
+  expect(composerValue(app)).toBe("A");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => backend.actions().includes("stop_dialog_turn"));
+});
 
 function filesBackend(fileContent: Record<string, string>) {
   const files = Object.keys(fileContent).map(path => ({
@@ -65,6 +179,7 @@ test("Windows Ctrl+S saves edited Markdown in visual RichEditor mode and code in
   await app.keyboard.press("ctrl+s");
   await app.waitUntil(() => writes.some(entry => entry.filePath === tsPath));
   expect(writes[writes.length - 1]?.content).toContain("// edited");
+  expect(writes.map(entry => entry.filePath)).toEqual([mdPath, tsPath]);
 });
 
 test("macOS Ctrl+G opens Go to Line without hijacking Cmd+G, and Mod+F / Escape control Find", async () => {
@@ -123,7 +238,7 @@ test("Ctrl+` toggles Terminal pane, Mod+W closes active file tab, and Mod+F open
   await app.waitFor("file-editor", { state: "gone" });
 });
 
-test("Slash popover does not hijack arrow keys after focus moves to Global Search, and PromptReferenceEditor forwards shell shortcuts", async () => {
+test("Slash popover does not hijack arrow keys after focus moves to Global Search, and shell shortcuts work in PromptReferenceEditor", async () => {
   const backend = createBackend({
     files: [{ name: "README.md", path: "/repo/README.md", isDirectory: false }],
     fileContent: { "/repo/README.md": "# Readme\n" },
@@ -193,7 +308,7 @@ test("Web runtime uses browser-safe defaults for New Session (Alt+N) and Close T
   await app.waitFor("shortcut-keys-chat.newSession");
   expect(app.texts()).not.toContain("Taken by the browser");
 
-  // Visual Markdown editor saves via Mod+S on web too (via RichEditorPlugin forwarding).
+  // Visual Markdown editor saves via Mod+S on web too.
   await openToolScene(app, "files");
   await app.waitFor("WEB.md");
   await app.press("WEB.md");
@@ -364,6 +479,10 @@ test("mounted RichEditor composer and visual Markdown editor react to live short
     payload: { keys: ["app.keybindings"] },
   });
   await app.type("file-editor", " second");
+  // The previous binding must no longer reach the focused document.
+  await app.keyboard.press("mod+shift+s");
+  expect(writes.length).toBe(1);
   await app.keyboard.press("mod+shift+j");
   await app.waitUntil(() => writes.some(entry => entry.filePath === mdPath && entry.content?.includes("second")));
+  expect(writes.length).toBe(2);
 });

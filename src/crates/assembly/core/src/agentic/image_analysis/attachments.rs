@@ -18,7 +18,7 @@ fn image_runtime_root(context: &ToolUseContext) -> OpenBitFunResult<PathBuf> {
 
 const IMAGE_DIRECTORY: &str = "attachments/images";
 
-fn snapshot_filename(name: &str) -> bool {
+pub(crate) fn snapshot_filename(name: &str) -> bool {
     name.split_once('.').is_some_and(|(digest, extension)| {
         digest.len() == 64
             && digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -31,7 +31,7 @@ fn session_image_reference(relative: &str) -> OpenBitFunResult<String> {
         .map_err(|error| OpenBitFunError::validation(error.to_string()))
 }
 
-fn session_image_name(reference: &str) -> Option<String> {
+pub(crate) fn session_image_name(reference: &str) -> Option<String> {
     let parsed = openbitfun_agent_tools::parse_openbitfun_current_session_uri(reference).ok()?;
     let name = parsed
         .relative_path
@@ -301,13 +301,18 @@ mod tests {
         let original = decode_data_url(&image.data_url.take().unwrap()).unwrap().0;
         let source = root.path().join("selected.png");
         tokio::fs::write(&source, &original).await.unwrap();
+        // Without a bound workspace a relative upload has no root to resolve
+        // against; explicit absolute paths are accepted by tool path policy.
+        image.image_path = Some("selected.png".into());
+        let no_workspace = ToolUseContext::for_tool_listing(None, None);
+        assert!(
+            prepare_input_attachments(std::slice::from_mut(&mut image), &no_workspace)
+                .await
+                .is_err()
+        );
+
         image.image_path = Some(source.to_str().unwrap().into());
         let images = std::slice::from_mut(&mut image);
-        let no_workspace = ToolUseContext::for_tool_listing(None, None);
-        assert!(prepare_input_attachments(images, &no_workspace)
-            .await
-            .is_err());
-
         let workspace = WorkspaceBinding::new(Some("project".into()), root.path().into());
         let mut context = ToolUseContext::for_tool_listing(Some(workspace), None);
         context.custom_data.insert(

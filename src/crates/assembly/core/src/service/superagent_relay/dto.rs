@@ -131,6 +131,8 @@ pub struct RelayUsage {
     pub output_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u32>,
 }
 
 /// Why a round failed: a stable code and an English sentence.

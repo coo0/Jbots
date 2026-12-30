@@ -362,6 +362,7 @@ impl ConversationCoordinator {
             timeout,
             Some(evidence.execution_generation),
         )
-        .await
+        .await?
+        .into_task_result()
     }
 }

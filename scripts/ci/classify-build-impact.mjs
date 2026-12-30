@@ -17,7 +17,7 @@ function changedPaths(base, head, rangeMode) {
   const result = spawnSync(
     'git',
     ['diff', '--no-renames', '--name-only', '-z', ...rangeArgs, '--'],
-    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true },
   );
   if (result.status !== 0) {
     throw new Error(result.stderr.trim() || 'git diff failed');
@@ -302,8 +302,15 @@ function isFullPackageInput(file) {
   return false;
 }
 
+// Remote desktop packaging scripts affect both Desktop and CLI sidecar layouts.
+function isSharedMediaInput(file) {
+  return file === 'scripts/remote-desktop-package.mjs'
+    || file === 'scripts/ci/install-remote-desktop.mjs';
+}
+
 function isDesktopPackageInput(file) {
-  return DESKTOP_PACKAGE_INPUTS.has(file)
+  return isSharedMediaInput(file)
+    || DESKTOP_PACKAGE_INPUTS.has(file)
     || DESKTOP_PACKAGE_PREFIXES.some((prefix) => file.startsWith(prefix))
     || file === 'src/apps/desktop/build.rs';
 }
@@ -338,7 +345,9 @@ function isLinuxDesktopPackageInput(file) {
 }
 
 function isLinuxBinaryPackageInput(file) {
-  return file === 'scripts/ci/check-glibc-floor.sh'
+  return isSharedMediaInput(file)
+    || file === 'scripts/cli/stage-remote-desktop.mjs'
+    || file === 'scripts/ci/check-glibc-floor.sh'
     || file.startsWith('scripts/cli/package-unix.')
     || file.startsWith('scripts/relay/package-unix.')
     || file.startsWith('scripts/cli/test-install-unix.');

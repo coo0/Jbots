@@ -156,6 +156,7 @@ pub fn tool_feature_group(tool_name: &str) -> Option<ToolPackFeatureGroup> {
         | "FindSkill"
         | "Skill"
         | "AskUserQuestion"
+        | "NotifyUser"
         | "get_goal"
         | "create_goal"
         | "update_goal"
@@ -260,6 +261,7 @@ const PRODUCT_TOOL_PROVIDER_GROUP_PLAN: &[ToolProviderGroupPlan] = &[
             "FindSkill",
             "Skill",
             "AskUserQuestion",
+            "NotifyUser",
             "get_goal",
             "create_goal",
             "update_goal",
@@ -643,6 +645,7 @@ mod tests {
                 "FindSkill",
                 "Skill",
                 "AskUserQuestion",
+                "NotifyUser",
                 "get_goal",
                 "create_goal",
                 "update_goal",

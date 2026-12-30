@@ -92,16 +92,22 @@ impl MCPToolContextPolicy {
 struct MCPToolWrapper {
     server_id: String,
     external_workspace_scope: Option<String>,
+    session_scope: Option<String>,
     context_policy: Arc<MCPToolContextPolicy>,
     mcp_tool: MCPTool,
     connection: Arc<MCPConnection>,
     descriptor: McpDynamicToolDescriptor,
 }
 
+fn is_session_scope_blocked(session_scope: Option<&str>, context_session_id: Option<&str>) -> bool {
+    session_scope.is_some_and(|expected| context_session_id != Some(expected))
+}
+
 impl MCPToolWrapper {
     fn from_descriptor(
         server_id: String,
         external_workspace_scope: Option<String>,
+        session_scope: Option<String>,
         context_policy: Arc<MCPToolContextPolicy>,
         mcp_tool: MCPTool,
         connection: Arc<MCPConnection>,
@@ -110,6 +116,7 @@ impl MCPToolWrapper {
         Self {
             server_id,
             external_workspace_scope,
+            session_scope,
             context_policy,
             mcp_tool,
             connection,
@@ -122,6 +129,12 @@ impl MCPToolWrapper {
     }
 
     fn is_blocked_in_context(&self, context: Option<&ToolUseContext>) -> bool {
+        if is_session_scope_blocked(
+            self.session_scope.as_deref(),
+            context.and_then(|ctx| ctx.session_id.as_deref()),
+        ) {
+            return true;
+        }
         let workspace_key = crate::agentic::workspace::workspace_route_key(
             context.and_then(ToolUseContext::workspace_id),
         );
@@ -346,6 +359,7 @@ impl MCPToolAdapter {
         server_name: &str,
         connection: Arc<MCPConnection>,
         external_workspace_scope: Option<String>,
+        session_scope: Option<String>,
         context_policy: Arc<MCPToolContextPolicy>,
     ) -> OpenBitFunResult<()> {
         info!(
@@ -377,6 +391,7 @@ impl MCPToolAdapter {
             let wrapper = Arc::new(MCPToolWrapper::from_descriptor(
                 server_id.to_string(),
                 external_workspace_scope.clone(),
+                session_scope.clone(),
                 Arc::clone(&context_policy),
                 definition.mcp_tool,
                 connection.clone(),
@@ -465,5 +480,22 @@ mod tests {
             intent.resources,
             ["mcp__github__search_repositories".to_string()]
         );
+    }
+
+    #[test]
+    fn session_scoped_ephemeral_mcp_tools_are_isolated_to_their_owning_session() {
+        assert!(!super::is_session_scope_blocked(
+            Some("acp-session-1"),
+            Some("acp-session-1")
+        ));
+        assert!(super::is_session_scope_blocked(
+            Some("acp-session-1"),
+            Some("desktop-session-2")
+        ));
+        assert!(super::is_session_scope_blocked(Some("acp-session-1"), None));
+        assert!(!super::is_session_scope_blocked(
+            None,
+            Some("desktop-session-2")
+        ));
     }
 }

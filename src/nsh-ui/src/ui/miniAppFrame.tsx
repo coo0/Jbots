@@ -18,6 +18,7 @@ import {
   layout,
   palette,
   radii,
+  resolvedScheme,
   space,
   textStyle,
   touchSlop,
@@ -223,6 +224,40 @@ function WebHostedMiniAppFrame(props: {
 /** The app's document and its bridge to the device. */
 export function MiniAppFrame(props: { session: SpaceFrameSession }) {
   const host = webHostContext();
+  // Existing compiled apps use prefers-color-scheme until the host supplies
+  // the MiniApp appearance contract. Keep full-page and docked frames in sync.
+  effect(() => {
+    const p = palette();
+    props.session.setAppearance(resolvedScheme(), {
+      "--openbitfun-bg": p.canvas,
+      "--openbitfun-bg-secondary": p.panelRaised,
+      "--openbitfun-bg-tertiary": p.surfaceTertiary,
+      "--openbitfun-bg-elevated": p.surfaceElevated,
+      "--openbitfun-text": p.text,
+      "--openbitfun-text-secondary": p.textSecondary,
+      "--openbitfun-text-muted": p.textMuted,
+      "--openbitfun-text-on-accent": p.actionPrimaryFg,
+      "--openbitfun-accent": p.accent,
+      "--openbitfun-accent-hover": p.accentHover,
+      "--openbitfun-accent-secondary": p.brandWarm,
+      "--openbitfun-success": p.success,
+      "--openbitfun-warning": p.warning,
+      "--openbitfun-error": p.danger,
+      "--openbitfun-info": p.accent,
+      "--openbitfun-border": p.borderStrong,
+      "--openbitfun-border-subtle": p.borderSubtle,
+      "--openbitfun-element-bg": p.surfaceSubtle,
+      "--openbitfun-element-hover": p.panelHover,
+      "--openbitfun-focus-ring": p.borderFocus,
+      "--openbitfun-link": p.accent,
+      "--openbitfun-field-bg": p.inputBg,
+      "--openbitfun-field-border": p.border,
+      "--openbitfun-field-border-focus": p.fieldFocusBorder,
+      "--openbitfun-scrollbar-thumb": p.scrollbarThumb,
+      "--openbitfun-scrollbar-thumb-hover": p.scrollbarThumbHover,
+      "--openbitfun-overlay-scrim": p.scrimBg,
+    });
+  });
   let frame: WebViewRef | null = null;
   return (
     <If when={props.session.bootstrap()}>

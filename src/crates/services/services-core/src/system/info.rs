@@ -5,7 +5,7 @@
 /// System info
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SystemInfo {
-    /// OS platform: "windows", "macos", "linux"
+    /// OS platform: "windows", "macos", "linux", "harmonyos"
     pub platform: String,
     /// OS architecture: "x86_64", "aarch64", etc.
     pub arch: String,
@@ -25,6 +25,8 @@ pub fn get_system_info() -> SystemInfo {
         "windows"
     } else if cfg!(target_os = "macos") {
         "macos"
+    } else if cfg!(target_env = "ohos") {
+        "harmonyos"
     } else if cfg!(target_os = "linux") {
         "linux"
     } else {
@@ -41,11 +43,21 @@ pub fn get_system_info() -> SystemInfo {
         "unknown"
     };
 
+    // Workspace creation and the host directory picker need the same
+    // writable home as local commands, even without a Unix login session.
+    #[cfg(target_env = "ohos")]
+    let home = crate::ohos::DIRECTORIES
+        .get()
+        .map(|dirs| dirs.files.clone())
+        .or_else(std::env::home_dir);
+    #[cfg(not(target_env = "ohos"))]
+    let home = std::env::home_dir();
+
     SystemInfo {
         platform: platform.to_string(),
         arch: arch.to_string(),
         os_version: None,
-        home_dir: std::env::home_dir().and_then(|path| path.into_os_string().into_string().ok()),
+        home_dir: home.and_then(|path| path.into_os_string().into_string().ok()),
     }
 }
 

@@ -1,6 +1,7 @@
 import { TabGroup } from "../ui/TabGroup";
 import { cleanup, computed, createMotion, effect, Scroll, signal, Text, untracked, View } from "nsh";
-import type { SessionSummary } from "../api";
+import { listSessions, type SessionSummary } from "../api";
+import { fleetWorkspaceByKey } from "../fleetStore";
 import {
   formatCount,
   formatDate,
@@ -8,6 +9,7 @@ import {
   formatMonthYear,
   formatPlural,
   formatTimestamp,
+  formatTimestampWithOffset,
   weekdayShortLabels,
 } from "../format";
 import { localizeHostError, tr } from "../i18n";
@@ -21,6 +23,7 @@ import {
   closeRoutineEditor,
   confirmDeleteRoutine,
   dateKeyOf,
+  defaultAtIso,
   dueNext24Hours,
   editorOpen,
   ensureCronHostReady,
@@ -36,9 +39,11 @@ import {
   routineDraft,
   routineFilter,
   routineFormError,
+  routineReportPolicySupported,
   routines,
   routinesBusy,
   routinesError,
+  routinesLoaded,
   routineTargetLabel,
   saveRoutineDraft,
   selectCalendarDay,
@@ -100,16 +105,14 @@ import { StateMark, stateColor, type MarkState } from "../ui/fleet";
 import {
   isHeadlessMotionSync,
   MOTION_DURATION,
-  MOTION_LINEAR,
+  MOTION_EASE_OUT_BEZIER,
   motionReduced,
   paintTransition,
   pressTransition,
-  Spinner,
   tactileActiveStyle,
   desktopWheelLineHeight,
 } from "../ui/motion";
 import {
-  GallerySkeleton,
   InsetGroup,
   InsetRow,
   MoreMenu,
@@ -133,6 +136,7 @@ import {
   IconButton,
   InlineBanner,
   InputBox,
+  LoadingSpinner,
   SearchField,
   SegmentedTabs,
   ToggleSwitch,
@@ -232,7 +236,7 @@ function schedulePreviewLine(kind: RoutineScheduleKind): { valid: boolean; text:
   if (kind === "at") {
     return runs.length > 0
       ? { valid: true, text: tr("routines.runsOnceAt", { time: formatTimestamp(runs[0]) }) }
-      : { valid: true, text: tr("routines.previewNoRuns") };
+      : { valid: false, text: tr("routines.expiredTimestamp") };
   }
   const head =
     kind === "every"
@@ -245,7 +249,7 @@ function schedulePreviewLine(kind: RoutineScheduleKind): { valid: boolean; text:
   if (runs.length === 0) return { valid: true, text: head };
   return {
     valid: true,
-    text: `${head} ${tr("routines.previewNextRuns", { times: runs.map(ms => formatTimestamp(ms)).join(", ") })}`,
+    text: `${head} ${tr("routines.previewNextRuns", { times: runs.map(formatTimestampWithOffset).join(", ") })}`,
   };
 }
 
@@ -311,6 +315,8 @@ function routineMenuItems(job: CronJobRecord, workspace?: CronWorkspaceRef): Dro
       icon: "trash",
       danger: true,
       confirmDelete: true,
+      confirmMessage: tr("routines.deleteConfirm", { name: job.name }),
+      confirmLabel: tr("routines.deleteRoutine"),
       confirmAccessibilityLabel: `routine-delete-confirm-${job.id}`,
       accessibilityLabel: `routine-delete-${job.id}`,
       onSelect: () => void confirmDeleteRoutine(job.id),
@@ -416,7 +422,8 @@ function RoutineRow(props: {
             justifyContent: "center",
             gap: space.hair,
             cursor: "pointer",
-            borderRadius: radii.xs,
+            borderRadius: radii.md,
+            borderCurve: "continuous",
             ...pressTransition(),
           }}
           activeStyle={tactileActiveStyle(0.99)}
@@ -509,6 +516,7 @@ function ExpandLink(props: { total: number; expanded: boolean; onToggle: () => v
       <View
         role="button"
         accessibilityLabel={props.accessibilityLabel}
+        accessibilityState={{ expanded: props.expanded }}
         hitSlop={touchSlop(28)}
         onPress={props.onToggle}
         style={{
@@ -517,7 +525,8 @@ function ExpandLink(props: { total: number; expanded: boolean; onToggle: () => v
           paddingHorizontal: space.xs,
           minHeight: compactLayout() ? layout.touchTarget : 28,
           justifyContent: "center",
-          borderRadius: radii.xs,
+          borderRadius: radii.sm,
+          borderCurve: "continuous",
           cursor: "pointer",
           ...pressTransition(),
         }}
@@ -565,42 +574,32 @@ function FilteredRoutinesEmpty() {
 }
 
 function RoutineListSection() {
-  const isEmpty = () => routines().length === 0;
   return (
     <If
-      when={!isEmpty() || routinesBusy()}
+      when={routines().length > 0}
       else={
-        <If when={!routinesError()}>
-          <StudioEmpty
-            icon="calendar"
-            message={tr("routines.emptyTitle")}
-            detail={tr("routines.emptySubtitle")}
-          />
-        </If>
+        <>
+          <If when={!routinesLoaded() && !routinesError()}><LoadingSpinner testID="routines-loading" /></If>
+          <If when={routinesLoaded() && !routinesError()}>
+            <StudioEmpty
+              icon="calendar"
+              message={tr("routines.emptyTitle")}
+              detail={tr("routines.emptySubtitle")}
+            />
+          </If>
+        </>
       }
     >
       <StudioSection
         title={tr("routines.polish.listSection", { count: formatCount(visibleRoutines().length) || "0" })}
         trailing={
-          <If when={!isEmpty() && routineFilter() === "all" && !routineQuery().trim()}>
+          <If when={routineFilter() === "all" && !routineQuery().trim()}>
             <LibrarySectionCount count={tr("routines.activeCount", { count: formatCount(activeRoutineCount()) || "0" })} />
           </If>
         }
       >
-        <If when={routinesBusy() && isEmpty()}>
-          <GallerySkeleton count={3} height={64} minColumn={560} />
-        </If>
-        <If when={!routinesBusy() || !isEmpty()}>
-          <If
-            when={visibleRoutines().length > 0}
-            else={
-              <If when={!routinesError() || !isEmpty()}>
-                <FilteredRoutinesEmpty />
-              </If>
-            }
-          >
-            <RoutineRows jobs={visibleRoutines()} />
-          </If>
+        <If when={visibleRoutines().length > 0} else={<FilteredRoutinesEmpty />}>
+          <RoutineRows jobs={visibleRoutines()} />
         </If>
       </StudioSection>
     </If>
@@ -648,17 +647,19 @@ function RoutinesElsewhereSection() {
 
 function CalendarGrid() {
   const gridMotion = createMotion();
-  const monthKey = () => `${calendarYear()}-${calendarMonth()}`;
+  const monthKey = () => calendarYear() * 12 + calendarMonth();
   let previousMonth = untracked(monthKey);
   effect(() => {
     const month = monthKey();
     if (month === previousMonth) return;
+    // A later month comes in from the right, an earlier one from the left.
+    const from = month > previousMonth ? space.md : -space.md;
     previousMonth = month;
     if (motionReduced() || isHeadlessMotionSync()) return;
     void gridMotion.play({
-      keyframes: { opacity: [0.86, 1] },
-      duration: MOTION_DURATION.fast,
-      easing: MOTION_LINEAR,
+      keyframes: { opacity: [0.6, 1], translateX: [from, 0] },
+      duration: MOTION_DURATION.slow,
+      easing: MOTION_EASE_OUT_BEZIER,
     });
   });
   return (
@@ -684,7 +685,7 @@ function CalendarGrid() {
           }}
         </Each>
       </LibraryCalendarGrid>
-      <LibraryCalendarGrid style={{ rowGap: space.xs, columnGap: space.hair, opacity: gridMotion.opacity }}>
+      <LibraryCalendarGrid style={{ rowGap: space.xs, columnGap: space.hair, ...gridMotion.style }}>
         {/* Each slot keeps its button across page turns. Labels and presses follow its current date. */}
         <Each of={calendarCells()} key="index">
           {cell => {
@@ -731,7 +732,8 @@ function CalendarGrid() {
                 style={{
                   width: 28,
                   height: 28,
-                  borderRadius: radii.pill,
+                  borderRadius: radii.md,
+                  borderCurve: "continuous",
                   borderWidth: 1,
                   ...paintTransition(),
                   borderColor: cell().isToday && !cell().isSelected ? palette().accentBorder : "transparent",
@@ -968,7 +970,9 @@ function CalendarAgenda(props: { split: boolean }) {
                   style={{ ...textStyle("caption"), textAlign: "center" }}>{message()}</Text>}
               </If>
             }>
-              <Spinner size={16} />
+              <If when={routinesLoaded()}>
+                <LoadingSpinner style={{ minHeight: space.lg }} />
+              </If>
             </If>
           </View>
         }
@@ -1001,10 +1005,41 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
   const everyCheck = () => schedulePreviewLine("every");
   const cronCheck = () => schedulePreviewLine("cron");
   const atCheck = () => schedulePreviewLine("at");
+  const example = defaultAtIso();
   const targetIsAssistant = () =>
     Boolean(routineDraft().assistantWorkspace) ||
     isAssistantWorkspace(workspaces().find(w => w.id === routineDraft().workspaceId));
   const canSave = () => !routinesBusy() && Boolean(routineDraft().name.trim()) && Boolean(routineDraft().prompt.trim());
+  const otherWorkspaceSessions = signal<SessionSummary[]>([]);
+  let sessionsTicket = 0;
+
+  effect(() => {
+    const open = editorOpen();
+    const targetKind = routineDraft().targetKind ?? "workspace";
+    const wsId = routineDraft().workspaceId;
+    const device = deviceContext();
+    if (!open || props.assistantSessions || targetKind !== "session" || !wsId || wsId === activeWorkspaceId()) {
+      sessionsTicket += 1;
+      otherWorkspaceSessions.set([]);
+      return;
+    }
+    const fleetRows = fleetWorkspaceByKey({ deviceId: device, workspaceId: wsId })?.sessions ?? [];
+    otherWorkspaceSessions.set(
+      fleetRows.map(row => ({
+        sessionId: row.sessionId,
+        sessionName: row.title || row.sessionId,
+        agentType: row.agentType,
+      })),
+    );
+    const ticket = ++sessionsTicket;
+    untracked(() => {
+      void listSessions(wsId, 50, undefined, device ? { target: device } : undefined)
+        .then(page => {
+          if (ticket === sessionsTicket) otherWorkspaceSessions.set(page.sessions ?? []);
+        })
+        .catch(() => undefined);
+    });
+  });
 
   return (
     <ModalDialog
@@ -1180,11 +1215,19 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
                   variant="soft"
                   monospace
                   value={routineDraft().atIso}
-                  placeholder="2026-11-20T09:00:00Z"
+                  placeholder={example}
                   accessibilityLabel="routine-at-iso"
                   onChange={atIso => updateRoutineDraft({ atIso })}
                 />
               </LibraryModalField>
+              <View style={{ alignItems: "flex-start" }}>
+                <LibraryPresetChip
+                  label={tr("routines.useExample", { time: example })}
+                  active={routineDraft().atIso === example}
+                  accessibilityLabel="routine-at-example"
+                  onPress={() => updateRoutineDraft({ atIso: example })}
+                />
+              </View>
               <Text
                 style={{
                   color: atCheck().valid ? palette().textMuted : stateColor("needs_you"),
@@ -1259,9 +1302,13 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
                         <SelectDropdown
                           size="md"
                           searchable
-                          options={props.assistantSessions
-                            ? routineSessionOptions(props.assistantSessions())
-                            : routineSessionOptions()}
+                          options={routineSessionOptions(
+                            props.assistantSessions
+                              ? props.assistantSessions()
+                              : routineDraft().workspaceId === activeWorkspaceId()
+                                ? sessions()
+                                : otherWorkspaceSessions(),
+                          )}
                           value={routineDraft().sessionId || null}
                           placeholder={tr("routines.selectSession")}
                           emptyLabel={tr(props.assistantSessions
@@ -1291,6 +1338,7 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
               size="md"
               options={policyOptions()}
               value={routineDraft().reportPolicy}
+              disabled={!routineReportPolicySupported()}
               accessibilityLabel="routine-policy-select"
               style={{ width: "100%" }}
               onChange={reportPolicy => updateRoutineDraft({ reportPolicy })}
@@ -1312,19 +1360,15 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
   );
 }
 
-/**
- * Sessions a routine can run in. The session list belongs to the active
- * workspace, so another workspace's sessions are offered only after switching.
- */
-function routineSessionOptions(assistantSessions?: SessionSummary[]): SelectDropdownOption<string>[] {
-  if (!assistantSessions && routineDraft().workspaceId !== activeWorkspaceId()) return [];
-  const options = (assistantSessions ?? sessions()).map(session => ({
+/** Sessions a routine can run in, for either the active workspace or another selected workspace. */
+function routineSessionOptions(sessionList: SessionSummary[]): SelectDropdownOption<string>[] {
+  const options = sessionList.map(session => ({
     value: session.sessionId,
     label: session.sessionName || session.sessionId,
     accessibilityLabel: `routine-session-option-${session.sessionId}`,
   }));
   const current = routineDraft().sessionId;
-  if (assistantSessions && current && !options.some(option => option.value === current)) {
+  if (current && !options.some(option => option.value === current)) {
     options.push({ value: current, label: current, accessibilityLabel: `routine-session-option-${current}` });
   }
   return options;
@@ -1382,10 +1426,10 @@ export function AssistantRoutinesSection(props: {
       <If when={routinesError()}>
         {error => <FloatingNotice tone="danger" message={localizeHostError(error())} />}
       </If>
-      <If when={routinesBusy() && routines().length === 0}>
-        <GallerySkeleton count={2} height={64} minColumn={560} />
+      <If when={!routinesLoaded() && !routinesError()}>
+        <LoadingSpinner />
       </If>
-      <If when={!routinesBusy() && !routinesError() && routines().length === 0}>
+      <If when={routinesLoaded() && !routinesError() && routines().length === 0}>
         <StudioEmpty icon="calendar" message={tr("routines.emptyTitle")} />
       </If>
       <If when={routines().length > 0}>
@@ -1481,7 +1525,8 @@ export function RoutinesScene() {
               {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
             </If>
             <RoutineListSection />
-            <If when={showCalendar() && !sideCalendar()}>
+            {/* A stacked calendar would jump down when the first rows arrive. */}
+            <If when={routinesLoaded() && showCalendar() && !sideCalendar()}>
               <CalendarBlock />
             </If>
             <If when={routinesElsewhere().length > 0}>

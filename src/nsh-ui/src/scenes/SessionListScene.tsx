@@ -37,7 +37,7 @@ function SearchEntry(): JSX.Element {
         ...pressTransition(MOTION_DURATION.fast),
       }}
     >
-      <ControlBackground maxHeight={layout.phoneFieldHeight} style={{ borderRadius: radii.md, backgroundColor: palette().surfaceSubtle }} />
+      <ControlBackground maxHeight={layout.phoneFieldHeight} style={{ borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().surfaceSubtle }} />
       <Icon name="search" size={16} color={palette().textMuted} />
       <Text style={{ ...textStyle("body", { color: palette().textMuted }), flex: 1, minWidth: 0, numberOfLines: 1 }}>
         {tr("nav.search")}

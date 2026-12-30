@@ -45,14 +45,14 @@ Keep a lively pixel companion on your desktop that reacts as your agent thinks, 
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘, / Ctrl+, 打开设置，进入「应用与界面 → 宠物与助手」
-   Open Settings (⌘, / Ctrl+,) and go to Application & Interface → Pet & assistant
+1. 按 ⌘, / Ctrl+, 打开设置，进入「偏好设置 → 桌面形象」（仅桌面端生效；手机与浏览器端会明确标注仅桌面端可用）
+   Open Settings (⌘, / Ctrl+,) and go to Preferences → Desktop avatar (desktop-only; phone and browser clients display a Desktop only note)
 2. 在「宠物」区域开启桌面伙伴开关，从预设角色列表中挑选形象；如需自定义形象，可在设置页点击「导入」选择 `.zip` 角色压缩包，或在会话中直接让智能体导入本地 Petdex 目录（如 `~/petdex/my-cat`）或 `.zip` 包
    Enable the desktop companion under Pet and pick a built-in character; for custom characters, click Import in Settings to pick a `.zip` pack, or ask the agent in chat to import a local Petdex folder (such as `~/petdex/my-cat`) or `.zip` archive
 3. 在桌面上拖动伙伴到不挡视线的位置并调整合适尺寸；需要专注或投屏时随时在设置中隐藏或关闭
    Drag and resize the companion window anywhere comfortable on your desktop, or toggle it off anytime for zero distraction
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 应用与界面 → 宠物与助手 → 宠物 / Settings (⌘, / Ctrl+,) → Application & Interface → Pet & assistant → Pet (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 偏好设置 → 桌面形象（桌面小卡片亦可在「资源库 → 空间 → 卡片」查看） / Settings (⌘, / Ctrl+,) → Preferences → Desktop avatar (Desktop cards also appear in Library → Spaces → Cards) (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -79,8 +79,8 @@ Keep a lively pixel companion on your desktop that reacts as your agent thinks, 
 
 ## 实用贴士 / Good to know
 
-- 设置页名称小提示：桌面伙伴现在位于「设置 → 应用与界面 → 宠物与助手」（与实时语音通话、桌面小卡片同页），找起来更集中。
-  - Where to find it: Desktop companion controls live in Settings → Application & Interface → Pet & assistant, right alongside Realtime Voice Calls and Desktop Cards.
+- 入口说明：桌面伙伴与桌面小卡片总开关均位于「设置 → 偏好设置 → 桌面形象」；在手机或浏览器端也可前往「资源库 → 空间 → 卡片」查看各设备留下的实时小卡片。
+  - Where to find it: both the desktop pet and desktop cards master switch live in Settings → Preferences → Desktop avatar; from a phone or browser you can also inspect each device’s cards under Library → Spaces → Cards.
 - 删除自定义包自动兜底：当你删掉某个自己导入的 Petdex 角色包时，系统会自动切回内置可用形象，不会报错或黑块。
   - Graceful fallback on delete: deleting an imported Petdex pack automatically switches you back to a valid built-in character.
 - 直接对智能体说也能改：桌面伙伴已接入产品控制面板，你甚至不用自己翻设置，直接在聊天里说“关掉桌面宠物”或“换个宠物角色”即可生效。

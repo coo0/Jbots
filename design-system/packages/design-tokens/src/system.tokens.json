@@ -636,21 +636,21 @@
       "itemPaddingInlineSm": { "$value": "{space.3}" },
       "itemActionSize": { "$value": "{space.5}" },
       "itemActionInset": { "$value": "{space.1}" },
-      "itemRadius": { "$value": "{radius.pill}" }
+      "itemRadius": { "$value": "{radius.md}" }
     },
     "segmentedControl": {
       "$type": "dimension",
       "gap": { "$value": "{space.1}" },
       "padding": { "$value": "2px" },
       "paddingMd": { "$value": "3px" },
-      "radius": { "$value": "{radius.pill}" },
+      "radius": { "$value": "{radius.md}" },
       "segmentHeight": { "$value": "24px" },
       "segmentHeightMd": { "$value": "30px" },
       "pillSegmentHeight": { "$value": "24px" },
       "segmentPaddingInline": { "$value": "{space.2}" },
       "segmentPaddingInlineMd": { "$value": "{space.3}" },
       "segmentGap": { "$value": "{space.1}" },
-      "segmentRadius": { "$value": "{radius.pill}" },
+      "segmentRadius": { "$value": "{radius.sm}" },
       "pillSegmentRadius": { "$value": "{radius.sm}" },
       "iconSize": { "$value": "12px" },
       "iconSizeMd": { "$value": "14px" }
@@ -720,7 +720,7 @@
       "gap": { "$value": "2px" },
       "paddingBlock": { "$value": "2px" },
       "paddingInline": { "$value": "6px" },
-      "radius": { "$value": "{radius.pill}" },
+      "radius": { "$value": "{radius.sm}" },
       "iconSize": { "$value": "14px" }
     },
     "select": {

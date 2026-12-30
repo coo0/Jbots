@@ -14,7 +14,9 @@ import { refreshAttention } from "./attentionStore";
 import { fleetActive, listenEvent } from "./bridge";
 import { fleetDevices, refreshFleetNavigator, refreshFleetPrompts } from "./fleetStore";
 import { resetPermissions } from "./permissionStore";
+import { loadQueueForSession } from "./queueStore";
 import { clearReviewQueueOrigins } from "./reviewQueueStore";
+import { refreshSubagentActivity } from "./subagentLinkStore";
 import {
   activeSessionDevice,
   activeSessionId,
@@ -25,6 +27,8 @@ import {
   refreshSessionsSilently,
   secondarySessionDevice,
   secondarySessionId,
+  secondaryWorkspaceId,
+  sessionKey,
   splitPaneOpen,
 } from "./state";
 import {
@@ -96,12 +100,20 @@ async function rehydrateDroppedBatch(origins: ReadonlySet<string> | null): Promi
   }
 
   if (openHere && sessionId) {
-    reads.push(loadTurns(sessionId, { silent: true }), loadQuestionMailbox(sessionId));
+    const dev = activeSessionDevice();
+    refreshSubagentActivity(sessionKey(sessionId, dev), activeWorkspaceId());
+    reads.push(
+      loadTurns(sessionId, { silent: true }),
+      loadQuestionMailbox(sessionId, dev),
+      loadQueueForSession(sessionId, true, dev),
+    );
   }
   if (secOpenHere && secSessionId) {
+    const dev = secondarySessionDevice();
+    refreshSubagentActivity(sessionKey(secSessionId, dev), secondaryWorkspaceId());
     const bridge = getSecondaryPaneBridge();
     if (bridge) reads.push(bridge.loadTurns(secSessionId, { silent: true }));
-    reads.push(loadQuestionMailbox(secSessionId));
+    reads.push(loadQuestionMailbox(secSessionId, dev), loadQueueForSession(secSessionId, true, dev));
   }
 
   // Re-hydrate Super Agent when the gap is unscoped or names the cloud node.

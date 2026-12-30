@@ -6,7 +6,7 @@ name = "easytier"
 description = "EasyTier native host runtime (OpenBitFun Link fork)"
 homepage = "https://github.com/EasyTier/EasyTier"
 repository = "https://github.com/EasyTier/EasyTier"
-version = "2.7.1"
+version = "2.7.2"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["kkrainbow"]
@@ -59,7 +59,7 @@ atomic_refcell = "0.1.14"
 rustls = { workspace = true, features = ["ring", "tls12"], optional = true }
 
 # WebSocket tunnels (the wss:// relay path, domain-only over HTTPS). EasyTier's fork of
-# tokio-websockets, pinned to the commit upstream v2.7.1 locks.
+# tokio-websockets, pinned to the commit upstream v2.7.2 locks.
 tokio-websockets = { version = "0.13.2", git = "https://github.com/EasyTier/tokio-websockets", rev = "dc9771c7c215882349c3cb328877550a3593df21", optional = true, features = [
     "rustls-webpki-roots",
     "client",
@@ -103,8 +103,7 @@ bon.workspace = true
 shellexpand = "3.1.2"
 
 # DNS connector (txt:// / srv:// peers).
-hickory-resolver = { version = "0.25.2", optional = true }
-hickory-proto = { version = "0.25.2", optional = true }
+hickory-resolver = { version = "0.26.4", optional = true }
 
 # UPnP / NAT-PMP port mapping for direct connections.
 http-body-util = { workspace = true, optional = true }
@@ -183,7 +182,7 @@ ffi-dataplane = ["socks5"]
 aes-gcm = ["easytier-core/aes-gcm"]
 ring-crypto = ["easytier-core/ring-crypto"]
 logging = []
-dns-resolver = ["dep:hickory-proto", "dep:hickory-resolver"]
+dns-resolver = ["dep:hickory-resolver"]
 zstd = ["easytier-core/zstd", "easytier-proto/zstd"]
 lzo = ["easytier-core/lzo", "easytier-proto/lzo"]
 upnp = [

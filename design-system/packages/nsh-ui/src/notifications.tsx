@@ -1,9 +1,11 @@
-import { View, cleanup, computed, createMotion, effect, lifecycle, safeArea, signal, untracked, type JSX } from "nsh";
+import { View, cleanup, computed, createMotion, effect, lifecycle, safeArea, signal, untracked, type JSX, type ViewRef } from "nsh";
 import { space } from "./appearance";
 import { Button } from "./controls";
 import { OverlayLayer, type AlertTone } from "./feedback";
 import type { LibraryIconName } from "./icon";
-import { MOTION_DURATION, MOTION_LINEAR, REDUCED_MOTION_FADE_MS, motionReduced } from "./motion";
+import {
+  MOTION_DURATION, MOTION_EASE_OUT_BEZIER, MOTION_LINEAR, MOTION_SPRING, REDUCED_MOTION_FADE_MS, motionReduced,
+} from "./motion";
 import { usePopupOpen } from "./popupPresence";
 import { ToastSurface } from "./toastSurface";
 
@@ -67,6 +69,22 @@ const toastTimers = new Map<string, ToastTimerState>();
 const toastExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let toastSeq = 0;
 let toastStackHovered = false;
+/** Mounted stacks and cards. The same toast can move between overlay hosts. */
+const toastViews = new Set<ViewRef>();
+
+/** Call before the change: the cards that stay move to their new places instead of jumping. */
+function reflowToasts(): void {
+  if (motionReduced()) return;
+  for (const view of toastViews) view.animateLayout({ type: "spring", ...MOTION_SPRING.surface });
+}
+
+function trackToastView(view: ViewRef | null): void {
+  if (!view) return;
+  toastViews.add(view);
+  // NSH refs report mounting. Release this exact view with its owner, even
+  // when a grouped notice is hidden or the stack moves into a dialog.
+  cleanup(() => { toastViews.delete(view); });
+}
 
 function clearToastTimer(id: string): void {
   const rec = toastTimers.get(id);
@@ -81,6 +99,7 @@ function removeToastNow(id: string): void {
     clearTimeout(exitHandle);
     toastExitTimers.delete(id);
   }
+  reflowToasts();
   toasts.update(current => current.filter(item => item.id !== id));
 }
 
@@ -176,6 +195,7 @@ export function pushToast(
     const expiring = toasts().filter(item => toastTimers.has(item.id) && !item.exiting);
     for (const old of expiring.slice(0, Math.max(0, expiring.length - 2))) removeToastNow(old.id);
   }
+  reflowToasts();
   toasts.update(current => [...current, entry]);
   scheduleToastTimer(id, duration);
   return id;
@@ -235,7 +255,7 @@ function ToastCard(props: ToastHostProps & { entry: InternalToastEntry }) {
             scale: [0.97, 1],
           },
           duration: MOTION_DURATION.toast,
-          easing: MOTION_LINEAR,
+          easing: MOTION_EASE_OUT_BEZIER,
         },
   });
 
@@ -259,7 +279,7 @@ function ToastCard(props: ToastHostProps & { entry: InternalToastEntry }) {
                 scale: [1, 0.97],
               },
               duration: TOAST_EXIT_MS,
-              easing: MOTION_LINEAR,
+              easing: MOTION_EASE_OUT_BEZIER,
             },
       ).finally(() => {
         removeToastNow(entryId);
@@ -267,7 +287,7 @@ function ToastCard(props: ToastHostProps & { entry: InternalToastEntry }) {
     }
   });
 
-  return <ToastSurface testID={options().testID} accessibilityLabel={options().accessibilityLabel ?? props.entry.message}
+  return <ToastSurface viewRef={trackToastView} testID={options().testID} accessibilityLabel={options().accessibilityLabel ?? props.entry.message}
       title={options().title} message={props.entry.message} tone={props.entry.tone} icon={options().icon}
       compact={props.compact} surfaceColor={props.surfaceColor}
       closeLabel={options().dismissible === false ? undefined : options().dismissLabel ?? `dismiss-${props.entry.id}`}
@@ -334,6 +354,7 @@ export function ToastHost(props: ToastHostProps = {}) {
         }
       >
         <View
+          ref={trackToastView}
           onMouseEnter={() => hovered.set(true)}
           onMouseLeave={() => hovered.set(false)}
           style={{

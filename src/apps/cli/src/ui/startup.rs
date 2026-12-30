@@ -375,12 +375,13 @@ impl StartupPage {
             || self.login_form.is_visible()
     }
 
-    pub(crate) fn run<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<StartupResult> {
+    pub(crate) fn run(&mut self, terminal: &mut super::TerminalGuard) -> Result<StartupResult> {
         terminal.clear()?;
         let mut event_reader = crate::ui::input::EventReader::default();
 
         loop {
             self.poll_github_login_events();
+            terminal.set_mouse_capture(!self.login_form.github_link_visible())?;
             terminal.draw(|f| self.render(f))?;
 
             if let Some(events) = event_reader.read_event_batch(Duration::from_millis(50))? {
@@ -411,7 +412,7 @@ impl StartupPage {
         terminal: &mut Terminal<B>,
     ) -> Result<Option<StartupResult>> {
         match ev {
-            Event::Mouse(mouse) => {
+            Event::Mouse(mouse) if !self.login_form.github_link_visible() => {
                 if self.command_palette.captures_mouse(&mouse) {
                     let action = self.command_palette.handle_mouse_event(&mouse);
                     match action {
@@ -1890,37 +1891,7 @@ impl StartupPage {
 
         let success = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current()
-                .block_on(async {
-                    if mutation.id != model_id {
-                        anyhow::bail!("Model update identity does not match the request target")
-                    }
-                    let config_service =
-                        openbitfun_core::service::config::get_global_config_service().await?;
-                    config_service
-                        .update_config(
-                            "ai.models",
-                            |models: &mut Vec<openbitfun_core::service::config::AIModelConfig>| {
-                                let existing = models
-                                    .iter_mut()
-                                    .find(|model| model.id == model_id)
-                                    .ok_or_else(|| {
-                                        openbitfun_core::util::errors::OpenBitFunError::config(
-                                            format!("AI model '{model_id}' was not found"),
-                                        )
-                                    })?;
-                                let model = model_from_mutation(mutation, Some(existing.clone()))
-                                    .map_err(|error| {
-                                    openbitfun_core::util::errors::OpenBitFunError::validation(
-                                        error.to_string(),
-                                    )
-                                })?;
-                                *existing = model;
-                                Ok(())
-                            },
-                        )
-                        .await
-                        .map_err(anyhow::Error::msg)
-                })
+                .block_on(crate::model_selection::update_model(&model_id, mutation))
                 .map_err(|error| tracing::error!("Failed to update AI model: {error}"))
                 .is_ok()
         });

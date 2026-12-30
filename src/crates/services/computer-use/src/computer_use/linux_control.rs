@@ -129,6 +129,7 @@ where
     }
 }
 
+pub(super) type SurfaceSession = LinuxControlSession;
 pub(super) struct LinuxControlSession {
     connection: zbus::Connection,
     runtime: tokio::runtime::Handle,

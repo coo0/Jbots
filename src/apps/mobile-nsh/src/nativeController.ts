@@ -11,7 +11,7 @@
 
 import { locale, localeSettings, platform } from "nsh";
 import { Share } from "nsh-extra";
-import { Controller } from "openbitfun/mobile";
+import * as mobile from "openbitfun/mobile";
 import { readAccountIdentity } from "../../../nsh-ui/src/accountIdentity";
 import { errorMessageOf } from "../../../nsh-ui/src/backendConnection";
 import { installBackendConnection, installWindowShell } from "../../../nsh-ui/src/bridge";
@@ -34,6 +34,8 @@ import {
   type ControllerErrorCode,
   type ControllerPort,
 } from "../../../nsh-ui/src/controller/controllerPort";
+
+const { Controller, ShareFile } = mobile;
 
 const PORT_CODES: readonly ControllerErrorCode[] = [
   "invalid_email",
@@ -173,6 +175,34 @@ interface NativeEntryRanking {
   entryCandidates(): Promise<string>;
 }
 
+interface NativeOpeningDevices {
+  openingDevices(): Promise<string>;
+}
+
+export function readOpeningDevices(value: unknown): { devices: ControllerDevice[]; entryCandidates: string[] } {
+  const snapshot = record(value);
+  if (!Array.isArray(snapshot.devices) || !Array.isArray(snapshot.entryCandidates)) {
+    throw new ControllerError("unavailable", "The native controller returned an invalid device list.");
+  }
+  return { devices: readDevices(snapshot.devices), entryCandidates: readEntryCandidates(snapshot) };
+}
+
+/** The module's loopback TCP tunnel for Remote Desktop streaming over OpenBitFun Link. */
+interface NativeTcpTunnel {
+  openTcpTunnel(targetDeviceId: string, remotePort: number, fileSessionId?: string): Promise<string>;
+  closeTcpTunnel(tunnelId: number): Promise<void>;
+}
+
+export function readTcpTunnel(value: unknown): { tunnelId: number; localPort: number } {
+  const item = record(value);
+  const tunnelId = count(item.tunnelId);
+  const localPort = count(item.localPort);
+  if (tunnelId === null || localPort === null || localPort <= 0) {
+    throw new ControllerError("unavailable", "The native controller returned an invalid Remote Desktop tunnel.");
+  }
+  return { tunnelId, localPort };
+}
+
 /** The module answers the ranked device ids, best first. */
 export function readEntryCandidates(value: unknown): string[] {
   const list = Array.isArray(value) ? value : Array.isArray(record(value).entryCandidates) ? (record(value).entryCandidates as unknown[]) : [];
@@ -247,6 +277,13 @@ async function unsupportedSignIn(): Promise<never> {
   throw new ControllerError("unsupported", tr("error.unsupported"));
 }
 
+// Report restored phones and tablets even when the opening snapshot replaces listDevices.
+// Management rows and failures stay separate from Link candidate selection.
+function refreshInventoryAfterDiscovery<T>(result: T): T {
+  if (nasMode && !nasInventory()) void refreshNasInventory();
+  return result;
+}
+
 export const nativeController: ControllerPort = {
   kind: "native",
   restore: () => portCall(() => Controller.restore(), value =>
@@ -276,18 +313,34 @@ export const nativeController: ControllerPort = {
       throw nativePortError(reason);
     }
   },
-  listDevices: async () => {
-    const devices = await portCall(() => Controller.listDevices(), readDevices);
-    // The management poll reports form factor even for restored bindings that never open Settings.
-    // Its rows and failures stay separate from Link candidate selection.
-    if (nasMode && !nasInventory()) void refreshNasInventory();
-    return devices;
-  },
+  listDevices: () => portCall(() => Controller.listDevices(), readDevices).then(refreshInventoryAfterDiscovery),
+  ...(typeof (Controller as { openingDevices?: unknown }).openingDevices === "function"
+    ? { openingDevices: () => portCall(() => (Controller as unknown as NativeOpeningDevices).openingDevices(), readOpeningDevices)
+        .then(refreshInventoryAfterDiscovery) }
+    : {}),
   connect,
   // The module ranks the account's runtime hosts (`rank_entry_candidates`); an
   // older module has no ranking and the app connects to one device as before.
   ...(typeof (Controller as { entryCandidates?: unknown }).entryCandidates === "function"
     ? { entryCandidates: () => portCall(() => (Controller as unknown as NativeEntryRanking).entryCandidates(), readEntryCandidates) }
+    : {}),
+  ...(!nasMode && typeof (Controller as { openTcpTunnel?: unknown }).openTcpTunnel === "function"
+    ? {
+        remoteDesktopTunnel: {
+          open: (targetDeviceId: string, remotePort: number) =>
+            portCall(
+              () => (Controller as unknown as NativeTcpTunnel).openTcpTunnel(targetDeviceId, remotePort),
+              readTcpTunnel,
+            ),
+          close: async (tunnelId: number) => {
+            try {
+              await (Controller as unknown as NativeTcpTunnel).closeTcpTunnel(tunnelId);
+            } catch {
+              // Ignore teardown errors when the tunnel or controller runtime already closed.
+            }
+          },
+        },
+      }
     : {}),
 };
 
@@ -306,6 +359,7 @@ const jbotsUpdates = androidJbotsUpdates ? {
 
 installWindowShell(createMobileShell({
   share: Share,
+  startShareFile: typeof ShareFile?.start === "function" ? (name, size) => ShareFile.start(name, size) : undefined,
   jbotsUpdates,
   appVersion: androidJbotsUpdates ? async () => {
     const info = record(JSON.parse(await Controller.getJBotsInstalledApp()));

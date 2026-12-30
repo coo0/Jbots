@@ -1,8 +1,10 @@
 //! Connection scopes and the registry-driven allowlist.
 //!
-//! `owner` (a loopback client holding the per-launch token) runs every command
-//! the in-process UI runs and receives every event. `paired-client` (a phone
-//! or browser on the account mesh holding a revocable QR credential) and `account-device` (another
+//! `owner` (the local or LAN client holding the per-launch token) receives
+//! every event. Device login settings require a direct loopback connection
+//! or the native in-process UI. JBots usage settings require the native
+//! in-process UI. `paired-client` (a phone or browser on the account mesh
+//! holding a revocable QR credential) and `account-device` (another
 //! device of the same account over the mesh, authenticated with the device
 //! key handshake) run only commands the Product Operation Registry marks
 //! `Proxied`, and never receive owner-only events (account, window, tray,
@@ -20,7 +22,8 @@
 //!
 //! The model relay `fleet_model_*` serves the cloud agent and the account's
 //! other devices (a session on another device running one of this device's
-//! models), never a paired client.
+//! models), never a paired client. Desktop media, clipboard and input are only
+//! offered to the owner and authenticated account devices with a Link endpoint.
 
 use openbitfun_product_domains::remote_surface::{
     event_stance, operation, EventStance, OperationSurface, PeerStance,
@@ -94,14 +97,16 @@ const CLOUD_AGENT_ANSWER_COMMANDS: &[&str] = &[
 ];
 
 /// Commands the cloud agent is never permitted to invoke on a device,
-/// regardless of `superagent.*` switches: they modify device configuration
-/// (including `superagent.acceptDispatch` / `superagent.allowAutoApproval`
-/// itself) and would allow the cloud agent to un-fence or escalate itself.
+/// regardless of `superagent.*` switches. They may modify device policy,
+/// un-fence the cloud agent, or access private provider usage.
 const CLOUD_AGENT_FORBIDDEN_COMMANDS: &[&str] = &[
     "set_superagent_settings",
+    "set_skill_market_sources",
     "set_config",
     "import_config",
     "reset_config",
+    "jbots_usage_settings",
+    "jbots_usage_list",
     openbitfun_product_domains::fleet::FLEET_APPLY_UPDATE,
     openbitfun_product_domains::fleet::FLEET_CHECK_PEER_UPDATE,
     openbitfun_product_domains::fleet::FLEET_CHECK_UPDATE,
@@ -111,6 +116,7 @@ const CLOUD_AGENT_FORBIDDEN_COMMANDS: &[&str] = &[
 fn is_cloud_agent_forbidden(command: &str) -> bool {
     CLOUD_AGENT_FORBIDDEN_COMMANDS.contains(&command)
         || command.starts_with("computer_use_")
+        || command.starts_with("remote_desktop_")
         || command.starts_with("bot_channel_")
 }
 
@@ -179,12 +185,35 @@ pub(crate) fn check_command_rpc(
     command: &str,
     host_verb: &dyn Fn(&str) -> bool,
 ) -> Result<(), super::protocol::RpcError> {
+    // An owner checked without a wire is the local owner. Connections
+    // always pass the actual transport origin to the wire check below.
+    check_wire_command_rpc(scope, command, host_verb, scope.is_owner())
+}
+
+pub(super) fn check_wire_command_rpc(
+    scope: &Scope,
+    command: &str,
+    host_verb: &dyn Fn(&str) -> bool,
+    direct_loopback: bool,
+) -> Result<(), super::protocol::RpcError> {
     let denied = |message: String| {
         super::protocol::RpcError::new(super::protocol::FORBIDDEN, message).with_data(
             serde_json::json!({ "kind": "forbidden", "command": command, "scope": scope.wire_name() })
         )
     };
+    if command == "jbots_usage_settings" {
+        return Err(denied(format!(
+            "forbidden_for_scope: command '{command}' requires the in-process desktop shell"
+        )));
+    }
     if scope.is_owner() {
+        if !direct_loopback
+            && openbitfun_product_domains::remote_desktop::is_local_desktop_setting(command)
+        {
+            return Err(denied(format!(
+                "forbidden_for_scope: command '{command}' requires the local device owner"
+            )));
+        }
         return Ok(());
     }
     if command.is_empty() {
@@ -194,7 +223,15 @@ pub(crate) fn check_command_rpc(
     }
     if matches!(scope, Scope::CloudAgent { .. }) && is_cloud_agent_forbidden(command) {
         return Err(denied(format!(
-            "forbidden_for_scope: command '{command}' changes device policy, configuration, bot credentials, or local OS automation and is never served to the cloud agent"
+            "forbidden_for_scope: command '{command}' changes device policy, configuration, bot credentials, or local OS automation, or accesses private provider usage, and is never served to the cloud agent"
+        )));
+    }
+    // Legacy QR pairing grants a revocable protocol client, not a device
+    // identity for controlling the active OS session. Keep applying the
+    // registry below so even a device cannot operate controller-local paths.
+    if command.starts_with("remote_desktop_") && !matches!(scope, Scope::AccountDevice { .. }) {
+        return Err(denied(format!(
+            "forbidden_for_scope: command '{command}' requires a same-account device for remote desktop"
         )));
     }
     if command.starts_with("bot_channel_") && !matches!(scope, Scope::AccountDevice { .. }) {
@@ -399,6 +436,40 @@ mod tests {
     }
 
     #[test]
+    fn jbots_usage_settings_are_native_only_and_usage_list_is_not_for_cloud_agents() {
+        let cloud = Scope::CloudAgent {
+            device_id: "cloud".into(),
+        };
+        for scope in [
+            Scope::Owner,
+            Scope::AccountDevice {
+                device_id: "peer".into(),
+            },
+            Scope::PairedClient {
+                client_id: "phone".into(),
+            },
+            cloud.clone(),
+        ] {
+            for direct_loopback in [false, true] {
+                assert!(check_wire_command_rpc(
+                    &scope,
+                    "jbots_usage_settings",
+                    &desktop_verbs,
+                    direct_loopback,
+                )
+                .is_err());
+            }
+            assert_eq!(check(&scope, "jbots_usage_list").is_ok(), scope != cloud);
+        }
+        assert!(check_cloud_agent_call(
+            "jbots_usage_list",
+            &serde_json::json!({"request": {"action": "refresh"}}),
+            &CloudAgentPolicy::default(),
+        )
+        .is_err());
+    }
+
+    #[test]
     fn the_cloud_agent_gets_scoped_replica_verbs_only() {
         let empty = serde_json::json!({});
         for verb in [
@@ -431,6 +502,53 @@ mod tests {
             cloud_agent_replica_verb("dispatch_target_probe", &empty),
             None
         );
+    }
+
+    #[test]
+    fn remote_desktop_requires_device_identity_and_keeps_controller_actions_local() {
+        let account = Scope::AccountDevice {
+            device_id: "phone".into(),
+        };
+        let paired = Scope::PairedClient {
+            client_id: "legacy-qr".into(),
+        };
+        let cloud = cloud();
+        for command in [
+            "remote_desktop_capabilities",
+            "remote_desktop_open",
+            "remote_desktop_control",
+            "remote_desktop_close",
+        ] {
+            assert!(check(&Scope::Owner, command).is_ok(), "{command}");
+            assert!(check(&account, command).is_ok(), "{command}");
+            for scope in [&paired, &cloud] {
+                let error = check(scope, command).unwrap_err();
+                assert!(
+                    error.starts_with("forbidden_for_scope:"),
+                    "{command}: {error}"
+                );
+            }
+            assert!(check_cloud_agent_call(
+                command,
+                &serde_json::json!({}),
+                &CloudAgentPolicy::default()
+            )
+            .is_err());
+        }
+        for command in [
+            "remote_desktop_host_status",
+            "remote_desktop_unlock_status",
+            "remote_desktop_local_setup",
+            "permission_guide",
+            "remote_desktop_set_unlock",
+            "remote_desktop_local_viewer_open",
+            "remote_desktop_local_viewer_close",
+        ] {
+            assert!(check(&Scope::Owner, command).is_ok(), "{command}");
+            for scope in [&account, &paired, &cloud] {
+                assert!(check(scope, command).is_err(), "{command}");
+            }
+        }
     }
 
     #[test]
@@ -755,6 +873,7 @@ mod tests {
         for command in [
             "fleet_call",
             "set_superagent_settings",
+            "set_skill_market_sources",
             "set_config",
             "import_config",
             "reset_config",

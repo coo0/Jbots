@@ -3876,14 +3876,15 @@
       "type.label.lg.fontSize",
       "type.label.selected.fontWeight",
       "radius.pill",
-      "radius.base",
+      "radius.md",
+      "radius.sm",
       "space.3"
     ]
   },
   {
     "name": "Capsule",
     "category": "action",
-    "description": "A capsule with joined controls or a circular glass action that overlays the label or occupies reserved space inside its Button surface. Split controls support equal widths or a compact composition sized to both controls. Reserved content is centered at rest and shifts aside when the action appears, without changing layout; touch keeps the action available.",
+    "description": "A single or split action with rounded outer corners and a straight seam between joined buttons. Split actions can use equal widths or fit their contents.",
     "maturity": "stable",
     "props": [
       {
@@ -3946,7 +3947,8 @@
       "color.surface.raised",
       "color.border.subtle",
       "effect.blur.subtle",
-      "radius.pill"
+      "radius.md",
+      "radius.sm"
     ]
   },
   {
@@ -4116,7 +4118,7 @@
   {
     "name": "ColorPicker",
     "category": "form",
-    "description": "An editable HEX pill and expandable flower palette with a curved lightness slider.",
+    "description": "An editable HEX field and expandable flower palette with a curved lightness slider.",
     "maturity": "stable",
     "props": [
       {
@@ -4152,6 +4154,7 @@
       "color.field.background",
       "color.focus.ring",
       "control.height.lg",
+      "radius.base",
       "radius.pill",
       "shadow.sm",
       "shadow.base",
@@ -8536,7 +8539,7 @@
       "color.status.success.surface",
       "color.status.warning.surface",
       "color.status.danger.surface",
-      "radius.pill"
+      "control.statusPill.radius"
     ]
   },
   {
@@ -8672,7 +8675,7 @@
       "color.action.primary.background",
       "color.action.neutral.surface",
       "color.status.danger.surface",
-      "radius.pill",
+      "radius.md",
       "shadow.xs",
       "space.2",
       "space.4"
@@ -9068,8 +9071,7 @@
       "color.content.primary",
       "color.focus.ring",
       "color.surface.panel",
-      "radius.pill",
-      "radius.xl",
+      "control.composer.surfaceRadius",
       "shadow.base",
       "shadow.lg",
       "space.1",
@@ -9219,7 +9221,7 @@
       "color.action.neutral.border",
       "color.surface.panel",
       "color.focus.ring",
-      "radius.pill",
+      "radius.md",
       "shadow.xs",
       "space.2"
     ]
@@ -9349,7 +9351,7 @@
       "color.surface.panel",
       "motion.duration.fast",
       "motion.duration.loop",
-      "radius.pill",
+      "radius.md",
       "shadow.base",
       "shadow.sm"
     ]
@@ -9819,7 +9821,8 @@
       "color.action.neutral.surface",
       "color.content.primary",
       "color.surface.panel",
-      "radius.pill",
+      "control.segmentedControl.radius",
+      "control.segmentedControl.segmentRadius",
       "shadow.xs",
       "space.1"
     ]
@@ -10215,7 +10218,7 @@
   {
     "name": "MobileTabBar",
     "category": "mobile",
-    "description": "The bottom destination bar: equal-width items, a filled selection pill, and safe-area padding.",
+    "description": "A bottom navigation bar with equal-width destinations and safe-area padding.",
     "maturity": "stable",
     "props": [
       {
@@ -10250,7 +10253,8 @@
       "color.selection.surface",
       "color.surface.panel",
       "radius.md",
-      "radius.pill",
+      "radius.xs",
+      "control.tabGroup.itemRadius",
       "space.1",
       "space.2",
       "type.label.md.fontWeight",
@@ -10260,7 +10264,7 @@
   {
     "name": "MobileTag",
     "category": "mobile",
-    "description": "A touch-sized labelled pill for filters and tags, with leading and trailing slots and a filled selected state.",
+    "description": "A touch-sized label for filters and tags, with leading and trailing slots and a filled selected state.",
     "maturity": "stable",
     "props": [
       {
@@ -10337,7 +10341,9 @@
       "color.focus.ring",
       "color.selection.surface",
       "font.weight.semibold",
-      "radius.pill",
+      "radius.md",
+      "radius.sm",
+      "control.statusPill.radius",
       "space.2",
       "space.3",
       "space.4",
@@ -11231,7 +11237,7 @@
       "space.1",
       "space.6",
       "type.meta.fontSize",
-      "radius.pill",
+      "radius.xs",
       "color.action.neutral.content",
       "color.numberBadge.background"
     ]
@@ -12737,7 +12743,7 @@
   {
     "name": "SegmentedControl",
     "category": "form",
-    "description": "A compact pill-shaped single-choice control that switches between a small set of exclusive modes.",
+    "description": "A compact control for switching between mutually exclusive modes.",
     "maturity": "stable",
     "props": [
       {
@@ -12835,6 +12841,8 @@
       "control.segmentedControl.iconSize",
       "control.segmentedControl.iconSizeMd",
       "control.height.md",
+      "radius.sm",
+      "radius.xs",
       "radius.pill",
       "space.4",
       "type.label.md.fontSize",
@@ -13628,7 +13636,8 @@
       "control.statusPill.paddingBlock",
       "control.statusPill.paddingInline",
       "control.statusPill.radius",
-      "radius.sm",
+      "radius.xs",
+      "radius.pill",
       "control.statusPill.iconSize",
       "type.meta.fontSize"
     ]
@@ -13781,7 +13790,7 @@
   {
     "name": "TabGroup",
     "category": "navigation",
-    "description": "A compact single-selection tab list with leading icons, glass end actions, and automatic keyboard activation. Content stays centered at rest; hover grows the capsule at its inline end before revealing the action, while the content stays in place.",
+    "description": "A single-selection tab list with leading icons, end actions and automatic keyboard activation.",
     "maturity": "stable",
     "props": [
       {
@@ -13874,6 +13883,8 @@
       "type.label.md.fontSize",
       "type.label.md.lineHeight",
       "type.label.selected.fontWeight",
+      "control.segmentedControl.radius",
+      "control.segmentedControl.segmentRadius",
       "radius.pill"
     ]
   },
@@ -15580,7 +15591,9 @@
       "color.field.background",
       "color.field.border",
       "color.field.placeholder",
-      "control.height.sm"
+      "control.height.sm",
+      "radius.base",
+      "radius.pill"
     ]
   },
   {
@@ -16321,7 +16334,9 @@
     "tokens": [
       "color.status.danger.surface",
       "color.status.danger.content",
-      "radius.md"
+      "radius.md",
+      "radius.sm",
+      "radius.pill"
     ]
   },
   {
@@ -16889,6 +16904,7 @@
       "color.action.quiet.hover",
       "control.chatComposer.controlHeight",
       "radius.md",
+      "radius.xs",
       "space.1",
       "space.2"
     ]
@@ -23436,7 +23452,7 @@
       "default"
     ],
     "tokens": [
-      "radius.pill",
+      "layout.navigationPanel.itemRadius",
       "color.selection.surface",
       "control.iconButton.xsSize",
       "color.border.subtle",
@@ -23776,6 +23792,7 @@
       "control.tabGroup.itemPaddingInlineSm",
       "control.tabGroup.itemActionSize",
       "control.tabGroup.itemActionInset",
+      "control.tabGroup.itemRadius",
       "radius.pill",
       "border.width.default",
       "color.border.subtle",
@@ -23843,6 +23860,7 @@
       "default"
     ],
     "tokens": [
+      "control.tabGroup.itemRadius",
       "radius.pill",
       "color.surface.chrome",
       "color.action.neutral.surface",
@@ -24118,7 +24136,7 @@
       "color.status.danger.surface",
       "color.action.neutral.surface",
       "color.surface.panel",
-      "radius.pill",
+      "radius.md",
       "color.focus.ring",
       "color.action.primary.content",
       "space.12",

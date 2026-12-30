@@ -31,6 +31,12 @@ def elf(f, machine):
     return header
 
 
+def reject_remote_desktop(name):
+    forbidden = {'remote-desktop', 'openbitfun-rustdesk', 'openbitfun-rustdesk.exe',
+                 'openbitfun-rd-service.exe', 'openbitfun-rd.app', 'rustdesk.app'}
+    require(forbidden.isdisjoint(name.replace('\\', '/').casefold().split('/')), 'Unexpected remote desktop component')
+
+
 def check_zip(z):
     require(len(set(z.namelist())) == len(z.infolist()) and not any(stat.S_ISLNK(i.external_attr >> 16) for i in z.infolist()), 'Duplicate or linked ZIP member')
     require(z.testzip() is None, 'Invalid ZIP checksum')
@@ -64,6 +70,7 @@ def check_mac_tar(f, desktop, arch):
     with MacArchive(fileobj=f) as gzip_file, tarfile.open(fileobj=gzip_file, mode='r:') as archive:
         for item in archive:
             name = item.name
+            reject_remote_desktop(name)
             require(len(entries) < 50000 and archive.offset <= 2 * 1024**3, 'Oversized macOS archive')
             require((name in (root, contents) or name.startswith(contents + '/')) and
                     all(part not in ('', '.', '..') for part in name.split('/')) and
@@ -135,6 +142,8 @@ def inspect(path, desktop, fnos):
         elif path.suffix == '.zip':
             with zipfile.ZipFile(f) as z:
                 check_zip(z)
+                for name in z.namelist():
+                    reject_remote_desktop(name)
                 info = json.loads(z.read('JBots/openbitfun-package.json'))
                 require(info['bundleId'] == 'com.jbots.desktop' and info['version'] == desktop, 'Wrong portable identity')
                 for binary in ('jbots-desktop.exe', 'openbitfun_desktop_lib.dll'):

@@ -11,20 +11,18 @@ title_en: "Multi-Device Fleet Collaboration"
 
 > 功能 / Feature
 
-在同一个输入框里统一观测和操控同账号下通过 OpenBitFun Link 互联的每一台设备（macOS / Windows / Linux）：本机直接用内置工具，远端产品设置或桌面权限/诊断直接给 OpenBitFunControl 传顶层 target，远端命令/文件/Git/PTY 终端直接用 feature.fleet 精简原语，仅在真正需要独立多步远端 AI 时才拉起 remote-session（自动经 Fleet 模型中继共享主控模型）。
+把家里电脑、公司主机与云端服务器放进同一个工作台：经 OpenBitFun Link 在侧边栏像切换标签页一样直达任意在线设备，在一个输入框里跨多台机器查文件、传大文件、巡检 Git、跑命令、共享主控模型、统一批复审批，还能从侧边栏一键远程升级其他设备。
 
-Inspect and operate every same-account device connected over OpenBitFun Link (macOS, Windows, Linux) from one chat: use built-in tools for THIS device, pass top-level target on OpenBitFunControl for any remote peer capability/setting (such as feature.computer-use), use feature.fleet direct primitives for remote commands/files/Git/PTY terminals, and reserve remote-session for genuine autonomous multi-step AI work (auto-sharing the controller's working model over Fleet relay).
+Bring your home laptop, office workstation, and servers into one workspace over OpenBitFun Link: switch machines like tabs in the sidebar, inspect files, transfer up to 2 GiB, check Git, run commands, share your controller’s configured models without copying API keys, approve prompts in one Inbox, and update online peers in one click.
 
 ## 适用场景 / When to use it
 
-- 秒级跨设备巡检：先 navigator 看在线设备/OS 平台/desktop 能力，再用一条 git-inspect(target="all") 查清所有机器的分支、ahead/behind 和未提交改动
-  - Instant fleet survey: call navigator to see online devices, OS platform, and desktop capability, then one git-inspect(target="all") for branches, ahead/behind, and dirty state across all machines
-- 远端桌面与设置诊断：直接用顶层 OpenBitFunControl(target="MacBookPro", action="execute", capability_id="feature.computer-use", operation_id="computer-use-status") 查清 macOS 屏幕录制权限或 Windows 锁屏状态，无需自己手写 shell 试错
-  - Remote settings & desktop readiness: pass top-level target on OpenBitFunControl (e.g. target="MacBookPro", capability_id="feature.computer-use", operation_id="computer-use-status") to inspect macOS Screen Recording or Windows lock-screen readiness directly
-- 直接跨设备跑命令、改文件、传产物：用 run-command 跑命令，inspect-files/mutate-file 读写文件，transfer-file(direction="pull") 把远端截图或日志拉回本地交付，terminal 仅留给交互式/持久服务终端
-  - Direct remote commands, files & transfers: use run-command for one-shot commands, inspect-files/mutate-file for files, transfer-file(direction="pull"/"push") for binary/screenshot transfers, and terminal only for persistent PTYs
-- 真正需要多机并行 AI 开发时：remote-session(action="create") 自动共享主控会话模型（远端无需单独配 API Key），配合 wait-session 一次等待多机完工或及时用 inbox / inbox-action 审批
-  - Autonomous multi-machine AI when needed: remote-session(action="create") auto-shares this controller's working model over Fleet relay and pairs with wait-session and inbox/inbox-action
+- 秒级巡检多台开发机状态：在当前聊天里问一句「看看我所有在线电脑上哪些仓库还有未提交改动」，智能体立刻汇总每台机器的分支、超前/落后提交和改动文件。
+  - Check every machine at once: ask "which repos on my online computers have uncommitted changes?" to get a consolidated report across all hosts in seconds.
+- 跨平台联调与拉取产物：在 MacBook 上写代码，让智能体直接去 Windows 或 Linux 测试机跑集成测试，并把测试截图或编译包一键拉回本机目录展示在回复里。
+  - Cross-platform verification and artifact pickup: code on a MacBook while having the agent run integration tests on your Windows or Linux box and pull screenshots or build artifacts straight back into chat.
+- 办公室台式机没单独配模型密钥、或者 CLI 守护进程需要升新版本：远端会话通过 Fleet 模型中继自动使用你笔记本上的模型；有新版时在侧边栏直接点一下更新按钮，无需 SSH 登上去手动重装。
+  - Use models without duplicating keys and update peers effortlessly: remote sessions borrow your controller’s configured models over Fleet relay, and online desktop/CLI daemons can be updated straight from the sidebar badge.
 
 ## 完整功能清单 / Everything included
 
@@ -51,18 +49,16 @@ Inspect and operate every same-account device connected over OpenBitFun Link (ma
 
 ## 怎么用 / How to use it
 
-1. 在多台设备（macOS / Windows / Linux）登录同一个 OpenBitFun 账号，保持 OpenBitFun Link 在线。
-   Sign in with the same OpenBitFun account on your macOS, Windows, and Linux machines so they join OpenBitFun Link.
-2. 智能体先调用 feature.fleet:navigator 查看紧凑的设备拓扑，核对每台设备的 state、platform（操作系统）与 capabilities（如是否具备 desktop 能力）。
-   Call feature.fleet:navigator first to see every device's state, OS platform, readable capabilities (including desktop), Link route, and workspaces.
-3. 本机任务直接用内置工具（ExecCommand / Read / Write）；远端 OpenBitFun 设置或桌面权限诊断（如检查 macOS 屏幕录制权限、Windows 锁屏状态）直接对 OpenBitFunControl 传顶层 target（例如 target + capability_id="feature.computer-use"）。
-   Use built-in local tools (ExecCommand/Read/Write) for THIS device; pass top-level target on OpenBitFunControl to inspect or control any capability/setting on a remote peer (e.g. feature.computer-use:computer-use-status or request-os-permission).
-4. 远端文件、Git 与命令任务优先用 feature.fleet 直接原语（git-inspect / run-command / inspect-files / mutate-file / transfer-file / terminal）；如需把远端文件或截图发给用户，用 transfer-file(direction="pull") 拉回本地并在回复中附 Markdown 链接/图片。
-   Prefer direct feature.fleet primitives (git-inspect, run-command, inspect-files, mutate-file, transfer-file, terminal) for remote peer work; to deliver remote files or screenshots to the user, pull them locally with transfer-file(direction="pull") and include a Markdown link/image.
-5. 仅当确实需要目标机独立开展多步 AI 编码/排障时，再调用 remote-session + wait-session（自动共享主控可用模型），或用 feature.detached-dispatch 跑可断网持续执行的隔离 Git 任务。
-   Only when autonomous multi-step AI work is genuinely needed on another device, use remote-session + wait-session (auto-sharing this controller's working model over Fleet relay) or feature.detached-dispatch for offline-capable isolated Git worktree jobs.
+1. 在你的各台电脑（macOS / Windows / Linux）或无界面服务器（`openbitfun daemon install`）上用同一方式登录同一个 OpenBitFun 账号
+   Sign in to the same OpenBitFun account on your computers (macOS / Windows / Linux) or headless servers (`openbitfun daemon install`)
+2. 在左侧边栏直接点开任意在线设备的工作区和会话像本机一样操作；当对端有新版本发布时，点击设备名旁的下载更新按钮即可远程完成升级
+   Click any online device’s workspaces or sessions right in the left sidebar; when a signed update is available, click the download button beside a peer to update it remotely
+3. 需要同时协同多台机器时，直接在当前会话用自然语言下达指令（例如「检查所有在线机器的 Git 改动」「把构建服务器上的日志拉到我本机」）
+   To coordinate multiple machines at once, simply describe the task in chat (for example, "check Git status across all my online machines" or "pull the build log from my Linux server")
+4. 若目标机需要自主执行多步编码任务，智能体会按需在目标机创建远端会话（自动中继共享你的模型）或转交 Detached Dispatch，并在统一收件箱里汇总待确认权限
+   When independent multi-step AI work is needed on a peer, the agent starts a remote session (borrowing your controller’s model over Fleet relay) or uses Detached Dispatch, surfacing approvals in one Inbox
 
-入口 / Entry: 在任意会话输入框中直接让智能体协同多台设备，或查看左侧边栏的账号设备 → 工作区 → 会话列表 / Ask the Agent directly in any chat box to coordinate across devices, or view the account devices → workspaces → sessions tree in the sidebar
+入口 / Entry: 在左侧边栏直接展开同账号下的各台在线设备，或在任意会话输入框用自然语言指挥智能体跨设备协同 / Expand online same-account devices directly in the left sidebar, or ask your agent in any chat to coordinate across machines
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -103,12 +99,12 @@ Inspect and operate every same-account device connected over OpenBitFun Link (ma
 
 ## 实用贴士 / Good to know
 
-- 清晰分工不绕圈：本机操作只用内置 ExecCommand/Read/Write；远端 OpenBitFun 设置/权限/诊断直接给 OpenBitFunControl 传顶层 target（不要对 feature.fleet 传顶层 target）；远端命令/文件/Git/PTY 用 feature.fleet 直接原语；远端会话 remote-session 仅作最后兜底。
-  - One clear tool per job: use built-in ExecCommand/Read/Write on THIS device; pass top-level target on OpenBitFunControl for remote peer settings/capabilities (such as feature.computer-use); use feature.fleet direct ops for remote peer commands/files/Git/PTY; reserve remote-session as last resort.
-- 不要传未展开路径：远端路径请使用相对工作区路径或绝对路径，切勿传 ~/... 或 %TEMP% 等未展开的 shell 占位符；先看 navigator 返回的 platform 再决定跨平台命令语法。
-  - Use real remote paths: pass workspace-relative or absolute paths (never unexpanded shell tokens like ~/... or %TEMP%), and check each peer's platform from navigator before choosing OS-specific commands.
-- 跨设备模型共享与安全降级：remote-session 默认经 Fleet 模型中继继承主控模型（凭证不离开主控机），离线设备直接报错不静默回退本机；transfer-file 支持最高 2 GiB 流式分块传文件，断网续跑的隔离 Git 任务请用 feature.detached-dispatch。
-  - Model sharing & loud errors: remote-session auto-inherits this controller's working model via Fleet relay (credentials stay local), offline targets fail loudly with no local fallback, transfer-file streams chunks up to 2 GiB directly, and offline-capable isolated Git jobs belong on feature.detached-dispatch.
+- 安全边界与透明降级：目标设备离线或关闭「本机可被控制」时会明确提示不可达，绝不会静默回退到本机误执行；远端文件传输支持流式分块（最高 2 GiB）。
+  - No silent local fallback: if a peer is offline or opted out of inbound control, OpenBitFun reports it explicitly instead of running locally; chunked file transfers support up to 2 GiB.
+- 模型凭据留在原机：Fleet 模型中继只代理推理请求，不会把你主控机上的 API Key 明文复制到其他设备。
+  - Credentials stay home: Fleet model relay proxies inference safely without copying API keys onto remote machines.
+- 如果需要合上笔记本让远端机器在独立 Git Worktree 中离线跑完大任务，请使用「Detached Dispatch 远程派发」。
+  - If you want to close your laptop while another machine finishes a long job in an isolated Git worktree, use Detached Dispatch.
 
 关联条目 / Related: `feature.detached-dispatch`, `feature.remote-connect`, `feature.computer-use`, `feature.projects`, `feature.ai-assistant`
 

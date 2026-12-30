@@ -18,6 +18,8 @@ import { cardFrameStyle } from "../../../../design-system/packages/nsh-ui/src/su
 import type { IconName } from "./icons";
 import {
   MOTION_DURATION,
+  MOTION_EASE_OUT_BEZIER,
+  createGroupEntrance,
   MOTION_LINEAR,
   REDUCED_MOTION_FADE_MS,
   isHeadlessMotionSync,
@@ -100,7 +102,7 @@ export function GlobalSearchPanel(props: {
       duration: motionReduced() ? REDUCED_MOTION_FADE_MS
         : opening ? motionDuration(MOTION_DURATION.base, { desktopMs: MOTION_DURATION.menuIn })
         : MOTION_DURATION.menuOut,
-      easing: MOTION_LINEAR,
+      easing: motionReduced() ? MOTION_LINEAR : MOTION_EASE_OUT_BEZIER,
     });
     activeAnim = animation;
     void animation.start(({ finished }) => {
@@ -158,6 +160,8 @@ function GlobalSearchDialogContent(props: {
   const selected = signal<string | null>(null);
   const selectedNode = signal<ViewRef | null>(null);
   const detail = signal<EntityKind | null>(null);
+  // Opened from the keyboard the results are there at once, as the panel is.
+  const enterGroup = untracked(searchOrigin).trigger === "keyboard" ? null : createGroupEntrance();
   const inputFocused = signal(false);
   const composing = signal(false);
   const width = signal<number>(metrics.width - 2 * (metrics.padding - ROW_PAD));
@@ -371,12 +375,13 @@ function GlobalSearchDialogContent(props: {
           <View onLayout={event => { if (event.bounds.size.width > 0) width.set(event.bounds.size.width); }}
             style={{ flexDirection: "column", gap: space.md }}>
             <Each of={views()} key={group => group.kind}>
-              {group => {
+              {(group, index) => {
+                const motion = enterGroup?.(untracked(index));
                 const count = () => group().grid ? columns() : 1;
                 const itemWidth = () => (width() - (count() - 1) * space.xs) / count();
                 const title = () => tr(group().kind === "command" && !searchText()
                   && effectiveSearchScope() === "all" ? "search.frequentActions" : group().title);
-                return <View style={{ gap: space.xs }}>
+                return <View style={[{ gap: space.xs }, motion?.style]}>
                   {/* A group heading is a quiet label; the drilled-in page puts its way back in front of it. */}
                   <View style={{ flexDirection: "row", minHeight: controlHeight.xs, alignItems: "center",
                     gap: space.xs, paddingLeft: detail() ? 0 : ROW_PAD }}>

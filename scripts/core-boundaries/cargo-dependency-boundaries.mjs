@@ -61,12 +61,14 @@ const EMBEDDED_SDK_NAMES = new Set(Array.from(EMBEDDED_SDK_PACKAGES.values(), (p
 
 const VENDORED_EXTERNAL_PACKAGES = new Map([
   ...EMBEDDED_SDK_PACKAGES,
+  // NSH desktop's temporary RSA compatibility patch. See OPENBITFUN-PATCH.md.
+  ['third_party/quickjs-jit-stdlib/Cargo.toml', { name: 'quickjs-jit-stdlib', version: '0.15.3' }],
   ['third_party/screenshots/Cargo.toml', { name: 'screenshots', version: '0.8.10' }],
-  // OpenBitFun Link: the modified EasyTier v2.7.1 library crates (LGPL-3.0;
+  // OpenBitFun Link: the modified EasyTier v2.7.2 library crates (LGPL-3.0;
   // see third_party/easytier/OPENBITFUN-PATCH.md) and their protobuf codegen tool.
-  ['third_party/easytier/easytier/Cargo.toml', { name: 'easytier', version: '2.7.1' }],
-  ['third_party/easytier/easytier-core/Cargo.toml', { name: 'easytier-core', version: '2.7.1' }],
-  ['third_party/easytier/easytier-proto/Cargo.toml', { name: 'easytier-proto', version: '2.7.1' }],
+  ['third_party/easytier/easytier/Cargo.toml', { name: 'easytier', version: '2.7.2' }],
+  ['third_party/easytier/easytier-core/Cargo.toml', { name: 'easytier-core', version: '2.7.2' }],
+  ['third_party/easytier/easytier-proto/Cargo.toml', { name: 'easytier-proto', version: '2.7.2' }],
   ['third_party/easytier/easytier-proto/codegen/Cargo.toml', { name: 'easytier-proto-codegen', version: '0.0.0' }],
 ]);
 
@@ -164,6 +166,7 @@ function isProcMacroPackage(pkg) {
 
 const SERVICES_INTEGRATIONS_TOKIO_FEATURES = new Map([
   ['account-identity', ['rt', 'sync']],
+  ['jbots-usage', ['fs', 'rt', 'sync', 'time']],
   // Large catalog validation/hash work uses spawn_blocking, outside async IO workers.
   ['models-dev', ['fs', 'rt', 'sync', 'time']],
   // Browser profile files and process probes use spawn_blocking off async IO workers.
@@ -668,8 +671,9 @@ const THIRD_PARTY_CAPABILITY_PROFILES = new Map([
       // Responses upgrades use the existing Reqwest proxy/TLS policy. This owner
       // needs WebSocket framing/handshake, not a second TCP/TLS connector.
       ['obf-agent-providers', dependencyProfile(['handshake'], { useDefaultFeatures: false })],
-      ['openbitfun-core', { ...dependencyProfile([], { optional: true }),
-        devProfile: dependencyProfile([], { kind: 'dev' }),
+      ['openbitfun-core', {
+        ...dependencyProfile(['connect', 'handshake'], { optional: true, useDefaultFeatures: false }),
+        devProfile: dependencyProfile(['connect', 'handshake'], { kind: 'dev', useDefaultFeatures: false }),
       }],
       // OBP listener integration tests drive the real server as a plain and a
       // TLS WebSocket client; the listener itself is the Axum `ws` server. The
@@ -706,8 +710,9 @@ const THIRD_PARTY_CAPABILITY_PROFILES = new Map([
         kind: 'dev',
         useDefaultFeatures: false,
       })],
-      ['openbitfun-services-integrations', dependencyProfile([], {
+      ['openbitfun-services-integrations', dependencyProfile(['connect', 'handshake'], {
         optional: true,
+        useDefaultFeatures: false,
         ownerFeatureCapabilities: new Map([
           ['remote-connect', ['rustls-tls-native-roots']],
           ['speech-realtime', ['rustls-tls-native-roots']],
@@ -1172,6 +1177,7 @@ export function findServicesIntegrationsReqwestFeatureViolations(pkg) {
   const ownerFeatures = new Set(servicesReqwestOwnerFeatures);
   const ownerFeatureReferences = new Map([
     ['account-identity', ['reqwest/json']],
+    ['jbots-usage', ['reqwest/stream', 'reqwest/system-proxy']],
     ['browser-control', ['reqwest/json']],
     ['mcp', ['reqwest/json', 'reqwest/stream']],
     ['miniapp-market', ['reqwest/json', 'reqwest/query', 'reqwest/stream']],
@@ -1564,6 +1570,7 @@ export function findProductEntrypointCoreFeatureViolations(
   const CORE_TEST_SUPPORT_FEATURE = 'test-support';
   const reviewedCoreFeatureClosures = new Map([
     ['openbitfun-cli', [
+      'session-html-export',
       'workspace-icons',
       'tools-pages',
       ...coreCompatibilityReviewedFeatures,
@@ -1642,6 +1649,7 @@ export function findProductEntrypointCoreFeatureViolations(
   ];
   const reviewedActiveCoreFeatureClosures = new Map([
     ['openbitfun-cli', [
+      'session-html-export',
       'workspace-icons',
       'tools-pages',
       ...acpActiveCoreFeatures,
@@ -2694,6 +2702,7 @@ function loadCargoMetadata(manifestPath, root, { noDeps = false } = {}) {
       cwd: root,
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
     },
   );
   if (result.status !== 0) {

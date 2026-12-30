@@ -16,6 +16,7 @@ mod model_pools;
 mod models;
 mod permission;
 mod product_control;
+mod remote_desktop;
 mod search;
 mod session;
 mod settings_mutations;
@@ -95,6 +96,10 @@ pub(crate) fn dispatch<'a>(
         "set_active_workspace" => Box::pin(workspace::set_active_workspace(state, args)),
         "reorder_opened_workspaces" => Box::pin(workspace::reorder_opened_workspaces(state, args)),
         "open_workspace" => Box::pin(workspace::open_workspace(state, args)),
+        "remote_desktop_capabilities" => Box::pin(remote_desktop::remote_desktop_capabilities(args)),
+        "remote_desktop_open" => Box::pin(remote_desktop::remote_desktop_open(args)),
+        "remote_desktop_control" => Box::pin(remote_desktop::remote_desktop_control(args)),
+        "remote_desktop_close" => Box::pin(remote_desktop::remote_desktop_close(args)),
         "remote_close_workspace"
         | "remote_create_dir"
         | "remote_download_to_local_path"
@@ -165,6 +170,7 @@ pub(crate) fn dispatch<'a>(
         | "generate_commit_message"
         | "get_app_state"
         | "get_default_review_team_definition"
+        | "get_skill_market_settings"
         | "get_statistics"
         | "initialize_ai"
         | "inspect_snapshot_storage"
@@ -188,6 +194,7 @@ pub(crate) fn dispatch<'a>(
         | "save_merged_diff_content"
         | "scan_workspace_info"
         | "search_skill_market"
+        | "set_skill_market_sources"
         | "upload_image_contexts" => {
             Box::pin(shared::dispatch(command, args, state))
         }
@@ -475,10 +482,12 @@ pub(crate) fn dispatch<'a>(
         }
         "update_session_title" => Box::pin(session::update_session_title(state, args)),
         "export_session_transcript" => Box::pin(session::export_session_transcript(state, args)),
+        "render_session_html" => Box::pin(session::render_session_html(state, args)),
         "render_session_markdown" => Box::pin(session::render_session_markdown(state, args)),
         "archive_session" => Box::pin(session::archive_session(state, args)),
         "unarchive_session" => Box::pin(session::unarchive_session(state, args)),
         "list_archived_sessions" => Box::pin(session::list_archived_sessions(state, args)),
+        "list_device_archived_sessions" => Box::pin(session::list_device_archived_sessions(state, args)),
         "get_session_lineage" => Box::pin(session::get_session_lineage(state, args)),
         "fork_session" => Box::pin(session::fork_session(state, args)),
         "copy_session" => Box::pin(session::copy_session(state, args)),
@@ -594,6 +603,7 @@ pub(crate) fn dispatch<'a>(
 
         // Workspace-scoped Git operations
         "git_is_repository"
+        | "git_list_workspace_repositories"
         | "git_get_repository_trust"
         | "git_get_graph"
         | "git_get_repository"
@@ -715,6 +725,10 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "terminal_close",
     "terminal_get_history",
     "terminal_list",
+    "remote_desktop_capabilities",
+    "remote_desktop_close",
+    "remote_desktop_control",
+    "remote_desktop_open",
     "remote_close_workspace",
     "remote_create_dir",
     "remote_download_to_local_path",
@@ -791,6 +805,8 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "generate_commit_message",
     "quick_commit_message",
     "preview_commit_message",
+    "get_skill_market_settings",
+    "set_skill_market_sources",
     "list_skill_market",
     "search_skill_market",
     "download_skill_market",
@@ -855,6 +871,7 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "compact_session",
     "unarchive_session",
     "list_archived_sessions",
+    "list_device_archived_sessions",
     "get_session_lineage",
     "interrupt_dialog_turn",
     "recover_interrupted_dialog_turn",
@@ -916,6 +933,7 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "get_decision_model_credential_status",
     "git_get_repository_trust",
     "git_is_repository",
+    "git_list_workspace_repositories",
     "git_get_repository",
     "git_get_repository_basic",
     "git_get_status",
@@ -1042,6 +1060,7 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "update_session_title",
     "get_operation_diff",
     "export_session_transcript",
+    "render_session_html",
     "render_session_markdown",
     // MCP servers, prompts, resources, and remote auth
     "get_mcp_servers",

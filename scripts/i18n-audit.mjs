@@ -422,6 +422,7 @@ function auditGeneratedContract() {
     execFileSync(process.execPath, ['scripts/generate-i18n-contract.mjs', '--check'], {
       cwd: root,
       stdio: 'pipe',
+      windowsHide: true,
     });
   } catch (error) {
     const stderr = error.stderr?.toString?.().trim();

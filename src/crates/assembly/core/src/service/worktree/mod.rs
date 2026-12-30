@@ -329,6 +329,28 @@ impl WorktreeService {
         load_settings().await
     }
 
+    /// Manual Git checkouts share the configured location, but remain outside
+    /// the session registry and its automatic cleanup policy.
+    pub async fn add_branch_worktree(
+        path: &Path,
+        branch: &str,
+        create_branch: bool,
+    ) -> Result<GitWorktreeInfo, GitError> {
+        let settings = read_settings().await.map_err(|error| {
+            GitError::CommandFailed(format!("Failed to load worktree settings: {error}"))
+        })?;
+        let repository = GitService::resolve_worktree_repository(path).await?;
+        let target = managed_target_path(
+            &settings,
+            &repository_id(&repository.common_git_dir),
+            &repository.query_path,
+            &Uuid::new_v4().simple().to_string(),
+        )
+        .await
+        .map_err(|error| GitError::InvalidPath(error.message))?;
+        GitService::add_worktree(path, &target, branch, create_branch).await
+    }
+
     pub async fn list(request: WorktreeListRequest) -> Result<Vec<WorktreeSummary>, WorktreeError> {
         Self::list_scoped(request, None).await
     }
@@ -1659,14 +1681,15 @@ async fn load_project_sessions(
         })
 }
 
+async fn read_settings() -> crate::util::errors::OpenBitFunResult<WorktreeSettings> {
+    GlobalConfigManager::get_service()
+        .await?
+        .get_config(Some("app.worktrees"))
+        .await
+}
+
 async fn load_settings() -> WorktreeSettings {
-    match GlobalConfigManager::get_service().await {
-        Ok(config_service) => config_service
-            .get_config::<WorktreeSettings>(Some("app.worktrees"))
-            .await
-            .unwrap_or_default(),
-        Err(_) => WorktreeSettings::default(),
-    }
+    read_settings().await.unwrap_or_default()
 }
 
 fn resolve_managed_root(
@@ -2179,6 +2202,84 @@ mod tests {
             managed_worktree_directory_name(&project, "48e8b457e87649aebf801b408698f46c"),
             managed_worktree_directory_name(&project, "59e9a2e3c01248d9bb187d295a2c4f35")
         );
+    }
+
+    #[tokio::test]
+    async fn branch_worktrees_use_the_current_root_without_moving_existing_checkouts() {
+        use crate::service::config::{
+            global::TEST_CONFIG_SERVICE, ConfigManagerSettings, ConfigService,
+        };
+        use std::sync::Arc;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("project");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = crate::util::create_test_command("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ]);
+        git(&["branch", "existing"]);
+
+        let config = Arc::new(
+            ConfigService::with_settings(ConfigManagerSettings {
+                path_manager: Some(Arc::new(PathManager::with_user_root_for_tests(
+                    fixture.path().join("user"),
+                ))),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+        let root_key = "app.worktrees.rootPath";
+        TEST_CONFIG_SERVICE
+            .scope(config.clone(), async {
+                let mut checkouts = Vec::new();
+                for (folder, branch, create) in [
+                    ("first root", "feature/test", true),
+                    ("第二个目录", "existing", false),
+                ] {
+                    let root = fixture.path().join(folder);
+                    config.set_config(root_key, &root).await.unwrap();
+                    let tree = WorktreeService::add_branch_worktree(&repo, branch, create)
+                        .await
+                        .unwrap();
+                    assert_eq!(tree.branch.as_deref(), Some(branch));
+                    assert!(Path::new(&tree.path)
+                        .canonicalize()
+                        .unwrap()
+                        .starts_with(root.canonicalize().unwrap()));
+                    checkouts.push(tree.path);
+                }
+                config.set_config(root_key, "relative/root").await.unwrap();
+                assert!(matches!(
+                    WorktreeService::add_branch_worktree(&repo, "invalid-root", true).await,
+                    Err(GitError::InvalidPath(_))
+                ));
+                assert!(!repo.join(".worktrees").exists());
+                for path in checkouts {
+                    assert!(Path::new(&path).join(".git").is_file());
+                }
+            })
+            .await;
     }
 
     #[tokio::test]

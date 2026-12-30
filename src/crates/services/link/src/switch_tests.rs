@@ -13,17 +13,13 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::{DeviceNodeConfig, RelayNodeConfig};
-use crate::node::{LinkNode, NodeOptions};
+use crate::node::{LinkNode, NodeProfile};
 use crate::status::MeshRoute;
 use crate::{MeshCredentials, MESH_OBP_PORT_FIRST, MESH_OBP_PORT_LAST};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../tests/support/mod.rs"]
+mod support;
+use support::free_port;
 
 fn random_hex(len: usize) -> String {
     use rand::Rng;
@@ -50,7 +46,7 @@ async fn device(
             peers: vec![relay_url.to_string()],
             easytier_version: None,
             issued_at: None,
-            join_token: None,
+            join_token: Some("test-join".into()),
             join_token_expires_at: None,
         },
         listener_port,
@@ -58,15 +54,9 @@ async fn device(
         // No automatic direct connections: the test switches the route.
         disable_p2p: true,
     };
-    LinkNode::start(NodeOptions {
-        config_toml: config.render().unwrap(),
-        network_name: network.to_string(),
-        hostname: name.to_string(),
-        join_token: None,
-        status_interval: Duration::from_millis(200),
-    })
-    .await
-    .unwrap()
+    LinkNode::start_member(config, NodeProfile::default(), Duration::from_millis(200))
+        .await
+        .unwrap()
 }
 
 async fn wait_route(node: &LinkNode, peer: &str, want: MeshRoute, within: Duration) -> bool {
@@ -196,6 +186,8 @@ async fn streams_survive_relay_direct_switches_both_ways() {
     let pump = pump(stream);
     tokio::time::sleep(Duration::from_secs(1)).await;
 
+    // Losing the ticket must leave the existing relay and direct routes usable.
+    client.set_join_token(None);
     for (round, scheme) in ["tcp", "udp", "tcp", "udp"].into_iter().enumerate() {
         let url = format!("{scheme}://127.0.0.1:{server_port}");
         eprintln!(

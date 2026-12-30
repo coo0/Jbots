@@ -777,6 +777,10 @@ impl ChatView {
         self.login_form.is_visible()
     }
 
+    pub(crate) fn github_link_visible(&self) -> bool {
+        self.login_form.github_link_visible()
+    }
+
     pub(crate) fn hide_login_form(&mut self) {
         self.login_form.hide();
     }

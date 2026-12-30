@@ -22,15 +22,19 @@ struct Gate {
 }
 
 impl easytier::openbitfun::ForeignNetworkAdmission for Gate {
+    fn refusal_delay(&self) -> Duration {
+        // Stay below the five-second client handshake timeout. Builds before
+        // the backoff change have a one-second reconnect tick even on failure.
+        Duration::from_secs(3)
+    }
+
     fn admit(&self, request: &easytier::openbitfun::ForeignJoinRequest<'_>) -> Result<(), String> {
-        if request.join_token.is_empty() {
-            return Err(
-                "no join token (sign in to OpenBitFun; Link needs a current client)".into(),
-            );
-        }
-        let token = std::str::from_utf8(request.join_token)
-            .map_err(|_| "unreadable join token".to_string())?;
-        match (self.verify)(request.network_name, token) {
+        let result = match std::str::from_utf8(request.join_token) {
+            Ok("") => Err("no join token".into()),
+            Ok(token) => (self.verify)(request.network_name, token),
+            Err(_) => Err("unreadable join token".into()),
+        };
+        match result {
             Ok(label) => {
                 log::info!(
                     "Link join admitted: network={}, member={}, remote={}",

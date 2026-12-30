@@ -61,6 +61,8 @@ pub enum UsageAttributionStatus {
 /// Stable aggregation identity plus display metadata for one usage dimension.
 #[derive(Debug, Clone)]
 pub struct UsageDimensionAttribution {
+    /// Display context for unresolved endpoints. Does not affect grouping.
+    pub model_name: Option<String>,
     pub key: String,
     pub name: String,
     pub provider_name: Option<String>,
@@ -71,6 +73,8 @@ pub struct UsageDimensionAttribution {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatisticsEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
     pub key: String,
     pub name: String,
     pub provider_name: Option<String>,
@@ -93,6 +97,7 @@ pub struct UsageStatisticsEntry {
 impl UsageStatisticsEntry {
     fn new(attribution: UsageDimensionAttribution) -> Self {
         Self {
+            model_name: attribution.model_name,
             key: attribution.key,
             name: attribution.name,
             provider_name: attribution.provider_name,
@@ -251,6 +256,7 @@ where
             .as_ref()
             .and_then(|request| request.channel.as_ref())
             .map(|channel| UsageDimensionAttribution {
+                model_name: None,
                 key: format!(
                     "channel:{}:{}",
                     channel.model_config_id, channel.binding_fingerprint
@@ -260,6 +266,7 @@ where
                 attribution_status: UsageAttributionStatus::Resolved,
             })
             .unwrap_or_else(|| UsageDimensionAttribution {
+                model_name: None,
                 key: "legacy_unknown_channel".into(),
                 name: record.effective_model_name.clone(),
                 provider_name: None,
@@ -354,12 +361,12 @@ where
         if known {
             account.input_tokens += u64::from(record.input_tokens);
             account.output_tokens += u64::from(record.output_tokens);
-            account.cached_tokens += u64::from(record.cached_tokens);
             total_input += record.input_tokens as u64;
             total_output += record.output_tokens as u64;
-            total_cached += record.cached_tokens as u64;
             total_cache_write += record.cache_write_tokens as u64;
             if record.cached_tokens_available {
+                account.cached_tokens += u64::from(record.cached_tokens);
+                total_cached += record.cached_tokens as u64;
                 total_cache_reported_input += record.input_tokens as u64;
             }
         }
@@ -421,8 +428,8 @@ fn accumulate_entry(
         return;
     }
     entry.tokens += record.total_tokens as u64;
-    entry.cached_tokens += record.cached_tokens as u64;
     if record.cached_tokens_available {
+        entry.cached_tokens += record.cached_tokens as u64;
         entry.reported_input_tokens += record.input_tokens as u64;
     }
 }
@@ -432,12 +439,12 @@ fn finalize_entries(map: HashMap<String, UsageStatisticsEntry>) -> Vec<UsageStat
     for entry in &mut entries {
         entry.cache_hit_rate = if entry.reported_input_tokens == 0 {
             None
-        } else if entry.cached_tokens == entry.reported_input_tokens {
+        } else if entry.cached_tokens >= entry.reported_input_tokens {
             // Exact full cache hit: represent as exactly 1.0 so the UI never
-            // shows 99.99...% for a mathematically complete hit.
+            // shows 99.99...% or >100% for a mathematically complete hit.
             Some(1.0)
         } else {
-            Some(entry.cached_tokens as f64 / entry.reported_input_tokens as f64)
+            Some((entry.cached_tokens as f64 / entry.reported_input_tokens as f64).clamp(0.0, 1.0))
         };
     }
     entries.sort_by(|left, right| {
@@ -517,9 +524,9 @@ fn bucket_records(
         });
         bucket.input_tokens += record.input_tokens as u64;
         bucket.output_tokens += record.output_tokens as u64;
-        bucket.cached_tokens += record.cached_tokens as u64;
         bucket.cache_write_tokens += record.cache_write_tokens as u64;
         if record.cached_tokens_available {
+            bucket.cached_tokens += record.cached_tokens as u64;
             bucket.reported_input_tokens += record.input_tokens as u64;
         }
     }
@@ -587,7 +594,7 @@ struct TrendBucket {
 impl TrendBucket {
     fn into_point(self) -> UsageTrendPoint {
         let cache_hit_rate = (self.reported_input_tokens > 0)
-            .then(|| self.cached_tokens as f64 / self.reported_input_tokens as f64);
+            .then(|| (self.cached_tokens as f64 / self.reported_input_tokens as f64).clamp(0.0, 1.0));
         UsageTrendPoint {
             bucket: DateTime::from_timestamp(self.key, 0).unwrap_or(Utc::now()),
             input_tokens: self.input_tokens,
@@ -636,6 +643,7 @@ mod tests {
         provider_name: Option<String>,
     ) -> UsageDimensionAttribution {
         UsageDimensionAttribution {
+            model_name: None,
             key: key.into(),
             name: name.into(),
             provider_name,
@@ -1068,5 +1076,35 @@ mod tests {
         assert_eq!(stats.total_requests, 0);
         assert_eq!(stats.trend.len(), 0);
         assert!(stats.by_model.is_empty());
+    }
+
+    #[test]
+    fn statistics_ignore_cached_tokens_when_cached_tokens_available_is_false() {
+        let time = Utc.with_ymd_and_hms(2026, 10, 15, 10, 0, 0).unwrap();
+        let records = vec![
+            // Legacy/unreported record with nonzero cached_tokens but cached_tokens_available = false
+            record("model", time, 1000, 100, 900, 0, false),
+            // Modern record with cached_tokens_available = true (50% hit)
+            record(
+                "model",
+                time + Duration::minutes(5),
+                1000,
+                100,
+                500,
+                0,
+                true,
+            ),
+        ];
+        let stats = aggregate_statistics(&records, UsageGranularity::Hour, attribution());
+        assert_eq!(stats.total_cached_tokens, 500);
+        assert_eq!(stats.total_cache_reported_input_tokens, 1000);
+        let model_row = &stats.by_model[0];
+        let hit_rate = model_row.cache_hit_rate.expect("reported cache hit rate");
+        assert!(
+            (hit_rate - 0.5).abs() < 1e-6,
+            "legacy cached_tokens with available=false must not push hit rate over 50%: {hit_rate}"
+        );
+        assert_eq!(stats.trend[0].cache_read_tokens, 500);
+        assert!((stats.trend[0].cache_hit_rate.unwrap() - 0.5).abs() < 1e-6);
     }
 }

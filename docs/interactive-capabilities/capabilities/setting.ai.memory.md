@@ -65,16 +65,16 @@ Control whether OpenBitFun generates memories automatically and uses memories in
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“模型与智能体 → 会话与记忆”并滚动到“记忆”区块
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, go to Models & Agents → Sessions & Memory, and scroll to the Memory section
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 会话与记忆」并滚动到「记忆」区块
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, go to Device → Sessions and memory, and scroll to the Memory section
 2. 按需开启“自动生成记忆”和“在会话中使用记忆”两个开关，并确认 BTW 侧问参与度与外部上下文隐私策略
    Toggle Generate memories automatically and Use memories in sessions as needed, then review BTW side-session participation and the External context policy
 3. 需要精细调优时，分别指定第一阶段提取模型、第二阶段整理模型，以及空闲时长、“会话回溯天数”与“候选保留天数”
    Optionally tune Phase 1 extraction and Phase 2 consolidation models along with idle hours, Session lookback days, and Candidate retention
-4. 想查看智能体到底记住了什么，点击记忆标题栏右上角的“⋯ → 打开记忆目录”直接浏览或修剪文件
-   Click ⋯ → Open memory folder in the Memory header anytime to inspect, edit, or prune what was learned
+4. 想查看智能体到底记住了什么，点击记忆区块的「管理 → 打开记忆目录」（远端设备支持在线浏览）直接审阅，或一键重置参数与清空记忆
+   To see what the agent remembers, open Manage → Open memory folder (or Browse folder on a remote peer), reset memory settings, or clear memories
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 模型与智能体 → 会话与记忆（记忆区块） / Settings (⌘, / Ctrl+,) → Models & Agents → Sessions & Memory (Memory section) (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 会话与记忆（记忆区块） / Settings (⌘, / Ctrl+,) → Device → Sessions and memory (Memory section) (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

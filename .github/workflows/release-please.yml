@@ -35,6 +35,7 @@ concurrency:
 
 jobs:
   trigger-release:
+    if: github.repository != 'coo0/Jbots'
     name: Trigger Release
     runs-on: ubuntu-latest
     steps:
@@ -46,6 +47,7 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Validate release preflight
         id: preflight
@@ -107,13 +109,16 @@ jobs:
           if [[ "${CHANNEL}" == "stable" ]]; then
             git checkout --detach "${TARGET_SHA}"
 
+            # Preview packages project the exact tag at build time, like beta.
+            SOURCE_VERSION="${VERSION}"
+            if [[ "$VERSION" == 2.0.0-preview.2 ]]; then SOURCE_VERSION=2.0.0; fi
             PKG_VERSION="$(jq -r '.version' package.json)"
-            if [[ "${PKG_VERSION}" != "${VERSION}" ]]; then
-              echo "package.json at ${TARGET_SHA} has version '${PKG_VERSION}', expected '${VERSION}'." >&2
+            if [[ "${PKG_VERSION}" != "${SOURCE_VERSION}" ]]; then
+              echo "package.json at ${TARGET_SHA} has version '${PKG_VERSION}', expected '${SOURCE_VERSION}'." >&2
               exit 1
             fi
 
-            node scripts/verify-release-version-sync.mjs --version "${VERSION}"
+            node scripts/verify-release-version-sync.mjs --version "${SOURCE_VERSION}"
 
             NOTES_FILE="scripts/release-notes/${VERSION}.md"
             if [[ ! -f "${NOTES_FILE}" ]] || ! grep -q '[^[:space:]]' "${NOTES_FILE}"; then

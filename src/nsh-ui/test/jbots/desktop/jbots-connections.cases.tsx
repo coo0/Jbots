@@ -41,13 +41,16 @@ for (const independent of [true, false]) {
       await app.waitFor("label:account-devices-list");
       await app.waitFor("label:account-this-device-group");
       await app.waitFor("label:remote-control-allowed");
+      expect(app.shows("label:remote-unlock-allowed")).toBe(false);
+      expect(commands()).not.toContain("remote_desktop_unlock_status");
+      expect(commands()).not.toContain("remote_desktop_host_status");
       expect(commands()).not.toContain("fleet_bots");
       expect(commands()).not.toContain("remote_connect_get_methods");
       expect(commands()).not.toContain("remote_connect_get_form_state");
     }
 
     await app.type("settings-search", "telegram");
-    await app.waitFor(independent ? "text:No setting matches" : "settings-search-hit-page-devices");
+    await app.waitFor(independent ? "text:No matching settings" : "settings-search-hit-page-devices");
     expect(app.shows("settings-search-hit-page-devices")).toBe(!independent);
     await app.clear("settings-search");
 

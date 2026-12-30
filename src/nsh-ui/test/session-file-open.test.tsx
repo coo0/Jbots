@@ -370,7 +370,7 @@ test("external open failure surfaces explicit file-manager fallback and hard err
   await app.waitFor("Could not open broken.bin externally: Failed to open broken.bin in default application and file manager");
 });
 
-test("browser/remote CLI peer session link reports no_local_shell and surfaces explicit unsupported state without local open or conversion", async () => {
+async function openRemoteCliFile(viewer: "browser" | "phone", connectionName?: string) {
   const backend = createBackend({
     configs: {
       "app.flow_chat.file_link_open_behavior": "external_app",
@@ -418,6 +418,7 @@ test("browser/remote CLI peer session link reports no_local_shell and surfaces e
               workspaceId: "ws-ssh",
               name: "SSH Project",
               kind: "remote_ssh",
+              connectionName,
               rootPath: "/srv",
               sessions: [fleetSessionRow("owner", "ws-ssh", "session-1", "Remote session")],
             },
@@ -430,16 +431,21 @@ test("browser/remote CLI peer session link reports no_local_shell and surfaces e
 
   const app = await open("./fixtures/obpApp.tsx", {
     ...DESKTOP,
-    platform: "web",
-    host: { handlers: host.handlers },
+    platform: viewer === "phone" ? "ios" : "web",
+    host: { handlers: host.handlers, params: { viewer } },
   });
   await app.press("id:sidebar-session-session-1");
   await app.waitFor("budget.xlsx");
 
   await app.press("text:budget.xlsx");
-  await app.waitFor(
-    "budget.xlsx lives in a remote workspace and cannot open in a local app. Download it from the Files panel to open locally.",
-  );
+  await app.waitFor("budget.xlsx · 7.6 MB");
+  return { app, host };
+}
+
+test("browser/remote CLI peer session link reports no_local_shell and offers download without local open or conversion", async () => {
+  const { app, host } = await openRemoteCliFile("browser", "Report server");
+  await app.waitFor("Download a copy from Report server?");
+  await app.waitFor("Download");
 
   const resolveCalls = host.fleetCalls.filter(call => call.command === "resolve_file_open_action");
   expect(resolveCalls).toHaveLength(1);
@@ -450,6 +456,16 @@ test("browser/remote CLI peer session link reports no_local_shell and surfaces e
   expect(host.fleetCalls.some(call => call.command === "open_file_in_external_app")).toBe(false);
   expect(host.fleetCalls.some(call => call.command === "preview_document")).toBe(false);
   expect(host.fleetCalls.some(call => call.command === "read_file_content")).toBe(false);
+});
+
+test("the phone offers the share sheet for a remote file without transferring anything on link press", async () => {
+  const { app, host } = await openRemoteCliFile("phone");
+  await app.waitFor("Share a copy from the remote workspace?");
+  await app.waitFor("Share");
+  expect(app.shows("Download")).toBe(false);
+  expect([...host.calls, ...host.fleetCalls].some(call =>
+    ["save_file_to_downloads", "read_file_chunk", "read_file_content", "open_file_in_external_app"].includes(call.command),
+  )).toBe(false);
 });
 
 test("older host without resolve_file_open_action degrades cleanly to inline preview for small files", async () => {

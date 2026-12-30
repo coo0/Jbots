@@ -1,4 +1,12 @@
+import { editorMessages } from "../../desktop/usage/editor.en-US";
+import { capsuleMessages } from "../../desktop/usage/capsule.en-US";
+import { subscriptionMessages } from "../usage/subscriptions.en-US";
 export const jbotsMessages = {
+  ...editorMessages,
+  ...capsuleMessages,
+  ...subscriptionMessages,
+  "jbots.usage.unsupported": "This computer does not support subscription queries.",
+  "jbots.usage.unavailable": "Subscription data unavailable. Check the connection and permissions.",
   "devices.phoneKind": "phone",
   "devices.tabletKind": "tablet",
   "devices.mobileKind": "mobile device",
@@ -58,4 +66,6 @@ export const jbotsMessages = {
   "controller.nasNoRoute": "Online · No route available",
   "controller.nasExpired": "Authorization expired. Sign out here, then bind this phone again.",
   "controller.nasSwitch": "Choose another computer",
+  "jbots.toolbar.handle": "Drag toolbar",
+  "jbots.toolbar.compactMenu": "Tools",
 };

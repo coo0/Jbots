@@ -19,31 +19,30 @@ use tokio::{
     sync::{Notify, Semaphore},
     time::timeout,
 };
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{protocol::WebSocketConfig, Message as NodeMessage},
-    MaybeTlsStream, WebSocketStream,
-};
+use tokio_websockets::{ClientBuilder, Limits, Message as NodeMessage, WebSocketStream};
 
 use crate::link_token::{JoinClaims, JoinTokenSigner, JoinTokenVerifier};
 
 const LIMIT: usize = 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(120);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-type NodeSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type NodeSocket = WebSocketStream<TcpStream>;
 
 async fn connect_node(port: u16) -> Result<NodeSocket, StatusCode> {
-    let config = WebSocketConfig::default()
-        .max_frame_size(Some(LIMIT))
-        .max_message_size(Some(LIMIT));
-    let (node, _) = timeout(
-        HANDSHAKE_TIMEOUT,
-        connect_async_with_config(format!("ws://127.0.0.1:{port}/"), Some(config), true),
-    )
-    .await
-    .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-    .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    Ok(node)
+    let connect = async {
+        let stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        stream.set_nodelay(true)?;
+        let uri = format!("ws://127.0.0.1:{port}/").parse()?;
+        let (node, _) = ClientBuilder::from_uri(uri)
+            .limits(Limits::default().max_payload_len(Some(LIMIT)))
+            .connect_on(stream)
+            .await?;
+        Ok::<_, anyhow::Error>(node)
+    };
+    timeout(HANDSHAKE_TIMEOUT, connect)
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
 pub fn local_link_router(port: u16) -> Router {
@@ -103,7 +102,7 @@ async fn forward_nas(mut client: WebSocket, port: u16, admission: NasLink) {
         _ = revoked.notified() => (),
         _ = async {
             let Ok(mut node) = connect_node(port).await else { return; };
-            let sent = timeout(HANDSHAKE_TIMEOUT, node.send(NodeMessage::Binary(first))).await;
+            let sent = timeout(HANDSHAKE_TIMEOUT, node.send(NodeMessage::binary(first))).await;
             if matches!(sent, Ok(Ok(()))) {
                 forward(client, node).await;
             }
@@ -116,16 +115,17 @@ async fn forward(mut client: WebSocket, mut node: NodeSocket) {
         tokio::select! {
             msg = client.recv() => match msg {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if !matches!(timeout(IDLE, node.send(NodeMessage::Binary(bytes))).await, Ok(Ok(()))) { break; }
+                    if !matches!(timeout(IDLE, node.send(NodeMessage::binary(bytes))).await, Ok(Ok(()))) { break; }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
                 _ => break,
             },
             msg = node.next() => match msg {
-                Some(Ok(NodeMessage::Binary(bytes))) => {
+                Some(Ok(message)) if message.is_binary() => {
+                    let bytes = message.into_payload().into();
                     if !matches!(timeout(IDLE, client.send(Message::Binary(bytes))).await, Ok(Ok(()))) { break; }
                 }
-                Some(Ok(NodeMessage::Ping(_) | NodeMessage::Pong(_))) => (),
+                Some(Ok(message)) if message.is_ping() || message.is_pong() => (),
                 _ => break,
             },
             _ = tokio::time::sleep(IDLE) => break,

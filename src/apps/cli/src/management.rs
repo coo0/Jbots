@@ -236,7 +236,7 @@ pub(crate) struct McpAddInput {
 
 /// RAII guard that disables crossterm raw mode on drop, so an early return or
 /// panic in the wizard cannot leave the terminal stuck in raw mode.
-struct RawModeGuard;
+pub(crate) struct RawModeGuard;
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();

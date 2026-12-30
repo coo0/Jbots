@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PREVIEW_VERSION, supportsPortableDesktop } from './release-channel.mjs';
+import { PREVIEW_VERSION } from './release-channel.mjs';
 import { releaseFiles, releasePlatforms } from './release-assets.mjs';
 
 // Legacy clients choose by bundle type. Never advertise the NSH installer
@@ -26,7 +26,7 @@ export function publicDesktopAssetName(file) {
   const asset = classifyDesktopReleaseAsset(name.replace(/\.sig$/, ''));
   if (!['manual', 'windows-setup', 'native-updater'].includes(asset.kind)) return name;
   const platform = releasePlatforms.find(({ key }) => key === asset.platform.replace(/-nsh$/, ''));
-  if (platform?.os === 'windows' && asset.kind === 'manual' && supportsPortableDesktop(asset.version)) {
+  if (platform?.os === 'windows' && asset.kind === 'manual' && asset.version === PREVIEW_VERSION) {
     return releaseFiles(asset.version, platform).installer.replace(/\.exe$/, '.zip') + suffix;
   }
   if (!platform || (asset.kind === 'manual' && platform.os === 'windows')) {
@@ -77,6 +77,9 @@ export function classifyDesktopReleaseAsset(file) {
     const platform = releasePlatforms.find((item) => item.name === targetName);
     if (platform) {
       const files = releaseFiles(version, platform);
+      if (version === PREVIEW_VERSION && platform.os === 'windows' && name === files.installer.replace(/\.exe$/, '.zip')) {
+        return { kind: 'manual', version, platform: platform.key };
+      }
       if (name === files.installer) {
         return { kind: platform.os === 'windows' ? 'windows-setup' : 'manual', version, platform: platform.key };
       }
@@ -170,7 +173,7 @@ if (existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPa
     const file = join(entry.parentPath, entry.name);
     const asset = classifyDesktopReleaseAsset(file);
     if (asset.version !== version) continue;
-    if (asset.kind === 'manual' && asset.platform.startsWith('windows-') && !supportsPortableDesktop(version)) continue;
+    if (asset.kind === 'manual' && asset.platform.startsWith('windows-') && version !== PREVIEW_VERSION) continue;
     if (asset.kind === 'native-updater' && !mode) continue;
     console.log(file);
   }

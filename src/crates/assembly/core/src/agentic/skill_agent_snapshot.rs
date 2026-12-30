@@ -2,6 +2,7 @@ use crate::agentic::agents::{
     get_agent_registry, render_direct_tool_listing_body, PromptBuilder, SubagentListScope,
     SubagentQueryContext, ToolListingSections, UserContextPolicy,
 };
+use crate::agentic::tools::implementations::skill_tool::SkillTool;
 use crate::agentic::tools::implementations::skills::{get_skill_registry, SkillInfo};
 use crate::agentic::tools::manifest_resolver::{resolve_tool_manifest, ResolvedToolManifest};
 use crate::agentic::tools::product_runtime::GetToolSpecTool;
@@ -108,6 +109,14 @@ async fn build_skill_agent_snapshot(
 ) -> TurnSkillAgentSnapshot {
     let mut snapshot = TurnSkillAgentSnapshot::default();
 
+    // The request head is rebuilt from this snapshot, including after compaction.
+    // Keep the bundled inline capability discoverable without scanning installed skills.
+    if manifest.exposes_direct_tool("Skill") && manifest.exposes_direct_tool("FindSkill") {
+        if let Some(entry) = SkillTool::visualize_entry(agent_type).await {
+            snapshot.skills.push(entry);
+        }
+    }
+
     // When FindSkill is available, skills are discovered on demand instead of
     // pre-packing every installed skill description into the first message.
     if manifest.exposes_direct_tool("Skill") && !manifest.exposes_direct_tool("FindSkill") {
@@ -129,6 +138,9 @@ async fn build_skill_agent_snapshot(
             load_subagent_entries(workspace, Some(agent_type), runtime_tool_restrictions).await;
     }
 
+    snapshot
+        .skills
+        .extend(manifest.whiteboard_skill.iter().cloned());
     snapshot.deferred_tools = Some(deferred_tool_entries(manifest));
 
     snapshot
@@ -155,10 +167,14 @@ fn build_tool_listing_sections(
     snapshot: &TurnSkillAgentSnapshot,
 ) -> ToolListingSections {
     ToolListingSections {
-        skill_listing: (manifest.exposes_direct_tool("Skill")
-            && !manifest.exposes_direct_tool("FindSkill"))
-        .then(|| render_full_skill_listing_body(&snapshot.skills))
-        .filter(|body| !body.is_empty()),
+        skill_listing: if !manifest.exposes_direct_tool("Skill") {
+            None
+        } else if manifest.exposes_direct_tool("FindSkill") && snapshot.skills.is_empty() {
+            Some(SkillTool::core_capability_context_section())
+        } else {
+            let body = render_full_skill_listing_body(&snapshot.skills);
+            (!body.is_empty()).then_some(body)
+        },
         agent_listing: (manifest.exposes_direct_tool("Task")
             || manifest.exposes_direct_tool("AgentSpawn"))
         .then(|| render_full_agent_listing_body(&snapshot.subagents))
@@ -318,6 +334,7 @@ mod tests {
     #[test]
     fn direct_tool_listing_uses_prompt_visible_manifest_definitions() {
         let manifest = ResolvedToolManifest {
+            whiteboard_skill: None,
             allowed_tool_names: vec!["AllowedButNotVisible".to_string()],
             tool_definitions: ["Read", "GetToolSpec", "CallDeferredTool"]
                 .into_iter()

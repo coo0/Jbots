@@ -7,6 +7,9 @@
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use log::{debug, error, info, warn};
+use openbitfun_product_domains::fleet::{
+    weixin_notification_window_open, BotNotificationAvailability,
+};
 use openbitfun_services_integrations::remote_connect::bot::weixin as weixin_provider;
 use openbitfun_services_integrations::remote_connect::bot::weixin::WeixinProviderClient;
 pub use openbitfun_services_integrations::remote_connect::bot::weixin::{
@@ -25,7 +28,7 @@ use super::command_router::{
     BotTurnMessage, BotTurnMessageSender, HandleResult,
 };
 use super::pairing_gate::{PairingGate, UnpairedDecision};
-use super::{BotConfig, BotRuntimeFence, SavedBotConnection};
+use super::{BotConfig, BotRuntimeFence};
 use crate::agentic::coordination::get_global_coordinator;
 use crate::agentic::events::{AgenticEvent, EventSubscriber};
 use crate::service::remote_connect::remote_server::ImageAttachment;
@@ -415,8 +418,6 @@ pub struct WeixinBot {
     peer_outbound_counts: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     /// Active typing indicators for pushed cross-device turns, keyed by turn_id.
     active_typing_handles: Arc<Mutex<HashMap<String, weixin_provider::TypingHandle>>>,
-    /// Last `(bound_device_id, bound_session_id)` announced to Fleet digests.
-    last_published_binding: std::sync::Mutex<Option<(Option<String>, Option<String>)>>,
 }
 
 pub async fn weixin_qr_start(base_url_override: Option<String>) -> Result<WeixinQrStartResponse> {
@@ -471,7 +472,6 @@ impl WeixinBot {
             active_stream_gates: Arc::new(RwLock::new(HashMap::new())),
             peer_outbound_counts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             active_typing_handles: Arc::new(Mutex::new(HashMap::new())),
-            last_published_binding: std::sync::Mutex::new(None),
         }
     }
 
@@ -485,25 +485,41 @@ impl WeixinBot {
     }
 
     fn record_peer_outbound(&self, peer_id: &str, count: usize) {
-        if count == 0 {
-            return;
-        }
+        self.add_peer_outbound(peer_id, count, usize::MAX);
+    }
+
+    fn add_peer_outbound(&self, peer_id: &str, count: usize, limit: usize) -> bool {
         let mut counts = self
             .peer_outbound_counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let entry = counts.entry(peer_id.to_string()).or_insert(0);
-        *entry = entry.saturating_add(count);
+        let next = entry.saturating_add(count);
+        if next > limit {
+            return false;
+        }
+        let threshold = weixin_provider::WEIXIN_LIVE_SEGMENT_MSG_LIMIT;
+        let exhausted = *entry < threshold && next >= threshold;
+        *entry = next;
+        drop(counts);
+        if exhausted {
+            super::super::control::notify_bot_state_changed();
+        }
+        true
     }
 
     /// Any inbound WeChat message from `peer_id` refreshes the WeChat reply
     /// window, so always clear the per-peer outbound counter and every active
     /// stream's window count.
     async fn on_peer_inbound_message(&self, peer_id: &str) {
-        self.peer_outbound_counts
+        let previous = self
+            .peer_outbound_counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(peer_id.to_string(), 0);
+        if previous.is_some_and(|sent| sent >= weixin_provider::WEIXIN_LIVE_SEGMENT_MSG_LIMIT) {
+            super::super::control::notify_bot_state_changed();
+        }
         let gates = self.active_stream_gates.read().await;
         if let Some(list) = gates.get(peer_id) {
             for stream in list {
@@ -691,6 +707,42 @@ impl WeixinBot {
         })
     }
 
+    /// The live chat holds the authority even if a peer's digest is stale.
+    /// Never infer inbound activity from the saved token or connection time.
+    async fn notification_recipient(
+        &self,
+        requested: Option<&str>,
+    ) -> Option<(String, String, i64)> {
+        let states = self.chat_states.read().await;
+        let (peer, state) = states.iter().find(|(id, state)| {
+            state.paired && requested.is_none_or(|wanted| wanted == id.as_str())
+        })?;
+        let last_inbound_ms = state.last_inbound_ms?;
+        if !weixin_notification_window_open(last_inbound_ms, chrono::Utc::now().timestamp_millis())
+            || self.requires_login()
+            || self.peer_outbound_count(peer) >= weixin_provider::WEIXIN_LIVE_SEGMENT_MSG_LIMIT
+        {
+            return None;
+        }
+        let token = self
+            .context_tokens
+            .read()
+            .await
+            .get(peer)
+            .filter(|t| !t.trim().is_empty())?
+            .clone();
+        Some((peer.clone(), token, last_inbound_ms))
+    }
+
+    pub(crate) async fn notification_availability(&self) -> BotNotificationAvailability {
+        match self.notification_recipient(None).await {
+            Some((_, _, last_inbound_ms)) => {
+                BotNotificationAvailability::WeixinWindow { last_inbound_ms }
+            }
+            None => BotNotificationAvailability::WeixinUnavailable,
+        }
+    }
+
     /// Handles a direct push from any runtime device in the account
     /// (`fleet_bot_deliver` -> `bot_channel_deliver`).
     pub async fn handle_channel_delivery(
@@ -725,6 +777,26 @@ impl WeixinBot {
         };
 
         match payload {
+            BotChannelDeliveryPayload::AgentNotification { text } => {
+                let Some((peer, token, _)) = self.notification_recipient(requested_peer).await
+                else {
+                    return Ok(false);
+                };
+                if !self.runtime_fence.can_notify(epoch, &text) {
+                    return Ok(false);
+                }
+                // Reserve before IO so concurrent notifications and ambiguous
+                // timeouts cannot spend the continuation prompt or final reply.
+                if !self.add_peer_outbound(&peer, 1, weixin_provider::WEIXIN_LIVE_SEGMENT_MSG_LIMIT)
+                {
+                    return Ok(false);
+                }
+                Ok(self
+                    .api
+                    .send_message_once(&peer, &token, &text)
+                    .await
+                    .is_ok())
+            }
             BotChannelDeliveryPayload::ProcessSegment { turn_id, text } => {
                 let Some(peer_id) = resolve_peer(&*self.chat_states.read().await) else {
                     return Ok(false);
@@ -971,7 +1043,7 @@ impl WeixinBot {
 
     /// Only a valid code can replace the chat that owns this connection.
     /// Keep admission serialized with commands, and never create state for a refusal.
-    async fn handle_pairing_message(&self, peer_id: &str, text: &str) -> bool {
+    async fn handle_pairing_message(&self, peer_id: &str, text: &str, inbound_ms: i64) -> bool {
         let epoch = self.runtime_fence.identity_epoch();
         let mut states = self.chat_states.write().await;
         if !self.runtime_fence.is_lifecycle_current() {
@@ -988,6 +1060,7 @@ impl WeixinBot {
         {
             UnpairedDecision::Pair => {
                 let mut state = BotChatState::new(peer_id.to_string());
+                state.record_inbound(inbound_ms);
                 let result = complete_im_bot_pairing(&mut state).await;
                 if !self.runtime_fence.is_lifecycle_current()
                     || self.runtime_fence.identity_epoch() != epoch
@@ -1555,46 +1628,16 @@ impl WeixinBot {
     }
 
     async fn persist_chat_state(&self, peer_id: &str, state: &BotChatState) {
-        let config = self.api.config().clone();
-        let snapshot = self.runtime_fence.persistence_snapshot(state);
-        let connection = SavedBotConnection {
-            account_user_id: self.runtime_fence.account_user_id(),
-            bot_type: "weixin".to_string(),
-            chat_id: peer_id.to_string(),
-            config: BotConfig::Weixin {
+        let config = self.api.config();
+        self.runtime_fence.persist_chat_state(
+            peer_id.to_string(),
+            BotConfig::Weixin {
                 ilink_token: config.ilink_token.clone(),
                 base_url: config.base_url.clone(),
                 bot_account_id: config.bot_account_id.clone(),
             },
-            chat_state: snapshot,
-            connected_at: chrono::Utc::now().timestamp(),
-        };
-        self.runtime_fence.persist_connection(connection);
-
-        let binding = state.paired.then(|| {
-            (
-                state
-                    .active_remote_device
-                    .as_ref()
-                    .map(|dev| dev.device_id.clone()),
-                state.current_session_id.clone(),
-            )
-        });
-        let changed = {
-            let mut last = self
-                .last_published_binding
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if *last != binding {
-                *last = binding;
-                true
-            } else {
-                false
-            }
-        };
-        if changed && self.runtime_fence.is_lifecycle_current() {
-            super::super::control::notify_bot_state_changed();
-        }
+            state,
+        );
     }
 
     pub async fn wait_for_pairing(
@@ -1665,7 +1708,10 @@ impl WeixinBot {
                     if *stop_rx.borrow() || !self.runtime_fence.is_lifecycle_current() {
                         return Err(anyhow!("bot lifecycle replaced during pairing"));
                     }
-                    if self.handle_pairing_message(&peer, &text).await {
+                    if self
+                        .handle_pairing_message(&peer, &text, weixin_provider::inbound_time_ms(msg))
+                        .await
+                    {
                         // The pairing message was handled; never replay it.
                         if let Some(next_buf) = next_buf.as_deref() {
                             weixin_provider::save_sync_buf(
@@ -1822,6 +1868,18 @@ impl WeixinBot {
         sender
     }
 
+    /// Rejected input still renews the reply window. Normal input persists
+    /// once with the command result in `handle_incoming_message`.
+    async fn reject_inbound(&self, peer: &str, reply: &str, reason: &str) {
+        let states = self.chat_states.read().await;
+        let Some(state) = states.get(peer).filter(|s| s.paired) else {
+            return;
+        };
+        self.persist_chat_state(peer, state).await;
+        drop(states);
+        self.try_send_text(peer, reply, reason).await;
+    }
+
     async fn process_provider_message(
         self: &Arc<Self>,
         peer: String,
@@ -1834,14 +1892,28 @@ impl WeixinBot {
             return;
         }
         self.on_peer_inbound_message(&peer).await;
-        if !super::chat_is_paired(&self.chat_states, peer.as_str()).await {
-            self.handle_pairing_message(&peer, &weixin_provider::body_from_message(&message))
+        let inbound_ms = weixin_provider::inbound_time_ms(&message);
+        {
+            let mut states = self.chat_states.write().await;
+            let Some(state) = states.get_mut(&peer).filter(|state| state.paired) else {
+                drop(states);
+                self.handle_pairing_message(
+                    &peer,
+                    &weixin_provider::body_from_message(&message),
+                    inbound_ms,
+                )
                 .await;
-            return;
+                return;
+            };
+            let previous = state.last_inbound_ms;
+            state.record_inbound(inbound_ms);
+            if state.last_inbound_ms != previous {
+                super::super::control::notify_bot_state_changed();
+            }
         }
         let language = current_bot_language().await;
         if weixin_provider::has_unsupported_media_items(&message) {
-            self.try_send_text(
+            self.reject_inbound(
                 &peer,
                 super::locale::strings_for(language).inbound_media_unsupported,
                 "media-unsupported",
@@ -1858,7 +1930,7 @@ impl WeixinBot {
         let (images, skipped_images) = match downloaded {
             Ok(images) => images,
             Err(error) => {
-                self.try_send_text(
+                self.reject_inbound(
                     &peer,
                     &format!(
                         "{}{error}",
@@ -1901,7 +1973,7 @@ impl WeixinBot {
             body
         };
         if text.trim().is_empty() {
-            self.try_send_text(
+            self.reject_inbound(
                 &peer,
                 super::locale::strings_for(language).inbound_media_unsupported,
                 "empty-message",
@@ -2008,7 +2080,8 @@ impl WeixinBot {
         self.runtime_fence.reconcile_states(&mut states);
         if !states.get(&peer_id).is_some_and(|state| state.paired) {
             drop(states);
-            self.handle_pairing_message(&peer_id, text).await;
+            self.handle_pairing_message(&peer_id, text, weixin_provider::inbound_time_ms(message))
+                .await;
             return;
         }
         let state = states.get_mut(&peer_id).expect("paired chat exists");
@@ -2021,6 +2094,7 @@ impl WeixinBot {
         let strings = super::locale::strings_for(language);
         if has_files {
             if let Some(reason) = inbound_file_rejection(state, strings) {
+                self.persist_chat_state(&peer_id, state).await;
                 drop(states);
                 self.try_send_text(&peer_id, reason, "file-rejected").await;
                 return;
@@ -2036,7 +2110,7 @@ impl WeixinBot {
             && weixin_provider::is_weixin_continue_reply(text)
             && self.consume_awaiting_continue_reply(&peer_id).await
         {
-            drop(states);
+            self.persist_chat_state(&peer_id, state).await;
             return;
         }
         self.clear_awaiting_continue_replies(&peer_id).await;
@@ -2657,13 +2731,17 @@ mod tests {
     async fn unsupported_media_and_empty_input_never_route_partial_or_empty_turns() {
         let (base, mut requests, server) = mock_outbound(vec!["{}"; 3], None).await;
         let bot = test_bot(base).await;
-        let original = serde_json::to_value(&*bot.chat_states.read().await).unwrap();
+        let mut expected = serde_json::to_value(&*bot.chat_states.read().await).unwrap();
         let epoch = bot.runtime_fence.identity_epoch();
-        for message in [
+        let mut created_at = chrono::Utc::now().timestamp_millis() - 1000;
+        for mut message in [
             json!({"item_list":[{"type":3,"voice_item":{}},{"type":1,"text_item":{"text":"transcribe this voice"}}]}),
             json!({"item_list":[{"type":3,"voice_item":{}}]}),
             json!({"item_list":[{"type":1,"text_item":{"text":"   "}}]}),
         ] {
+            created_at += 1;
+            message["create_time_ms"] = json!(created_at);
+            expected["peer"]["last_inbound_ms"] = json!(created_at);
             bot.process_provider_message("peer".into(), message, epoch)
                 .await;
             let reply = requests.recv().await.unwrap();
@@ -2673,7 +2751,15 @@ mod tests {
                 .contains("Agent"));
             assert_eq!(
                 serde_json::to_value(&*bot.chat_states.read().await).unwrap(),
-                original
+                expected
+            );
+            assert_eq!(
+                bot.runtime_fence
+                    .saved_connection("weixin")
+                    .unwrap()
+                    .chat_state
+                    .last_inbound_ms,
+                Some(created_at)
             );
         }
         server.await.unwrap();
@@ -3266,6 +3352,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_notification_rechecks_window_and_budget_without_changing_session() {
+        use openbitfun_product_domains::fleet::BotChannelDeliveryPayload;
+        let (base, mut requests, server) = mock_provider(vec![]).await;
+        let bot = connected_bot(base).await;
+        let notification = || BotChannelDeliveryPayload::AgentNotification {
+            text: "Build finished".into(),
+        };
+        // A restored context token or a fresh message from a stranger is insufficient.
+        assert_eq!(
+            bot.notification_availability().await,
+            BotNotificationAvailability::WeixinUnavailable
+        );
+        let epoch = bot.runtime_fence.identity_epoch();
+        bot.process_provider_message(STRANGER.into(), text_message("hi"), epoch)
+            .await;
+        assert!(!bot
+            .handle_channel_delivery(None, notification())
+            .await
+            .unwrap());
+        let mut delayed = text_message("/help");
+        delayed["create_time_ms"] =
+            json!(chrono::Utc::now().timestamp_millis() - 12 * 60 * 60 * 1000);
+        bot.process_provider_message(OWNER.into(), delayed, epoch)
+            .await;
+        assert!(!bot
+            .handle_channel_delivery(None, notification())
+            .await
+            .unwrap());
+        bot.process_provider_message(OWNER.into(), text_message("/help"), epoch)
+            .await;
+        assert_eq!(replies_to(&mut requests, OWNER).len(), 2);
+        let saved = bot.runtime_fence.saved_connection("weixin").unwrap();
+        bot.restore_chat_state(OWNER, saved.chat_state.clone())
+            .await;
+        assert_eq!(
+            bot.notification_availability().await,
+            BotNotificationAvailability::WeixinWindow {
+                last_inbound_ms: saved.chat_state.last_inbound_ms.unwrap()
+            }
+        );
+        let before = bot.active_bound_target().await;
+        assert!(!bot
+            .handle_channel_delivery(Some(STRANGER), notification())
+            .await
+            .unwrap());
+        assert!(bot
+            .handle_channel_delivery(None, notification())
+            .await
+            .unwrap());
+        assert_eq!(replies_to(&mut requests, OWNER), ["Build finished"]);
+        assert_eq!(bot.peer_outbound_count(OWNER), 2);
+        bot.record_peer_outbound(OWNER, weixin_provider::WEIXIN_LIVE_SEGMENT_MSG_LIMIT - 2);
+        assert_eq!(
+            bot.notification_availability().await,
+            BotNotificationAvailability::WeixinUnavailable
+        );
+        assert!(!bot
+            .handle_channel_delivery(None, notification())
+            .await
+            .unwrap());
+        assert!(requests.try_recv().is_err());
+        assert!(bot.pending_outbound.lock().await.is_empty());
+        assert!(bot.active_stream_gates.read().await.is_empty());
+        assert_eq!(bot.active_bound_target().await, before);
+        assert_eq!(
+            bot.chat_states.read().await[OWNER].last_inbound_ms,
+            saved.chat_state.last_inbound_ms
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn rejected_agent_notification_is_not_retried_or_held_for_the_next_message() {
+        use openbitfun_product_domains::fleet::BotChannelDeliveryPayload;
+        let (base, mut requests, server) =
+            mock_outbound(vec![r#"{"ret":1,"errcode":12345}"#, "{}"], None).await;
+        let bot = test_bot(base).await;
+        bot.chat_states
+            .write()
+            .await
+            .get_mut("peer")
+            .unwrap()
+            .record_inbound(chrono::Utc::now().timestamp_millis());
+        let delivered = bot
+            .handle_channel_delivery(
+                None,
+                BotChannelDeliveryPayload::AgentNotification {
+                    text: "Build finished".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!delivered);
+        assert_eq!(replies_to(&mut requests, "peer"), ["Build finished"]);
+        assert!(bot.pending_outbound.lock().await.is_empty());
+        assert!(bot.held_replies.is_empty(&"peer".to_string()));
+        assert!(bot.active_stream_gates.read().await.is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn legacy_persisted_paired_peer_is_restored_without_pairing_again() {
         let saved = super::super::test_support::legacy_saved_connection(
             "weixin",
@@ -3298,12 +3485,7 @@ mod tests {
             .saved_connection("weixin")
             .expect("restored connection is saved");
         assert_eq!(resaved.chat_id, OWNER);
-        assert!(resaved.chat_state.paired);
-        // The stored shape is unchanged: an older build reads it back.
-        let stored = serde_json::to_value(&resaved.chat_state).unwrap();
-        let legacy = serde_json::to_value(&saved.chat_state).unwrap();
-        assert_eq!(stored, legacy);
-        assert_eq!(stored["paired"], json!(true));
+        super::super::test_support::assert_first_inbound(&saved.chat_state, resaved.chat_state);
         server.abort();
     }
 

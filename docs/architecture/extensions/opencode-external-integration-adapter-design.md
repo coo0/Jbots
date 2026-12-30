@@ -2,12 +2,21 @@
 
 本文定义 OpenCode 开发工具包、Server、ACP、IDE、Web、GitHub、GitLab 和 Slack 如何与 OpenBitFun 对接。它们是
 OpenCode 的外部产品入口，不等同于服务插件或 TUI 插件。总体结论见[能力矩阵](opencode-extension-compatibility.md)。
-本文是目标设计，不表示这些外部入口已经交付；当前可用状态必须由真实生产入口和端到端验证证明。
+本文区分已交付切片与目标设计：**插件内 `client` 与每实例回环 HTTP/SSE `serverUrl` gateway** 已随受管 Bun Plugin Host
+在生产路径交付（`src/apps/extension-host/src/host.ts` / `gateway.ts`、`src/crates/adapters/opencode-plugin-host/src/http.rs` 与
+`src/crates/assembly/core/src/plugin_host_http_routes.rs`，共覆盖 37 个 `OpenCodeClientRoute` 路由，详见
+[`opencode-extension-compatibility.md`](opencode-extension-compatibility.md#21-当前受管-package-plugin-运行切片) 与第 3.2 节）；
+而**所有面向外部的公共产品入口**（外部 SDK、公共 OpenCode Server/OpenAPI/SSE、OpenCode ACP 服务端适配器、IDE 兼容启动器、
+Web/attach、GitHub Action、GitLab CI/Duo、Slack 连接器）仍是目标设计，尚未交付（CLI 侧现有 `opencode` ACP profile 仅作为客户端拉起外部
+`opencode acp`，不是 OpenCode ACP 服务端兼容入口）。当前可用状态必须由真实生产入口和端到端验证证明。
 
+参考基线与 [`opencode-extension-compatibility.md`](opencode-extension-compatibility.md) 一致，文档目标对齐 OpenCode `v1.18.9`
+（提交 `4da7bb44c84e013fa53e9c5d02ac753d1435c81a`）；当前已落地的受管 Bun Plugin Host（`src/apps/extension-host`）实际固定
+`@opencode-ai/plugin` 与 `@opencode-ai/sdk` 为 `1.17.18`（`OPENCODE_VERSION = "1.17.18"`）。
 核对入口包括 [SDK](https://opencode.ai/docs/sdk/)、[Server](https://opencode.ai/docs/server/)、
 [ACP](https://opencode.ai/docs/acp/)、[IDE](https://opencode.ai/docs/ide/)、[Web](https://opencode.ai/docs/web/)、
-[GitHub](https://opencode.ai/docs/github)、[GitLab](https://opencode.ai/docs/gitlab/) 和稳定仓库中的
-[`@opencode-ai/slack`](https://github.com/anomalyco/opencode/blob/4473fc3c9055046183990a965d68df3db7ea6f62/packages/slack/README.md)。
+[GitHub](https://opencode.ai/docs/github)、[GitLab](https://opencode.ai/docs/gitlab/)，以及早期审计快照中记录的
+[`@opencode-ai/slack`](https://github.com/anomalyco/opencode/blob/4473fc3c9055046183990a965d68df3db7ea6f62/packages/slack/README.md)（`v1.18.4` 之前快照，立项交付前须按 `v1.18.9` 基线重新核对）。
 
 ## 1. 目标与边界
 
@@ -24,7 +33,7 @@ OpenCode 的外部产品入口，不等同于服务插件或 TUI 插件。总体
 
 | 外部入口 | OpenCode 依赖 | OpenBitFun 方案 | 兼容结论 |
 |---|---|---|---|
-| 插件内 `client` | 冻结版本开发工具包方法 | 提供插件专用门面并转发到 OpenBitFun 归属模块 | 按方法主要适配 |
+| 插件内 `client` | 冻结版本开发工具包方法（当前实现固定 `@opencode-ai/sdk` `1.17.18`） | **已实现（受管 Bun Plugin Host 切片）**：通过每实例回环 HTTP/SSE gateway 转发插件所需方法到现有 OpenBitFun 归属模块（37 个 `OpenCodeClientRoute` 路由），不暴露为公共 Server | 主要适配已交付；未知写操作确定失败 |
 | 外部开发工具包 | 完整公开 Client 和错误模型 | 只为有真实消费方的方法提供公共兼容服务 | 按方法主要适配，不宣称全量 |
 | Server / OpenAPI / SSE | OpenCode Server、事件和认证 | 显式启动独立兼容服务，复用已有能力服务和平台无关事件投影 | 可逐步适配；不是插件前置条件 |
 | ACP | ACP 会话、工具、命令、MCP、权限 | 在现有 ACP 入口转换 OpenCode 可观察字段与错误 | 可主要适配 |
@@ -84,8 +93,8 @@ flowchart LR
 
 IDE 产品流程还应提供快速启动/聚焦、新会话、当前选择区或标签页上下文、连接状态和恢复动作。原 OpenCode
 扩展只有在上述命令、环境变量、轮询和路由全部通过冻结样例时，才可标记为可直连；否则提供 OpenBitFun 扩展，
-不让用户面对无响应按钮。契约来源固定到稳定版
-[`sdks/vscode/src/extension.ts`](https://github.com/anomalyco/opencode/blob/4473fc3c9055046183990a965d68df3db7ea6f62/sdks/vscode/src/extension.ts)。
+不让用户面对无响应按钮。上述 VS Code 契约来源记录自早期审计快照
+[`sdks/vscode/src/extension.ts`](https://github.com/anomalyco/opencode/blob/4473fc3c9055046183990a965d68df3db7ea6f62/sdks/vscode/src/extension.ts)（`v1.18.4` 之前提交）；实际交付 IDE 直连兼容前必须对照 `v1.18.9`（`4da7bb44c84e013fa53e9c5d02ac753d1435c81a`）稳定基线重新核对。
 
 ### 4.3 GitHub、GitLab 与 Slack
 

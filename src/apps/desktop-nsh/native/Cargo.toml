@@ -31,7 +31,7 @@ path = "src/runner/main.rs"
 required-features = ["runner"]
 
 [dependencies]
-nsh-core = { version = "=0.10.0", default-features = false }
+nsh-core = { version = "=0.11.1", default-features = false }
 serde_json = "1.0"
 tokio = { version = "1.52", default-features = false, features = ["sync"] }
 
@@ -40,33 +40,48 @@ tokio = { version = "1.52", default-features = false, features = ["sync"] }
 serde = { version = "1.0", features = ["derive"], optional = true }
 base64 = { version = "0.22", optional = true }
 libloading = { version = "0.8", optional = true }
+tempfile = { version = "3", optional = true }
 log = { version = "0.4", optional = true }
-nsh-base = { version = "=0.10.0", default-features = false, optional = true }
-nsh-engine = { version = "=0.10.0", default-features = false, optional = true }
+nsh-base = { version = "=0.11.1", default-features = false, optional = true }
+nsh-engine = { version = "=0.11.1", default-features = false, optional = true }
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+base64 = "0.22"
+libloading = "0.8"
+log = "0.4"
+napi-ohos = { version = "1.2", default-features = false, features = ["napi8", "tokio_rt"] }
+napi-derive-ohos = "1.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-macos-app = { version = "=0.10.0", default-features = false, optional = true }
-nsh-platform-macos = { version = "=0.10.0", default-features = false, optional = true }
+nsh-macos-app = { version = "=0.11.1", default-features = false, optional = true }
+nsh-platform-macos = { version = "=0.11.1", default-features = false, optional = true }
 objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSProcessInfo", "NSString", "NSURL"], optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSProcessInfo", "NSString", "NSURL"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSApplication", "NSControl", "NSCursor", "NSDragging", "NSDraggingItem", "NSDraggingSession",
+    "NSEvent", "NSImage", "NSImageView", "NSPasteboard", "NSResponder", "NSShadow", "NSView", "NSWindow", "NSWorkspace",
+    "objc2-core-foundation",
+], optional = true }
 dispatch = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-nsh-windows-app = { version = "=0.10.0", default-features = false, optional = true }
-nsh-platform-windows = { version = "=0.10.0", default-features = false, optional = true }
+nsh-windows-app = { version = "=0.11.1", default-features = false, optional = true }
+nsh-platform-windows = { version = "=0.11.1", default-features = false, optional = true }
 windows = { version = "0.62", default-features = false, features = [
     "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
-    "Win32_System_Com", "Win32_System_IO", "Win32_System_Pipes",
+    "Win32_System_IO", "Win32_System_Pipes",
     "Win32_System_RemoteDesktop", "Win32_System_Threading",
-    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ], optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-nsh-linux-app = { version = "=0.10.0", default-features = false, optional = true }
-nsh-platform-linux = { version = "=0.10.0", default-features = false, optional = true }
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+nsh-linux-app = { version = "=0.11.1", default-features = false, optional = true }
+nsh-platform-linux = { version = "=0.11.1", default-features = false, optional = true }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { version = "1.52", default-features = false, features = ["macros", "rt", "time"] }
 
 [features]
@@ -78,6 +93,7 @@ dev-server = [
 ]
 # The runner with the NSH feature set `nsh` generates for a JS app.
 runner = [
+    "dep:tempfile",
     "dep:serde",
     "dep:base64",
     "dep:libloading",
@@ -95,6 +111,7 @@ runner = [
     "nsh-macos-app?/js",
     "nsh-macos-app?/editor",
     "nsh-macos-app?/highlight",
+    "nsh-macos-app?/math",
     "nsh-macos-app?/plot",
     "nsh-macos-app?/rich-editor",
     "nsh-macos-app?/term",
@@ -106,6 +123,7 @@ runner = [
     "nsh-windows-app?/js",
     "nsh-windows-app?/editor",
     "nsh-windows-app?/highlight",
+    "nsh-windows-app?/math",
     "nsh-windows-app?/plot",
     "nsh-windows-app?/rich-editor",
     "nsh-windows-app?/term",
@@ -119,6 +137,7 @@ runner = [
     "nsh-linux-app?/js",
     "nsh-linux-app?/editor",
     "nsh-linux-app?/highlight",
+    "nsh-linux-app?/math",
     "nsh-linux-app?/plot",
     "nsh-linux-app?/rich-editor",
     "nsh-linux-app?/term",
@@ -137,6 +156,10 @@ unreachable_pub = "warn"
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "warn"
+
+[patch.crates-io]
+# NSH pins 0.15.3, whose crypto feature requests the removed rsa/sha2 feature.
+quickjs-jit-stdlib = { path = "../../../../third_party/quickjs-jit-stdlib" }
 
 [profile.dev]
 debug = "line-tables-only"

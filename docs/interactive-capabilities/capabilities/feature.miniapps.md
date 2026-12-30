@@ -11,9 +11,9 @@ title_en: "Mini Apps"
 
 > 功能 / Feature
 
-在 OpenBitFun 内逛市场安装现成效率小工具，或用自然语言让智能体直接为你写一个带独立界面、本地持久存储、Node/JS 后台 Worker 和内置 AI 对话能力的小应用——支持草稿实时改版、版本回滚，还能发布分享到市场。
+在 OpenBitFun 内逛 Mini App 市场（https://market.openbitfun.com/miniapp/）安装现成效率小工具，或用「创造」模式一句话让智能体为你写一个自带界面、本地持久存储、后台 Worker 和内置 AI 的小应用——电脑、手机与浏览器都能直接打开，支持草稿预览、版本回滚与分享发布。
 
-Install ready-made tools from the Mini App Market, or ask an agent in plain language to build a lightweight app with its own UI, persistent storage, background Worker, and embedded AI—complete with live customization drafts, version rollback, and market publishing.
+Install ready-made tools from the Mini App Marketplace (https://market.openbitfun.com/miniapp/), or use Creative mode to turn one prompt into an app with its own UI, persistent storage, background Worker, and built-in AI—usable across desktop, phone, and browser with live drafts, version rollback, and publishing.
 
 ## 适用场景 / When to use it
 
@@ -81,8 +81,8 @@ Install ready-made tools from the Mini App Market, or ask an agent in plain lang
 
 ## 怎么用 / How to use it
 
-1. 从「首页 → 小应用」区域（或按 ⌘K / Ctrl+K 搜索「打开 Mini Apps」）进入小应用中心，浏览「已安装」或「市场」
-   Open Home → Mini Apps (or press ⌘K / Ctrl+K → Open Mini Apps) to browse Installed apps or explore the Market
+1. 从左侧导航栏打开「资源库 → 空间」（或从「首页 → 小应用」/ 按 ⌘K 搜索「打开 Mini Apps」进入），在「应用」「卡片」「市场」「我的投稿」间切换
+   Open Library → Spaces in the left sidebar (or Home → Mini Apps / ⌘K → Open Mini Apps) to switch among Apps, Cards, Market, and My submissions
 2. 想装现成的可在市场点安装，或点击「导入小应用」加载本地包；想从零自己做，在首页点「创建小应用」、在小应用页点「使用创造模式创建」，或直接在任意会话里告诉智能体你想做什么工具
    Install any Market listing in one click or click Import mini app for a local package; to build your own, click Create Mini App on Home, Create with Creation Mode in the gallery, or simply ask an agent in chat
 3. 点击应用图标即可在独立标签页启动使用（也可从「首页」小应用图标栏一键秒开）；若应用请求访问本地目录，按提示审查授权
@@ -90,7 +90,7 @@ Install ready-made tools from the Mini App Market, or ask an agent in plain lang
 4. 需要二次改造时，既可直接让智能体修改指定小应用，也可开启定制草稿边改边预览，不满意随时回滚旧版本
    Iterate anytime by asking the agent to update the app, opening a live customization draft, or rolling back in version history
 
-入口 / Entry: 左侧边栏「首页」→ 小应用（创建小应用 / 管理小应用），或按 ⌘K / Ctrl+K → 打开 Mini Apps（常用小应用可固定到左侧边栏） / Home → Mini Apps (Create Mini App / Manage Mini Apps), or press ⌘K / Ctrl+K → Open Mini Apps (favorite apps can also be pinned to the left sidebar) (`⌘K / Ctrl+K`)
+入口 / Entry: 左侧导航栏「资源库 → 空间」或「首页 → 小应用」，也可按 ⌘K / Ctrl+K 搜索「打开 Mini Apps」（常用小应用可固定到侧边栏） / Left Sidebar → Library → Spaces or Home → Mini Apps, or press ⌘K / Ctrl+K → Open Mini Apps (pin favorites to the sidebar) (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

@@ -237,6 +237,8 @@ pub struct GetOperationDiffRequest {
     pub filePath: String,
     #[serde(default)]
     pub operationId: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firstOperationId: Option<String>,
     #[serde(default, alias = "workspacePath")]
     pub workspace_path: String,
     #[serde(flatten)]
@@ -849,6 +851,22 @@ pub async fn get_operation_diff(
         snapshot_manager_for_recorded_operation(&request.workspace_path, &request.remote_scope)
             .await?;
 
+    if let Some(first) = request.firstOperationId.as_deref() {
+        let last = request
+            .operationId
+            .as_deref()
+            .ok_or("Recorded review requires operationId")?;
+        return manager
+            .recorded_patch_before(
+                &request.sessionId,
+                &request.filePath,
+                first,
+                last,
+                read.visible_turn_end(),
+            )
+            .await
+            .map_err(|e| format!("Failed to load recorded patch: {e}"));
+    }
     let diff = match request.operationId.as_deref() {
         Some(operation_id) => {
             manager

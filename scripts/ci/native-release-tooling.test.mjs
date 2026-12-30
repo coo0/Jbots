@@ -12,6 +12,7 @@ import {
   linkNshIntoNodeModulesBin,
   NSH_ASSETS,
   NSH_VERSION,
+  NSH_WEB_ASSET,
   nshAsset,
   parseNshVersion,
   pruneStaleNshRustCaches,
@@ -65,15 +66,26 @@ test('GitHub environment lines keep multi-line keys intact', () => {
 });
 
 test('the pinned NSH CLI matches the runner crates and covers every package runner', () => {
+  const version = NSH_VERSION.slice(1);
   for (const rel of ['src/apps/desktop-nsh/native/Cargo.toml', 'src/apps/mobile-nsh/native/Cargo.toml']) {
     const manifest = readFileSync(path.join(root, rel), 'utf8');
-    const crateVersion = manifest.match(/^nsh-core\s*=\s*\{\s*version\s*=\s*"=([^"]+)"/m)?.[1];
-    assert.equal(`v${crateVersion}`, NSH_VERSION, `${rel}: bump the NSH CLI and native crates together`);
+    const crates = [...manifest.matchAll(/^(nsh-[\w-]+)\s*=\s*(.+)$/gm)];
+    assert.ok(crates.some(([, name]) => name === 'nsh-core'), rel);
+    for (const [, name, dependency] of crates) {
+      assert.equal(dependency.match(/version\s*=\s*"([^"]+)"/)?.[1], `=${version}`, `${rel}: ${name}`);
+    }
   }
-  for (const entry of Object.values(NSH_ASSETS)) {
+  const mobile = path.join(root, 'src/apps/mobile-nsh');
+  const { dependencies } = JSON.parse(readFileSync(path.join(mobile, 'nsh.json'), 'utf8'));
+  const { packages } = JSON.parse(readFileSync(path.join(mobile, 'nsh.lock'), 'utf8'));
+  assert.equal(dependencies['nsh-extra'].version, `^${version}`);
+  assert.equal(packages.find(pkg => pkg.name === 'nsh-extra')?.version, version);
+  assert.equal(packages.find(pkg => pkg.name === 'nsh-platform-harmonyos')?.commit, dependencies['nsh-platform-harmonyos'].rev);
+  assert.equal(NSH_WEB_ASSET.url, `https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/nsh-web.tar.gz`);
+  for (const entry of [...Object.values(NSH_ASSETS), NSH_WEB_ASSET]) {
     assert.match(entry.sha256, /^[0-9a-f]{64}$/);
   }
-  for (const [platform, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'x64'], ['linux', 'arm64'], ['win32', 'x64']]) {
+  for (const [platform, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'x64'], ['linux', 'arm64'], ['win32', 'x64'], ['win32', 'arm64']]) {
     assert.match(nshAsset(platform, arch).url, new RegExp(`/releases/download/${NSH_VERSION}/nsh-`));
   }
   assert.throws(() => nshAsset('win32', 'ia32'), /No pinned NSH/);
@@ -121,6 +133,8 @@ test('desktop:dev keeps the installed data by default and isolates it on request
   assert.equal(resolveDesktopDevStorageEnvironment({ OPENBITFUN_HOME: '/explicit' }, '/repo', 'isolated').OPENBITFUN_HOME, '/explicit');
   const scripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts;
   assert.equal(scripts['desktop:dev'], 'node scripts/desktop-nsh-dev.mjs');
+  assert.equal(scripts.dev, scripts['desktop:dev']);
+  assert.equal(scripts.build, scripts['desktop:build']);
   assert.equal(scripts['desktop:preview:debug'], 'node scripts/desktop-nsh-dev.mjs --no-build');
   assert.equal(scripts['nsh:install'], 'node scripts/ci/install-nsh.mjs --ensure');
   assert.match(scripts.postinstall, /node scripts\/ci\/install-nsh\.mjs --postinstall/);

@@ -3686,6 +3686,9 @@ impl serde::Serialize for PortForwardConfig {
         if !self.proto.is_empty() {
             len += 1;
         }
+        if self.comment.is_some() {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("api.manage.PortForwardConfig", len)?;
         if !self.bind_ip.is_empty() {
             struct_ser.serialize_field("bind_ip", &self.bind_ip)?;
@@ -3701,6 +3704,9 @@ impl serde::Serialize for PortForwardConfig {
         }
         if !self.proto.is_empty() {
             struct_ser.serialize_field("proto", &self.proto)?;
+        }
+        if let Some(v) = self.comment.as_ref() {
+            struct_ser.serialize_field("comment", v)?;
         }
         struct_ser.end()
     }
@@ -3721,6 +3727,7 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfig {
             "dst_port",
             "dstPort",
             "proto",
+            "comment",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -3730,6 +3737,7 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfig {
             DstIp,
             DstPort,
             Proto,
+            Comment,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -3756,6 +3764,7 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfig {
                             "dstIp" | "dst_ip" => Ok(GeneratedField::DstIp),
                             "dstPort" | "dst_port" => Ok(GeneratedField::DstPort),
                             "proto" => Ok(GeneratedField::Proto),
+                            "comment" => Ok(GeneratedField::Comment),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -3780,6 +3789,7 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfig {
                 let mut dst_ip__ = None;
                 let mut dst_port__ = None;
                 let mut proto__ = None;
+                let mut comment__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::BindIp => {
@@ -3816,6 +3826,12 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfig {
                             }
                             proto__ = Some(map_.next_value()?);
                         }
+                        GeneratedField::Comment => {
+                            if comment__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("comment"));
+                            }
+                            comment__ = map_.next_value()?;
+                        }
                     }
                 }
                 Ok(PortForwardConfig {
@@ -3824,6 +3840,7 @@ impl<'de> serde::Deserialize<'de> for PortForwardConfig {
                     dst_ip: dst_ip__.unwrap_or_default(),
                     dst_port: dst_port__.unwrap_or_default(),
                     proto: proto__.unwrap_or_default(),
+                    comment: comment__,
                 })
             }
         }

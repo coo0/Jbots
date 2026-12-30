@@ -50,7 +50,7 @@ export const comboboxMeta = {
     "control.iconButton.xsSize",
     "control.statusPill.paddingInline",
     "control.statusPill.gap",
-    "control.statusPill.radius",
+    "radius.pill",
     "type.meta.fontFamily",
     "type.meta.fontSize",
     "type.meta.fontWeight",

@@ -166,7 +166,8 @@ function PreviewStage(props: { profile: HarnessId }) {
           padding: space.md, gap: space.sm, opacity: appear(.17) }}>
           <Icon name="monitor" color={color()} size={18 * scale()} />
           <View style={{ flex: 1, borderRadius: radii.sm, backgroundColor: palette().accentSoft, opacity: appear(.34) }} />
-          <View style={{ height: 10 * scale(), width: 54 * scale(), borderRadius: radii.pill, backgroundColor: color(), opacity: complete }} />
+          <View style={{ height: 10 * scale(), width: 54 * scale(), borderRadius: radii.xs * scale(),
+            borderCurve: "continuous", backgroundColor: color(), opacity: complete }} />
         </View>
       }>
         {tile(342, 156, "check", props.profile === "Minimal" ? .38 : .57, true)}

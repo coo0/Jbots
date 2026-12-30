@@ -203,6 +203,7 @@ impl MeshStatus {
                 Option<MeshRoute>,
                 Option<String>,
                 NodeRole,
+                bool,
             );
             let mut peers: Vec<PeerKey> = status
                 .peers
@@ -215,6 +216,8 @@ impl MeshStatus {
                         peer.route,
                         peer.tunnel.clone(),
                         peer.role,
+                        // The first measurement is news; later jitter is not.
+                        peer.latency_ms.is_some(),
                     )
                 })
                 .collect();
@@ -535,6 +538,9 @@ mod tests {
         b.peers[0].latency_ms = Some(30.0);
         b.peers[0].last_seen_ms = Some(99);
         assert!(!a.differs_materially(&b));
+        let mut unmeasured = a.clone();
+        unmeasured.peers[0].latency_ms = None;
+        assert!(unmeasured.differs_materially(&a));
         b.peers[0].route = Some(MeshRoute::RelayedServer);
         b.peers[0].path = MeshPath::Relayed;
         assert!(a.differs_materially(&b));

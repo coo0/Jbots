@@ -5,6 +5,7 @@ import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearanc
 import { OverflowText } from "../../../../design-system/packages/nsh-ui/src/content";
 import { DocumentTabTrigger, onMiddleClick } from "../../../../design-system/packages/nsh-ui/src/navigation";
 import { fleetDeviceById } from "../fleetStore";
+import { unnamedHostLabel } from "../shared/deviceScope";
 import { formatCount } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { terminalFocused } from "../shortcutsStore";
@@ -398,7 +399,7 @@ function NewTerminalButton(props: { disabled: boolean; onCreate: (shellId?: stri
   return (
     <View
       ref={el => anchor.set(el)}
-      style={{ flexDirection: "row", alignItems: "center", borderRadius: radii.md, backgroundColor: palette().panelHover }}
+      style={{ flexDirection: "row", alignItems: "center", borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().panelHover }}
     >
       <IconButton
         icon="plus"
@@ -415,6 +416,7 @@ function NewTerminalButton(props: { disabled: boolean; onCreate: (shellId?: stri
         iconSize={13}
         style={{ width: controlHeight.xs }}
         active={open()}
+        expanded={open() && !props.disabled}
         disabled={props.disabled}
         tooltip={tr("terminal.newWithShell")}
         accessibilityLabel={tr("terminal.newWithShell")}
@@ -613,11 +615,18 @@ function TerminalViewport(props: TerminalViewportProps) {
     if (active) renderer.write(getTerminalScrollback(active.id, active.deviceId));
   }
   effect(() => {
-    terminalId();
+    const id = terminalId();
     deviceContext();
     selectedText.set("");
     menuSelection.set("");
     menuPosition.set(null);
+    // A new tab may reuse the viewport, so ref attachment alone is not
+    // enough. Focus after layout without opening a phone's soft keyboard.
+    if (!id || compactLayout()) return;
+    const frame = requestAnimationFrame(() => {
+      if (mounted && !renamingTerminal() && !profileDraft()) bound?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
   });
   effect(() => {
     if (!viewportFocused() || appleKeys() || menuPosition() !== null) return;
@@ -739,7 +748,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
 
   const scopeDevice = () => fleetDeviceById(deviceContext());
   const deviceOffline = () => deviceException(scopeDevice()?.state) === "offline";
-  const deviceLabel = () => scopeDevice()?.name || tr("device.thisDevice");
+  const deviceLabel = () => scopeDevice()?.name || unnamedHostLabel();
 
   // The host resolves a terminal through its workspace, and the workspace list
   // arrives after this scene mounts: create the shell when the workspace is known
@@ -1365,8 +1374,10 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
                   else sendTerminalInput(data);
                 }}
                 activeStyle={tactileActiveStyle(0.95, { backgroundColor: palette().panelHover })}
+                focusVisibleStyle={{ ...focusRingStyle(), outlineOffset: -1 }}
                 style={{
                   minWidth: 0, minHeight: WORKBENCH_TOUCH_MIN, paddingHorizontal: space.hair,
+                  borderRadius: radii.md, borderCurve: "continuous",
                   justifyContent: "center", cursor: "pointer", userSelect: "none",
                 }}
               >

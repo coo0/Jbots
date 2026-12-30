@@ -290,26 +290,24 @@ function validateProductControlWorkflowGate() {
     }
   }
 
-  const ownerGate = steps.find(
-    (step) => step?.name === 'Run product-control domain and delivery-profile contracts',
+  const ownerGate = workflow.jobs?.['rust-build-check']?.steps?.find(
+    (step) => step?.name === 'Run product domain, configuration and delivery-profile contracts',
   );
   if (!ownerGate) {
     errors.push('.github/workflows/ci.yml: the blocking ProductControl owner/delivery-profile gate is missing.');
   } else {
-    const command = String(ownerGate.run ?? '');
-    for (const required of [
-      'cargo test --locked -p openbitfun-product-domains --no-default-features product_control',
-      'cargo test --locked -p openbitfun-product-domains --no-default-features remote_surface',
-      'cargo test --locked -p openbitfun-product-capabilities every_agent_runtime_delivery_profile_includes_product_control_discovery',
-    ]) {
-      if (!command.includes(required)) {
-        errors.push(`.github/workflows/ci.yml: ProductControl owner gate must include ${JSON.stringify(required)}.`);
-      }
+    const requiredCommands = [
+      'cargo test --locked -p openbitfun-product-domains --no-default-features --lib --test product_domain_contracts',
+      'cargo test --locked -p openbitfun-config-contracts --no-default-features --lib',
+      'node scripts/ci/require-rust-tests.mjs --locked -p openbitfun-product-capabilities --test product_capability_contracts product_capabilities::every_agent_runtime_delivery_profile_includes_product_control_discovery -- --exact',
+    ].join('\n');
+    if (ownerGate.shell !== 'bash' || String(ownerGate.run ?? '').trim() !== requiredCommands) {
+      errors.push('.github/workflows/ci.yml: ProductControl owner gate must run the full domain and config libraries, permission contracts and delivery-profile check exactly once under bash.');
     }
     if (ownerGate.if !== undefined) {
       errors.push('.github/workflows/ci.yml: ProductControl owner gate must run on every CI matrix target.');
     }
-    if (ownerGate['continue-on-error'] === true) {
+    if (ownerGate['continue-on-error'] !== undefined && ownerGate['continue-on-error'] !== false) {
       errors.push('.github/workflows/ci.yml: ProductControl owner gate must remain blocking.');
     }
   }

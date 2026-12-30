@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+pub mod opencode;
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -343,6 +345,12 @@ pub struct ProviderCatalogEndpoint {
     pub label: String,
     pub is_default: bool,
     pub trusted_for_auto_detection: bool,
+    /// Equivalent saved bases for catalog lookup, never automatic rewrite targets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_aliases: Vec<String>,
+    /// Base to display for each selectable protocol of this connection.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub protocol_base_urls: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog_provider_ids: Vec<String>,
 }
@@ -908,6 +916,10 @@ pub enum ConnectionTestMessageCode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionTestResult {
     pub success: bool,
+    /// Only present when the image probe ran. Failed image checks after a
+    /// successful text probe must not be reported as connection failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input_success: Option<bool>,
     pub response_time_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_response: Option<String>,

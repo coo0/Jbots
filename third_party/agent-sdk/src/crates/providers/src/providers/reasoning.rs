@@ -233,7 +233,7 @@ pub(crate) fn is_responses_endpoint(base_url: &str) -> bool {
 }
 
 pub(crate) fn anthropic_thinking_capability(model_name: &str) -> AnthropicThinkingCapability {
-    let lower = strip_model_provider_prefix(model_name);
+    let lower = claude_model_name(model_name);
     if lower.starts_with("claude-mythos") || lower.starts_with("claude-fable") {
         return AnthropicThinkingCapability::AdaptiveDefaultNoDisabled;
     }
@@ -282,14 +282,28 @@ fn strip_model_provider_prefix(model_name: &str) -> String {
         .unwrap_or(lower)
 }
 
+pub(crate) fn claude_model_name(model_name: &str) -> String {
+    let model = strip_model_provider_prefix(model_name);
+    [
+        "us.anthropic.",
+        "eu.anthropic.",
+        "apac.anthropic.",
+        "global.anthropic.",
+        "anthropic.",
+    ]
+    .into_iter()
+    .find_map(|prefix| model.strip_prefix(prefix))
+    .map(str::to_owned)
+    .unwrap_or(model)
+}
+
 fn is_model_date_stamp(token: &str) -> bool {
     token.len() == 8 && token.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn parse_claude_model_version(model_name: &str, family: &str) -> Option<ClaudeModelVersion> {
-    let lower = strip_model_provider_prefix(model_name);
     let prefix = format!("claude-{family}-");
-    let rest = lower.strip_prefix(&prefix)?;
+    let rest = model_name.strip_prefix(&prefix)?;
     let mut parts = rest.split('-');
     let first = parts.next()?;
     if let Some((maj_str, min_str)) = first.split_once('.') {
@@ -305,6 +319,14 @@ fn parse_claude_model_version(model_name: &str, family: &str) -> Option<ClaudeMo
         .filter(|value| *value < 100)
         .unwrap_or(0);
     Some(ClaudeModelVersion { major, minor })
+}
+
+/// Unlike Fable/Mythos 5.0, 5.1 and later 5.x models also reject forced tool use.
+pub(crate) fn uses_fable_51_request_rules(model_name: &str) -> bool {
+    ["fable", "mythos"].into_iter().any(|family| {
+        parse_claude_model_version(model_name, family)
+            .is_some_and(|version| version.major == 5 && version.minor >= 1)
+    })
 }
 
 pub(crate) fn is_dashscope_url(url: &str) -> bool {
@@ -941,6 +963,27 @@ mod tests {
             anthropic_thinking_capability("claude-opus-4.7"),
             AnthropicThinkingCapability::AdaptiveOnly
         );
+        for model in [
+            "us.anthropic.claude-opus-4-6",
+            "eu.anthropic.claude-opus-4-6",
+            "apac.anthropic.claude-opus-4-6",
+            "global.anthropic.claude-opus-4-6",
+            "anthropic.claude-opus-4-6",
+        ] {
+            assert_eq!(
+                anthropic_thinking_capability(model),
+                AnthropicThinkingCapability::AdaptivePreferred,
+                "{model}"
+            );
+        }
+        for model in [
+            "eu.anthropic.claude-fable-5-1",
+            "apac.anthropic.claude-mythos-5.2",
+        ] {
+            assert!(super::uses_fable_51_request_rules(
+                &super::claude_model_name(model)
+            ));
+        }
     }
 
     #[test]

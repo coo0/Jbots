@@ -3,26 +3,26 @@
 id: setting.application.input
 kind: setting
 category: application
-title_zh: "输入与交互"
-title_en: "Input & interaction"
+title_zh: "输入"
+title_en: "Input"
 ---
 
-# 输入与交互 / Input & interaction
+# 输入 / Input
 
 > 设置 / Setting
 
-配置本地离线语音输入（SenseVoice / Qwen3-ASR 双模型）、执行中的消息发送策略（立即纠偏 vs 排队）、侧问关闭保护与划词操作栏。
+配置对话划词快捷操作栏、会话内文件链接默认打开方式、智能体执行中的消息发送策略（立即纠偏 vs 排队），以及关闭 `/btw` 侧问前的确认提示。
 
-Configure on-device speech-to-text dictation (SenseVoice & Qwen3-ASR local models), mid-turn message sending (immediate steering vs queueing), /btw close confirmation, and text-selection actions.
+Configure the transcript text-selection toolbar, how file links open from chat replies, mid-turn message sending (immediate steer vs. queue), and `/btw` side-question close confirmation.
 
 ## 适用场景 / When to use it
 
-- 口述一段复杂需求草稿：日常中英混说选轻快的 `SenseVoice Small INT8` 秒级出字，需要多语种或更高识别率时换上 `Qwen3-ASR 0.6B INT8`，全程离线不出本机。
-  - Dictate complex prompts completely offline: pick lightweight `SenseVoice Small INT8` for snappy everyday speech or `Qwen3-ASR 0.6B INT8` when you want higher accuracy or 30+ languages.
-- 看着智能体正在跑任务时突然想起漏提了一个边界条件：保持默认“立即发送”可当场插话纠偏；如果你更习惯先把下一件事写好放着、不打断当前推理，切成“排队发送”更顺手。
-  - Spot a missing constraint while an agent is mid-run: keep Send Immediately to steer the active turn on the fly, or switch to Queue if you prefer jotting down the next task without interrupting.
-- 阅读智能体的长篇方案时划选几段关键结论，借自动弹出的操作栏一键攒批注或开侧问追问细节；若平时纯复制代码嫌浮条抢眼，也可关掉自动弹出改用右键触发。
-  - Highlight paragraphs in a long agent proposal to annotate or spin up a quick side question from the selection toolbar — or turn off auto-popup and trigger it via right-click whenever you want.
+- 智能体正在执行任务时突然想起漏提边界条件：保持默认「立即发送」可当场插话纠偏；如果习惯把下一步任务先写进队列、不打断当前推理，切成「排队发送」更顺手。
+  - Remembered an edge case mid-run? Keep Immediate send to steer live, or switch to Queue if you prefer lining up follow-ups without interrupting the active turn.
+- 阅读智能体的长篇方案时划选几段文字攒编号批注再一次性提交，开启「划词快捷操作栏」最顺手；若平时只复制代码，也可关闭自动弹出。
+  - Reviewing a long plan? Keep the automatic text-selection toolbar on to gather numbered annotations in one pass, or turn it off if you mainly copy snippets.
+- 点击会话回复中的 PDF、图片或大文件链接时希望优先调起本机系统应用打开，将「文件链接打开方式」切换为「始终用系统默认应用」即可。
+  - Prefer opening PDFs or binary links in external OS apps? Set File link open behavior to Always open in default app (or leave Auto to route smartly by format and size).
 
 ## 完整功能清单 / Everything included
 
@@ -41,14 +41,14 @@ Configure on-device speech-to-text dictation (SenseVoice & Qwen3-ASR local model
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“应用与界面 → 输入与交互”
-   Open Settings (⌘, / Ctrl+,) and go to Application & Interface → Input & Interaction
-2. 按需设定划词操作栏、执行中“立即发送 / 排队发送”策略与侧问关闭确认
-   Set your preferences for text-selection actions, mid-turn message sending (Immediate vs Queue), and `/btw` close confirmation
-3. 在“语音”区下载本地语音模型（SenseVoice Small 或 Qwen3-ASR）并用麦克风试录一句话；继续向下滚动即同页的“快捷键”分区
-   Under Voice, download a local model (`SenseVoice Small` or `Qwen3-ASR`) and run a quick microphone test; scroll to the bottom of the same page for Keyboard Shortcuts
+1. 打开设置（⌘, / Ctrl+,），进入「偏好设置 → 输入」
+   Open Settings (⌘, / Ctrl+,) and go to Preferences → Input
+2. 在顶部设置划词快捷操作栏与会话内文件链接的默认打开方式
+   Configure the automatic text-selection toolbar and default file-link open behavior at the top
+3. 在下方调整智能体运行期间的「消息发送」策略（立即发送或排队等待）以及 `/btw` 关闭确认开关，所有更改即时保存
+   Choose your mid-turn message sending policy (immediate steer vs. queue) and `/btw` close confirmation below—all changes save immediately
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 应用与界面 → 输入与交互 / Settings (⌘, / Ctrl+,) → Application & Interface → Input & Interaction (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 偏好设置 → 输入 / Settings (⌘, / Ctrl+,) → Preferences → Input (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -77,12 +77,12 @@ Configure on-device speech-to-text dictation (SenseVoice & Qwen3-ASR local model
 
 ## 实用贴士 / Good to know
 
-- 两款语音模型都在本机离线推理、录音绝不上传：追求响应轻快选中英粤日韩够用的 `SenseVoice Small INT8`，需要小语种或更强抗噪识别则下载 `Qwen3-ASR 0.6B INT8`。想找免提双向对话的“实时语音通话”，请前往“应用与界面 → 宠物与助手”。
-  - Both speech models run 100% offline on your machine: pick `SenseVoice Small INT8` for fast everyday dictation or `Qwen3-ASR 0.6B INT8` to unlock 30+ languages and higher accuracy. For two-way hands-free Realtime Voice Calls, visit Application & Interface → Pet & assistant.
-- 经常给智能体回复做逐段评审时，强烈建议保留“选中文字操作栏”：多选几处加上批注再一次性发给智能体修改，比来回打字高效得多。
-  - Keep the Text Selection Toolbar on when reviewing long plans — collecting several inline annotations and sending them in one batch beats typing line references by hand.
-- “快捷键”就集成在本页最下方分区，滚动到底部或在设置左上角“搜索设置…”输入“快捷键”即可一键直达。
-  - Keyboard Shortcuts sits right at the bottom section of this same Input & Interaction page — scroll down or type “shortcuts” into the top-left Search settings box to jump straight there.
+- 键盘快捷键在 OpenBitFun 2.0 中已独立成页，请前往左侧「偏好设置 → 快捷键」查看与改绑。
+  - Keyboard Shortcuts now has its own dedicated page under Settings → Preferences → Shortcuts.
+- 想单独为 `/btw` 临时侧问指定一个快速低延迟模型，请前往「设置 → 设备 → 会话与记忆（任务模型）」。
+  - To assign a dedicated fast model for `/btw` side questions, visit Settings → Device → Sessions and memory (Task models).
+- 旧版 1.x 的本地离线语音听写（Sherpa）已在 2.0 移除，输入框口述可直接使用操作系统自带听写快捷键。
+  - Legacy 1.x local offline speech recognition (Sherpa) was removed in 2.0; use your OS dictation shortcut directly in the composer.
 
 关联条目 / Related: `feature.voice-input`, `feature.ai-assistant`, `setting.application.shortcuts`, `setting.application.pet`
 

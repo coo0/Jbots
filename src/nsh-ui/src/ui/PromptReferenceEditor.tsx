@@ -5,10 +5,9 @@ import {
 } from "nsh/base";
 import { tr } from "../i18n";
 import { hasPotentialPromptReference, promptReferenceParts, promptReferencesIn } from "../promptReferences";
-import { dispatchRichEditorKey, richEditorForwardKeys, shortcutRecording } from "../shortcutsStore";
 import { inputFontSans, palette } from "../theme";
 import { ContextMenuOverlay, pushToast, type DropdownMenuItem } from "./overlays";
-import { PromptReferenceCapsule } from "./PromptReferenceText";
+import { PromptReferenceChip } from "./PromptReferenceText";
 
 const referenceNode = "promptReference";
 const textNode = defineExtension({ name: "text", node: { group: "inline" } });
@@ -20,7 +19,7 @@ const referenceExtension = defineExtension({
     const reference = () => promptReferencesIn(String(props.node.attrs.token))[0];
     return (
       <If when={reference()}>
-        {item => <PromptReferenceCapsule reference={item()} labelPrefix={String(options.labelPrefix)} selected={props.selected} />}
+        {item => <PromptReferenceChip reference={item()} labelPrefix={String(options.labelPrefix)} selected={props.selected} />}
       </If>
     );
   },
@@ -129,6 +128,7 @@ async function readComposerClipboard(allowAttachments: boolean): Promise<Compose
 
 export interface ComposerInputHandle {
   focus(): void;
+  blur(): void;
   setSelection(start: number, end?: number): void;
   selection(): ComposerSelection | undefined;
   insertText(text: string): void;
@@ -191,13 +191,6 @@ export function PromptReferenceEditor(props: {
   const suggestionKeys = new RichEditorPlugin("composer-suggestion").captureKeys(["Tab", "ArrowRight"], () => {
     if (mounted && !composition && !editor.composing) props.onAcceptSuggestion?.();
   });
-  // Forward app/shell shortcuts through RichEditor so NSH's catch-all `ctrl+`/`cmd+`
-  // binding table does not swallow them while the composer is focused.
-  const shortcutKeys = new RichEditorPlugin("composer-shortcuts");
-  const handleShortcutKey = (key: string) => {
-    if (!mounted || shortcutRecording()) return;
-    dispatchRichEditorKey(key);
-  };
   const pastePlugin = new RichEditorPlugin("composer-paste")
     .handlePaste((_slice, data) => {
       if (!mounted || props.disabled) return true;
@@ -212,7 +205,7 @@ export function PromptReferenceEditor(props: {
   const behavior = defineExtension({
     name: "composerBehavior",
     priority: 1000,
-    addProseMirrorPlugins: () => [submitKeys, pickerKeys, pickerDrillKeys, escapeKey, suggestionKeys, shortcutKeys, pastePlugin, copyKeys, history(), keymap({
+    addProseMirrorPlugins: () => [submitKeys, pickerKeys, pickerDrillKeys, escapeKey, suggestionKeys, pastePlugin, copyKeys, history(), keymap({
       "Mod-z": { command: "undo" },
       "Mod-y": { command: "redo" },
       "Mod-Shift-z": { command: "redo" },
@@ -225,7 +218,7 @@ export function PromptReferenceEditor(props: {
   const initialDoc = draftDocument(initialText);
   let projection = draftProjection(initialDoc);
   const end = projection.positionAt(initialText.length);
-  // NSH v0.10.0's RichEditor still starts with an empty native input sink (`sink_value = ""`)
+  // NSH v0.11.1's RichEditor still starts with an empty native input sink (`sink_value = ""`)
   // and only primes `sink_context()` after a click, key, or outside state change (`#4862`).
   // With `autoFocus` on non-empty initial text, starting at pos 1 and advancing to `end`
   // on mount focus seeds the sink before the first keystroke so typing a character matching
@@ -249,14 +242,6 @@ export function PromptReferenceEditor(props: {
   effect(() => { pickerKeys.capturing = Boolean(props.pickerOpen?.()); });
   effect(() => { pickerDrillKeys.capturing = Boolean(props.pickerDrillOpen?.()); });
   effect(() => { escapeKey.capturing = Boolean(props.onEscape) && !props.disabled && !props.pickerOpen?.(); });
-  effect(() => {
-    try {
-      shortcutKeys.captureKeys(richEditorForwardKeys(), handleShortcutKey);
-    } catch (error) {
-      console.warn("Failed to update composer RichEditor shortcut forwarding", error);
-    }
-  });
-  effect(() => { shortcutKeys.capturing = !shortcutRecording(); });
   effect(() => { suggestionKeys.capturing = Boolean(props.suggestionActive?.()) && !props.pickerOpen?.(); });
   let lastRevision = editor.revision;
   let projectionRevision = lastRevision;
@@ -362,6 +347,7 @@ export function PromptReferenceEditor(props: {
   }
   const handle: ComposerInputHandle = {
     focus: () => { if (mounted) ref?.focus(); },
+    blur: () => { if (mounted && editor.isFocused) ref?.blur(); },
     setSelection: (start, end = start) => {
       if (!mounted) return;
       syncedInitialSink = true;
@@ -404,7 +390,7 @@ export function PromptReferenceEditor(props: {
     if (editor.isFocused) ref?.blur();
     // Release the native view as well as its session: the focused view owns the hardware key bindings.
     ref = undefined;
-    for (const plugin of [submitKeys, pickerKeys, pickerDrillKeys, escapeKey, suggestionKeys, shortcutKeys, copyKeys]) plugin.capturing = false;
+    for (const plugin of [submitKeys, pickerKeys, pickerDrillKeys, escapeKey, suggestionKeys, copyKeys]) plugin.capturing = false;
     props.onMount?.(undefined);
     editor.dispose();
     behavior.dispose();
@@ -414,7 +400,6 @@ export function PromptReferenceEditor(props: {
     pickerDrillKeys.dispose();
     escapeKey.dispose();
     suggestionKeys.dispose();
-    shortcutKeys.dispose();
     pastePlugin.dispose();
     copyKeys.dispose();
   });
@@ -477,7 +462,6 @@ export function PromptReferenceEditor(props: {
     />
     <ContextMenuOverlay open={menuPosition() !== null} position={menuPosition()}
       items={menuPosition() ? editMenuItems() : []}
-      itemShape="pill"
       onClose={() => {
         menuPosition.set(null);
         ref?.focus();

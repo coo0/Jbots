@@ -699,3 +699,98 @@ async fn seed_forked_skill_agent_listing_baselines_splits_prompt_and_diff_baseli
         Some(latest_baseline)
     );
 }
+
+#[tokio::test]
+async fn nested_fork_preserves_parent_baseline_override() {
+    let workspace = TestWorkspace::new();
+    let persistence_manager =
+        Arc::new(PersistenceManager::new(workspace.path_manager()).expect("persistence manager"));
+    let manager = test_manager(persistence_manager);
+
+    let parent = manager
+        .create_session(
+            "Parent".to_string(),
+            "Standard".to_string(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("parent");
+    let fork_a = manager
+        .create_session(
+            "Fork A".to_string(),
+            "Standard".to_string(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("fork_a");
+    let fork_b = manager
+        .create_session(
+            "Fork B (nested)".to_string(),
+            "Standard".to_string(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("fork_b");
+
+    let turn0_snapshot = TurnSkillAgentSnapshot {
+        skills: vec![SkillSnapshotEntry {
+            name: "skill-turn0".to_string(),
+            description: "desc-turn0".to_string(),
+            location: "/skills/turn0".to_string(),
+        }],
+        ..Default::default()
+    };
+    let turn2_snapshot = TurnSkillAgentSnapshot {
+        skills: vec![SkillSnapshotEntry {
+            name: "skill-turn2".to_string(),
+            description: "desc-turn2".to_string(),
+            location: "/skills/turn2".to_string(),
+        }],
+        ..Default::default()
+    };
+
+    manager
+        .remember_turn_skill_agent_snapshot(&parent.session_id, 0, turn0_snapshot.clone())
+        .await;
+    manager
+        .remember_turn_skill_agent_snapshot(&parent.session_id, 2, turn2_snapshot.clone())
+        .await;
+    manager
+        .sessions
+        .get_mut(&parent.session_id)
+        .unwrap()
+        .dialog_turn_ids = vec!["t0".into(), "t1".into(), "t2".into()];
+
+    // Fork A gets override = turn0_snapshot, turn 0 = turn2_snapshot.
+    manager
+        .seed_forked_skill_agent_listing_baselines(&parent.session_id, &fork_a.session_id)
+        .await;
+    // Nested Fork B (or /btw on Fork A) must inherit Fork A's override (turn0_snapshot),
+    // NOT Fork A's turn-0 diff snapshot (turn2_snapshot).
+    manager
+        .seed_forked_skill_agent_listing_baselines(&fork_a.session_id, &fork_b.session_id)
+        .await;
+
+    assert_eq!(
+        manager
+            .skill_agent_listing_baseline_snapshot(&fork_b.session_id)
+            .await,
+        Some(turn0_snapshot),
+        "nested fork must inherit effective prompt baseline override"
+    );
+    assert_eq!(
+        manager
+            .turn_skill_agent_snapshot(&fork_b.session_id, 0)
+            .await,
+        Some(turn2_snapshot)
+    );
+}

@@ -31,6 +31,7 @@ fn clear_inherited_snapshot_capability(result: &mut serde_json::Value) {
         // conversation history. Keep the operation and its inline result, but
         // do not advertise snapshot access under the new Session identity.
         result.remove("snapshot_recorded");
+        result.remove("snapshot_diff");
     }
 }
 
@@ -241,6 +242,14 @@ impl PersistenceManager {
                         .flat_map(|round| &mut round.tool_items)
                     {
                         if let Some(result) = tool.tool_result.as_mut() {
+                            if result.result_for_assistant.is_none()
+                                && result.result.as_object().is_some_and(|obj| {
+                                    obj.contains_key("snapshot_recorded")
+                                        || obj.contains_key("snapshot_diff")
+                                })
+                            {
+                                result.result_for_assistant = Some(result.result.to_string());
+                            }
                             clear_inherited_snapshot_capability(&mut result.result);
                         }
                     }
@@ -270,10 +279,26 @@ impl PersistenceManager {
                             copy_session_image_reference(reference, &source_dir, &target_dir)
                                 .await?;
                         }
-                        if let MessageContent::ToolResult { result, .. } = &mut message.content {
+                        if let MessageContent::ToolResult {
+                            result,
+                            result_for_assistant,
+                            ..
+                        } = &mut message.content
+                        {
                             if let Some(reference) = result["source_image_reference"].as_str() {
                                 copy_session_image_reference(reference, &source_dir, &target_dir)
                                     .await?;
+                            }
+                            if result_for_assistant.is_none()
+                                && result.as_object().is_some_and(|obj| {
+                                    obj.contains_key("snapshot_recorded")
+                                        || obj.contains_key("snapshot_diff")
+                                })
+                            {
+                                // Preserve the original model-visible wire JSON before
+                                // stripping snapshot metadata so forked sessions retain
+                                // byte-identical prefixes for KV-cache reuse.
+                                *result_for_assistant = Some(result.to_string());
                             }
                             clear_inherited_snapshot_capability(result);
                         }
@@ -1427,5 +1452,114 @@ mod tests {
             .expect("branched override should load")
             .expect("branched override should exist");
         assert_eq!(branched_override, baseline_override);
+    }
+
+    #[tokio::test]
+    async fn branch_session_preserves_wire_json_when_stripping_snapshot_without_assistant_override()
+    {
+        use crate::agentic::core::{MessageContent, ToolResult};
+        use serde_json::json;
+
+        let workspace = TestWorkspace::new();
+        let manager =
+            PersistenceManager::new(workspace.path_manager()).expect("persistence manager");
+
+        let mut source = Session::new("Source".into(), "Standard".into(), Default::default());
+        source.kind = SessionKind::Standard;
+        manager
+            .save_session(workspace.path(), &source)
+            .await
+            .expect("save source");
+
+        let original_wire = json!({
+            "path": "src/lib.rs",
+            "snapshot_recorded": true,
+            "snapshot_diff": "+1 -0"
+        });
+        let expected_wire_str = original_wire.to_string();
+
+        let mut turn = build_turn(&source.session_id, "turn-0", 0, "edit file");
+        turn.model_rounds.push(
+            serde_json::from_value(json!({
+                "id": "round-0",
+                "turnId": "turn-0",
+                "roundIndex": 0,
+                "timestamp": 1,
+                "startTime": 1,
+                "status": "completed",
+                "toolItems": [{
+                    "id": "tool-item-0",
+                    "toolName": "Edit",
+                    "startTime": 1,
+                    "toolCall": { "id": "call-0", "input": { "path": "src/lib.rs" } },
+                    "toolResult": { "success": true, "result": original_wire }
+                }]
+            }))
+            .unwrap(),
+        );
+        manager
+            .save_dialog_turn(workspace.path(), &turn)
+            .await
+            .expect("save turn");
+
+        let context_msg = Message::tool_result(ToolResult {
+            tool_id: "call-0".into(),
+            tool_name: "Edit".into(),
+            effective_tool_name: None,
+            result: original_wire.clone(),
+            result_for_assistant: None,
+            is_error: false,
+            duration_ms: Some(5),
+            image_attachments: None,
+        });
+        manager
+            .save_turn_context_snapshot(workspace.path(), &source.session_id, 0, &[context_msg])
+            .await
+            .expect("save context snapshot");
+
+        let branched = manager
+            .branch_session(
+                workspace.path(),
+                &SessionBranchRequest {
+                    source_session_id: source.session_id.clone(),
+                    source_turn_id: "turn-0".into(),
+                    boundary: SessionBranchBoundary::ThroughTurn,
+                },
+            )
+            .await
+            .expect("branch");
+
+        let branched_turns = manager
+            .load_session_turns(workspace.path(), &branched.session_id)
+            .await
+            .expect("load branched turns");
+        let turn_tool_result = branched_turns[0].model_rounds[0].tool_items[0]
+            .tool_result
+            .as_ref()
+            .expect("tool result");
+        assert!(turn_tool_result.result.get("snapshot_recorded").is_none());
+        assert_eq!(
+            turn_tool_result.result_for_assistant.as_deref(),
+            Some(expected_wire_str.as_str())
+        );
+
+        let branched_ctx = manager
+            .load_turn_context_snapshot(workspace.path(), &branched.session_id, 0)
+            .await
+            .expect("load ctx")
+            .expect("ctx exists");
+        let MessageContent::ToolResult {
+            result,
+            result_for_assistant,
+            ..
+        } = &branched_ctx[0].content
+        else {
+            panic!("expected tool result");
+        };
+        assert!(result.get("snapshot_recorded").is_none());
+        assert_eq!(
+            result_for_assistant.as_deref(),
+            Some(expected_wire_str.as_str())
+        );
     }
 }

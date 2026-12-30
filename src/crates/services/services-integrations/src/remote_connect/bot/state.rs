@@ -150,6 +150,9 @@ impl BotWorkspaceChoice {
 pub struct BotChatState {
     pub chat_id: String,
     pub paired: bool,
+    /// Only incoming user messages advance this time, never a restore or an outbound send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_inbound_ms: Option<i64>,
     #[serde(
         default,
         deserialize_with = "deserialize_optional_workspace_ref",
@@ -224,6 +227,11 @@ pub struct RemoteBotTarget {
 }
 
 impl BotChatState {
+    /// Replayed or out-of-order messages cannot move the chat's clock backwards.
+    pub fn record_inbound(&mut self, timestamp_ms: i64) {
+        self.last_inbound_ms = self.last_inbound_ms.max(Some(timestamp_ms));
+    }
+
     pub fn assistant_workspace_ref(&self) -> Option<BotWorkspaceRef> {
         if self.current_assistant_id.is_none() && self.current_assistant.is_none() {
             return None;
@@ -238,6 +246,7 @@ impl BotChatState {
         Self {
             chat_id,
             paired: false,
+            last_inbound_ms: None,
             current_workspace: None,
             current_assistant: None,
             current_assistant_id: None,

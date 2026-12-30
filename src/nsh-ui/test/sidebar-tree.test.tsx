@@ -65,10 +65,10 @@ function navigator(extraDevices: Array<Record<string, unknown>> = []) {
   };
 }
 
-async function openFleet(nav = navigator(), viewport: Record<string, unknown> = DESKTOP) {
+async function openFleet(nav = navigator(), viewport: Record<string, unknown> = DESKTOP, viewer = "desktop") {
   const backend = createBackend();
   const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
-  const app = await open("./fixtures/obpApp.tsx", { ...viewport, host: { handlers: host.handlers } });
+  const app = await open("./fixtures/obpApp.tsx", { ...viewport, host: { handlers: host.handlers, params: { viewer } } });
   await showDevices(app);
   return { app, host, backend };
 }
@@ -77,6 +77,41 @@ async function deviceMenu(app: Awaited<ReturnType<typeof open>>, deviceId: strin
   await app.hover(`id:sidebar-device-row-${deviceId}`);
   await app.press(`sidebar-device-actions-${deviceId}`);
 }
+
+test("workspace sorting opens beside the device menu and closes both levels on selection", async () => {
+  const nav = navigator();
+  nav.devices[0]!.hostCapabilities = ["workspace_sort_v1"];
+  const { app, host } = await openFleet(nav);
+  await deviceMenu(app, "dev-a");
+  await app.waitFor("workspace-sort");
+  expect(app.shows("workspace-sort-nameAsc")).toBe(false);
+  await app.press("workspace-sort");
+  await app.waitFor("workspace-sort-createdDesc");
+  const trigger = app.layout("label:workspace-sort")!;
+  const child = app.layout("label:workspace-sort-recent")!;
+  expect(child.x).toBeGreaterThan(trigger.x + trigger.width);
+  expect(app.accessibility("label:workspace-sort-recent")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("workspace-sort-recent"));
+  expect(app.shows("workspace-sort")).toBe(true);
+  await app.press("workspace-sort");
+  await app.press("workspace-sort-nameAsc");
+  await app.waitUntil(() => !app.shows("workspace-sort"));
+  expect(app.shows("workspace-sort-nameAsc")).toBe(false);
+  expect(host.calls.filter(c => c.command === "fleet_navigator").at(-1)?.args.request).toEqual({ workspaceSort: "nameAsc" });
+});
+
+test("the compact device menu opens sorting in place and can go back", async () => {
+  const nav = navigator();
+  nav.devices[0]!.hostCapabilities = ["workspace_sort_v1"];
+  const { app } = await openFleet(nav, PHONE, "phone");
+  await app.press("sidebar-device-actions-dev-a");
+  await app.press("workspace-sort");
+  await app.waitFor("workspace-sort-createdDesc");
+  await app.press("id:workspace-sort-back");
+  await app.waitFor("workspace-sort");
+  expect(app.shows("workspace-sort-nameAsc")).toBe(false);
+});
 
 test("the sidebar lists reachable devices with their workspaces and sessions, omitting offline ones", async () => {
   const { app, host } = await openFleet();
@@ -108,7 +143,7 @@ test("a peer update stays in the sidebar, including while the CLI reconnects", a
   backend.handlers["openbitfun.invoke"] = (data: unknown) =>
     (data as { action?: string }).action === "fleet_update_peer" ? { ok: true } : baseInvoke(data);
   const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
-  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers, params: { viewer: "desktop" } } });
   await showDevices(app);
   await app.waitFor("id:sidebar-session-session-5");
 
@@ -182,6 +217,37 @@ test("a peer menu checks that device even before it has offered an update", asyn
     params: { seq: revision, event: "fleet://index-changed", payload: { revision, deviceIds: ["dev-b"] } },
   })]);
   await app.waitFor("id:sidebar-device-update-dev-b");
+});
+
+test("deleting the selected fleet session does not open a tab without its device", async () => {
+  const { app } = await openFleet();
+  await app.press("id:sidebar-session-session-2");
+  await app.press("id:sidebar-session-session-1");
+  await app.waitFor("id:workbench-session-dev-a/session-1");
+  await app.hover("id:sidebar-session-session-1");
+  await app.press("sidebar-session-actions-session-1");
+  await app.press("session-menu-delete-session-1");
+  await app.press("session-delete-confirm");
+  await app.waitFor("id:workbench-session-dev-a/session-1", { state: "gone" });
+  expect(app.shows("id:workbench-session-/session-1")).toBe(false);
+});
+
+test("removing a workspace in another client clears its current thread and tab", async () => {
+  const nav = navigator();
+  const { app, host } = await openFleet(nav);
+  await app.press("id:sidebar-session-session-5");
+  await app.waitUntil(() => host.fleetCalls.some(call =>
+    call.target === "dev-b" && call.command === "get_session_transcript_view"));
+  expect(app.accessibility("id:sidebar-session-session-5")?.selected).toBe(true);
+  nav.devices[1].workspaces = [];
+  const revision = ++nav.revision;
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: revision, event: "fleet://index-changed", payload: { revision, deviceIds: ["dev-b"] } },
+  })]);
+  await app.waitFor("id:sidebar-session-session-5", { state: "gone" });
+  await app.waitFor("Build release", { state: "gone" });
+  expect(app.shows("id:sidebar-session-session-1")).toBe(true);
 });
 
 test("an unavailable fleet workspace stays visible, recovers, and can still be closed", async () => {
@@ -330,6 +396,14 @@ test("a session's device badge unfolds that device in the sidebar", async () => 
   await app.waitUntil(() => app.accessibility("label:sidebar-device-toggle-dev-b")?.expanded === false);
   await app.press("id:session-breadcrumb-device");
   await app.waitUntil(() => app.accessibility("label:sidebar-device-toggle-dev-b")?.expanded === true);
+
+  await app.press("toggle-drawer");
+  await app.setViewport(850, 720);
+  await app.press("id:session-breadcrumb-device");
+  await app.waitFor("overlay-sidebar");
+  await app.waitFor("id:sidebar-session-session-5");
+  await app.setViewport(1280, 720);
+  expect(app.shows("id:docked-sidebar")).toBe(false);
 });
 
 test("a device's ⋯ opens Settings on that device", async () => {
@@ -433,8 +507,8 @@ test("a detached job log recycles offscreen events without dropping the end of t
   await app.press("device-jobs-local");
   await app.waitFor("dispatch-observe-long-job");
   await app.press("dispatch-observe-long-job");
-  const first = "text:running · event-0";
-  const last = "text:succeeded · event-299";
+  const first = "text:Working · event-0";
+  const last = "text:Done · event-299";
   await app.waitFor(first);
   expect(app.shows(last)).toBe(false);
   await app.scroll(first, 10000);
@@ -779,6 +853,30 @@ test("this-device marker renders as an inverted pill capsule on the chrome surfa
   expect(pillStyle?.backgroundColor).not.toBe(textStyleVal.color);
 });
 
+test("a browser or a phone never marks a device as this device", async () => {
+  for (const [viewer, viewport] of [["browser", DESKTOP], ["phone", PHONE]] as const) {
+    const { app } = await openFleet(navigator(), viewport, viewer);
+    // The entry is listed and unfolded like before, just not as the viewer's own machine.
+    await app.waitFor("id:sidebar-device-row-dev-a");
+    await app.waitFor("id:sidebar-session-session-1");
+    expect([viewer, app.shows("id:sidebar-device-this-device-dev-a")]).toEqual([viewer, false]);
+    expect([viewer, app.shows("text:This device")]).toEqual([viewer, false]);
+  }
+});
+
+test("a path without a measured latency shows its mode alone, never 1ms", async () => {
+  const nav = navigator();
+  nav.devices = nav.devices.map(device =>
+    // An older host sends 0 until the first ping of a fresh direct connection.
+    (device as { deviceId?: string }).deviceId === "dev-b"
+      ? { ...device, route: { kind: "direct_ipv4", latencyMs: 0 } }
+      : device);
+  const { app } = await openFleet(nav);
+  await app.waitFor("id:sidebar-device-dev-route-dev-b");
+  expect(app.shows("text:P2P")).toBe(true);
+  expect(app.texts().some(text => /\d+ms/.test(text))).toBe(false);
+});
+
 test("temporary dev route tag shows LAN/P2P/Relay and latency on the right side of peer device headers", async () => {
   const nav = navigator();
   nav.devices = nav.devices.map(device => {
@@ -1077,4 +1175,55 @@ test("leading active sessions stay visible past the 3-row preview and collapsed 
   await app.hover("text:Workspaces");
   await app.waitFor("id:sidebar-workspace-active-mark-ws-active");
   expect(app.shows("label:sidebar-workspace-ws-active >> label:Needs you")).toBe(true);
+});
+
+test("detached jobs only offer remote destinations, use managed worktrees and lock a pending submit", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"]!;
+  let release!: () => void;
+  let started!: () => void;
+  const pending = new Promise<void>(resolve => { started = resolve; });
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action?: string; request?: { target?: { connectionId: string } } };
+    if (action === "dispatch_probe_target" && request?.target?.connectionId === "conn-2") {
+      return { ok: false, error: "OpenBitFun CLI dispatch runner is not installed on this device" };
+    }
+    if (action !== "dispatch_submit") return invoke(data);
+    return new Promise(resolve => {
+      release = () => resolve(invoke(data));
+      started();
+    });
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await showDevices(app);
+  await app.press("sidebar-device-actions-local");
+  await app.press("device-jobs-local");
+  await app.press("dispatch-form-toggle");
+  await app.waitFor("dispatch-source-workspace");
+  expect(app.shows("dispatch-workspace")).toBe(false);
+  await app.press("dispatch-target-select");
+  expect(app.shows("dispatch-target-local")).toBe(false);
+  await app.press("label:dispatch-target-ssh:conn-2");
+  await app.waitFor("dispatch-probe-retry");
+  expect(app.texts().some(line => line.includes("Install it there and retry."))).toBe(true);
+  expect(app.shows("dispatch-workspace")).toBe(false);
+  expect(app.enabled("dispatch-submit")).toBe(false);
+  await app.press("dispatch-target-select");
+  await app.press("label:dispatch-target-ssh:conn-1");
+  await app.type("dispatch-prompt", "Run the test suite");
+  const press = app.press("dispatch-submit");
+  await Promise.race([pending, press]);
+  try {
+    await app.waitFor("dispatch-submitting");
+    expect(app.shows("dispatch-probe-status")).toBe(false);
+    expect(app.enabled("dispatch-submit")).toBe(false);
+  } finally {
+    release();
+    await press;
+  }
+  await app.waitFor("dispatch-form-toggle");
+  expect(backend.submittedDispatch()).toMatchObject({
+    target: { kind: "ssh", connectionId: "conn-1", workspacePath: "" },
+    sourceWorkspaceId: "workspace-1",
+  });
 });

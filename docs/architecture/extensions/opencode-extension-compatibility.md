@@ -33,7 +33,7 @@ package plugin 执行子集以 [Plugin Host 当前实现](plugin-runtime-design.
 - 终端插件接口以 [`packages/plugin/src/tui.ts`](https://github.com/anomalyco/opencode/blob/4da7bb44c84e013fa53e9c5d02ac753d1435c81a/packages/plugin/src/tui.ts) 为准；
 - 终端插件行为说明以 [`tui-plugins.md`](https://github.com/anomalyco/opencode/blob/4da7bb44c84e013fa53e9c5d02ac753d1435c81a/packages/opencode/specs/tui-plugins.md) 为准。
 
-稳定兼容只固定 `v1.18.9` 的公开文档、接口源码和样例；开发及 `v2` 提交仅用于发现未来差异，不进入当前承诺。升级时必须
+稳定兼容基线文档固定到 `v1.18.9`（提交 `4da7bb44c84e013fa53e9c5d02ac753d1435c81a`）的公开文档、接口源码和样例；开发及 `v2` 提交仅用于发现未来差异，不进入当前承诺。注意：当前已落地的受管 Bun Plugin Host（`src/apps/extension-host`）实际固定 `@opencode-ai/plugin` 与 `@opencode-ai/sdk` 为 `1.17.18`（`OPENCODE_COMPATIBILITY_VERSION = "1.17.18"` / `OPENCODE_VERSION = "1.17.18"`），待完成对 `v1.18.9` 的逐项核对后再同步升级依赖版本。升级时必须
 重新比较实际消费的文件和行为，不能沿用本次结论。
 
 ### 1.1 差异类型
@@ -72,12 +72,13 @@ OpenCode，和 OpenCode 配置/插件进入 OpenBitFun 是两个独立验收方�
   非执行内容转为 OpenBitFun 原生配置的可选快照，不是 OpenCode 项目可用或插件执行的前置条件。
 - Desktop、TUI、Peer Host 与只读 Server 使用同一组版本化控制 DTO。这组 DTO 只包含彼此独立的生命周期、Host 能力、恢复动作、
   `Refresh/SetSourceEnabled/SetSafeMode`，不携带 OpenCode 私有数据；审批和冲突仍归 Tool/Subagent/MCP 等能力归属模块。
-- 第一条执行完整流程已覆盖官方复数目录和源码验证过的单数目录中的受支持单文件 `.js` standalone tool；`.ts`、模块依赖、
-  package plugin、完整配置、Hook 和 TUI 插件入口仍只识别或延后。当前范围和完整兼容目标必须分别表达，不能用
-  一个 JS fixture 宣称 OpenCode runtime 完整兼容。
-- 当前 standalone Tool 使用本机 Node.js 验证受限 JS 子集，并在 Desktop 与交互式 TUI（ChatMode）显示运行时和无 OS 沙箱边界；
-  脚本 worker 与 local stdio MCP 已共享跨平台进程树回收。OpenCode v2 的 Node SEA 前瞻证明 Node 是可行执行路线，但其
-  Bun 编译路径仍存在；OpenBitFun 后续 TypeScript/Zod、`$` 与包依赖必须按固定样例选择脚本执行后端，不能提前把 Bun 或 Node 固化进插件内部 ABI。HarmonyOS PC 原生 CLI/TUI 必须按
+- 当前已落地的生产执行路径包含两条彼此独立的运行边界，外加一条 legacy 静态预览边界：
+  1) **Standalone `.js` Tool（`ScriptToolRuntime` / `NodeScriptToolRuntime`）**：已覆盖官方复数目录和源码验证过的单数目录中的受支持单文件 `.js` standalone tool，使用本机 Node.js 验证受限 JS 子集，并在 Desktop 与交互式 TUI（ChatMode）显示运行时和无 OS 沙箱边界；
+  2) **受管 package plugin（`HookFunctionRuntime` + `openbitfun-opencode-plugin-host` + `src/apps/extension-host` + `core/src/plugin_host.rs`）**：已在 Desktop、CLI 和 app-server 生产路径中运行配置显式声明的 OpenCode Server package plugin（详见 2.1 节），覆盖 `config` Hook、插件 `tool` map、`dispose`、`tool.execute.before`/`tool.execute.after`、反向 `metadata`/`ask`、插件内 `client` / 回环 `serverUrl` gateway 与 `$`；
+  3) **Legacy `openbitfun.plugin.json`（`PluginRuntimeClient` + `core/src/plugin_runtime.rs`）**：仅继续服务原有托管包静态预览路径，不承载受管 package plugin 数据面。
+
+  `.ts` 与含模块依赖的 standalone tool、自动插件目录发现、其余稳定 Hook（`event`/`auth`/`provider`/`chat.*`/`permission.ask`/`command.execute.before`/`shell.env`/`tool.definition`）、完整配置/远程来源与 TUI 插件入口仍只识别、未实现或延后。当前范围和完整兼容目标必须分别表达，不能由已交付切片宣称 OpenCode runtime 完整兼容。
+- 跨平台进程树回收由 `services-core`（`openbitfun_services_core::process_tree::ProcessTreeChild`）统一提供，当前脚本 worker、local stdio MCP 与受管 Bun Plugin Host 共享该进程树边界。OpenCode v2 的 Node SEA 前瞻证明 Node 是可行执行路线，但其 Bun 编译路径仍存在；OpenBitFun 保持内部端口（`ScriptToolRuntime`、`HookFunctionRuntime`）运行时中立，不把 Bun 或 Node 固化进插件内部 ABI。HarmonyOS PC 原生 CLI/TUI 必须按
   [平台专题](../platform-portability-design.md)独立取证，不包含 HarmonyOS 手机 Remote App。
 - 扩展调用必须有期限、取消、有界队列、大小检查和可观察的崩溃降级；更细的权限、沙箱和组织策略沿用现有控制点并延期
   单独设计，不在首条完整流程扩大接口。
@@ -99,16 +100,22 @@ app-server 复用同一条 Core 装配路径；每个本地 Session 在创建前
 Session 不在控制机回退执行插件。一个物理 Host 可以承载多个目录实例，实例和贡献都由
 `instance_id + generation_key + revision` 隔离。
 
-Desktop、CLI 和 app-server 的标准开发/构建命令都会先构建 `extension-host.js`；Desktop 包、CLI 产品包和
-app-server release 输出都把它放入 `resources/ext-host`。当前分发仍要求系统提供兼容的 `bun`（也可通过
+CLI 和 app-server 的标准开发/构建命令（`cli:dev`、`cli:build`、`server:dev`、`server:build`）会先执行
+`scripts/prepare-plugin-host.mjs`（`pnpm run plugin-host:prepare`）构建 `extension-host.js`；Desktop 打包流程
+（`scripts/desktop-nsh-package-common.mjs`）也会以 `--optional` 模式运行 `prepare-plugin-host.mjs` 并把产物打入
+`resources/ext-host`。但 Desktop 开发与未打包构建命令（`desktop:dev`、`desktop-nsh:build`）当前不会自动调用
+`prepare-plugin-host.mjs`（本地调试受管插件时需先显式运行 `pnpm run plugin-host:prepare`）。CLI 产品包、
+app-server release 输出与（在 Bun 可用且已生成产物时的）Desktop 包均将 `extension-host.js` 放入 `resources/ext-host`。
+当前分发仍要求系统提供兼容的 `bun`（也可通过
 `OPENBITFUN_BUN_COMMAND` 显式指定）；签名 Bun
 sidecar 尚未交付，因此安装包还不能宣称插件运行时完全自包含。恢复 Session 和 Host 崩溃后的同 Session 下一次提交
 都会重新 ensure 实际 execution root；Remote Session 继续保持不在控制机执行本地插件。
 
 Rust 侧只暴露一个类型化 `HookFunctionRuntime` 数据面，覆盖启动及完整注册快照、`tool.execute.before/after`、插件
 Tool 执行与取消、dispose，以及插件反向调用的 metadata/ask。OpenCode wire JSON 和 RPC lease 留在 adapter 内，
-当前 package-plugin 的逻辑代际与诊断由 Core lifecycle 接入既有 owner/read-only surface；`PluginRuntimeClient` 只继续
-服务 legacy managed-package 路径。`tool.execute.before` 先于 native `PreToolUse`，两者完成后
+当前 package-plugin 的逻辑代际与诊断由 Core lifecycle 接入既有 owner/read-only surface；`ScriptToolRuntime` /
+`NodeScriptToolRuntime` 仅服务 standalone `.js` tool，`PluginRuntimeClient` 只继续服务 legacy `openbitfun.plugin.json`
+静态预览路径。`tool.execute.before` 先于 native `PreToolUse`，两者完成后
 重新做 schema 和权限判断；Tool 只执行一次，`tool.execute.after` 再先于 native `PostToolUse`。运行型插件 Hook
 失败会停止当前有序 Hook 链；after 失败只把已执行结果标成错误并反馈给模型，不进入 Tool 重试。
 
@@ -155,7 +162,7 @@ output 作为模型展示结果，后续有真实消费方时再扩展小型展�
 | JSON、JSONC、环境变量、文件引用 | 转换参数 + 明确降级 | 主要本地来源已实现 | 可主要适配 | OC-R1 | 已支持全局/项目 JSON/JSONC、`XDG_CONFIG_HOME`、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`、`OPENCODE_CONFIG_CONTENT` 与项目配置禁用；inline 内容有界且使用脱敏虚拟来源标识。完整配置 schema、配置变量替换、remote/managed 来源仍未实现 | [解析与鲁棒性](opencode-config-assets-adapter-design.md#4-解析与鲁棒性) |
 | 独立 `tui.json/jsonc` | 融合现有能力 + 转换参数 | 未实现 | 可完整适配 | OC-R1 | 按 global、`OPENCODE_TUI_CONFIG`、project、`.opencode` 独立顺序加载，不能复用主配置优先级 | [TUI 来源](opencode-config-assets-adapter-design.md#32-tui-独立来源顺序) |
 | Rules / Instructions | 转换参数 | 部分实现：完整本地配置顺序下的文件与 glob | 可完整适配 | OC-R1 | OpenCode adapter 已读取用户全局 `AGENTS.md`/Claude fallback，并按 OpenCode 的全局文件覆盖、后续本地来源去重追加规则合并 `instructions`；相对路径从 opened directory 向 project boundary 查找，禁用项目配置时回到用户配置根。Product Assembly 在 Codex/Claude 用户来源与项目来源之前合成并去重。远程 URL 与 managed/organization policy 仍未实现 | [声明式资产](opencode-config-assets-adapter-design.md#5-声明式资产映射) |
-| Agents / Modes | 融合现有能力 + 转换参数 | 部分实现：静态 Agent 安全子集、role 投影、模型/profile 绑定与 Agent-local 权限约束 | 可主要适配 | OC-R1 | 已支持当前生产 V1 与 Core V2 的已验证安全子集、全局/项目 Markdown 和 JSON/JSONC、`primary/subagent/all`、description、模型/variant 意图和工具映射；同一 workspace route/generation registry 向 Web/TUI 主选择器和 fresh Task 投影，复用审批、冲突、更新、撤下与调用租约。未声明模型继承当前/父 Session，显式模型作为新主 Session 默认值且之后可修改；不维护厂商别名、质量推断或自动 fallback。V1/V2 生命周期与有序权限规则保持原语义，主 Agent 的外部 ask/deny 约束也进入子委派 ceiling。legacy mode、root ambient permission、V1 歧义 pattern、OpenCode task target 过滤、options、采样与续接仍明确阻断或降级 | [Agents 与 Skills](opencode-config-assets-adapter-design.md#52-agentsmodes-与-skills) |
+| Agents / Modes | 融合现有能力 + 转换参数 | 部分实现：静态 Agent 安全子集、role 投影、模型/profile 绑定与 Agent-local 权限约束 | 可主要适配 | OC-R1 | 已支持当前生产 V1 与 Core V2 的已验证安全子集、全局/项目 Markdown 和 JSON/JSONC、`primary/subagent/all`、description、模型/variant 意图和工具映射；同一 workspace route/generation registry 向 NSH UI / TUI 主选择器和 fresh Task 投影，复用审批、冲突、更新、撤下与调用租约。未声明模型继承当前/父 Session，显式模型作为新主 Session 默认值且之后可修改；不维护厂商别名、质量推断或自动 fallback。V1/V2 生命周期与有序权限规则保持原语义，主 Agent 的外部 ask/deny 约束也进入子委派 ceiling。legacy mode、root ambient permission、V1 歧义 pattern、OpenCode task target 过滤、options、采样与续接仍明确阻断或降级 | [Agents 与 Skills](opencode-config-assets-adapter-design.md#52-agentsmodes-与-skills) |
 | Skills | 转换参数 | 部分实现：标准根、本地配置根与标准用户根变化失效 | 可完整适配 | OC-R2 | 现有 Registry 除标准用户/项目根外，也通过 `openbitfun-core/external_sources` 组合边界按 OpenCode 配置来源顺序累加 V1 `skills.paths` 与当前迁移后的本地字符串数组；仅接受项目根/用户目录内的本地目录并做有界递归发现。与 workspace 无关的标准用户根复用版本化快照，文件变化使其失效并在下一次发现时重建；OpenCode 配置根因作用域依赖当前 workspace 而保持按请求统一发现，标准项目根与 Remote 项目来源也仍按请求读取。同 scope 配置根覆盖标准 OpenCode 根，但不重排更早的 OpenBitFun/Claude/Codex/Cursor 来源。URL、下载/缓存、完整 allow/deny/ask 顺序及外部来源策略仍未实现 | [Agents 与 Skills](opencode-config-assets-adapter-design.md#52-agentsmodes-与-skills) |
 | References | 融合现有能力 + 转换参数 | 部分实现：本地目录与既有 Workspace 消费点 | 可主要适配 | OC-R2 | 已按统一的 OpenCode 本地配置来源顺序解析 `references`/旧 `reference` 的本地 path、description/hidden，相同 alias 后者覆盖；通过独立生命周期协调器与 OpenBitFun 原生关联目录合成 native-first 有效快照，接入关联目录弹窗和既有 `@` 目录选择器。外部声明不自动进入 Prompt、不授予文件权限；Git、Remote、下载/缓存明确不支持且不做临时实现 | [References](opencode-config-assets-adapter-design.md#521-references) |
 | Commands | 补扩展接口 + 转换参数 | 部分实现：prompt、本地文本文件、经审阅的 shell 上下文与显式 Subagent 委派 | 可完整适配 | OC-R2 | 已支持全局/项目 JSON、JSONC、Markdown 命令、参数展开、动态目录、刷新和显式冲突选择；模板中的静态 workspace 相对 `@file` 可在调用时有界读取，`!shell` 经精确计划审阅后仅把 stdout 加入 Prompt，静态计划可记住、参数相关计划仅可单次运行。仅 `agent` 加缺省/`true` 的 `subtask` 可委派给同 workspace、同 OpenCode 生态、已审批且仍有效的精确 Subagent，并复用现有 fresh Task 生命周期；shell 与委派的组合、`model`、`variant`、`subtask: false`、隐式默认 Agent、Remote 与附件上下文保持受限，不回退到当前 Agent 或本机执行 | [Commands](opencode-config-assets-adapter-design.md#53-commands) |
@@ -328,7 +335,7 @@ worker。授权在准备前、准备后 import 前、load 后注册前和每次 
 会立即撤下该脚本路由并标记 `load_failed`，不回退同名内置/MCP 实现，也不自动重放；下一次 Tool Catalog 暴露前
 只消费一次恢复预算，仍失败则等待显式刷新或来源变化，不形成重启风暴。
 
-当前脚本 worker 与 local stdio MCP 统一通过 `services-integrations` 的进程树边界启动：Unix 以独立 process group
+当前脚本 worker、local stdio MCP 与受管 Bun Plugin Host（`openbitfun-opencode-plugin-host`）统一通过 `services-core`（`openbitfun_services_core::process_tree::ProcessTreeChild`）的进程树边界启动：Unix 以独立 process group
 完成宽限终止和强制回收，Windows 在子进程恢复前附着 kill-on-close Job Object，附着失败则不运行。这解决了受管
 后代在取消、崩溃或应用退出后的常规回收，但不限制文件、网络、CPU、内存或可逃逸行为，仍不构成安全沙箱。
 

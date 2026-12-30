@@ -237,6 +237,9 @@ impl ComputerUseTool {
 
     /// Tool description when the primary model is **text-only** (no `screenshot` / JPEG workflow).
     fn description_text_only() -> String {
+        if cfg!(target_env = "ohos") {
+            return Self::harmonyos_description(false);
+        }
         let os = Self::host_os_label();
         let keys = Self::key_chord_os_hint();
         format!(
@@ -611,6 +614,10 @@ Use ExecCommand for genuine shell work, never ad hoc GUI capture, clipboard or i
         let mut schema = self.input_schema();
         let properties = schema["properties"].as_object_mut().expect("object schema");
         properties.retain(|key, _| {
+            #[cfg(target_env = "ohos")]
+            if matches!(key.as_str(), "target_text" | "target_match_index") {
+                return true;
+            }
             matches!(
                 key.as_str(),
                 "action"
@@ -693,6 +700,8 @@ Use ExecCommand for genuine shell work, never ad hoc GUI capture, clipboard or i
             "type_text",
             "scroll",
         ];
+        #[cfg(target_env = "ohos")]
+        actions.extend(["move_to_target", "click_target", "list_displays"]);
         if vision {
             actions.extend(["screenshot", "app_drag", "mouse_move", "drag"]);
         } else {
@@ -890,6 +899,19 @@ Use ExecCommand for genuine shell work, never ad hoc GUI capture, clipboard or i
                         .or_insert_with(|| json!(desc));
                 }
             }
+        }
+        #[cfg(target_env = "ohos")]
+        {
+            properties["action"]["description"] = json!("Use describe_screen for OCR, move_to_target or click_target for visible text, and foreground controls on the shared display. Window and accessibility actions are unavailable.");
+            properties["mode"]["description"] = json!("Choose observe for capture or foreground for input. HarmonyOS cannot run background control.");
+            properties["app"]["description"] =
+                json!("Omit app on HarmonyOS. Only the shared display is available.");
+            properties["keys"]["description"] = json!(Self::key_chord_os_hint());
+            properties["app_name"]["description"] = json!("open_app accepts a HarmonyOS bundle name or bundle/ability in foreground mode. Launch without activation is unavailable.");
+            properties["target_text"]["description"] =
+                json!("Visible OCR text for move_to_target or click_target.");
+            properties["target_match_index"]["description"] =
+                json!("Optional one-based index among OCR matches.");
         }
         schema
     }
@@ -1367,6 +1389,7 @@ Use ExecCommand for genuine shell work, never ad hoc GUI capture, clipboard or i
     /// Runtime host OS label for tool description (desktop session matches this process).
     fn host_os_label() -> &'static str {
         match std::env::consts::OS {
+            "linux" if cfg!(target_env = "ohos") => "HarmonyOS",
             "macos" => "macOS",
             "windows" => "Windows",
             "linux" => "Linux",
@@ -1376,11 +1399,27 @@ Use ExecCommand for genuine shell work, never ad hoc GUI capture, clipboard or i
 
     fn key_chord_os_hint() -> &'static str {
         match std::env::consts::OS {
+            "linux" if cfg!(target_env = "ohos") => "Use key_chord with control, alt, shift or meta before the main key. type_text replaces the system clipboard and sends Ctrl+V.",
             "macos" => "macOS app_key_chord uses command/option/control/shift. Global key_chord and paste require foreground mode; clipboard_get/clipboard_set do not change focus.",
             "windows" => "Windows background typing requires a native Edit or RichEdit field. Scroll at an observed scrollable node or, on background-image-scroll-v1 hosts, an observed image point. Use observed buttons for submission. Keyboard chords require foreground control, activate_app and a separate key_chord with control, alt, shift or win.",
             "linux" => "Linux background actions use AT-SPI semantic nodes; text insertion requires an observed EditableText node in focus. Arbitrary background coordinates and app_key_chord are unavailable. Portal keyboard input requires foreground mode and uses control, alt, shift, meta/super.",
             _ => "Match modifiers to the host OS. Use app-scoped capabilities where available; global seat input requires foreground mode; clipboard_get/clipboard_set do not change focus.",
         }
+    }
+
+    fn harmonyos_description(vision: bool) -> String {
+        let observation = if vision {
+            "Use screenshot for pixels, list_displays for display geometry and describe_screen for visible OCR text. Use get_app_state with zoom and a fresh screenshot_id for a closer view. Use global display coordinates for mouse_move and drag."
+        } else {
+            "This is a text-only model. Use describe_screen for OCR text. get_app_state requires an accessibility tree for text-only observations. Do not guess unseen pixels."
+        };
+        format!(
+            "Desktop control on {}. Prefer OpenBitFunControl for product operations, ControlHub for web pages and MiniAppBrowser for MiniApps. Use ExecCommand for shell work only. \
+Start with start_control(mode=observe) for capture or start_control(mode=foreground) for user-authorized input. If the user requires background-only work, report that it is unavailable. Respect Stop and permission denial. \
+{} Omit app. The shared display supports foreground click_target and move_to_target with target_text, click at the current pointer, scroll, key_chord and type_text. {} \
+Window discovery, app_click, app_batch and accessibility trees are unavailable. Verify focus and content before submitting, verify the result and never replay uncertain input. End with stop_control.",
+            Self::host_os_label(), observation, Self::key_chord_os_hint()
+        )
     }
 
     async fn find_text_on_screen(
@@ -1823,6 +1862,9 @@ impl Tool for ComputerUseTool {
     }
 
     async fn description(&self) -> OpenBitFunResult<String> {
+        if cfg!(target_env = "ohos") {
+            return Ok(Self::harmonyos_description(true));
+        }
         let os = Self::host_os_label();
         let keys = Self::key_chord_os_hint();
         Ok(format!(
@@ -3399,7 +3441,11 @@ impl ComputerUseTool {
                 let windowless = result.success && result.window_count == Some(0);
                 let target_unresolved = result.success
                     && (result.process_id.is_none() || result.window_count.is_none() || windowless);
-                let next_step = if target_unresolved {
+                let stage_launch = cfg!(target_env = "ohos")
+                    && result.launch_path.as_deref() == Some("startAbility");
+                let next_step = if target_unresolved && stage_launch {
+                    Some("HarmonyOS accepted the launch request. Use describe_screen to verify visible content and focus before input. No window identity is available.".to_string())
+                } else if target_unresolved {
                     Some(format!(
                         "The launch request for '{}' succeeded (reported PID {}), but its task window is not resolved. \
 On window-target-v1 hosts use list_windows with query set to the application or task title (it matches helper processes too) and select the observed pid and window_id by title/content; a helper or another process may own the UI. \
@@ -3437,7 +3483,9 @@ Do not send screen-coordinate clicks without an observed window or report launch
                 )
                 .await;
                 if target_unresolved {
-                    body["recommended_next_action"] = json!(if host_ref
+                    body["recommended_next_action"] = json!(if stage_launch {
+                        "describe_screen"
+                    } else if host_ref
                         .control_snapshot()
                         .capabilities
                         .iter()

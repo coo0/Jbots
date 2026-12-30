@@ -39,6 +39,9 @@ pub struct HeartbeatRequest {
     /// True advertises DNS PatchConfig support. Offline metadata leaves it unset.
     #[prost(bool, optional, tag = "13")]
     pub support_dns_config_patch: ::core::option::Option<bool>,
+    /// GetConfig returns saved port-forward comments; older peers omit this bit.
+    #[prost(bool, tag = "14")]
+    pub support_port_forward_comments: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct HeartbeatResponse {

@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::dto::*;
+use crate::remote_desktop::is_local_desktop_setting;
 use crate::remote_surface::{
     fleet_route, is_fleet_verb, owner_key_value, FleetEntity, FleetRoute, PeerHostCapability,
 };
@@ -123,6 +124,31 @@ pub fn compare_workspaces_with_activity(
     b_latest: u64,
 ) -> Ordering {
     compare_workspaces_with_activity_rank(a, 0, a_latest, b, 0, b_latest)
+}
+
+impl WorkspaceSort {
+    /// Refine the default navigator order without moving pinned assistants.
+    /// Equal keys retain their default order, including rows from older owners.
+    pub fn apply<T>(self, rows: &mut [T], fields: impl Fn(&T) -> (bool, &str, Option<i64>)) {
+        if self == Self::Recent {
+            return;
+        }
+        let start = rows.iter().take_while(|row| fields(row).0).count();
+        rows[start..].sort_by(|a, b| {
+            let (_, name_a, created_a) = fields(a);
+            let (_, name_b, created_b) = fields(b);
+            match self {
+                Self::NameAsc => name_a.to_lowercase().cmp(&name_b.to_lowercase()),
+                Self::NameDesc => name_b.to_lowercase().cmp(&name_a.to_lowercase()),
+                Self::CreatedAsc => created_a
+                    .is_none()
+                    .cmp(&created_b.is_none())
+                    .then(created_a.cmp(&created_b)),
+                Self::CreatedDesc => created_b.cmp(&created_a),
+                Self::Recent => Ordering::Equal,
+            }
+        });
+    }
 }
 
 fn compare_workspaces(a: &FleetWorkspace, b: &FleetWorkspace) -> Ordering {
@@ -619,6 +645,11 @@ impl FleetCallRefusal {
             Self::DeviceOutdated { device_id } => {
                 format!("{device_id} must be updated before it can be operated from here")
             }
+            Self::NestedCall { command } if is_local_desktop_setting(command) => {
+                format!(
+                    "'{command}' requires a direct local call and cannot be wrapped in fleet_call"
+                )
+            }
             Self::NestedCall { command } => {
                 format!("'{command}' is a fleet verb and cannot be wrapped in fleet_call")
             }
@@ -641,7 +672,7 @@ pub enum FleetCallVerdict {
 
 /// Decide a `fleet_call` on the runtime host `self_device_id`.
 ///
-/// Order: fleet verbs are refused (`fleet_nested_call`); `EntryLocal`
+/// Order: fleet verbs and device login settings cannot be nested. Other `EntryLocal`
 /// commands without a foreign target run here; the target is the given one
 /// (checked against the owner of a `ByOwner` id, never silently replaced) or
 /// the single indexed owner; a target that is this host runs here; any other
@@ -652,7 +683,9 @@ pub fn fleet_call_verdict(
     index: &dyn FleetOwnerIndex,
 ) -> FleetCallVerdict {
     let command = request.command.as_str();
-    if is_fleet_verb(command) {
+    // Refuse before resolving even an explicit remote target: the remote
+    // machine must never receive credentials merely to reject the command.
+    if is_fleet_verb(command) || is_local_desktop_setting(command) {
         return FleetCallVerdict::Refuse(FleetCallRefusal::NestedCall {
             command: command.to_string(),
         });
@@ -1573,6 +1606,32 @@ mod tests {
             FleetCallVerdict::Forward { target: "b".into() },
             "the other device answers with its own refusal"
         );
+    }
+
+    #[test]
+    fn unlock_settings_cannot_be_routed_even_to_an_explicit_peer() {
+        for command in [
+            "remote_desktop_set_unlock",
+            "remote_desktop_unlock_status",
+            "remote_desktop_local_setup",
+            "permission_guide",
+        ] {
+            for target in [None, Some("a"), Some("b"), Some("off")] {
+                let request = call(
+                    target,
+                    command,
+                    json!({"request": {"password": "test-only"}}),
+                );
+                assert!(!format!("{request:?}").contains("test-only"));
+                let wire = serde_json::to_value(&request).unwrap();
+                assert_eq!(wire["args"]["request"]["password"], "test-only");
+                let decision = fleet_call_verdict("a", &request, &index());
+                assert!(matches!(
+                    decision,
+                    FleetCallVerdict::Refuse(FleetCallRefusal::NestedCall { .. })
+                ));
+            }
+        }
     }
 
     #[test]

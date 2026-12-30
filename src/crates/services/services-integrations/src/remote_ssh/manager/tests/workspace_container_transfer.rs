@@ -182,6 +182,47 @@ async fn workspace_container_write_stops_after_signal_between_staging_and_commit
 
 #[cfg(unix)]
 #[tokio::test]
+async fn workspace_file_range_reads_binary_chunks_through_the_shell_adapter() {
+    const CHUNK: usize = 2 * 1024 * 1024;
+    let temp = tempfile::tempdir().unwrap();
+    let (manager, _) = shell_workspace_provider_fixture(temp.path()).await;
+    let files = crate::remote_ssh::RemoteFileService::new(Arc::new(tokio::sync::RwLock::new(
+        Some(manager),
+    )));
+    let id = "workspace-shell-fixture";
+    let path = temp.path().join("包 ' with\\name\n$(echo wrong).bin");
+    let path = path.to_str().unwrap();
+    let payload: Vec<u8> = (0..CHUNK + 101).map(|i| (i % 251) as u8).collect();
+    std::fs::write(path, &payload).unwrap();
+
+    for (offset, limit) in [
+        (0, CHUNK),
+        (CHUNK, CHUNK),
+        (CHUNK - 7, 11),
+        (CHUNK + 20, 1),
+        (payload.len(), CHUNK),
+        (payload.len() + 9, 1),
+        (1, 0),
+    ] {
+        let bytes = files
+            .read_file_range(id, path, offset as u64, limit as u64)
+            .await
+            .unwrap();
+        let expected = &payload[offset.min(payload.len())..(offset + limit).min(payload.len())];
+        assert!(
+            bytes == expected,
+            "Incorrect range at {offset} with limit {limit}"
+        );
+    }
+    assert!(files
+        .read_file_range(id, temp.path().to_str().unwrap(), 1, 10)
+        .await
+        .is_err());
+    assert!(files.read_file_range(id, path, 1, u64::MAX).await.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn workspace_container_reader_streams_bytes_and_checks_exit_status() {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let transport = crate::remote_ssh::WorkspaceStdio::spawn_local_process(
@@ -267,7 +308,14 @@ async fn workspace_container_clipboard_upload_waits_for_write_and_never_replaces
     assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
     assert!(staged.is_dir());
     let numbered = stage.join("folder (1)");
-    fs.rename(&path(&staged), &path(&numbered)).await.unwrap();
+    fs.rename_new(&path(&staged), &path(&numbered))
+        .await
+        .unwrap();
+    assert!(fs
+        .rename_new(&path(&numbered), &path(&destination))
+        .await
+        .is_err());
+    assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
     fs.rename_new(&path(&numbered), &path(&root.join("folder (1)")))
         .await
         .unwrap();
@@ -276,4 +324,34 @@ async fn workspace_container_clipboard_upload_waits_for_write_and_never_replaces
         bytes
     );
     assert!(root.join("folder (1)/empty").is_dir());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_container_directory_creation_is_exclusive() {
+    use openbitfun_runtime_ports::WorkspaceFileSystem;
+    let temp = tempfile::tempdir().unwrap();
+    let (manager, fs) = shell_workspace_provider_fixture(temp.path()).await;
+    let root = temp.path().canonicalize().unwrap();
+    let path = |p: &std::path::Path| p.to_str().unwrap().to_owned();
+    let existing = root.join("existing");
+    fs.create_dir_new(&path(&existing)).await.unwrap();
+    let error = fs.create_dir_new(&path(&existing)).await.unwrap_err();
+    assert!(error.to_string().contains("FILE_ALREADY_EXISTS"), "{error}");
+    let file = root.join("existing-file");
+    std::fs::write(&file, b"keep").unwrap();
+    let error = fs.create_dir_new(&path(&file)).await.unwrap_err();
+    assert!(error.to_string().contains("FILE_ALREADY_EXISTS"), "{error}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+    let nested = root.join("parent/child");
+    assert!(fs.create_dir_new(&path(&nested)).await.is_err());
+    assert!(!root.join("parent").exists());
+    let service = crate::remote_ssh::RemoteFileService::new(std::sync::Arc::new(
+        tokio::sync::RwLock::new(Some(manager)),
+    ));
+    service
+        .create_dir_with_parents("workspace-shell-fixture", &path(&nested))
+        .await
+        .unwrap();
+    assert!(nested.is_dir());
 }

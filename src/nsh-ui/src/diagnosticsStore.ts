@@ -10,7 +10,7 @@
 
 import { signal } from "nsh";
 import { fleetActive, invokeCommand } from "./bridge";
-import { tr } from "./i18n";
+import { localizeHostError, tr } from "./i18n";
 import { isDeviceOnThisMachine } from "./shared/deviceScope";
 import { deviceContext, runStep } from "./state";
 
@@ -118,28 +118,25 @@ export async function exportDiagnosticsBundle(): Promise<void> {
   loggingBusy.set("export");
   loggingNotice.set("");
   const target = deviceContext();
-  const route = fleetActive() && target ? { target } : undefined;
+  const route = fleetActive() && target ? { target, requireFleet: true } : undefined;
+  const local = isDeviceOnThisMachine(target);
   try {
     const result = await invokeCommand<Record<string, unknown>>("export_diagnostics_bundle", {}, route);
-    const bundlePath = readString(result, ["bundlePath", "bundle_path"]);
-    if (bundlePath && isDeviceOnThisMachine()) {
+    const bundlePath = readString(result ?? {}, ["bundlePath", "bundle_path"]);
+    if (!bundlePath.trim()) throw new Error(tr("files.downloadIncomplete"));
+    if (local) {
       loggingNotice.set(`Exported ${bundlePath}`);
-      await invokeCommand<unknown>("reveal_in_explorer", { path: bundlePath }).catch(() => null);
-    } else if (bundlePath) {
+      await invokeCommand<unknown>("reveal_in_explorer", { path: bundlePath }, route).catch(() => null);
+    } else {
       const { downloadHostFileToController } = await import("./fileStore");
       const delivered = await downloadHostFileToController(bundlePath, route);
-      loggingNotice.set(
-        delivered?.savedPath
-          ? tr("files.downloadSaved", { path: delivered.savedPath })
-          : delivered?.mode === "save"
-            ? tr("files.downloadStarted", { name: delivered.fileName })
-            : `Exported ${bundlePath}`,
-      );
-    } else {
-      loggingNotice.set("Bundle exported");
+      if (!delivered) return;
+      loggingNotice.set(delivered.savedPath
+        ? tr("files.downloadSaved", { path: delivered.savedPath })
+        : tr(delivered.mode === "share" ? "files.shared" : "files.downloadStarted", { name: delivered.fileName }));
     }
   } catch (error) {
-    loggingNotice.set(error instanceof Error ? error.message : String(error));
+    loggingNotice.set(localizeHostError(error));
   } finally {
     loggingBusy.set("");
   }

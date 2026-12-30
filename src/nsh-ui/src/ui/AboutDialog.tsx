@@ -12,7 +12,7 @@ import { localizeHostError, tr } from "../i18n";
 import { compactLayout, controlHeight, palette, radii, space, textStyle, uiFontWeight } from "../theme";
 import { Spinner } from "./motion";
 import { ModalDialog, pushToast } from "./overlays";
-import { Button, IconButton, SkeletonBlock, StatusDot, ToggleSwitch } from "./primitives";
+import { Button, IconButton, LoadingSpinner, StatusDot, ToggleSwitch } from "./primitives";
 import { controllerPort } from "../controller/controllerPort";
 import { desktopArtwork } from "../productArtwork";
 import { OpenBitFunLogoMark } from "./studio";
@@ -500,7 +500,7 @@ function AboutFactsPanel(props: AboutDialogProps) {
               </Text>
             }
           >
-            <SkeletonBlock width={space.x5l} height={space.md} />
+            <LoadingSpinner style={{ minHeight: space.lg }} />
           </If>
           <If when={Boolean(state()) && phase() === "checking"}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.chip }}>

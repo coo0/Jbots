@@ -14,6 +14,7 @@ import { sessionsWithUnsavedBoards } from "./sessionWhiteboard";
 import { sessionsWithDrafts } from "./composerDraftStore";
 import { localDeviceId } from "./devicePrefsStore";
 import { fleetDevices, reconcileLiveSessionTitle } from "./fleetStore";
+import { unnamedHostLabel } from "./shared/deviceScope";
 import type { FleetDevice, FleetRouteKind } from "./fleetTypes";
 import { tr } from "./i18n";
 import { resolveDefaultAgentMode } from "./agentModeStore";
@@ -421,12 +422,12 @@ function buildDeviceTree(): DeviceTreeNode[] {
         };
       });
   }
-  // One host, one device: this machine.
+  // One host, one device: this machine, or the one a browser or phone reached.
   const deviceId = localDeviceId() ?? "";
   return [
     {
       deviceId,
-      name: tr("device.thisDevice"),
+      name: unnamedHostLabel(),
       kind: "laptop",
       isClient: false,
       state: "online",

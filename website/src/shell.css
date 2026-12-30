@@ -11,3 +11,59 @@ body {
   );
   background-repeat: no-repeat;
 }
+
+/* The NSH shell locks body scrolling. Keep the HTML guide readable until
+   the runtime takes over, including when scripting is unavailable. */
+#playbook-reader {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  padding: 2rem max(1.25rem, (100% - 48rem) / 2) 4rem;
+  background: var(--openbitfun-color-surface-canvas);
+  font: 1rem/1.65 var(--openbitfun-font-family-sans);
+  overflow-wrap: anywhere;
+}
+
+#status[hidden] ~ #playbook-reader,
+#status.failed ~ #playbook-reader {
+  display: none;
+}
+
+#playbook-reader nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  font-size: 0.9rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+#playbook-reader a {
+  color: color-mix(in srgb, var(--openbitfun-color-link-default) 54%, var(--openbitfun-color-content-primary));
+  text-underline-offset: 0.2em;
+}
+
+#playbook-reader code {
+  background: var(--openbitfun-color-surface-workbench);
+  font: 0.92em var(--openbitfun-font-family-mono);
+  padding: 0.1rem 0.2rem;
+  border-radius: 0.25rem;
+}
+
+#playbook-reader h1 {
+  font-size: clamp(1.6rem, 4vw, 2.25rem);
+  line-height: 1.25;
+}
+
+#playbook-reader h2 {
+  margin: 1.75rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+#playbook-reader ul {
+  padding-inline-start: 1.5rem;
+}
+
+#playbook-reader li {
+  margin-block: 0.45rem;
+}

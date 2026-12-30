@@ -9,11 +9,14 @@ import { Application, isAvailable, Menu, Tray, Window, windows, type MenuItem, t
 import { CARD_WINDOW_PREFIX, PET_WINDOW_ID, startDesktopPresence } from "./desktopPresence";
 import { startMiniAppWindows } from "./miniAppWindows";
 import { COMPACT_CHAT_WINDOW_ID, startCompactChatWindow } from "./compactChatWindow";
+import { startPermissionGuideWindow } from "./permissionGuideWindow";
+import { remoteDesktopUiAvailable } from "./remoteDesktopStore";
+import { remoteDesktopWindowFocused, startRemoteDesktopWindow } from "./remoteDesktopWindow";
 import { compactChatMode, compactChatOpen } from "./miniAppChatBridge";
 import { setDesktopArtwork, type DesktopArtwork } from "./productArtwork";
 import { installProductLinks } from "./productLinks";
 import { setDesktopProductName, tr } from "./i18n";
-import { effectiveKeystroke, isCaretShortcut, keystrokeReservedHere, SHORTCUT_DEFINITIONS } from "./shortcutsStore";
+import { bindAppShortcut, effectiveKeystroke, isCaretShortcut, keystrokeReservedHere, SHORTCUT_DEFINITIONS, shortcutRecording } from "./shortcutsStore";
 import { layout, macWindowControlsInset, macWindowTitleBarHeight } from "./theme";
 import type { FileDialogOptions, ShellActions, WindowChromeSink, WindowShell } from "./windowShell";
 
@@ -21,12 +24,11 @@ export interface NshDesktopShellDeps {
   productLinks?: string;
   artwork?: DesktopArtwork;
   onReopen?: (listener: () => void) => () => void;
-  /**
-   * The folder picker. NSH has a file picker but no folder picker, so the
-   * native host supplies one; without it the picker is refused with a reason.
-   */
+  readPointer?: import("./windowShell").ReadDesktopPointer;
+  /** The desktop host returns the local path selected through NSH's native folder dialog. */
   pickDirectory?: (options: { title: string; defaultPath?: string }) => Promise<string | null>;
   saveTextFile?: NonNullable<WindowShell["textFileExport"]>["run"];
+  saveFileStream?: (optionsJson: string) => Promise<string>;
   saveBinaryFile?: NonNullable<WindowShell["binaryFileExport"]>["run"];
   /**
    * Native OS open/save file dialog returning host filesystem path(s) for
@@ -169,6 +171,7 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
   }
 
   function menuShortcut(id: string, fallback: string): string | undefined {
+    if (shortcutRecording()) return undefined;
     const def = SHORTCUT_DEFINITIONS.find(item => item.id === id);
     const chord = def ? effectiveKeystroke(def) : fallback;
     // Native menu accelerators can run before the field editor. Route navigation
@@ -176,7 +179,37 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
     return chord && !isCaretShortcut(chord) && !keystrokeReservedHere(chord) ? chord : undefined;
   }
 
+  // RichEditor passes unused chords to the keymap without trying the native
+  // menu. Keep the key binding under the menu effect so it follows remaps,
+  // recording and Remote Desktop focus. Only the keymap tracks editor focus.
+  function menuAction(id: string, label: string, fallback: string, onSelect: () => void): MenuItem {
+    const shortcut = menuShortcut(id, fallback);
+    if (shortcut) effect(() => bindAppShortcut(id, shortcut, onSelect));
+    return { label, shortcut, onSelect };
+  }
+
   function buildApplicationMenu(actions: ShellActions): MenuItem[] {
+    // While the standalone Remote Desktop window holds focus, strip OpenBitFun's
+    // Edit / File / View menu accelerators (Cmd+C/V/X/A/Z/S/W/N/O/B/J/, and Ctrl+`)
+    // so AppKit passes every shortcut straight into the remote desktop WebView.
+    if (remoteDesktopWindowFocused()) {
+      return [
+        {
+          label: tr("product.name"),
+          submenu: [
+            {
+              label: tr("shell.about.title"),
+              onSelect: () => {
+                ensureMainWindowVisible();
+                actions.about();
+              },
+            },
+            { type: "separator" },
+            { label: tr("shell.menu.quit"), role: "quit" },
+          ],
+        },
+      ];
+    }
     return [
       {
         label: tr("product.name"),
@@ -189,14 +222,10 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
             },
           },
           { type: "separator" },
-          {
-            label: tr("shell.menu.settings"),
-            shortcut: menuShortcut("scene.openSettings", "mod+,"),
-            onSelect: () => {
-              ensureMainWindowVisible();
-              actions.openSettings();
-            },
-          },
+          menuAction("scene.openSettings", tr("shell.menu.settings"), "mod+,", () => {
+            ensureMainWindowVisible();
+            actions.openSettings();
+          }),
           { type: "separator" },
           os === "macos" && { label: tr("shell.menu.hide"), role: "hide" },
           os === "macos" && { label: tr("shell.menu.hideOthers"), role: "hideOthers" },
@@ -208,14 +237,10 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       {
         label: tr("shell.menu.file"),
         submenu: [
-          {
-            label: tr("nav.newSession"),
-            shortcut: menuShortcut("chat.newSession", "mod+n"),
-            onSelect: () => {
-              ensureMainWindowVisible();
-              actions.newSession();
-            },
-          },
+          menuAction("chat.newSession", tr("nav.newSession"), "mod+n", () => {
+            ensureMainWindowVisible();
+            actions.newSession();
+          }),
           {
             label: tr("nav.newWorkspace"),
             onSelect: () => {
@@ -253,7 +278,7 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       {
         label: tr("shell.menu.view"),
         submenu: [
-          { label: tr("nav.toggleSidebar"), shortcut: menuShortcut("panel.toggleLeft", "mod+b"), onSelect: () => actions.toggleSidebar() },
+          menuAction("panel.toggleLeft", tr("nav.toggleSidebar"), "mod+b", () => actions.toggleSidebar()),
           { label: tr("shortcuts.action.sidePane"), shortcut: menuShortcut("panel.toggleRight", "mod+j"), onSelect: () => actions.toggleSidePane?.() },
           { label: tr("shortcuts.action.terminal"), shortcut: menuShortcut("panel.toggleTerminal", "ctrl+`"), onSelect: () => actions.toggleTerminal?.() },
           { type: "separator" },
@@ -367,6 +392,23 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       return deps.pickFileDialog(options);
     },
     textFileExport: deps.saveTextFile && { kind: "save", run: deps.saveTextFile },
+    streamFileExport: deps.saveFileStream && (async ({ title, fileName, size, read }) => {
+      const send = (message: object) => deps.saveFileStream!(JSON.stringify(message));
+      const id = await send({ action: "start", title, file_name: fileName, size });
+      if (!id) return "cancelled";
+      try {
+        for (let offset = 0; offset < size;) {
+          const chunk = await read(offset);
+          await send({ action: "write", id, offset, base64: chunk.base64 });
+          offset = chunk.next;
+        }
+        await send({ action: "finish", id });
+        return "saved";
+      } catch (error) {
+        await send({ action: "abort", id }).catch(() => undefined);
+        throw error;
+      }
+    }),
     binaryFileExport: deps.saveBinaryFile && { kind: "save", run: deps.saveBinaryFile },
     async appVersion() {
       return null;
@@ -393,6 +435,7 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       // native secondary windows of this app, installed here so they outlive
       // scenes and never exist on a phone or in a browser.
       const stopPresence = startDesktopPresence({
+        readPointer: deps.readPointer,
         showMain: () => restoreMainWindow(),
         openSession: target => {
           restoreMainWindow();
@@ -413,6 +456,8 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
         hideMain: () => hideMainWindow(),
         mainWindowBounds: () => mainWindow()?.state()?.bounds ?? null,
       });
+      const stopRemoteDesktopWindow = remoteDesktopUiAvailable() ? startRemoteDesktopWindow() : undefined;
+      const stopPermissionGuide = startPermissionGuideWindow();
       // In NSH window model v2, clicking the macOS Dock icon (or a second launch
       // on Windows/Linux) dispatches `reopen` instead of showing a hidden window
       // implicitly; restore and focus the main window (or active compact chat).
@@ -421,6 +466,8 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       // The secondary windows belong to the application. Its main UI can
       // remount while they are still open, including when it is hidden.
       const stopQuit = Application.on("quit", () => {
+        stopPermissionGuide();
+        stopRemoteDesktopWindow?.();
         stopCompactChat();
         stopMiniAppWindows();
       });

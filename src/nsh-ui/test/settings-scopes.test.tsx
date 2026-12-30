@@ -56,6 +56,8 @@ function fleetNavigator(peerCapabilities: string[] = ["fleet_v1"]) {
 interface SettingsOptions {
   /** The cloud agent's `superagent_status`; `null` makes it a node without the commands. */
   superagent?: Record<string, unknown> | null;
+  /** Who looks at the host (`installObpSocket.ts`); a browser tab by default. */
+  viewer?: "desktop" | "browser" | "phone";
   /** Opens the harness with the Super Agent UI gate on. */
   superAgentUi?: boolean;
   /** Optional custom invoke override run before default fixture dispatch. */
@@ -89,7 +91,9 @@ async function openSettings(options: SettingsOptions = {}, size: typeof DESKTOP 
     fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" },
     navigator: fleetNavigator(options.peerCapabilities),
   });
-  const app = await open(options.superAgentUi ? HARNESS_SUPER_AGENT : HARNESS, { ...size, host: { handlers: host.handlers } });
+  const app = await open(options.superAgentUi ? HARNESS_SUPER_AGENT : HARNESS, {
+    ...size, host: { handlers: host.handlers, params: { viewer: options.viewer ?? "browser" } },
+  });
   return { app, host, backend, superagentCalls };
 }
 
@@ -861,7 +865,7 @@ test("Devices renders five rows per page and folds offline devices, including a 
 });
 
 test("Account › Devices and chat apps lists the account's devices, this device's switch and one phone row", async () => {
-  const { app } = await openSettings();
+  const { app } = await openSettings({ viewer: "desktop" });
   await app.press("nav-settings-page-devices");
   await app.waitFor("account-device-dev-b");
   expect(app.shows("text:linux-box")).toBe(true);
@@ -880,6 +884,13 @@ test("Account › Devices and chat apps lists the account's devices, this device
   expect(app.shows("text:Allow other devices to control this device")).toBe(true);
   await app.press("account-open-on-phone");
   await app.waitFor("account-phone-sheet");
+  // The same page in a browser or on a phone: no row is the viewer's own machine.
+  for (const viewer of ["browser", "phone"] as const) {
+    const remote = await openSettings({ viewer });
+    await remote.app.press("nav-settings-page-devices");
+    await remote.app.waitFor("account-device-dev-a");
+    expect([viewer, remote.app.shows("text:This device")]).toEqual([viewer, false]);
+  }
 });
 
 test("Account › Devices places a rename button right next to each device name and renames via the shared dialog", async () => {
@@ -1066,6 +1077,126 @@ test("switching device scope guards unsaved drafts, masks secrets, and Default m
   await app.press("settings-unsaved-discard");
   await app.waitUntil(() => !app.shows("settings-unsaved-dialog"));
   await app.waitUntil(() => host.fleetCalls.some(call => call.target === "dev-b" && call.command === "get_config"));
+});
+
+test("Device archive searches all projects and scopes restore and delete to the filtered owner", async () => {
+  const workspaces = [
+    { workspaceId: "workspace-2", name: "Infra", location: "/srv/infra" },
+    { workspaceId: "closed", name: "Research", location: "host · /srv/research" },
+  ];
+  let rows = [
+    { workspaceId: "workspace-2", sessionId: "same", sessionName: "Same title" },
+    { workspaceId: "closed", sessionId: "same", sessionName: "Same title" },
+    { workspaceId: "closed", sessionId: "old", sessionName: "Experiment" },
+    { workspaceId: "closed", sessionId: "older", sessionName: "Notes" },
+    { workspaceId: "closed", sessionId: "extra", sessionName: "More" },
+  ];
+  const { app, host } = await openSettings({
+    peerCapabilities: ["fleet_v1", "device_archive_v1"],
+    onInvoke: (action, request) => {
+      if (action === "list_device_archived_sessions") {
+        const sessions = rows.filter(row => (!request?.filter_workspace_id || request.filter_workspace_id === row.workspaceId)
+          && row.sessionName.includes(String(request?.query ?? "")));
+        return { ok: true, value: { workspaces, sessions, errors: [] } };
+      }
+      if (action === "delete_all_archived_sessions") {
+        rows = rows.filter(row => row.workspaceId !== request?.workspace_id);
+        return { ok: true, value: 2 };
+      }
+      if (action === "unarchive_session" || action === "delete_persisted_session") {
+        rows = rows.filter(row => row.workspaceId !== request?.workspace_id || row.sessionId !== request.session_id);
+        return { ok: true, value: null };
+      }
+      return undefined;
+    },
+  });
+  await app.press("settings-scope-chip");
+  await app.press("settings-scope-device-dev-b");
+  await app.press("nav-settings-page-archived");
+  await app.waitFor("settings-archived-restore-old");
+  expect(app.shows("settings-archived-delete-all")).toBe(false);
+  expect(host.fleetCalls.find(call => call.command === "list_device_archived_sessions")).toMatchObject({
+    target: "dev-b", args: { request: { filter_workspace_id: null, query: "" } },
+  });
+  await app.press("settings-archived-workspace");
+  await app.press("archive-scope-closed");
+  await app.waitFor("settings-archived-delete-all");
+  await app.type("settings-archived-search", "Same");
+  await app.waitFor("settings-archived-restore-same");
+  expect(app.shows("settings-archived-delete-all")).toBe(false);
+  expect(app.shows("settings-archived-restore-old")).toBe(false);
+  await app.press("settings-archived-restore-same");
+  await app.waitFor("settings-archived-empty");
+  expect(host.fleetCalls.find(call => call.command === "unarchive_session")).toMatchObject({
+    target: "dev-b", args: { request: { workspace_id: "closed", session_id: "same" } },
+  });
+  await app.press("id:settings-archived-search-clear");
+  await app.waitFor("settings-archived-delete-old");
+  await app.press("settings-archived-delete-old");
+  await app.press("session-delete-confirm");
+  await app.waitUntil(() => host.fleetCalls.some(call => call.command === "delete_persisted_session"));
+  expect(host.fleetCalls.find(call => call.command === "delete_persisted_session")).toMatchObject({
+    target: "dev-b", args: { request: { workspace_id: "closed", session_id: "old" } },
+  });
+  await app.waitFor("settings-archived-restore-older");
+  await app.press("settings-archived-delete-all");
+  await app.press("settings-archived-delete-all-confirm");
+  await app.waitUntil(() => host.fleetCalls.some(call => call.command === "delete_all_archived_sessions"));
+  expect(host.fleetCalls.find(call => call.command === "delete_all_archived_sessions")).toMatchObject({
+    target: "dev-b", args: { request: { workspace_id: "closed" } },
+  });
+  await app.waitFor("settings-archived-empty");
+  await app.press("settings-archived-workspace");
+  await app.press("archive-scope-all");
+  await app.waitFor("settings-archived-restore-same");
+  expect(app.shows("settings-archived-delete-old")).toBe(false);
+});
+
+test("Device archive can find a session beyond the first rendered batch", async () => {
+  const many = Array.from({ length: 55 }, (_, i) => ({
+    workspaceId: "workspace-2", sessionId: "row-" + i, sessionName: "Archive " + i,
+  }));
+  const { app } = await openSettings({
+    peerCapabilities: ["fleet_v1", "device_archive_v1"],
+    onInvoke: (action, request) => action === "list_device_archived_sessions" ? { ok: true, value: {
+      workspaces: [{ workspaceId: "workspace-2", name: "Infra", location: "/srv/infra" }],
+      sessions: many.filter(row => row.sessionName.includes(String(request?.query ?? ""))),
+      errors: [],
+    } } : undefined,
+  });
+  await app.press("settings-scope-chip");
+  await app.press("settings-scope-device-dev-b");
+  await app.press("nav-settings-page-archived");
+  await app.waitFor("settings-archived-more");
+  expect(app.shows("settings-archived-restore-row-54")).toBe(false);
+  await app.type("settings-archived-search", "Archive 54");
+  await app.waitFor("settings-archived-restore-row-54");
+  expect(app.shows("settings-archived-more")).toBe(false);
+  await app.press("settings-scope-chip");
+  await app.press("settings-scope-device-dev-a");
+  await app.waitFor("settings-archived-restore-row-54", { state: "gone" });
+  expect(app.shows("settings-archived-search")).toBe(false);
+});
+
+test("Device archive loads without an active workspace and keeps partial errors visible", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = data => (data as { action?: string }).action === "list_device_archived_sessions"
+    ? { ok: true, value: {
+      workspaces: [{ workspaceId: "closed", name: "Closed", location: "/closed" }],
+      sessions: [{ workspaceId: "closed", sessionId: "saved", sessionName: "Saved" }],
+      errors: ["Failed to read another workspace"],
+    } } : invoke(data);
+  const navigator = fleetNavigator();
+  navigator.devices = [fleetDeviceRow("dev-a", "MacBook", [], {
+    isClientDevice: true, hostCapabilities: ["fleet_v1", "device_archive_v1"],
+  })];
+  const host = fleetObpHost(backend, { fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" }, navigator });
+  const app = await open(HARNESS, { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.press("nav-settings-page-archived");
+  await app.waitFor("settings-archived-restore-saved");
+  await app.waitFor("text:Failed to read another workspace");
+  expect(app.shows("settings-archived-empty")).toBe(false);
 });
 
 test("Device › Archived sessions queries list_archived_sessions on the selected fleet device and restores there", async () => {
@@ -1430,4 +1561,53 @@ test("a long device name in the Device scope chip truncates inside its column wi
     expect(chipBox!.x).toBeGreaterThanOrEqual(labelBox!.x + labelBox!.width);
     expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(listBox!.x + listBox!.width);
   }
+});
+
+test("settings search indexes custom language and startup controls without repeating unrelated fields", async () => {
+  const { app } = await openSettings();
+  await app.type("settings-search", "Interface language");
+  await app.waitFor("settings-search-hit-field-interface-language");
+  await app.clear("settings-search");
+  await app.type("settings-search", "Open at login");
+  await app.waitFor("settings-search-hit-field-launch-at-login");
+  await app.clear("settings-search");
+  await app.type("settings-search", "language");
+  await app.waitFor("settings-search-hit-field-interface-language");
+  expect(app.shows("settings-search-hit-field-turn-footer-model")).toBe(false);
+});
+
+test("compact settings search only lists controls rendered in the compact layout", async () => {
+  const { app } = await openSettings({}, { ...DESKTOP, width: 360, height: 740 });
+  await app.type("settings-compact-search", "Check for updates automatically");
+  expect(app.shows("settings-compact-hit-field-auto-update")).toBe(false);
+  await app.clear("settings-compact-search");
+  await app.type("settings-compact-search", "notification");
+  expect(app.shows("settings-compact-hit-field-notify-dialog-completion")).toBe(false);
+  await app.clear("settings-compact-search");
+  await app.type("settings-compact-search", "Interface language");
+  await app.press("settings-compact-hit-field-interface-language");
+  await app.waitFor("text:Interface language");
+});
+
+test("usage details identify unrecorded endpoints by model and expose every bucket", async () => {
+  const usage = { ...DEFAULT_USAGE,
+    byEndpoint: [{ key: "a", name: "/unknown", modelName: "small-model", requests: 1, tokens: 23 }],
+    trend: Array.from({ length: 33 }, (_, i) => ({
+      bucket: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
+      inputTokens: i + 1, outputTokens: 17, cacheReadTokens: 3,
+    })),
+  };
+  const { app } = await openSettings({ onInvoke: action =>
+    action === "get_token_usage_statistics" ? { ok: true, value: usage } : undefined });
+  await app.press("nav-settings-page-usage");
+  await app.waitFor("id:usage-details-toggle");
+  await app.press("id:usage-details-toggle");
+  await app.waitFor("text:Endpoint not recorded · small-model");
+  await app.waitFor("text:33 in · 17 out · 3 cached");
+  expect(app.enabled("usage-buckets-newer")).toBe(false);
+  await app.press("usage-buckets-older");
+  await app.waitFor("text:1 in · 17 out · 3 cached");
+  expect(app.enabled("usage-buckets-older")).toBe(false);
+  await app.press("usage-buckets-newer");
+  await app.waitFor("text:3 in · 17 out · 3 cached");
 });

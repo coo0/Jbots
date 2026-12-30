@@ -336,6 +336,12 @@ export interface ControllerLaunchState {
 
 export class IdleControllerError extends Error {}
 
+/** Loopback TCP tunnel over OpenBitFun Link for mobile Remote Desktop streaming. */
+export interface ControllerTcpTunnel {
+  open(targetDeviceId: string, remotePort: number): Promise<{ tunnelId: number; localPort: number }>;
+  close(tunnelId: number): Promise<void>;
+}
+
 export interface ControllerPort {
   readonly kind: ControllerKind;
   readonly github?: ControllerGitHubSignIn;
@@ -345,6 +351,8 @@ export interface ControllerPort {
   bindNas?(address: string, password: string): Promise<ControllerAccount>;
   /** Only after confirmation: archive unreadable credentials, never sign in or revoke. */
   recoverNasIdentity?(): Promise<void>;
+  /** Optional Link TCP tunnel for mobile native apps (iOS / Android / HarmonyOS). */
+  readonly remoteDesktopTunnel?: ControllerTcpTunnel;
   /** The account this controller is still signed in to, or `null`. */
   restore(): Promise<ControllerAccount | null>;
   /** Sends a sign-in code to `email`. `locale` is the email's language (`en-US`, `zh-CN`, ...). */
@@ -355,6 +363,8 @@ export interface ControllerPort {
   signOut(): Promise<void>;
   /** The account's devices, as the server lists them. */
   listDevices(): Promise<ControllerDevice[]>;
+  /** Startup list and ranking from the same route snapshot, when provided. */
+  openingDevices?(): Promise<{ devices: ControllerDevice[]; entryCandidates: string[] }>;
   /**
    * Opens an authenticated OBP connection to `deviceId`. Resolves once the
    * device answered `hello`; rejects with a `ControllerError` otherwise.

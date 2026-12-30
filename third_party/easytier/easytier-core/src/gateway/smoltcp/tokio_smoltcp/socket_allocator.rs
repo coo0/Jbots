@@ -81,6 +81,9 @@ impl SocketAlloctor {
         let tx_buffer = tcp::SocketBuffer::new(vec![0; self.buffer_size.tcp_tx_size]);
         let mut tcp = tcp::Socket::new(rx_buffer, tx_buffer);
         tcp.set_nagle_enabled(false);
+        // OpenBitFun: disable 10 ms delayed ACKs so interactive streams and
+        // QoS delay probes see minimal jitter over WAN links.
+        tcp.set_ack_delay(None);
         tcp.set_keep_alive(Some(Duration::from_secs(10)));
         tcp.set_timeout(Some(TCP_TIMEOUT));
 

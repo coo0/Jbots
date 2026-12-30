@@ -215,6 +215,8 @@ pub struct ConfigManager {
     backup_count: usize,
     load_diagnostics: Vec<ConfigDiagnostic>,
     account_guard_sources: HashMap<String, Value>,
+    /// Host-local edit guard. Never persist, sync or derive it from a credential.
+    pub(super) skill_market_revision: String,
     /// Fingerprint of the file content this manager last loaded or wrote, so
     /// an on-disk change by another writer can be told apart from its own.
     disk_fingerprint: std::sync::Mutex<Option<u64>>,
@@ -277,6 +279,7 @@ impl ConfigManager {
             backup_count,
             load_diagnostics: Vec::new(),
             account_guard_sources: HashMap::new(),
+            skill_market_revision: uuid::Uuid::new_v4().to_string(),
             disk_fingerprint: std::sync::Mutex::new(None),
         };
 
@@ -920,6 +923,9 @@ impl ConfigManager {
         let guard_sources = self.persist_config(&config).await?;
         self.account_guard_sources = guard_sources;
         let old_config = std::mem::replace(&mut self.config, config);
+        if old_config.app.skill_market.sources != self.config.app.skill_market.sources {
+            self.skill_market_revision = uuid::Uuid::new_v4().to_string();
+        }
         let paths = match path.filter(|path| !path.is_empty()) {
             Some(path) => vec![path.to_string()],
             None => self.providers.get_provider_names(),

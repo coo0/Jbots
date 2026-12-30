@@ -18,17 +18,20 @@ therefore no longer carries either Peer Device Mode transport:
 - The 1.x relay transport (relay HostInvoke, `peer_mode_ping` /
   `peer_control_attach` / `peer_control_detach`, `peer_controller_set_active`,
   `peer_host_bridge_ready`, `peer_host_invoke_complete`, `account_device_rpc`
-  and the relay host streams) was removed from the 2.0 tree; those commands are
-  `retired(...)` registry rows.
+  and the relay host streams) was removed from the 2.0 tree, and those relay
+  commands were pruned from `remote_surface/table.rs` (not kept as `retired(...)`
+  rows; `table.rs` retains only 14 `retired(id)` rows for retired subscription
+  login and local remote-desktop commands).
 - The UI's non-fleet mesh path (swapping the whole data backend to a peer over
   `peer_link_*`, the "Back to this device" line, per-peer capability probes)
   was removed too, because no 2.0 backend lacks `fleet`. A backend that answers
   without the fleet layer is one backend and one device to the UI.
 
-What remains in the backend: the fleet's own links reuse the same pool
-(`openbitfun_obp::client::links::PeerLinks`, index-only links widened while a
-client follows a device); `peer_link_*` stay registered as `ControllerLocal`
-backend commands (no 2.0 UI calls them); the Product Operation Registry still
+What remains in the backend: the fleet's own links reuse the internal
+`PeerLinks` pool (`openbitfun_obp::client::links::PeerLinks`, wrapped in
+`src/apps/desktop/src/mesh/peer_link.rs`, index-only links widened while a
+client follows a device) — the four `peer_link_*` backend commands have also
+been removed; the Product Operation Registry (`remote_surface/table.rs`) still
 declares each command's `ControllerLocal` / proxied stance, which the desktop
 OBP scope check, the CLI peer host and the fleet routing
 (`src/nsh-ui/src/peerRouting.ts`, from `src/nsh-ui/src/generated/peerSurface.ts`)
@@ -430,81 +433,49 @@ and browsers read and write through the device they are connected to.
 
 The opened/recent workspace catalog is host-owned in the same way. Whenever a
 host's `WorkspaceService` persists a catalog change — including one made by a
-mobile controller, an IM bot, or a Peer Mode controller through
-`set_workspace` / `create_session` — `start_workspace_catalog_publication`
-emits a `workspace-catalog-changed` hint (payload: `{ revision }`, no catalog
-data). The host's own webview re-reads `get_opened_workspaces` /
-`get_recent_workspaces` / `get_current_workspace` on that hint so a workspace
-another surface opened appears in its list without a manual open; the hint is
-also fanned out to attached controllers (Desktop through
-`should_fanout_peer_ui_event`, CLI through `PeerControllerEventEmitter`) and is
-surface-scoped on the controller, so only the rendered device's catalog is
-re-read. A surface never lets a host-side selection change steal its active
-workspace unless it had no usable selection.
+remote frontend, an IM bot, or a local workspace/session command such as
+`open_workspace`, `set_active_workspace`, or `create_session` —
+`start_workspace_catalog_publication`
+(`src/crates/assembly/core/src/service/workspace/catalog_publication.rs`) emits
+a `workspace-catalog-changed` hint (payload: `{ revision }`, no catalog data)
+that drives the native NSH UI refresh and `FleetDigest` updates; on CLI,
+`PeerControllerEventEmitter` (`src/apps/cli/src/peer_host/fanout.rs`) publishes
+it into the OBP event ring. (In retired 1.x Tauri hosts, the host WebView and
+`should_fanout_peer_ui_event` performed this fan-out over the relay.) A surface
+never lets a host-side selection change steal its active workspace unless it had
+no usable selection.
 
-The account settings payload is the complete `ConfigExport.config` document,
-not a whitelist assembled by the login UI. Its scope is:
+### Explicit config file export/import (not 2.0 account sync)
 
-| Persisted configuration | Account sync coverage |
-|---|---|
-| `app` | Language, startup/window preferences, logging, notifications, layout, FlowChat, AI experience/quick actions, voice input/call settings, keybindings, tool/Skill groups, hook enablement gates, worktree defaults |
-| `ai` | Persisted models and credentials, default/task/subagent model selectors, Agent profile overrides, Skill availability, Review Teams, concurrency/timeouts, proxy, browser/tool preferences, non-secret WebSearch settings |
-| `editor`, `terminal`, `workspace` | Preferences in the global document; workspace files and machine connection records are separate |
-| `tool_permissions`, `memories` | User permission policy and memory preferences; project permission files and generated memory content are separate |
-| `mcp_servers`, `acp_clients`, `plugin`, `project` | Declarations present in the global document; external executables, installed packages and separately stored project overlays are not copied |
-| `appearance`, `font` | Appearance selection and UI font preferences; imported appearance assets are stored separately |
+In OpenBitFun 1.x, cloud account settings sync transmitted the full
+`ConfigExport.config` document (including persisted `ai` models/credentials and
+`app.voice_call` keys). OpenBitFun 2.0 replaced that cloud sync with the
+Account Replica `SYNCED_SETTINGS` allowlist above, which **never** syncs models,
+credentials, or `app.voice_call` secrets across devices.
 
-The frontend refreshes the config cache and the appearance, font and language
-runtimes after a settings-applied event. Keybindings register a path watcher
-even when their initial value came from the bootstrap hint, and an empty or
-removed override restores the registered default. Applying these preferences
-does not save them again. An unavailable imported appearance keeps the persisted
-selection and exposes the existing degraded/unavailable state.
+The full `ConfigExport.config` document (`ConfigService`,
+`src/crates/assembly/core/src/service/config/service.rs`) remains solely for
+**explicit local file export/import**:
 
-This is settings synchronization, not a user-home backup: custom Agent and Skill
-source files, `hooks.json` declarations/scripts, plugin packages, appearance/pet
-assets, local credential-vault entries, SSH profiles and browser storage are
-outside this payload. A synchronized declaration or asset path does not imply
-that its dependency is installed or usable on another host. Runtime-only model
-credentials are also excluded. Session backup upload has a separate lifecycle.
-
-The sync engine subscribes to successful local mutations at `ConfigService`,
-in addition to legacy host notifications. This covers model, Skill, Agent
-profile, and individual preference mutations through Desktop and CLI. Failed
-writes, runtime-only credentials, reloads, and cloud imports do not emit this
-local-change signal. Pending local edits take priority over the periodic pull;
-a fetched blob is applied only if the local document still matches its
-pre-fetch snapshot. The comparison and import share the config write lock.
-
-Imports validate the OpenBitFun product identity, export format and config
-schema, then replace the document. Within the supported schema, omitted fields
-with serde defaults acquire those defaults; they do not retain the receiving
-host's prior value. Arrays and dynamic maps remain authoritative, so deleted
-models, profiles and list entries are not resurrected. Pre-OpenBitFun formats
-and retired fields require the explicit migration tool. Configuration write
-timestamps and informational build versions are excluded from the sync content
-hash so a reload or unchanged save does not cause a redundant upload.
-
-Realtime voice credentials live in `app.voice_call` in the same persisted
-configuration and export/backup format as model settings. Account settings
-apply is authoritative here too: a supplied empty voice key clears the local
-key, and absent voice fields receive defaults. Explicit file imports can
-restore or clear a supplied key; local voice saves and resets can also clear
-it. A valid whole-config import creates a raw
-`app_pre-import_*.json` backup before replacement, under the existing backup
-retention policy. Config reload and model-reference reconciliation serialize
-their reads and writes with local saves so stale snapshots cannot undo a
-completed credential save. These rules do not change speech command routing:
-capture, configuration and realtime connections remain on the controller.
-
-Config mutations publish in-memory values and change notifications only after
-atomic persistence succeeds. Model CRUD and Agent/Skill map edits use a shared
-read/modify/write operation; startup profile canonicalization updates only its
-map. User backups have unique names even within the same second. Desktop UI reads
-resolve legacy model metadata without writing it back, model edits read fresh
-host data inside the client mutation queue, and AI-experience controls save
-only edited fields. An explicit empty quick-action list stays empty across
-reloads; defaults are supplied only when absent or when explicitly reset.
+- Explicit file imports validate the OpenBitFun product identity, export format
+  and config schema, create a raw `app_pre-import_*.json` backup before
+  replacement (under the existing backup retention policy), and apply the
+  document authoritatively (omitted fields acquire serde defaults; arrays and
+  dynamic maps are authoritative; explicit imports may restore or clear a
+  supplied `app.voice_call` key).
+- Explicit file export/import is not a user-home backup: custom Agent and Skill
+  source files, `hooks.json` declarations/scripts, plugin packages,
+  appearance/pet assets, local credential-vault entries, SSH profiles, browser
+  storage, and runtime-only model credentials remain outside `ConfigExport`.
+- Config mutations publish in-memory values and change notifications only after
+  atomic persistence succeeds. Model CRUD and Agent/Skill map edits use a shared
+  read/modify/write operation; startup profile canonicalization updates only its
+  map; config reload and model-reference reconciliation serialize reads and
+  writes with local saves so stale snapshots cannot undo a completed credential
+  save. User backups have unique names even within the same second. An explicit
+  empty quick-action list stays empty across reloads; defaults are supplied only
+  when absent or when explicitly reset. Speech capture, configuration and
+  realtime connections stay on the controller.
 
 SSH `WorkspaceKind.Remote` remains a separate path (local session mirror + remote
 FS) and must not be mixed with Peer Device Mode.
@@ -537,118 +508,114 @@ FS) and must not be mixed with Peer Device Mode.
 
 ## OBP over the device mesh (new hosts)
 
-This was the path for a backend without the fleet layer; the NSH surface
-side (`src/nsh-ui/src/{peerStore,meshPeerConnection}.ts`) was removed in 2.0
-(see the status note at the top). Backend owner:
-`src/apps/desktop/src/mesh/peer_link.rs` (controller link over the shared
-`openbitfun_obp::client::links::PeerLinks` pool). The mesh itself (OpenBitFun Link in-process, issuer and join tokens,
-`account-device` listener, handshake) is described in
+This was the path for a backend without the fleet layer; both the NSH surface
+side (`src/nsh-ui/src/{peerStore,meshPeerConnection}.ts`) and the four
+`peer_link_*` backend commands were removed in 2.0 (see the status note at the
+top). Backend owner: `src/apps/desktop/src/mesh/peer_link.rs`, which now keeps
+only the internal `PeerLinks` pool (`openbitfun_obp::client::links::PeerLinks`)
+used by the fleet layer and tests. The mesh itself (OpenBitFun Link in-process,
+issuer and join tokens, `account-device` listener, handshake) is described in
 [unified-client-architecture.md](unified-client-architecture.md#device-mesh-obp-between-account-devices-over-openbitfun-link-wave-4-link-core-wave-7).
 
-Since wave 6 the mesh is the only path between new-version devices: there is no
-LAN mode (devices on one network connect directly through the mesh) and the
-desktop's legacy relay routing keeps only the official cloud relay route for
-older peers (the embedded LAN relay route is gone; `lan` is refused as
-retired). Devices shows how each mesh device is reached (direct on the same
-network, direct over IPv4 or IPv6, relayed through another account device, or
-relayed through the server) from the generic `route` field of
+In OpenBitFun 2.0, OpenBitFun Link is the only multi-device transport: there is
+no separate TLS LAN listener or LAN relay (`lan` is refused as retired), and
+there is **no fallback to the 1.x cloud relay** (non-Link devices return
+`device_not_on_link`). Devices shows how each mesh device is reached (direct on
+the same network, direct over IPv4 or IPv6, relayed through another account
+device, or relayed through the server) from the generic `route` field of
 `mesh_list_devices`
 ([unified-client-architecture.md](unified-client-architecture.md#mesh-only-lan-sunset-and-a-domain-only-server)).
 
-**Negotiation.** When the user picks a device, the controller reads its own
-`mesh_list_devices` (owner command, `ControllerLocal`). Only versions that join
-the mesh are ever in it, so:
+**Historical negotiation and `peer_link_*` record (removed in 2.0).** Before
+the fleet layer replaced Peer Device Mode and before the 1.x relay and
+`peer_link_*` commands were removed, picking a device checked
+`mesh_list_devices` and opened a link via four `ControllerLocal` commands
+(`peer_link_connect`, `peer_link_call`, `peer_link_events`,
+`peer_link_disconnect`):
 
-| The device is | Transport |
+| The device was (pre-2.0 transition) | Transport |
 |---|---|
-| in the mesh, its OBP listener answers, advertises `obp_v1` + `mesh_v1` | OBP over the mesh |
-| in the mesh but its listener does not answer, or advertises another protocol | refused with the reason (never the relay) |
-| not in the mesh, but seen there in the last 14 days (`openbitfun.mesh-devices.v1`, controller-local storage) | refused: "not on the mesh right now" (never the relay) |
-| not in the mesh and never seen there, or this host runs no mesh (Tauri host, signed out) | legacy relay HostInvoke |
+| in the mesh, its OBP listener answered, advertising `obp_v1` + `mesh_v1` | OBP over the mesh |
+| in the mesh but its listener did not answer, or advertised another protocol | refused with the reason (never the relay) |
+| not in the mesh, but seen there in the last 14 days (`openbitfun.mesh-devices.v1`) | refused: "not on the mesh right now" (never the relay) |
+| not in the mesh and never seen there (1.x transition only; removed in 2.0) | legacy relay HostInvoke |
 
-The surface says which transport is in use (the peer banner and Devices:
-"Live over the device mesh (direct, 3 ms)" / "Over the legacy relay: B runs an
-older OpenBitFun").
+**Data plane (internal `PeerLinks` pool).** The device handshake needs this
+device's X25519 key, which stays in the backend, so the controller's own backend
+holds the authenticated `account-device` OBP connection
+(`crate::mesh::connect_device`) inside `PeerLinks` (consumed directly by the
+fleet layer in 2.0; the former `peer_link_*` RPC commands below were removed):
 
-**Data plane.** The device handshake needs this device's X25519 key, which
-stays in the backend, so the controller's own backend holds the authenticated
-`account-device` OBP connection (`crate::mesh::connect_device`) and exposes it
-to its UIs with four `ControllerLocal` commands:
-
-| Command | Does |
+| Former command (removed in 2.0) | Role (now internal to `FleetHost` / `PeerLinks`) |
 |---|---|
-| `peer_link_connect {deviceId}` | Opens (or reuses) the link; answers the peer's hello (scope, capabilities, `hostCapabilities`, backend version and instance) and the mesh route (p2p or relayed, latency) |
-| `peer_link_call {deviceId, command, args}` | Runs one command on the peer: `args` is the exact Tauri args object, the result the peer's own JSON (no envelope, no re-projection) |
-| `peer_link_events {deviceId, afterSeq?, instanceId?, waitMs?}` | Long poll (25 s) over the peer's event stream; items are the peer's own `{seq, event, payload}` |
-| `peer_link_disconnect {deviceId}` | Closes the link |
+| `peer_link_connect {deviceId}` | Opened (or reused) the link and returned the peer's hello (scope, capabilities, `hostCapabilities`, backend version and instance) and mesh route |
+| `peer_link_call {deviceId, command, args}` | Ran one command on the peer with unchanged JSON args and results |
+| `peer_link_events {deviceId, afterSeq?, instanceId?, waitMs?}` | Long-polled `{seq, event, payload}` events from the peer's ring |
+| `peer_link_disconnect {deviceId}` | Closed the link |
 
 For the native UI the extra hop is an in-process function call; token chunks
-are delivered as the peer emits them (no nudge-then-pull). The link keeps the
-peer events it took in a ring (4,096 events / 16 MiB) and, when the mesh
-connection drops, reconnects with backoff and `lastSeq` + `instanceId`, so the
-peer replays the gap. A UI cursor that fell out of the ring or belongs to an
-earlier peer instance gets a synthetic `backend://events-dropped` first and the
-UI re-hydrates through ordinary commands (`backendResync.ts`). A link nobody
-polled or called for five minutes closes; all links close with the mesh
-(sign-out, account switch, quit). Calls during a reconnect fail with
-`peer_reconnecting:` instead of waiting.
+are delivered as the peer emits them (no nudge-then-pull). `PeerLinks` keeps
+peer events in a ring (4,096 events / 16 MiB) and, when the mesh connection
+drops, reconnects with backoff and `lastSeq` + `instanceId`, so the peer
+replays the gap. A cursor that fell out of the ring or belongs to an earlier
+peer instance gets a synthetic `backend://events-dropped` first and the UI
+re-hydrates through ordinary commands (`backendResync.ts`). Idle links close
+after five minutes; all links close with the mesh (sign-out, account switch,
+quit). Calls during a reconnect fail with `peer_reconnecting:` instead of
+waiting.
 
-**Routing.** The NSH bridge installs the link as a second backend connection.
-Registry `ControllerLocal` commands (`PEER_CONTROLLER_LOCAL_COMMANDS`) stay on
-this machine; every other command goes to the peer. Owner-only events
+**Routing.** Registry `ControllerLocal` commands
+(`PEER_CONTROLLER_LOCAL_COMMANDS`) stay on this machine; every other command
+routes to the target device (via `fleet_call` in 2.0). Owner-only events
 (`PEER_OWNER_ONLY_EVENT_PREFIXES`: account, window, tray, updater, mesh, shell)
-come from this machine's backend; every other event comes from the peer, whose
-`account-device` scope withholds its own owner-only events. Both lists are
-generated from the Product Operation Registry
+come from this machine's backend; every other event comes from the owning
+device, whose `account-device` scope withholds its own owner-only events. Both
+lists are generated from the Product Operation Registry
 (`scripts/generate-interactive-capabilities.mjs` -> `src/nsh-ui/src/generated/peerSurface.ts`).
-No source tag or surface filter is needed: the two streams are separate.
-Feature gates that read the peer's capabilities use the hello's
-`hostCapabilities` (the registry's desktop peer-host list), the same booleans
-`peer_mode_ping` advertises on the relay path.
+No source tag or surface filter is needed: the streams are separate.
+Feature gates that read a peer's capabilities use the hello's `hostCapabilities`
+(the registry's desktop/CLI peer-host list).
 
-**Not used on the mesh path:** `account_device_rpc`, relay `rpc-call`,
-`machine-event` / DeviceEvent fan-out, `HostStream` / `account_subscribe_session`,
-`peer_mode_ping`, `peer_control_attach/detach` and the host webview bridge. The
-peer runs the command in its own `BackendService::dispatch`. Permission and
-question prompts are ordinary proxied events plus the session interaction
-mailbox, so the controller answers them like a local prompt.
-`test/peer-mesh.test.tsx` fails if a mesh session invokes any of
-`LEGACY_RELAY_TRANSPORT_COMMANDS`.
+**Not used on the mesh path (and removed in 2.0):** `account_device_rpc`, relay
+`rpc-call`, `machine-event` / DeviceEvent fan-out, `HostStream` /
+`account_subscribe_session`, `peer_mode_ping`, `peer_control_attach/detach` and
+the host webview bridge. The peer runs the command in its own
+`BackendService::dispatch` (Desktop) or `peer_host::handle_obp_call` (CLI).
+Permission and question prompts are ordinary proxied events plus the session
+interaction mailbox, so the controller answers them like a local prompt.
 
-**Detached Dispatch and IM bots.** Controllers reach new targets the same way:
-the `account-device` scope also runs the detached-dispatch target verbs
-(`dispatch_target_*`) and `obp_remote_command` (a bot's `RemoteCommand`),
+**Detached Dispatch and IM bots.** Controllers reach targets over the same Link
+transport: the `account-device` scope also runs the detached-dispatch target
+verbs (`dispatch_target_*`) and `obp_remote_command` (a bot's `RemoteCommand`),
 advertised as `dispatch_target_v1` / `remote_command_v1` on the mesh hello and
 `/obp/mesh/info`. The controller side is the `remote_connect::mesh_route` port
-(services-integrations) with the desktop implementation in
-`src/apps/desktop/src/mesh/route.rs`: a device on the mesh with the capability
-goes over OBP (a failure is reported, never retried over the relay); any other
-device keeps the relay RPC. Since wave 9 the bot command router's menu
-commands (`exec_remote_rpc`) use the port too, not only bot turns.
+(`services-integrations`) implemented by Desktop (`src/apps/desktop/src/mesh/route.rs`)
+and CLI (`src/apps/cli/src/mesh_route.rs`): a device on Link with the capability
+is called over OBP, and any non-Link device returns `device_not_on_link` (no
+relay fallback in 2.0). Both bot turns and the bot command router's menu
+commands (`exec_remote_rpc`) use `mesh_route`.
 
 **CLI hosts on the mesh (wave 9).** The CLI process that serves this
 machine's device identity (the daemon, or an interactive CLI without a daemon;
 a desktop on the same machine is the primary host and wins) joins Link and
 serves OBP like a desktop (`src/apps/cli/src/obp_host.rs` over the shared
-`openbitfun-obp` crate). Its calls run the same registry-derived handlers as a
-relay `HostInvoke` (`peer_host::handle_obp_call`, canonical agent identity);
-unhandled commands answer with the registry's refusal typed `unsupported`;
-the `hello` advertises `hostKind: "cli"` and the registry's CLI capability set
-in `hostCapabilities`; events are the Peer host's fan-out, published to its
-OBP ring. So a desktop controller opens a CLI host through `peer_link_*`
-exactly like a desktop host. CLI builds before wave 9 run no mesh and stay on
-the relay; the CLI keeps serving the relay for older controllers.
+`openbitfun-obp` crate). Its calls run the registry-derived handlers
+(`peer_host::handle_obp_call`, canonical agent identity); unhandled commands
+answer with the registry's refusal typed `unsupported`; the `hello` advertises
+`hostKind: "cli"`, `fleet_v1`, and the registry's CLI capability set in
+`hostCapabilities`; events are published to its OBP ring. Controllers reach CLI
+hosts through the fleet layer (`fleet_call` over `PeerLinks`) exactly like a
+desktop host. In 2.0, the CLI opens no 1.x relay socket and no longer serves
+the 1.x relay.
 
 **Scenarios.** Remote workspaces are unchanged: the peer runs the command
-where its workspace lives. Peer Device Mode through the mesh needs the native
-desktop host on both ends (the Tauri host runs no mesh). Exercised: two
-in-process backends over the mesh client with the real handshake
-(`mesh_tests::peer_device_mode_links_call_stream_and_resume_over_the_mesh`),
-the NSH routing and fallback tests (`src/nsh-ui/test/peer-mesh.test.tsx`), and
-a live run in which two real EasyTier sidecars join a throwaway `obf-` network
-through the relay node and the controller link streams paced tokens
-(`mesh_tests::peer_link_e2e_streams_live_tokens_over_the_relay_node`, ignored by
-default). Two native apps need two profiles signed in to one account.
+where its workspace lives. Exercised: two in-process backends over the mesh
+client with the real handshake
+(`mesh_tests::peer_device_mode_links_call_stream_and_resume_over_the_mesh`) and
+an end-to-end test in which two in-process `openbitfun-link` nodes join a
+throwaway `obf-` network through the relay node and the controller link streams
+paced tokens (`mesh_tests::peer_link_e2e_streams_live_tokens_over_the_relay_node`,
+ignored by default). Two native apps need two profiles signed in to one account.
 
 ## Transport (legacy relay, OpenBitFun 1.x only; removed in 2.0)
 
@@ -814,14 +781,17 @@ comes from the account WebSocket, without a second periodic directory RPC.
 
 - Command policy and peer capabilities (all surfaces):
   `src/crates/contracts/product-domains/src/remote_surface/`
-- Desktop host invoke / fan-out: `src/apps/desktop/src/api/peer_host_invoke.rs`,
-  `remote_connect_api.rs`
-- CLI host invoke / fan-out: `src/apps/cli/src/peer_host/` (Core registry; no
-  webview bridge). Device routing in `src/apps/cli/src/account.rs` special-cases
-  `HostInvoke` / `DeviceEvent`. OBP over Link: `src/apps/cli/src/obp_host.rs`
-  (same handlers through `handle_obp_call`; the event fan-out also publishes
-  to its OBP ring). Same machine Desktop+CLI share one `device_id`;
-  the authenticated connection epoch retires the previous connection.
+- Desktop OBP / Fleet / Link host: `src/apps/desktop/src/backend_protocol/`,
+  `src/apps/desktop/src/fleet/`, `src/apps/desktop/src/mesh/` (`remote_connect_api.rs`
+  owns account sign-in/directory and IM bots; the 1.x `peer_host_invoke.rs`
+  relay bridge and relay `HostInvoke` / `DeviceEvent` fan-out were removed in 2.0).
+- CLI OBP / Fleet / peer host: `src/apps/cli/src/obp_host.rs`,
+  `src/apps/cli/src/fleet_host.rs`, `src/apps/cli/src/mesh_route.rs`, and
+  `src/apps/cli/src/peer_host/` (Core registry handlers via `handle_obp_call`;
+  event fan-out publishes to the OBP ring). `src/apps/cli/src/account.rs` owns
+  account directory sessions and `DeviceRoutingLease` (no 1.x `HostInvoke` /
+  `DeviceEvent` relay socket). Same-machine Desktop + CLI share one `device_id`,
+  arbitrated by `DeviceRoutingLease` (Desktop primary, CLI secondary).
 - Frontend: none in 2.0. The NSH UI reaches other devices through the fleet
   device context; `src/nsh-ui/src/peerRouting.ts` holds only the fleet routing,
   from the generated `src/nsh-ui/src/generated/peerSurface.ts`. The NSH peer

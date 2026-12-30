@@ -1,10 +1,10 @@
-import { ResourceList, ResourceRow, ResourceSkeleton } from "../ui/ResourceList";
+import { ResourceList, ResourceRow } from "../ui/ResourceList";
 import { cleanup, computed, effect, List, openUrl, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import type { SessionSummary } from "../api";
 import { revealPath } from "../fileStore";
 import { bindShortcutById } from "../shortcutsStore";
 import { isRemoteWorkspace, resolveWorkspaceMarkdownLink } from "../shared/workspaceUtils";
-import { activeWorkspace, navigateScene } from "../state";
+import { activeWorkspace, assistantSetupRequest, navigateScene } from "../state";
 import {
   ASSISTANT_EMOJI_PRESETS,
   PERSONA_FILES,
@@ -27,6 +27,8 @@ import {
   beginAssistantNameEdit,
   cancelAssistantConfirm,
   cancelAssistantNameEdit,
+  cancelAssistantSetup,
+  cancelPersonaReset,
   chatWithAssistant,
   chooseAvatarEmoji,
   chooseAvatarPreset,
@@ -60,6 +62,7 @@ import {
   personaSaving,
   primaryAssistantId,
   requestAssistantConfirm,
+  requestPersonaReset,
   resetSelectedPersonaFiles,
   savePersonaFile,
   selectPersonaFile,
@@ -116,6 +119,7 @@ import {
 } from "../ui/studio";
 import {
   LibraryActionButton,
+  useLibraryNotice,
   LibraryDetailHeader,
   LibraryModalField,
   LibraryRefreshButton,
@@ -132,9 +136,16 @@ import {
   visualEditBlock,
   VisualEditNotice,
 } from "../ui/markdownEditor";
+import {
+  ARTWORK_PEAK,
+  ArtworkEnd,
+  artworkExtraStyle,
+  type ArtworkFlight,
+} from "../ui/artworkFlight";
 import type { MarkdownImageWorkspace } from "../ui/markdownDocumentImage";
 import {
   MOTION_DURATION,
+  createGroupEntrance,
   paintTransition,
   pressTransition,
   tactileActiveStyle,
@@ -148,11 +159,12 @@ import {
   resolveTooltip,
   Button,
   IconButton,
+  InlineBanner,
   InlineConfirmBar,
   InputBox,
   SearchField,
   SegmentedTabs,
-  SkeletonBlock,
+  LoadingSpinner,
   UnderlineTabs,
   focusRingStyle,
 } from "../ui/primitives";
@@ -250,7 +262,7 @@ function buildAssistantMenuItems(assistant: AssistantWorkspaceView): DropdownMen
       accessibilityLabel: "persona-reset-files",
       onSelect: () => {
         studioTab.set("persona");
-        confirmingPersonaReset.set(true);
+        requestPersonaReset(assistant);
       },
     },
     {
@@ -269,6 +281,8 @@ function buildAssistantMenuItems(assistant: AssistantWorkspaceView): DropdownMen
       icon: "trash",
       danger: true,
       confirmDelete: true,
+      confirmMessage: tr("assistants.deleteConfirmMessage", { name: assistant.name }),
+      confirmLabel: tr("assistants.deleteAssistant"),
       confirmAccessibilityLabel: `assistant-delete-confirm-${assistant.id}`,
       disabled: isPrimary || assistantsBusy(),
       accessibilityLabel: `assistant-delete-${assistant.id}`,
@@ -312,7 +326,12 @@ function assistantMeta(item: AssistantWorkspaceView): string {
     .join(" · ");
 }
 
-function AssistantRow(props: { item: AssistantWorkspaceView }) {
+/** Beside each other the list and the editor show the avatar twice, so it is not one element. */
+function sharedAvatarName(id: string): string | undefined {
+  return listDetailFlow() ? `assistant-artwork-${id}` : undefined;
+}
+
+function AssistantRow(props: { item: AssistantWorkspaceView; artwork: ArtworkFlight }) {
   return (
     <ResourceRow
       title={props.item.name}
@@ -321,14 +340,18 @@ function AssistantRow(props: { item: AssistantWorkspaceView }) {
       inlineMetadata
       selected={!listDetailFlow() && selectedAssistantId() === props.item.id}
       leading={
-        <AssistantAvatar
-          avatar={props.item.identity.avatar}
-          emoji={props.item.identity.emoji}
-          name={props.item.name}
-          size={space.x3l}
-          active={selectedAssistantId() === props.item.id}
-          accessibilityLabel={`assistant-avatar-${props.item.id}`}
-        />
+        <ArtworkEnd flight={props.artwork} name={sharedAvatarName(props.item.id)} size={space.x3l}>
+          {size => (
+            <AssistantAvatar
+              avatar={props.item.identity.avatar}
+              emoji={props.item.identity.emoji}
+              name={props.item.name}
+              size={size}
+              active={selectedAssistantId() === props.item.id}
+              accessibilityLabel={`assistant-avatar-${props.item.id}`}
+            />
+          )}
+        </ArtworkEnd>
       }
       metadata={
         <If when={primaryAssistantId() === props.item.id}>
@@ -350,7 +373,7 @@ function AssistantRow(props: { item: AssistantWorkspaceView }) {
       }
       onOpen={() => {
         studioMenuOpen.set(false);
-        openAssistantConfig(props.item.id);
+        void props.artwork.change(sharedAvatarName(props.item.id), () => openAssistantConfig(props.item.id));
       }}
       actions={
         <If when={assistantsEmbedded()}>
@@ -416,7 +439,7 @@ function CreateAssistantRow() {
   );
 }
 
-function CompanionsRail() {
+function CompanionsRail(props: { enter: ReturnType<typeof createGroupEntrance>; artwork: ArtworkFlight }) {
   return (
     <View
       style={{
@@ -487,11 +510,6 @@ function CompanionsRail() {
           />
         </View>
 
-        <If when={assistantsNotice()}>
-          {notice => (
-            <FloatingNotice tone="success" message={notice()} />
-          )}
-        </If>
         <If when={assistantsError() && assistants().length > 0 ? assistantsError() : ""}>
           {err => (
             <FloatingNotice tone="danger" message={localizeHostError(err())} />
@@ -508,10 +526,7 @@ function CompanionsRail() {
           }}
         >
           <If when={assistantsLoading() && assistants().length === 0}>
-            <View style={{ gap: space.sm, paddingVertical: space.xs }}>
-              <SkeletonBlock height={52} borderRadius={radii.md} />
-              <SkeletonBlock height={52} borderRadius={radii.md} />
-            </View>
+            <LoadingSpinner />
           </If>
           <If when={!assistantsLoading() && assistants().length === 0}>
             <StudioEmpty
@@ -542,8 +557,8 @@ function CompanionsRail() {
           </If>
           <If when={assistants().length > 0}>
             <View style={{ gap: space.xs }}>
-              <ResourceList items={galleryAssistants()} keyOf={item => item.id}>
-                {item => <AssistantRow item={item()} />}
+              <ResourceList items={galleryAssistants()} keyOf={item => item.id} enter={props.enter}>
+                {item => <AssistantRow item={item()} artwork={props.artwork} />}
               </ResourceList>
               <If when={assistants().length < 3}>
                 <CreateAssistantRow />
@@ -556,7 +571,7 @@ function CompanionsRail() {
   );
 }
 
-function AssistantLibraryList() {
+function AssistantLibraryList(props: { enter: ReturnType<typeof createGroupEntrance>; artwork: ArtworkFlight }) {
   return (
     <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
       <LibraryToolbar
@@ -593,21 +608,11 @@ function AssistantLibraryList() {
         }
       />
       <View style={libraryBodyStyle()}>
-        <If when={assistantsNotice()}>
-          {notice => (
-            <FloatingNotice
-              tone="neutral"
-              icon="check-circle"
-              message={notice()}
-              onDismiss={() => assistantsNotice.set("")}
-            />
-          )}
-        </If>
         <If when={assistantsError() && assistants().length > 0 ? assistantsError() : ""}>
           {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
         </If>
         <If when={assistantsLoading() && assistants().length === 0}>
-          <ResourceSkeleton />
+          <LoadingSpinner />
         </If>
         <If when={!assistantsLoading() && assistants().length === 0}>
           <StudioEmpty
@@ -647,8 +652,9 @@ function AssistantLibraryList() {
           />
         </If>
         <If when={visibleGalleryAssistants().length > 0}>
-          <ResourceList items={visibleGalleryAssistants()} keyOf={item => item.id} accessibilityLabel="assistants-list">
-            {item => <AssistantRow item={item()} />}
+          <ResourceList items={visibleGalleryAssistants()} keyOf={item => item.id} accessibilityLabel="assistants-list"
+            enter={props.enter}>
+            {item => <AssistantRow item={item()} artwork={props.artwork} />}
           </ResourceList>
         </If>
       </View>
@@ -709,7 +715,7 @@ function AvatarPickerLabel(props: { label: string }) {
  * emoji presets and one custom symbol. Every choice is written into
  * IDENTITY.md at once (`chooseAvatarPreset` / `chooseAvatarEmoji`).
  */
-function AvatarPicker(props: { assistant: AssistantWorkspaceView; size: number }) {
+function AvatarPicker(props: { assistant: AssistantWorkspaceView; size: number; artwork: ArtworkFlight }) {
   const selectedPreset = () => props.assistant.identity.avatar || !props.assistant.identity.emoji
     ? assistantAvatarPreset(props.assistant.identity.avatar)
     : null;
@@ -733,17 +739,22 @@ function AvatarPicker(props: { assistant: AssistantWorkspaceView; size: number }
         activeStyle={tactileActiveStyle(0.96)}
         focusVisibleStyle={focusRingStyle()}
       >
-        <AssistantAvatar
-          avatar={props.assistant.identity.avatar}
-          emoji={props.assistant.identity.emoji}
-          name={props.assistant.name}
-          size={props.size}
-        />
+        <ArtworkEnd flight={props.artwork} name={sharedAvatarName(props.assistant.id)} size={props.size}>
+          {size => (
+            <AssistantAvatar
+              avatar={props.assistant.identity.avatar}
+              emoji={props.assistant.identity.emoji}
+              name={props.assistant.name}
+              size={size}
+            />
+          )}
+        </ArtworkEnd>
         <View
           style={{
             position: "absolute",
             right: -space.hair,
             bottom: -space.hair,
+            ...artworkExtraStyle(props.artwork, sharedAvatarName(props.assistant.id)),
             width: 16,
             height: 16,
             borderRadius: radii.pill,
@@ -1068,15 +1079,11 @@ function AssistantSessionsPane(props: { assistant: AssistantWorkspaceView }) {
   );
 }
 
-function personaNoticeTone(notice: string): "info" | "success" {
-  return notice === tr("assistants.store.personaReset") ? "success" : "info";
-}
-
 function personaImageWorkspace(assistant: AssistantWorkspaceView): MarkdownImageWorkspace {
   return { deviceId: deviceContext(), workspaceId: assistant.id, workspacePath: assistant.rootPath, remote: false };
 }
 
-function PersonaStudioPane() {
+function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
   const modeOptions = () => [
     { value: "preview" as MarkdownDocumentMode, label: tr("common.preview"), accessibilityLabel: "persona-preview" },
     { value: "visual" as MarkdownDocumentMode, label: tr("doc.richText"), accessibilityLabel: "persona-rich-text" },
@@ -1111,13 +1118,13 @@ function PersonaStudioPane() {
               showBack={listDetailFlow()}
               backLabel={tr("assistants.title")}
               backAccessibilityLabel="assistants-back"
-              onBack={openAssistantGallery}
-              leading={<AvatarPicker assistant={assistant()} size={44} />}
+              onBack={() => void props.artwork.change(sharedAvatarName(assistant().id), openAssistantGallery)}
+              leading={<AvatarPicker assistant={assistant()} size={ARTWORK_PEAK} artwork={props.artwork} />}
               title={
                 <View style={{ flexDirection: "row", alignItems: "center", minWidth: 0, gap: space.sm }}>
                   <AssistantNameEditor assistant={assistant()} />
                   <If when={primaryAssistantId() === assistant().id && !editingAssistantName()}>
-                    <Badge label={tr("common.primary")} size="xs" tone="accent" pill />
+                    <Badge label={tr("common.primary")} size="xs" tone="accent" />
                   </If>
                 </View>
               }
@@ -1181,9 +1188,6 @@ function PersonaStudioPane() {
               }
               extra={
                 <View style={{ gap: space.sm }}>
-                  <If when={listDetailFlow() ? assistantsNotice() : ""}>
-                    {notice => <FloatingNotice tone="success" message={notice()} />}
-                  </If>
                   <If when={listDetailFlow() ? assistantsError() : ""}>
                     {err => (
                       <FloatingNotice tone="danger" message={localizeHostError(err())} />
@@ -1331,9 +1335,7 @@ function PersonaStudioPane() {
                           <InlineConfirmBar
                             message={tr("assistants.resetFilesConfirmMessage")}
                             confirmLabel={tr("assistants.confirmResetFiles")}
-                            onCancel={() => {
-                              confirmingPersonaReset.set(false);
-                            }}
+                            onCancel={cancelPersonaReset}
                             onConfirm={() => {
                               void resetSelectedPersonaFiles();
                             }}
@@ -1344,10 +1346,10 @@ function PersonaStudioPane() {
 
                     <If when={personaNotice()}>
                       {notice => (
-                        <FloatingNotice
-                          tone={personaNoticeTone(notice())}
-                          message={notice()}
-                        />
+                        <If when={notice() === tr("assistants.store.personaReset")}
+                          else={<InlineBanner tone="neutral" message={notice()} />}>
+                          <FloatingNotice tone="success" message={notice()} />
+                        </If>
                       )}
                     </If>
                     <If when={personaError()}>
@@ -1482,7 +1484,7 @@ function PersonaStudioPane() {
                                     const resolved = resolveWorkspaceMarkdownLink(
                                       event.url,
                                       baseDir,
-                                      isRemoteWorkspace(activeWorkspace()),
+                                      false,
                                     );
                                     if (resolved.kind === "external") {
                                       void openUrl(resolved.target).catch(() => undefined);
@@ -1619,7 +1621,8 @@ function NewAssistantModal() {
   );
 }
 
-export function AssistantsScene(props: { embedded?: boolean }) {
+export function AssistantsScene(props: { embedded?: boolean; artwork: ArtworkFlight }) {
+  useLibraryNotice(assistantsNotice, () => assistantsNotice.set(""));
   assistantsEmbedded.set(Boolean(props.embedded));
   cleanup(() => assistantsEmbedded.set(false));
   bindShortcutById(
@@ -1636,17 +1639,26 @@ export function AssistantsScene(props: { embedded?: boolean }) {
   studioTab.set("persona");
   personaSourceMode.set(false);
   personaPreview.set(false);
-  let initialMount = true;
-  let lastDevice = untracked(() => deviceContext());
+  const enterRow = createGroupEntrance();
+  let lastDevice: string | undefined;
+  cleanup(cancelAssistantSetup);
   effect(() => {
     // A new device context (the Library's scope chip) reads that device's assistants.
     const device = deviceContext();
-    const force = initialMount || device !== lastDevice;
+    const request = assistantSetupRequest();
+    const refresh = device !== lastDevice;
     lastDevice = device;
-    initialMount = false;
     untracked(() => {
-      studioMenuOpen.set(false);
-      syncAssistantsScope(force);
+      if (request) assistantSetupRequest.set(null);
+      if (refresh || request?.deviceId === device) props.artwork.cancel();
+      if (request?.deviceId === device) {
+        studioMenuOpen.set(false);
+        assistantSearch.set("");
+        void loadAssistants(request.id);
+      } else if (refresh) {
+        studioMenuOpen.set(false);
+        syncAssistantsScope(true);
+      }
     });
   });
 
@@ -1655,7 +1667,7 @@ export function AssistantsScene(props: { embedded?: boolean }) {
     const rootPath = selectedAssistantRoot();
     const fileName = activePersonaFile();
     void personaReloadToken();
-    if (!id) return;
+    if (!id || assistantCatalogDevice() !== deviceContext()) return;
     untracked(() => {
       const assistant = selectedAssistant();
       if (assistant && assistant.id === id && assistant.rootPath === rootPath) {
@@ -1682,12 +1694,12 @@ export function AssistantsScene(props: { embedded?: boolean }) {
     >
       {/* Regular: list rail beside the studio. Compact: the list is the landing, the studio replaces it. */}
       <If when={!listDetailFlow() || !compactDetailOpen() || !selectedAssistant()}>
-        <If when={assistantsEmbedded()} else={<CompanionsRail />}>
-          <AssistantLibraryList />
+        <If when={assistantsEmbedded()} else={<CompanionsRail enter={enterRow} artwork={props.artwork} />}>
+          <AssistantLibraryList enter={enterRow} artwork={props.artwork} />
         </If>
       </If>
       <If when={!listDetailFlow() || (compactDetailOpen() && Boolean(selectedAssistant()))}>
-        <PersonaStudioPane />
+        <PersonaStudioPane artwork={props.artwork} />
       </If>
       <NewAssistantModal />
     </View>

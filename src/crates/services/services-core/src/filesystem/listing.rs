@@ -23,7 +23,16 @@ pub struct FormattedDirectoryListing {
 struct TreeEntry {
     path: String,
     is_dir: bool,
+    #[allow(dead_code)]
     modified_time: SystemTime,
+}
+
+fn sort_directory_entries_deterministically(entries: &mut [DirectoryListingEntry]) {
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.path.as_os_str().cmp(b.path.as_os_str()))
+    });
 }
 
 pub fn list_directory_entries(
@@ -44,11 +53,12 @@ pub fn list_directory_entries(
     if let Ok(metadata) = fs::symlink_metadata(path) {
         if !metadata.file_type().is_symlink() && metadata.is_dir() {
             if let Ok(entries) = fs::read_dir(path) {
+                let mut root_children = Vec::new();
                 for dir_entry in entries.flatten() {
                     let entry_path = dir_entry.path();
                     if let Ok(entry_metadata) = fs::symlink_metadata(&entry_path) {
                         if !entry_metadata.file_type().is_symlink() {
-                            queue.push_back(DirectoryListingEntry {
+                            root_children.push(DirectoryListingEntry {
                                 path: entry_path,
                                 is_dir: entry_metadata.is_dir(),
                                 depth: 1,
@@ -59,6 +69,8 @@ pub fn list_directory_entries(
                         }
                     }
                 }
+                sort_directory_entries_deterministically(&mut root_children);
+                queue.extend(root_children);
             }
         }
     }
@@ -138,11 +150,12 @@ pub fn list_directory_entries(
             // enqueue time, so no re-stat is needed here.
             if entry.is_dir && !is_special && !is_excluded && !is_gitignored {
                 if let Ok(entries) = fs::read_dir(entry_path) {
+                    let mut child_entries = Vec::new();
                     for dir_entry in entries.flatten() {
                         let path = dir_entry.path();
                         if let Ok(metadata) = fs::symlink_metadata(&path) {
                             if !metadata.file_type().is_symlink() {
-                                queue.push_back(DirectoryListingEntry {
+                                child_entries.push(DirectoryListingEntry {
                                     path,
                                     is_dir: metadata.is_dir(),
                                     depth: entry.depth + 1,
@@ -153,6 +166,8 @@ pub fn list_directory_entries(
                             }
                         }
                     }
+                    sort_directory_entries_deterministically(&mut child_entries);
+                    queue.extend(child_entries);
                 }
             }
 
@@ -259,11 +274,11 @@ pub fn format_directory_listing(entries: &[DirectoryListingEntry], dir_path: &st
         }
     }
 
+    // Sort deterministically (directories first, then lexicographical path)
+    // instead of `modified_time`, so editing files never shuffles the workspace
+    // tree injected into prompt prefixes and invalidates KV caches.
     for children in tree.values_mut() {
-        children.sort_by(|a, b| match b.modified_time.cmp(&a.modified_time) {
-            std::cmp::Ordering::Equal => a.path.cmp(&b.path),
-            other => other,
-        });
+        children.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.path.cmp(&b.path)));
     }
 
     fn format_tree(
@@ -368,5 +383,44 @@ mod tests {
             listing,
             "workspace\n\u{2514}\u{2500}\u{2500} src/\n    \u{2514}\u{2500}\u{2500} main.rs"
         );
+    }
+
+    #[test]
+    fn directory_listing_order_is_independent_of_modified_time() {
+        let base = PathBuf::from("workspace");
+        let older = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
+        let newer = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
+        let entries_a = vec![
+            DirectoryListingEntry {
+                path: base.join("z.rs"),
+                is_dir: false,
+                depth: 1,
+                modified_time: newer,
+            },
+            DirectoryListingEntry {
+                path: base.join("a.rs"),
+                is_dir: false,
+                depth: 1,
+                modified_time: older,
+            },
+        ];
+        let entries_b = vec![
+            DirectoryListingEntry {
+                path: base.join("z.rs"),
+                is_dir: false,
+                depth: 1,
+                modified_time: older,
+            },
+            DirectoryListingEntry {
+                path: base.join("a.rs"),
+                is_dir: false,
+                depth: 1,
+                modified_time: newer,
+            },
+        ];
+        let listing_a = format_directory_listing(&entries_a, "workspace");
+        let listing_b = format_directory_listing(&entries_b, "workspace");
+        assert_eq!(listing_a, listing_b);
+        assert!(listing_a.find("a.rs").unwrap() < listing_a.find("z.rs").unwrap());
     }
 }

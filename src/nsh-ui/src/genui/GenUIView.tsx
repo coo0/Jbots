@@ -38,8 +38,9 @@ import { ChoiceIndicator } from "../ui/ChoiceIndicator";
 import { createMarkdownStyles } from "../ui/markdown";
 import { createPopupFade, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "../ui/motion";
 import { SelectDropdown, pushToast } from "../ui/overlays";
-import { Button, IconButton, SegmentedTabs, focusRingStyle, type ButtonVariant } from "../ui/primitives";
+import { Button, IconButton, LoadingSpinner, SegmentedTabs, focusRingStyle, type ButtonVariant } from "../ui/primitives";
 import type { ToolRunState } from "../ui/toolCards";
+import { svgDrawing, type SvgShape } from "./svgDrawing";
 import { genuiDocumentOf, type GenUIDocument } from "./genuiSource";
 import {
   display,
@@ -79,6 +80,7 @@ interface GenContext {
   inCard?: boolean;
   stretchCard?: boolean;
   regenerate(): void;
+  hasRegenerateButton(): boolean;
   set(name: string, value: unknown): void;
   run(action: GenAction | null, fallbackMessage?: string): void;
   /** Whether presses and edits act (false while the source still streams in). */
@@ -88,8 +90,8 @@ interface GenContext {
 // --- Entry point -------------------------------------------------------------------
 
 /**
- * The transcript item of a GenerativeUI call: the rendered application, a quiet
- * placeholder while its first statements stream, or nothing for a failed
+ * The transcript item of a GenerativeUI call: the rendered application, a small
+ * spinner while its first statements stream, or nothing for a failed
  * candidate (the model repairs it in a later call, as on the desktop).
  */
 export function GenUIToolItem(props: {
@@ -112,7 +114,7 @@ export function GenUIToolItem(props: {
       when={doc()}
       else={
         <If when={props.status === "running"} else={<If when={props.status !== "failed"}>{props.fallback}</If>}>
-          <GenUIPlaceholder />
+          <LoadingSpinner accessibilityLabel="genui-generating" accessibilityDescription={tr("genui.generating")} />
         </If>
       }
     >
@@ -157,31 +159,6 @@ export function GenUIToolItem(props: {
   );
 }
 
-function GenUIPlaceholder() {
-  return (
-    <View
-      accessibilityLabel="genui-generating"
-      style={{
-        width: "100%",
-        minWidth: 0,
-        maxWidth: "100%",
-        gap: themeSpace.sm,
-        paddingVertical: themeSpace.md,
-        paddingHorizontal: themeSpace.lg,
-        borderRadius: radii.lg,
-        borderCurve: "continuous",
-        backgroundColor: palette().surfaceSubtle,
-      }}
-    >
-      <View style={{ width: "40%", height: themeSpace.md, borderRadius: radii.sm, backgroundColor: palette().skeletonBg }} />
-      <View style={{ width: "70%", height: themeSpace.sm + themeSpace.hair, borderRadius: radii.sm, backgroundColor: palette().skeletonBg }} />
-      <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>
-        {tr("genui.generating")}
-      </Text>
-    </View>
-  );
-}
-
 export function GenUIApplication(props: {
   doc: GenUIDocument;
   cardId: string;
@@ -204,6 +181,7 @@ export function GenUIApplication(props: {
     stateKey: props.stateKey,
     capabilities,
     regenerate: () => props.onRegenerate(),
+    hasRegenerateButton: () => !props.doc.streaming && (!evaluation().root || evaluation().unknown.length > 0 || program().errors.length > 0),
     interactive: () => !props.doc.streaming,
     set(name, value) {
       state.update(current => ({ ...current, [name]: value }));
@@ -270,7 +248,7 @@ export function GenUIApplication(props: {
           {tr("genui.empty")}
         </Text>
       </If>
-      <If when={!props.doc.streaming && (!evaluation().root || evaluation().unknown.length > 0 || program().errors.length > 0)}>
+      <If when={ctx.hasRegenerateButton()}>
         <Button label={tr("chat.figures.regenerate")} size="sm" variant="ghost" onPress={props.onRegenerate} />
       </If>
       <If when={evaluation().unknown.length > 0 ? evaluation().unknown.join(", ") : ""}>
@@ -867,7 +845,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
         </If>
       );
     case "Svg":
-      return <GenSvg node={props.node} />;
+      return <GenSvg node={props.node} ctx={ctx} />;
     case "HtmlView": {
       const html = () => display(p().html);
       const title = () => display(p().title) || undefined;
@@ -1111,7 +1089,7 @@ function GenBadge(props: { node: GenElement }) {
         gap: 4,
         paddingHorizontal: 8,
         paddingVertical: 2,
-        borderRadius: radii.pill,
+        borderRadius: radii.sm, borderCurve: "continuous",
         backgroundColor: tone().bg,
       }}
     >
@@ -2065,7 +2043,7 @@ function applyTransform(cx: CanvasRenderingContext2DLike, transform: string): vo
 
 type CanvasRenderingContext2DLike = Parameters<NonNullable<Parameters<typeof Canvas>[0]["draw"]>>[0];
 
-function paint(cx: CanvasRenderingContext2DLike, shape: GenElement, fallbackColor: string): void {
+function paint(cx: CanvasRenderingContext2DLike, shape: SvgShape, fallbackColor: string): void {
   const p = shape.props;
   const fill = typeof p.fill === "string" && p.fill !== "none" ? colorOf(p.fill, fallbackColor) : null;
   const stroke = typeof p.stroke === "string" && p.stroke !== "none" ? colorOf(p.stroke, fallbackColor) : null;
@@ -2085,7 +2063,7 @@ function paint(cx: CanvasRenderingContext2DLike, shape: GenElement, fallbackColo
   switch (shape.component) {
     case "G": {
       if (typeof p.transform === "string") applyTransform(cx, p.transform);
-      for (const child of childrenOf(p.children, shape.key)) if (child.kind === "element") paint(cx, child, fallbackColor);
+      for (const child of shape.children ?? []) paint(cx, child, fallbackColor);
       break;
     }
     case "Circle": {
@@ -2145,39 +2123,56 @@ function paint(cx: CanvasRenderingContext2DLike, shape: GenElement, fallbackColo
   cx.restore();
 }
 
-function GenSvg(props: { node: GenElement }) {
-  const box = () => {
-    const parts = display(props.node.props.viewBox).split(/[\s,]+/).map(Number);
-    return parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0 ? parts : [0, 0, 100, 100];
-  };
+function GenSvg(props: { node: GenElement; ctx: GenContext }) {
+  const drawing = computed(() => svgDrawing(props.node.props));
+  return (
+    <If
+      when={drawing().shapes.length > 0}
+      else={
+        <If when={props.ctx.interactive()}>
+          <View accessibilityLabel="genui-svg-unavailable" style={{ gap: themeSpace.sm }}>
+            <Text style={{ color: palette().textMuted, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.45) }}>
+              {tr("genui.svgUnavailable")}
+            </Text>
+            <If when={!props.ctx.hasRegenerateButton()}>
+              <Button label={tr("chat.figures.regenerate")} size="sm" variant="ghost" onPress={props.ctx.regenerate} />
+            </If>
+          </View>
+        </If>
+      }
+    >
+      <SvgCanvas drawing={drawing()} nodeKey={props.node.key} />
+    </If>
+  );
+}
+
+function SvgCanvas(props: { drawing: ReturnType<typeof svgDrawing>; nodeKey: string }) {
   const ratio = () => {
-    const [, , w, h] = box();
-    const rawW = dimension(props.node.props.width);
-    const rawH = dimension(props.node.props.height);
+    const [, , w, h] = props.drawing.box;
+    const rawW = dimension(props.drawing.width);
+    const rawH = dimension(props.drawing.height);
     if (typeof rawW === "number" && typeof rawH === "number") return rawW / rawH;
     return w / h;
   };
   const width = (): number | `${number}%` => {
-    const rawW = dimension(props.node.props.width);
+    const rawW = dimension(props.drawing.width);
     if (rawW !== undefined) return rawW;
-    const rawH = dimension(props.node.props.height);
+    const rawH = dimension(props.drawing.height);
     if (typeof rawH === "number") return Math.round(rawH * ratio());
     return "100%";
   };
   return (
     <Canvas
-      accessibilityLabel={`genui-svg-${props.node.key}`}
+      accessibilityLabel={`genui-svg-${props.nodeKey}`}
       style={{ width: width(), aspectRatio: ratio(), ...FLEX_BOUNDED }}
       draw={(cx, size) => {
         if (size.width <= 0 || size.height <= 0) return;
-        const [x, y, w, h] = box();
+        const [x, y, w, h] = props.drawing.box;
         const scale = Math.min(size.width / w, size.height / h);
         cx.save();
         cx.scale(scale, scale);
         cx.translate(-x, -y);
-        for (const child of childrenOf(props.node.props.children, props.node.key)) {
-          if (child.kind === "element") paint(cx, child, palette().text);
-        }
+        for (const child of props.drawing.shapes) paint(cx, child, palette().text);
         cx.restore();
       }}
     />

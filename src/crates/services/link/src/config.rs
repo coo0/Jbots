@@ -118,10 +118,25 @@ impl DeviceNodeConfig {
         } else {
             format!("{first}-{last}")
         };
-        // Inbound virtual TCP only for the OBP listener; no inbound virtual
-        // UDP (an empty list would admit every port).
-        root.insert("tcp_whitelist".into(), strings([ports.as_str()]));
-        root.insert("udp_whitelist".into(), strings(["9"]));
+        let remote_desktop_ports = format!(
+            "{}-{}",
+            crate::MESH_REMOTE_DESKTOP_PORT_FIRST,
+            crate::MESH_REMOTE_DESKTOP_PORT_LAST
+        );
+        // Devices serve OBP and the RustDesk Web Viewer over TCP. Both roles
+        // need UDP for native RustDesk sessions, including controller replies.
+        if role.is_controller() {
+            root.insert("tcp_whitelist".into(), strings([ports.as_str()]));
+        } else {
+            root.insert(
+                "tcp_whitelist".into(),
+                strings([ports.as_str(), remote_desktop_ports.as_str()]),
+            );
+        }
+        root.insert(
+            "udp_whitelist".into(),
+            strings([remote_desktop_ports.as_str()]),
+        );
         root.insert("stun_servers".into(), strings(STUN_SERVERS.iter().copied()));
         root.insert(
             "stun_servers_v6".into(),
@@ -156,6 +171,14 @@ impl DeviceNodeConfig {
         flags.insert("multi_thread".into(), Value::Boolean(false));
         flags.insert("enable_ipv6".into(), Value::Boolean(true));
         flags.insert("accept_dns".into(), Value::Boolean(false));
+        // Zero-delay sliding-window Reed-Solomon FEC on UDP peer connections only
+        // (negotiated via `udp-fec-v1`; TCP fallbacks and WSS relays are unaffected).
+        // Prevents 1-3% WAN UDP loss from triggering smoltcp's 1 s minimum RTO stalls.
+        flags.insert("enable_udp_fec".into(), Value::Boolean(true));
+        // Direct connections try the UDP listener first, TCP next. EasyTier's own
+        // default is TCP: one lost packet then holds back every stream of the
+        // connection, on top of the retransmission KCP and smoltcp already do.
+        flags.insert("default_protocol".into(), Value::String("udp".into()));
         if self.disable_p2p {
             flags.insert("disable_p2p".into(), Value::Boolean(true));
         }
@@ -274,7 +297,7 @@ mod tests {
                 join_token: Some("obfjt1.x.y".into()),
                 join_token_expires_at: None,
             },
-            listener_port: Some(11010),
+            listener_port: Some(crate::session::DEFAULT_LISTENER_PORT),
             inbound_tcp_ports: (47612, 47619),
             disable_p2p: false,
         }
@@ -286,19 +309,21 @@ mod tests {
         let parsed: Table = toml::from_str(&text).unwrap();
         assert_eq!(parsed["flags"]["no_tun"].as_bool(), Some(true));
         assert_eq!(parsed["flags"]["enable_ipv6"].as_bool(), Some(true));
+        assert_eq!(parsed["flags"]["enable_udp_fec"].as_bool(), Some(true));
+        assert_eq!(parsed["flags"]["default_protocol"].as_str(), Some("udp"));
         assert_eq!(
             parsed["network_identity"]["network_secret"].as_str(),
             Some("a\"b\\c-secret-0123456789")
         );
         assert!(parsed.get("socks5_proxy").is_none());
         assert_eq!(
-            parsed["tcp_whitelist"].as_array().unwrap()[0].as_str(),
-            Some("47612-47619")
+            parsed["tcp_whitelist"],
+            strings(["47612-47619", "47984-48175"])
         );
-        assert_eq!(
-            parsed["listeners"].as_array().unwrap()[1].as_str(),
-            Some("udp://0.0.0.0:11010")
-        );
+        assert_eq!(parsed["udp_whitelist"], strings(["47984-48175"]));
+        let listeners = parsed["listeners"].as_array().unwrap();
+        assert_eq!(listeners[0].as_str(), Some("tcp://0.0.0.0:19731"));
+        assert_eq!(listeners[1].as_str(), Some("udp://0.0.0.0:19731"));
         assert!(
             !text.contains("obfjt1"),
             "the join token never enters the config"
@@ -321,10 +346,8 @@ mod tests {
         assert!(device["flags"].get("disable_relay_data").is_none());
         let text = config().render_as(NodeRole::Controller).unwrap();
         let parsed: Table = toml::from_str(&text).unwrap();
-        assert_eq!(
-            parsed["tcp_whitelist"].as_array().unwrap()[0].as_str(),
-            Some("9")
-        );
+        assert_eq!(parsed["tcp_whitelist"], strings(["9"]));
+        assert_eq!(parsed["udp_whitelist"], strings(["47984-48175"]));
         assert_eq!(parsed["flags"]["disable_relay_data"].as_bool(), Some(true));
         // Still P2P first: listeners and hole punching stay on.
         assert!(parsed["flags"].get("disable_p2p").is_none());

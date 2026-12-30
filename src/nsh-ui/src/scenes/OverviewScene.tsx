@@ -13,7 +13,7 @@ import { homeUsageActivity, loadAccountActivity, overviewLoading, overviewResour
 import { tr } from "../i18n";
 import { skillsTab } from "../skillsCatalogStore";
 import { deviceContext, navigateScene } from "../state";
-import { componentAppearance, layout, palette, space, textStyle, uiFontScale, uiFontWeight } from "../theme";
+import { compactLayout, componentAppearance, layout, palette, space, textStyle, uiFontScale, uiFontWeight } from "../theme";
 import { paintTransition, desktopWheelLineHeight } from "../ui/motion";
 import { FloatingNotice } from "../ui/overlays";
 import { Button } from "../ui/primitives";
@@ -171,7 +171,7 @@ export function OverviewScene() {
               <If when={usageActivityNote()}>{note => <FloatingNotice tone="warning" message={note()} />}</If>
             }>
               {activity => <Card testID="overview-activity" appearance="plain" padding={space.lg}>
-                <UsageCalendar activity={activity()} label="overview-activity-heatmap" />
+                <UsageCalendar activity={activity()} compact={compactLayout()} label="overview-activity-heatmap" />
               </Card>}
             </If>
           </OverviewSection>

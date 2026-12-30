@@ -20,12 +20,11 @@ HarmonyOS PC 真实系统终端中安装并本地执行的原生 `openbitfun`：
 
 - 在 HAP 内绘制终端风格界面；
 - 只通过 `hdc shell` 推送、启动或操作二进制；
-- 把现有 [src/apps/mobile/harmonyos](https://github.com/openBitFun/OpenBitFun-Mobile/tree/main/src/apps/mobile/harmonyos) 手机 Remote App 改称为 PC 本地产品；
+- 把仓内 2.0 原生 NSH 手机控制端（[`src/apps/mobile-nsh`](../../src/apps/mobile-nsh/README.md)，支持 iOS / Android / HarmonyOS）或旧版 1.x [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile/tree/main/src/apps/mobile/harmonyos) 手机 Remote App 改称为 PC 本地产品；
 - 在其他设备运行 Runtime，再由 HarmonyOS PC 远程控制。
 
 完整的 HarmonyOS PC 支持同时包含本地 CLI/TUI 与 GUI。GUI 是另一项必需交付形态，但由独立产品专题设计和
-验收，不在本规约中借用 TUI 路线提前决定技术实现。现有 HarmonyOS 手机 Remote App 保持当前能力和演进路径，
-本规约不修改其产品定位、架构或发布节奏。
+验收，不在本规约中借用 TUI 路线提前决定技术实现。仓内 2.0 移动端控制端（`src/apps/mobile-nsh`）及旧版 1.x HarmonyOS 手机 Remote App 均属于无本地 Runtime 的手机控制端，本规约不修改其产品定位、架构或发布节奏。
 
 ## 2. 对旧设计的闭环
 
@@ -55,7 +54,7 @@ HarmonyOS PC 真实系统终端中安装并本地执行的原生 `openbitfun`：
   `target_os = "linux"`、`target_env = "ohos"` 和 `target_family = "unix"`。
 - OHOS Rust 构建需要 OpenHarmony SDK、Clang、sysroot、linker 等外部工具链配置。
 - HarmonyOS/OpenHarmony 的应用与 NDK 资料不能直接证明普通用户可把第三方 native CLI 安装到 PC 系统终端。
-- 当前 Tauri 官方支持平台不包含 HarmonyOS，因此现有 Desktop GUI 技术路线不能直接推导到 HarmonyOS PC。
+- OpenBitFun 2.0 桌面 GUI 已退役 Tauri 并切换为原生 NSH 应用（`src/apps/desktop-nsh` 进程内加载 `src/apps/desktop` 后端库）；尽管仓内手机控制端 `src/apps/mobile-nsh` 已接入 `nsh-platform-harmonyos` 构建 HarmonyOS 移动端，但该移动端不包含本地 Agent Runtime 后端与 PC 桌面外壳/发行能力，因此现有 Desktop GUI 或 Mobile NSH 路线都不能直接推导为 HarmonyOS PC 本地 GUI 或本地 CLI/TUI。
 
 仍未知：
 
@@ -70,7 +69,7 @@ HarmonyOS PC 真实系统终端中安装并本地执行的原生 `openbitfun`：
 - [HarmonyOS PC application development](https://developer.huawei.com/consumer/cn/multidevice/pc/get-started/)
 - [OpenHarmony NDK overview](https://gitee.com/openharmony/docs/blob/master/en/application-dev/napi/ndk-development-overview.md)
 - [OpenHarmony hdc guide](https://gitee.com/openharmony/docs/blob/master/zh-cn/device-dev/subsystems/subsys-toolchain-hdc-guide.md)
-- [Tauri supported platforms](https://v2.tauri.app/)
+- [OpenBitFun 手机端 NSH 控制端说明](../../src/apps/mobile-nsh/README.md)
 
 ## 4. 仓库规约
 
@@ -87,22 +86,20 @@ HarmonyOS PC 真实系统终端中安装并本地执行的原生 `openbitfun`：
 
 ## 5. 当前问题清单
 
-本清单基于上游 `ecad4f843`（2026-07-16）与
-Cargo package `openbitfun-cli` 的 `aarch64-unknown-linux-ohos` 目标依赖解析。依赖解析成功只表示问题已经可见，不表示可以编译、
-运行或交付。
+本清单最初基于上游 `ecad4f843`（2026-07-16）对 `openbitfun-cli` 执行的 `aarch64-unknown-linux-ohos` 目标依赖解析快照，并已按当前 2.0 仓库清单同步依赖闭合事实；真正启动 OHOS 适配时仍须基于届时 `Cargo.lock` 与工具链重跑目标解析。依赖解析成功只表示问题已经可见，不表示可以编译、运行或交付。
 
 | 问题域 | 当前识别结果 | 主要风险 | 后续专题需要回答 |
 |---|---|---|---|
-| 产品依赖闭包 | CLI 已显式选择 `agent-runtime` 生命周期基线、实际 service owner、external/plugin/SSH owner 和九组 `tools-*`，不再继承 `product-full`；当前 CLI 闭包仍主动保留 remote、browser、canvas、plugin、watch、Git、SQLite、PTY 等现有能力 | 无关平台依赖阻塞构建；为过编译而破坏共享 owner | 在不改变现有 CLI 规格的前提下，哪些 owner 还应继续拆分或针对目标平台隔离 |
+| 产品依赖闭包 | CLI 已显式选择 `agent-runtime` 生命周期基线、实际 service owner、external/plugin/SSH owner 和十组 `tools-*`（见 `src/apps/cli/Cargo.toml`，含 `tools-pages` 等），不再继承 `product-full`；当前 CLI 闭包仍主动保留 remote、browser、canvas、plugin、watch、Git、SQLite、PTY 等现有能力 | 无关平台依赖阻塞构建；为过编译而破坏共享 owner | 在不改变现有 CLI 规格的前提下，哪些 owner 还应继续拆分或针对目标平台隔离 |
 | Rust 与依赖解析 | 当前仓库已有根 `Cargo.lock`；旧的 Rust 1.94.1 探针曾先被要求 Rust 1.95 的 `oxc-browserslist`、`oxc_sourcemap` 阻塞，必须在真正启动 OHOS 适配时按届时 lock 与工具链重跑 | 把通用 MSRV/解析问题误判为 OHOS 问题；使用过期解析结论 | 仓库认可的 Rust、依赖解析和构建基线 |
 | TUI/TTY | `ratatui/crossterm` 依赖 `mio`、rustix、signal-hook 和终端系统调用 | 能编译但 raw mode、输入、resize、信号或恢复不可用 | 真实系统终端支持范围与 TUI 退化边界 |
-| 剪贴板与语法高亮 | `arboard -> x11rb` 带入 X11；`syntect-tui` 重新带入 `onig_sys` | 桌面 Linux/C 原生依赖进入 OHOS 产物 | 这些能力是否必需，以及各自可维护的鸿蒙化路线 |
+| 剪贴板与语法高亮 | `arboard -> x11rb` 带入 X11；`syntect`（workspace 启用 `regex-onig` feature）带入 `onig_sys` | 桌面 Linux/C 原生依赖进入 OHOS 产物 | 这些能力是否必需，以及各自可维护的鸿蒙化路线 |
 | 进程与交互终端 | `portable-pty -> termios` 依赖 openpty、shell、信号、进程组和 `/dev` 语义 | 交互 shell、取消和子进程回收不成立 | OHOS 公开进程/PTY 能力与产品可接受的能力范围 |
 | 文件监听 | `notify` 在目标解析中选择 `inotify` | `target_os=linux` 导致错误后端选择；替代实现可能增加延迟和资源消耗 | 真机 watch 语义、性能预算和不可用时的产品状态 |
-| Git 与原生库 | `git2 -> libgit2-sys -> openssl-sys` 带入 CMake、zlib、OpenSSL 等原生构建 | 交叉编译、证书、凭据和行为一致性风险 | Git 能力的支持范围和可维护实现路径 |
-| 网络与 TLS | Reqwest 已收敛为 Rustls + 平台证书验证；Git/libgit2 与其他协议仍有独立原生 TLS/加密路径，aws-lc/ring 选择也尚未针对 OHOS 验证 | 不能把通用客户端单栈误当成 OHOS 网络、证书或代理已适配 | OHOS 网络、根证书、代理、流式响应、取消能力，以及非 Reqwest 协议的 TLS 来源 |
+| Git 与原生库 | `git2 -> libgit2-sys -> libz-sys` 带入 C（`vendored-libgit2`）与 zlib 原生构建（当前已移除 `openssl-sys` 与 libgit2 原生 HTTPS/TLS） | 交叉编译与行为一致性风险 | Git 能力的支持范围和可维护实现路径 |
+| 网络与 TLS | Reqwest 与 Rustls 已收敛为 `ring` + 平台证书验证（仓库禁止 AWS-LC 与 Native TLS）；SSH、OpenBitFun Link 等其他协议与 `ring` 在 OHOS 上的交叉编译及证书验证尚未验证 | 不能把通用客户端单栈误当成 OHOS 网络、证书或代理已适配 | OHOS 网络、根证书、代理、流式响应、取消能力，以及非 Reqwest 协议的 TLS/加密来源 |
 | 存储与路径 | `rusqlite/libsqlite3-sys`、`dirs` 及多处路径探测依赖桌面/类 Unix 假设 | 会话损坏、凭据泄露、升级后路径漂移 | 配置、数据、缓存、日志、凭据与工作区边界 |
-| Tokio 与平台条件 | `tokio(full)` 打开 process、signal、net、fs；源码存在大量 `cfg(unix)`、`cfg(not(windows))` | 未使用能力扩大闭包；OHOS 错走 Linux 分支 | 实际可达能力、系统调用兼容性和取消/事件语义 |
+| Tokio 与平台条件 | Tokio feature 已收口为各 crate 按需声明（仓库禁止 `tokio/full`，CLI 及传递依赖仍启用了 `process`、`signal`、`net`、`fs` 等 OS 能力）；源码存在大量 `cfg(unix)`、`cfg(not(windows))` | 未使用能力扩大闭包；OHOS 错走 Linux 分支 | 实际可达能力、系统调用兼容性和取消/事件语义 |
 | 用户发行与支持 | 普通用户 native CLI 安装、系统终端入口和升级渠道尚未证明 | 开发探针被包装成产品；支持范围无法维护 | 支持的设备、系统、终端、渠道与生命周期 |
 
 纯 Rust 或无 OS I/O 的依赖也不能预先标记为已支持；仍需由后续专题的实际目标构建验证。

@@ -56,11 +56,20 @@ impl<'a> MiniAppRuntimeFacade<'a> {
         let ids = self.storage.list_app_ids().await?;
         let mut metas = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Ok(meta) = self.storage.load_meta(id).await {
-                metas.push(meta);
+            match self.storage.load_meta(id.clone()).await {
+                Ok(meta) => metas.push(meta),
+                // A folder without a manifest is not an app.
+                Err(error) if error.kind == MiniAppPortErrorKind::NotFound => {}
+                Err(error) => log::warn!(
+                    "MiniApp left out of the list: its metadata is unreadable: app_id={}, error={:?}",
+                    id,
+                    error
+                ),
             }
         }
-        metas.sort_by_key(|meta| std::cmp::Reverse(meta.updated_at));
+        // Newest first. The id settles ties, or rows would swap between two reads.
+        metas
+            .sort_by(|left, right| (right.updated_at, &left.id).cmp(&(left.updated_at, &right.id)));
         Ok(metas)
     }
 

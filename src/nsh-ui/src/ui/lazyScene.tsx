@@ -3,7 +3,7 @@
 
 import { signal, Text, View, type JSX } from "nsh";
 import { tr } from "../i18n";
-import { Button } from "./primitives";
+import { Button, LoadingSpinner } from "./primitives";
 import { palette, space, textStyle } from "../theme";
 
 export type LazyComponent<P> = (props: P) => JSX.Element;
@@ -50,20 +50,17 @@ export function createLazyScene<P>(
 
   function Component(props: P): JSX.Element {
     if (!loaded()) void preload();
-    const fallback = options?.overlay
-      ? null
-      : (
+    return (
+      <If when={loaded()} else={options?.overlay ? null : (
+        <If when={failed()} else={<LoadingSpinner />}>
           <View style={{ padding: space.lg, gap: space.sm, alignItems: "center" }}>
             <Text style={{ ...textStyle("body"), color: palette().textSecondary }}>
-              {tr(failed() ? "common.sceneLoadFailed" : "common.loading")}
+              {tr("common.sceneLoadFailed")}
             </Text>
-            <If when={failed()}>
-              <Button label={tr("common.retry")} variant="secondary" onPress={() => void preload()} />
-            </If>
+            <Button label={tr("common.retry")} variant="secondary" onPress={() => void preload()} />
           </View>
-        );
-    return (
-      <If when={loaded()} else={fallback}>
+        </If>
+      )}>
         {entry => entry().fn(props)}
       </If>
     );

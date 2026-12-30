@@ -15,6 +15,7 @@
 use std::time::{Duration, Instant};
 
 use openbitfun_link::config::DeviceNodeConfig;
+use openbitfun_link::session::{free_listener_port, DEFAULT_LISTENER_PORT};
 use openbitfun_link::{LinkNode, MeshCredentials, NodeOptions, MESH_OBP_PORT_FIRST};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -67,7 +68,7 @@ async fn main() -> Result<(), String> {
         listener_port: if no_listener {
             None
         } else {
-            Some(openbitfun_link::session::free_listener_port(11010).map_err(|e| e.to_string())?)
+            Some(free_listener_port(DEFAULT_LISTENER_PORT).map_err(|e| e.to_string())?)
         },
         inbound_tcp_ports: (MESH_OBP_PORT_FIRST, openbitfun_link::MESH_OBP_PORT_LAST),
         disable_p2p: std::env::var("OPENBITFUN_MESH_DISABLE_P2P").is_ok_and(|value| value == "1"),

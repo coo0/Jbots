@@ -18,32 +18,33 @@
 // product it was built for.
 //
 // Usage: node scripts/package-desktop-nsh-windows.mjs [--profile release|release-fast]
-//          [--target x86_64-pc-windows-msvc] [--skip-build] [--no-installer]
+//          [--target x86_64-pc-windows-msvc] [--skip-build] [--no-web] [--no-installer]
 //          [--product-config <product.jsonc>]
 // Requires Rust 1.97 or newer for the NSH crates and
 // the WebView2 runtime on the machine that runs the app.
 
-import { desktopWebSite } from "./build-desktop-web-ui.mjs";
+import { verifyMediaPackage } from "./remote-desktop-package.mjs";
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { desktopArchitecture } from "./release-assets.mjs";
 import {
   backendResources,
-  buildAll,
+  backendEnv,
   cargoOutDir,
   copyResources,
   copyUiBundle,
   dshProfileResource,
   packageTargetTriple,
   parseArgs,
+  prepareDesktopPackage,
   preserveLegacyPackages,
   productIcon,
+  remoteDesktopResource,
   requireFiles,
   resolvePackageProduct,
   run,
   runDesktopTargetGc,
   writePackageInfo,
-  writeWebBundleManifest,
 } from "./desktop-nsh-package-common.mjs";
 import {
   buildWindowsInstaller,
@@ -64,10 +65,7 @@ if (buildInstaller && !isccPath) {
   throw new Error("Inno Setup 6 (ISCC.exe) is required. Install it or set ISCC_PATH.");
 }
 
-const nshOut = join(outDir, "nsh-release");
-const webOut = join(outDir, "web-release");
-if (!options.skipBuild) await buildAll({ ...options, nshOut, webOut, productEnv, identity });
-const webSite = desktopWebSite(webOut, identity);
+const { nshOut, webSite } = await prepareDesktopPackage(outDir, options, productEnv, identity);
 
 const appName = identity.fileStem;
 const executable = `${identity.binaryName}.exe`;
@@ -75,28 +73,34 @@ const app = join(outDir, "windows", appName);
 rmSync(app, { recursive: true, force: true });
 mkdirSync(join(app, "nsh"), { recursive: true });
 
+const backendDir = cargoOutDir(options, backendEnv(productEnv));
 const runner = join(cargoOutDir(options, { ...process.env, ...productEnv }), "openbitfun-nsh.exe");
-const dll = join(cargoOutDir(options, productEnv), "openbitfun_desktop_lib.dll");
-requireFiles([runner, dll, join(nshOut, "bundle.nshc")]);
+const dll = join(backendDir, "openbitfun_desktop_lib.dll");
+const includeRemoteDesktop = identity.productId !== "jbots";
+const rdService = join(backendDir, "openbitfun-rd-service.exe");
+requireFiles([runner, dll, ...(includeRemoteDesktop ? [rdService] : []), join(nshOut, "bundle.nshc")]);
 cpSync(runner, join(app, executable));
 cpSync(dll, join(app, "openbitfun_desktop_lib.dll"));
+if (includeRemoteDesktop) cpSync(rdService, join(app, "openbitfun-rd-service.exe"));
 copyUiBundle(nshOut, join(app, "nsh"), identity);
 const icon = productIcon(identity, "windows");
 if (existsSync(icon)) cpSync(icon, join(app, "nsh/icon.ico"));
 
-writeWebBundleManifest(webSite, identity);
+const target = packageTargetTriple(options.target);
 copyResources(
   backendResources({
     webSite,
     dshProfile: dshProfileResource(),
+    remoteDesktop: includeRemoteDesktop ? remoteDesktopResource({ target }) : null,
   }),
   app,
 );
 
+if (includeRemoteDesktop) verifyMediaPackage(app, { windows: true });
 writePackageInfo(app, { ...options, identity, version, inBundle: true, executable });
 console.log(`packaged ${app}`);
 if (buildInstaller) {
-  const arch = desktopArchitecture(packageTargetTriple(options.target));
+  const arch = desktopArchitecture(target);
   const installer = buildWindowsInstaller({
     sourceDir: app,
     outputDir: outDir,

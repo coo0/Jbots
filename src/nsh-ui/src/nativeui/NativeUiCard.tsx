@@ -14,7 +14,7 @@ import { tr } from "../i18n";
 import { fontMono, palette, radii, space, textLineHeight, textSize, uiFontScale, uiFontWeight } from "../theme";
 import { Icon } from "../ui/icons";
 import { pushToast } from "../ui/overlays";
-import { Button, IconButton } from "../ui/primitives";
+import { Button, IconButton, LoadingSpinner } from "../ui/primitives";
 import type { ToolRunState } from "../ui/toolCards";
 import { nativeCardHost, nativeUiCallOf, unsupportedReason, type NativeUiCall } from "./nativeCardHost";
 
@@ -69,7 +69,9 @@ export function NativeUiToolItem(props: CardActions & {
   const card = computed(() => nativeUiCallOf(props.call));
   return (
     <If when={props.status !== "failed" && props.status !== "cancelled"} else={props.fallback}>
-      <If when={card()?.factory} else={<NativeUiPending title={card()?.title ?? ""} />}>
+      <If when={card()?.factory} else={
+        <LoadingSpinner accessibilityLabel="native-ui-building" accessibilityDescription={card()?.title || tr("nativeUi.building")} />
+      }>
         <NativeUiCardView stateKey={props.stateKey} appendDraft={props.appendDraft} onRegenerate={props.onRegenerate} card={card()!} cardId={props.call.id || props.cardId} />
       </If>
     </If>
@@ -95,28 +97,6 @@ function CardTitle(props: { title: string; trailing?: JSX.Element }) {
         {props.title || tr("nativeUi.untitled")}
       </Text>
       {props.trailing}
-    </View>
-  );
-}
-
-function NativeUiPending(props: { title: string }) {
-  return (
-    <View
-      accessibilityLabel="native-ui-building"
-      style={{
-        gap: space.sm,
-        paddingVertical: space.md,
-        paddingHorizontal: space.lg,
-        borderRadius: radii.lg,
-        borderCurve: "continuous",
-        backgroundColor: palette().surfaceSubtle,
-      }}
-    >
-      <CardTitle title={props.title} />
-      <View style={{ width: "70%", height: space.sm + space.hair, borderRadius: radii.sm, backgroundColor: palette().skeletonBg }} />
-      <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>
-        {tr("nativeUi.building")}
-      </Text>
     </View>
   );
 }

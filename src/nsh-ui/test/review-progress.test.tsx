@@ -72,6 +72,12 @@ test("interrupted strict review keeps separate reviewer outcomes and reads exact
   await app.waitFor("2 of 2 launched checks handled");
   await app.press("View reviewer progress");
   await app.waitFor("Timed out with partial results");
+  // Raw model description / subagent_type must never leak as the check title;
+  // absent a runtime-sanitized `focusedReviewDisplayLabel`, generic check titles apply.
+  expect(app.shows("text:Review error handling")).toBe(false);
+  expect(app.shows("text:ReviewWorker")).toBe(false);
+  expect(app.shows("text:Review check 1")).toBe(true);
+  expect(app.shows("text:Review check 2")).toBe(true);
   const wholeReads = () => host.fleetCalls.filter(call => call.command === "get_session_transcript_view" &&
     (call.args as { request?: { before_turn_index?: number } })?.request?.before_turn_index === 4);
   expect(wholeReads()).toHaveLength(0);

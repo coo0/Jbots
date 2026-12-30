@@ -202,6 +202,8 @@ impl CachedPtcToolCallingGuide {
     }
 }
 
+const MAX_PROMPT_CACHE_VARIANTS: usize = 8;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPromptCache {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,49 +214,137 @@ pub struct SessionPromptCache {
     pub runtime_context: Option<CachedRuntimeContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ptc_tool_calling_guide: Option<CachedPtcToolCallingGuide>,
+    /// Secondary cache slots preserving earlier identities within the same
+    /// session (for example when smart routing alternates between primary and
+    /// economy models or when capabilities shift temporarily). Backward-
+    /// compatible with older single-slot snapshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_prompt_variants: Vec<CachedSystemPrompt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_context_variants: Vec<CachedUserContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_context_variants: Vec<CachedRuntimeContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ptc_tool_calling_guide_variants: Vec<CachedPtcToolCallingGuide>,
+}
+
+fn remove_matching_entries<T>(
+    active: &mut Option<T>,
+    variants: &mut Vec<T>,
+    remove: impl Fn(&T) -> bool,
+) -> bool {
+    let removed_active = active.as_ref().is_some_and(&remove);
+    if removed_active {
+        *active = None;
+    }
+    let before = variants.len();
+    variants.retain(|entry| !remove(entry));
+    removed_active || variants.len() != before
+}
+
+fn store_variant_entry<T, Id: PartialEq>(
+    active: &mut Option<T>,
+    variants: &mut Vec<T>,
+    entry: T,
+    identity_of: impl Fn(&T) -> &Id,
+) {
+    variants.retain(|existing| identity_of(existing) != identity_of(&entry));
+    if let Some(previous) = active.replace(entry) {
+        if identity_of(&previous) != identity_of(active.as_ref().expect("active just set")) {
+            variants.retain(|existing| identity_of(existing) != identity_of(&previous));
+            variants.push(previous);
+            if variants.len() > MAX_PROMPT_CACHE_VARIANTS {
+                let overflow = variants.len() - MAX_PROMPT_CACHE_VARIANTS;
+                variants.drain(..overflow);
+            }
+        }
+    }
 }
 
 impl SessionPromptCache {
+    pub fn find_system_prompt(
+        &self,
+        identity: &SystemPromptCacheIdentity,
+    ) -> Option<&CachedPromptText> {
+        self.system_prompt
+            .iter()
+            .chain(&self.system_prompt_variants)
+            .find(|entry| entry.identity == *identity)
+            .map(|entry| &entry.text)
+    }
+
+    pub fn find_user_context(
+        &self,
+        identity: &UserContextCacheIdentity,
+    ) -> Option<&CachedPromptText> {
+        self.user_context
+            .iter()
+            .chain(&self.user_context_variants)
+            .find(|entry| entry.identity == *identity)
+            .map(|entry| &entry.text)
+    }
+
+    pub fn find_runtime_context(
+        &self,
+        identity: &RuntimeContextCacheIdentity,
+    ) -> Option<&CachedPromptText> {
+        self.runtime_context
+            .iter()
+            .chain(&self.runtime_context_variants)
+            .find(|entry| entry.identity == *identity)
+            .map(|entry| &entry.text)
+    }
+
+    pub fn find_ptc_tool_calling_guide(
+        &self,
+        identity: &PtcToolCallingGuideCacheIdentity,
+    ) -> Option<&CachedPromptText> {
+        self.ptc_tool_calling_guide
+            .iter()
+            .chain(&self.ptc_tool_calling_guide_variants)
+            .find(|entry| entry.identity == *identity)
+            .map(|entry| &entry.text)
+    }
+
     pub fn apply_persistence_ttl(&mut self, ttl: Option<Duration>) -> bool {
         let now_ms = current_time_ms();
+        self.remove_matching(PromptCacheScope::All, |text| text.is_expired(ttl, now_ms))
+    }
+
+    fn remove_matching(
+        &mut self,
+        scope: PromptCacheScope,
+        remove: impl Fn(&CachedPromptText) -> bool,
+    ) -> bool {
         let mut changed = false;
-
-        if self
-            .system_prompt
-            .as_ref()
-            .is_some_and(|entry| entry.text.is_expired(ttl, now_ms))
-        {
-            self.system_prompt = None;
-            changed = true;
+        if scope.clears_system_prompt() {
+            changed |= remove_matching_entries(
+                &mut self.system_prompt,
+                &mut self.system_prompt_variants,
+                |entry| remove(&entry.text),
+            );
         }
-
-        if self
-            .user_context
-            .as_ref()
-            .is_some_and(|entry| entry.text.is_expired(ttl, now_ms))
-        {
-            self.user_context = None;
-            changed = true;
+        if scope.clears_user_context() {
+            changed |= remove_matching_entries(
+                &mut self.user_context,
+                &mut self.user_context_variants,
+                |entry| remove(&entry.text),
+            );
         }
-
-        if self
-            .runtime_context
-            .as_ref()
-            .is_some_and(|entry| entry.text.is_expired(ttl, now_ms))
-        {
-            self.runtime_context = None;
-            changed = true;
+        if scope.clears_runtime_context() {
+            changed |= remove_matching_entries(
+                &mut self.runtime_context,
+                &mut self.runtime_context_variants,
+                |entry| remove(&entry.text),
+            );
         }
-
-        if self
-            .ptc_tool_calling_guide
-            .as_ref()
-            .is_some_and(|entry| entry.text.is_expired(ttl, now_ms))
-        {
-            self.ptc_tool_calling_guide = None;
-            changed = true;
+        if scope.clears_ptc_tool_calling_guide() {
+            changed |= remove_matching_entries(
+                &mut self.ptc_tool_calling_guide,
+                &mut self.ptc_tool_calling_guide_variants,
+                |entry| remove(&entry.text),
+            );
         }
-
         changed
     }
 
@@ -263,6 +353,10 @@ impl SessionPromptCache {
             && self.user_context.is_none()
             && self.runtime_context.is_none()
             && self.ptc_tool_calling_guide.is_none()
+            && self.system_prompt_variants.is_empty()
+            && self.user_context_variants.is_empty()
+            && self.runtime_context_variants.is_empty()
+            && self.ptc_tool_calling_guide_variants.is_empty()
     }
 }
 
@@ -391,31 +485,40 @@ impl SessionPromptCacheStore {
             .map(|cache| cache.clone())
     }
 
+    fn lookup(
+        &self,
+        session_id: &str,
+        scope: PromptCacheScope,
+        ttl: Option<Duration>,
+        find: impl Fn(&SessionPromptCache) -> Option<&CachedPromptText>,
+    ) -> PromptCacheLookup {
+        let now_ms = current_time_ms();
+        let Some(cache) = self.session_caches.get(session_id) else {
+            return PromptCacheLookup::Miss;
+        };
+        let Some(text) = find(&cache) else {
+            return PromptCacheLookup::Miss;
+        };
+        if !text.is_expired(ttl, now_ms) {
+            return PromptCacheLookup::Hit(text.content.clone());
+        }
+        drop(cache);
+
+        // Recheck timestamps under the write lock. Another lookup may have
+        // already refreshed this identity, and sibling variants have their own TTLs.
+        self.remove_matching(session_id, scope, |text| text.is_expired(ttl, now_ms));
+        PromptCacheLookup::Expired
+    }
+
     pub fn lookup_system_prompt(
         &self,
         session_id: &str,
         identity: &SystemPromptCacheIdentity,
         ttl: Option<Duration>,
     ) -> PromptCacheLookup {
-        let now_ms = current_time_ms();
-        let Some(cache) = self.session_caches.get(session_id) else {
-            return PromptCacheLookup::Miss;
-        };
-        let Some(entry) = cache.system_prompt.as_ref() else {
-            return PromptCacheLookup::Miss;
-        };
-
-        if entry.is_usable(identity, ttl, now_ms) {
-            return PromptCacheLookup::Hit(entry.text.content.clone());
-        }
-
-        if entry.text.is_expired(ttl, now_ms) {
-            drop(cache);
-            self.invalidate(session_id, PromptCacheScope::SystemPrompt);
-            return PromptCacheLookup::Expired;
-        }
-
-        PromptCacheLookup::Miss
+        self.lookup(session_id, PromptCacheScope::SystemPrompt, ttl, |cache| {
+            cache.find_system_prompt(identity)
+        })
     }
 
     pub fn lookup_user_context(
@@ -424,25 +527,9 @@ impl SessionPromptCacheStore {
         identity: &UserContextCacheIdentity,
         ttl: Option<Duration>,
     ) -> PromptCacheLookup {
-        let now_ms = current_time_ms();
-        let Some(cache) = self.session_caches.get(session_id) else {
-            return PromptCacheLookup::Miss;
-        };
-        let Some(entry) = cache.user_context.as_ref() else {
-            return PromptCacheLookup::Miss;
-        };
-
-        if entry.is_usable(identity, ttl, now_ms) {
-            return PromptCacheLookup::Hit(entry.text.content.clone());
-        }
-
-        if entry.text.is_expired(ttl, now_ms) {
-            drop(cache);
-            self.invalidate(session_id, PromptCacheScope::UserContext);
-            return PromptCacheLookup::Expired;
-        }
-
-        PromptCacheLookup::Miss
+        self.lookup(session_id, PromptCacheScope::UserContext, ttl, |cache| {
+            cache.find_user_context(identity)
+        })
     }
 
     pub fn lookup_runtime_context(
@@ -451,25 +538,9 @@ impl SessionPromptCacheStore {
         identity: &RuntimeContextCacheIdentity,
         ttl: Option<Duration>,
     ) -> PromptCacheLookup {
-        let now_ms = current_time_ms();
-        let Some(cache) = self.session_caches.get(session_id) else {
-            return PromptCacheLookup::Miss;
-        };
-        let Some(entry) = cache.runtime_context.as_ref() else {
-            return PromptCacheLookup::Miss;
-        };
-
-        if entry.is_usable(identity, ttl, now_ms) {
-            return PromptCacheLookup::Hit(entry.text.content.clone());
-        }
-
-        if entry.text.is_expired(ttl, now_ms) {
-            drop(cache);
-            self.invalidate(session_id, PromptCacheScope::RuntimeContext);
-            return PromptCacheLookup::Expired;
-        }
-
-        PromptCacheLookup::Miss
+        self.lookup(session_id, PromptCacheScope::RuntimeContext, ttl, |cache| {
+            cache.find_runtime_context(identity)
+        })
     }
 
     pub fn lookup_ptc_tool_calling_guide(
@@ -478,30 +549,23 @@ impl SessionPromptCacheStore {
         identity: &PtcToolCallingGuideCacheIdentity,
         ttl: Option<Duration>,
     ) -> PromptCacheLookup {
-        let now_ms = current_time_ms();
-        let Some(cache) = self.session_caches.get(session_id) else {
-            return PromptCacheLookup::Miss;
-        };
-        let Some(entry) = cache.ptc_tool_calling_guide.as_ref() else {
-            return PromptCacheLookup::Miss;
-        };
-
-        if entry.is_usable(identity, ttl, now_ms) {
-            return PromptCacheLookup::Hit(entry.text.content.clone());
-        }
-
-        if entry.text.is_expired(ttl, now_ms) {
-            drop(cache);
-            self.invalidate(session_id, PromptCacheScope::PtcToolCallingGuide);
-            return PromptCacheLookup::Expired;
-        }
-
-        PromptCacheLookup::Miss
+        self.lookup(
+            session_id,
+            PromptCacheScope::PtcToolCallingGuide,
+            ttl,
+            |cache| cache.find_ptc_tool_calling_guide(identity),
+        )
     }
 
     pub fn set_system_prompt(&self, session_id: &str, entry: CachedSystemPrompt) {
         if let Some(mut cache) = self.session_caches.get_mut(session_id) {
-            cache.system_prompt = Some(entry);
+            let cache = cache.value_mut();
+            store_variant_entry(
+                &mut cache.system_prompt,
+                &mut cache.system_prompt_variants,
+                entry,
+                |item| &item.identity,
+            );
         } else {
             self.session_caches.insert(
                 session_id.to_string(),
@@ -515,7 +579,13 @@ impl SessionPromptCacheStore {
 
     pub fn set_user_context(&self, session_id: &str, entry: CachedUserContext) {
         if let Some(mut cache) = self.session_caches.get_mut(session_id) {
-            cache.user_context = Some(entry);
+            let cache = cache.value_mut();
+            store_variant_entry(
+                &mut cache.user_context,
+                &mut cache.user_context_variants,
+                entry,
+                |item| &item.identity,
+            );
         } else {
             self.session_caches.insert(
                 session_id.to_string(),
@@ -529,7 +599,13 @@ impl SessionPromptCacheStore {
 
     pub fn set_runtime_context(&self, session_id: &str, entry: CachedRuntimeContext) {
         if let Some(mut cache) = self.session_caches.get_mut(session_id) {
-            cache.runtime_context = Some(entry);
+            let cache = cache.value_mut();
+            store_variant_entry(
+                &mut cache.runtime_context,
+                &mut cache.runtime_context_variants,
+                entry,
+                |item| &item.identity,
+            );
         } else {
             self.session_caches.insert(
                 session_id.to_string(),
@@ -543,7 +619,13 @@ impl SessionPromptCacheStore {
 
     pub fn set_ptc_tool_calling_guide(&self, session_id: &str, entry: CachedPtcToolCallingGuide) {
         if let Some(mut cache) = self.session_caches.get_mut(session_id) {
-            cache.ptc_tool_calling_guide = Some(entry);
+            let cache = cache.value_mut();
+            store_variant_entry(
+                &mut cache.ptc_tool_calling_guide,
+                &mut cache.ptc_tool_calling_guide_variants,
+                entry,
+                |item| &item.identity,
+            );
         } else {
             self.session_caches.insert(
                 session_id.to_string(),
@@ -580,6 +662,15 @@ impl SessionPromptCacheStore {
     }
 
     pub fn invalidate(&self, session_id: &str, scope: PromptCacheScope) -> bool {
+        self.remove_matching(session_id, scope, |_| true)
+    }
+
+    fn remove_matching(
+        &self,
+        session_id: &str,
+        scope: PromptCacheScope,
+        remove: impl Fn(&CachedPromptText) -> bool,
+    ) -> bool {
         let _user_context_generation = if scope.clears_user_context() {
             let mut generation = self
                 .user_context_generations
@@ -594,20 +685,7 @@ impl SessionPromptCacheStore {
             return false;
         };
 
-        let mut changed = false;
-        if scope.clears_system_prompt() && cache.system_prompt.take().is_some() {
-            changed = true;
-        }
-        if scope.clears_user_context() && cache.user_context.take().is_some() {
-            changed = true;
-        }
-        if scope.clears_runtime_context() && cache.runtime_context.take().is_some() {
-            changed = true;
-        }
-        if scope.clears_ptc_tool_calling_guide() && cache.ptc_tool_calling_guide.take().is_some() {
-            changed = true;
-        }
-        changed
+        cache.remove_matching(scope, remove)
     }
 
     pub fn delete_session(&self, session_id: &str) {
@@ -746,5 +824,97 @@ mod tests {
             .expect("session cache")
             .user_context
             .is_none());
+    }
+
+    #[test]
+    fn expired_variant_does_not_evict_a_fresh_prompt_or_context() {
+        let store = SessionPromptCacheStore::new();
+        let ttl = Some(Duration::from_secs(3600));
+        let old = SystemPromptCacheIdentity::new("old");
+        let live = SystemPromptCacheIdentity::new("live");
+        let mut stale = CachedSystemPrompt::new(old.clone(), "stale");
+        stale.text.created_at_ms = 0;
+        store.set_system_prompt("s", stale);
+        store.set_system_prompt("s", CachedSystemPrompt::new(live.clone(), "fresh"));
+        assert!(matches!(
+            store.lookup_system_prompt("s", &old, ttl),
+            PromptCacheLookup::Expired
+        ));
+        assert!(
+            matches!(store.lookup_system_prompt("s", &live, ttl), PromptCacheLookup::Hit(text) if text == "fresh")
+        );
+        assert!(matches!(
+            store.lookup_system_prompt("s", &old, None),
+            PromptCacheLookup::Miss
+        ));
+
+        let fresh = UserContextCacheIdentity::new("live");
+        let mut expired = CachedUserContext::new(UserContextCacheIdentity::new("old"), "stale");
+        expired.text.created_at_ms = 0;
+        store.set_user_context("s", CachedUserContext::new(fresh.clone(), "current"));
+        store.set_user_context("s", expired.clone());
+        let generation = store.user_context_generation("s");
+        assert!(matches!(
+            store.lookup_user_context("s", &expired.identity, ttl),
+            PromptCacheLookup::Expired
+        ));
+        assert!(
+            matches!(store.lookup_user_context("s", &fresh, ttl), PromptCacheLookup::Hit(text) if text == "current")
+        );
+        assert!(!store.set_user_context_if_generation("s", generation, expired));
+        assert!(store.invalidate("s", PromptCacheScope::All));
+        assert!(store.get_cache("s").unwrap().is_empty());
+    }
+
+    #[test]
+    fn session_prompt_cache_keeps_multiple_model_variants_and_reads_legacy_single_slot() {
+        let store = SessionPromptCacheStore::new();
+        store.create_session("session-1");
+        let primary_id = SystemPromptCacheIdentity::new("template:standard|model:primary");
+        let economy_id = SystemPromptCacheIdentity::new("template:standard|model:economy");
+
+        store.set_system_prompt(
+            "session-1",
+            CachedSystemPrompt::new(primary_id.clone(), "primary-prompt"),
+        );
+        store.set_system_prompt(
+            "session-1",
+            CachedSystemPrompt::new(economy_id.clone(), "economy-prompt"),
+        );
+
+        // Switching back to primary must still hit the cached primary prompt variant.
+        assert_eq!(
+            match store.lookup_system_prompt("session-1", &primary_id, None) {
+                PromptCacheLookup::Hit(entry) => Some(entry),
+                _ => None,
+            },
+            Some("primary-prompt".to_string())
+        );
+        assert_eq!(
+            match store.lookup_system_prompt("session-1", &economy_id, None) {
+                PromptCacheLookup::Hit(entry) => Some(entry),
+                _ => None,
+            },
+            Some("economy-prompt".to_string())
+        );
+
+        // Legacy persisted JSON without `*_variants` must deserialize cleanly.
+        let legacy_json = serde_json::json!({
+            "system_prompt": {
+                "identity": { "scope_key": "template:legacy" },
+                "content": "legacy-prompt",
+                "created_at_ms": 123456789u64
+            }
+        });
+        let legacy_cache: super::SessionPromptCache =
+            serde_json::from_value(legacy_json).expect("legacy single-slot cache deserializes");
+        assert_eq!(
+            legacy_cache
+                .system_prompt
+                .as_ref()
+                .map(|p| p.text.content.as_str()),
+            Some("legacy-prompt")
+        );
+        assert!(legacy_cache.system_prompt_variants.is_empty());
     }
 }

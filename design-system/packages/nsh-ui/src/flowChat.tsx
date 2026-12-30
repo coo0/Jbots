@@ -7,6 +7,7 @@ import { Card, ScrollArea, ShimmerText } from "./content";
 import { FlowBody, FlowCard, flowSize } from "./conversation";
 import { Empty, ThinkingIndicator, Tooltip } from "./feedback";
 import { Checkbox, Input, Radio, SearchField } from "./forms";
+import { MOTION_SPRING } from "./motion";
 import { Disclosure } from "./selection";
 import { Spinner } from "./spinner";
 import { toolGlyphs } from "./toolCard";
@@ -53,7 +54,7 @@ export function ChatComposerQueue(props: { title: string; count?: number | strin
     style={[props.integrated
       ? { minWidth: 0, backgroundColor: token("color.surface.tertiary"), paddingHorizontal: space(2), paddingVertical: space(1) }
       : { minWidth: 0, paddingHorizontal: space(1), paddingTop: space(1) }, props.style]}>
-    <Collapsible open={open()} content={<View role="list" style={props.integrated ? { minWidth: 0, gap: 2, paddingTop: space(1) } : { minWidth: 0 }}>{props.children}</View>}>
+    <Collapsible open={open()} reveal revealSpring={MOTION_SPRING.reveal} content={<View role="list" style={props.integrated ? { minWidth: 0, gap: 2, paddingTop: space(1) } : { minWidth: 0 }}>{props.children}</View>}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(1), minWidth: 0 }}>
         <NativeButton accessibilityLabel={props.toggleLabel ?? props.title} accessibilityState={{ expanded: open() }}
           onPress={toggle} focusVisibleStyle={focusPaint(-1)} hoverStyle={{ backgroundColor: token("color.action.quiet.hover") }}
@@ -65,7 +66,8 @@ export function ChatComposerQueue(props: { title: string; count?: number | strin
             style={{ flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>{props.title}</TextLabel>
           <If when={props.count != null}>
             <View style={props.integrated
-              ? { paddingHorizontal: space(1) + 2, paddingVertical: 1, borderRadius: 999, backgroundColor: token("color.surface.subtle") }
+              ? { paddingHorizontal: space(1) + 2, paddingVertical: 1, borderRadius: sizeToken("radius.xs"),
+                borderCurve: "continuous", backgroundColor: token("color.surface.subtle") }
               : undefined}>
               <TextLabel size={11} weight="500" tone="muted" style={{ fontVariant: ["tabular-nums"], lineHeight: 15 }}>{props.count}</TextLabel>
             </View>

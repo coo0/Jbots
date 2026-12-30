@@ -156,6 +156,23 @@ pub async fn prepare_with_progress(
     install: bool,
     progress: impl Fn(u64, u64) + Send + Sync,
 ) -> Result<Prepared, &'static str> {
+    prepare_with_commit(dir, target, local, expected_url, install, progress, || {
+        Ok(())
+    })
+    .await
+}
+
+/// Like [`prepare_with_progress`], but allow the host to veto persistence after
+/// verification. Rechecking an existing installation never invokes the callback.
+pub async fn prepare_with_commit(
+    dir: &Path,
+    target: Target,
+    local: InstalledVersion<'_>,
+    expected_url: &str,
+    install: bool,
+    progress: impl Fn(u64, u64) + Send + Sync,
+    before_persist: impl FnOnce() -> Result<(), &'static str> + Send,
+) -> Result<Prepared, &'static str> {
     let key = catalog_key()?;
     let loaded = load(dir, true, key, fetch()).await?;
     stage(
@@ -166,6 +183,7 @@ pub async fn prepare_with_progress(
         install,
         loaded,
         |url: String, size| async move { transfer(dir, &url, size, &progress).await },
+        before_persist,
     )
     .await
 }
@@ -178,6 +196,7 @@ async fn stage<F: std::future::Future<Output = Result<tempfile::NamedTempFile, &
     install: bool,
     (catalog, seed, checked_at, lock): (Catalog, [u8; 32], u64, File),
     download: impl FnOnce(String, u64) -> F,
+    before_persist: impl FnOnce() -> Result<(), &'static str>,
 ) -> Result<Prepared, &'static str> {
     let report = report_for(&catalog, target, local, &seed, checked_at)?;
     let url = report
@@ -210,7 +229,7 @@ async fn stage<F: std::future::Future<Output = Result<tempfile::NamedTempFile, &
     // A large download may outlive the validity of its signed catalog.
     report_for(&catalog, target, local, &seed, checked_at)?;
     if let Some(temp) = temp {
-        temp.persist(&path).map_err(|_| "storage")?;
+        persist_download(temp, &path, before_persist)?;
     }
     Ok(Prepared {
         path,
@@ -219,6 +238,16 @@ async fn stage<F: std::future::Future<Output = Result<tempfile::NamedTempFile, &
         interactive,
         _lock: lock,
     })
+}
+
+fn persist_download(
+    temp: tempfile::NamedTempFile,
+    path: &Path,
+    before_persist: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    before_persist()?;
+    temp.persist(path).map_err(|_| "storage")?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -232,6 +261,22 @@ mod tests {
     };
     use InstalledVersion::Semver;
     use Target::LinuxX64;
+
+    #[test]
+    fn cancelled_download_never_replaces_the_previous_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("package");
+        fs::write(&path, b"previous").unwrap();
+        let mut temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        temp.write_all(b"replacement").unwrap();
+        let partial = temp.path().to_owned();
+        assert_eq!(
+            persist_download(temp, &path, || Err("cancelled")),
+            Err("cancelled")
+        );
+        assert!(!partial.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
+    }
 
     // Exercise the HTTP transfer without changing the production HTTPS policy.
     fn serve(responses: &'static [&'static str]) -> (String, std::thread::JoinHandle<()>) {
@@ -448,7 +493,8 @@ mod tests {
                 "https://example.org/",
                 false,
                 loaded,
-                no_request
+                no_request,
+                || panic!("unexpected persistence"),
             )
             .await
             .err(),
@@ -468,6 +514,7 @@ mod tests {
             false,
             read().await.unwrap(),
             download,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -484,7 +531,8 @@ mod tests {
                 &url,
                 false,
                 read().await.unwrap(),
-                broken
+                broken,
+                || panic!("unexpected persistence"),
             )
             .await
             .err(),
@@ -499,6 +547,7 @@ mod tests {
             true,
             read().await.unwrap(),
             no_request,
+            || panic!("unexpected persistence"),
         )
         .await
         .unwrap();
@@ -513,7 +562,8 @@ mod tests {
                 &url,
                 true,
                 read().await.unwrap(),
-                no_request
+                no_request,
+                || panic!("unexpected persistence"),
             )
             .await
             .err(),

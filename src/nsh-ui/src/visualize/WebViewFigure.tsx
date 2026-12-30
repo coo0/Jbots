@@ -13,6 +13,7 @@ import { rendererAssets } from "../documentRenderers";
 import { parseFigureReaderEvent, writeFigureReaderState } from "../figureReaderStore";
 import { currentLocale, tr } from "../i18n";
 import { palette, radii, resolvedScheme, space, textLineHeight, textSize, uiFontWeight } from "../theme";
+import { readEchartsScript } from "../ui/documentRendererAssets";
 import { createFigurePreviewDocument, hasFigureDeclaration, type FigurePreviewDocument } from "../ui/figurePreviewDocument";
 import { pushToast } from "../ui/overlays";
 import { appearanceScript, figureDocument, figureStyleVariables, parseFigureMessage, usesEcharts } from "./figureDocument";
@@ -38,21 +39,10 @@ export function figureStateOf(figureKey: string): unknown {
   return figureStates.get(figureKey);
 }
 
-let echartsLoad: Promise<string> | null = null;
-
 function loadEcharts(): Promise<string> {
   const url = rendererAssets()?.echartsScript;
   if (!url) return Promise.reject(new Error("this app ships no ECharts"));
-  if (!echartsLoad) {
-    echartsLoad = fetch(url).then(response => {
-      if (!response.ok) throw new Error(`ECharts answered ${response.status}`);
-      return response.text();
-    });
-    echartsLoad.catch(() => {
-      echartsLoad = null;
-    });
-  }
-  return echartsLoad;
+  return readEchartsScript(url);
 }
 
 function currentVars(): Record<string, string> {

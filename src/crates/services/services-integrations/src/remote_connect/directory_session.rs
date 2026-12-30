@@ -17,9 +17,7 @@
 //! (`session_store::device_secret`), and every new-version path uses this
 //! session for both its own secret and peer keys, so the two always match.
 //!
-//! The first session of an account in a process also asks the account's cloud
-//! node to exist (`POST <origin>/agent/api/v1/ensure`), best effort: it never
-//! blocks or fails the caller.
+//! Cloud node provisioning on sign-in is currently disabled.
 //!
 //! The session is kept in the profile's credential vault
 //! ([`VaultDirectorySessions`], under `OPENBITFUN_USER_ROOT` when a profile has
@@ -35,13 +33,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
+use openbitfun_services_core::tls_provider::NasEndpoint;
 use tokio::sync::Mutex;
 
 use super::account::{
     directory_identity_account, error_indicates_expired_token, validate_relay_base_url,
     AccountClient, AccountSession,
 };
-use super::relay_http::{bound_nas, nas_directory_base};
+use super::relay_http::{bound_nas, nas_cert_sha256, nas_directory_base};
 use super::DeviceIdentity;
 
 /// Overrides the account directory base URL (scratch profiles, self-hosting).
@@ -51,6 +50,7 @@ pub const ENSURE_PATH: &str = "/agent/api/v1/ensure";
 /// A cached session is renewed after this long (it also re-checks the
 /// identity). Directory tokens live 30 days.
 const MAX_SESSION_AGE: Duration = Duration::from_secs(12 * 3600);
+const NAS_SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A failed `ensure` is retried no sooner than this.
 const ENSURE_RETRY: Duration = Duration::from_secs(10 * 60);
 /// A directory token is replaced once it is this old (they live 30 days), so
@@ -139,6 +139,19 @@ pub trait DirectoryLogin: Send + Sync + 'static {
     }
     /// Revokes a session's token (best effort).
     async fn revoke(&self, url: &str, session: &AccountSession);
+    /// Report transient failures when retiring a persisted credential. Older
+    /// providers only expose the best-effort revoke callback.
+    async fn try_revoke(&self, url: &str, session: &AccountSession) -> Result<()> {
+        self.revoke(url, session).await;
+        Ok(())
+    }
+    /// Revoke using the exact NAS binding checked before queue claim.
+    #[doc(hidden)]
+    async fn try_revoke_pinned(&self, _nas: &NasEndpoint, _session: &AccountSession) -> Result<()> {
+        Err(anyhow!(
+            "This directory login cannot revoke a pinned NAS credential"
+        ))
+    }
     /// Asks the account's cloud node to exist.
     async fn ensure(&self, url: &str) -> Result<()>;
     /// The signed-in identity's account id (`None` when signed out). A kept
@@ -171,6 +184,8 @@ pub struct PersistedDirectorySession {
     pub issued_at_ms: i64,
     #[serde(default)]
     nas_pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nas_cert_sha256: Option<[u8; 32]>,
     /// Older NAS directory logins predate device enrollment mapping. This
     /// marks a fresh exchange, not a new account or a new device identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,8 +218,9 @@ impl PersistedDirectorySession {
             token: session.token.clone(),
             device_secret: base64::engine::general_purpose::STANDARD.encode(session.master_key),
             issued_at_ms,
-            nas_pinned: route.nas_pinned,
-            nas_login_revision: route.nas_pinned.then_some(1),
+            nas_pinned: route.nas.is_some(),
+            nas_cert_sha256: session.nas_cert_sha256,
+            nas_login_revision: route.nas.is_some().then_some(1),
         }
     }
 
@@ -222,6 +238,7 @@ impl PersistedDirectorySession {
                 } else {
                     None
                 },
+                self.nas_cert_sha256,
             ),
         )
     }
@@ -231,12 +248,161 @@ impl PersistedDirectorySession {
     }
 }
 
+/// Only the old bearer credential is needed to finish a logout. Pending
+/// revocations never contain a device key and cannot be restored as sessions.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Revocation {
+    url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    nas_pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nas_cert_sha256: Option<[u8; 32]>,
+    user_id: String,
+    token: String,
+    retry_at_ms: i64,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DirectoryRecord {
+    #[serde(flatten)]
+    session: Option<PersistedDirectorySession>,
+    #[serde(rename = "pendingRevocations", skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Revocation>,
+    // Preserve unknown fields in the encrypted slot across upgrades. Unparsed
+    // data is never used as a credential or a revocation request.
+    #[serde(
+        rename = "unparsedDirectoryData",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    preserved: Vec<serde_json::Value>,
+    // Compare the exact unreadable input across a login, never log it.
+    #[serde(skip)]
+    unreadable: Option<Vec<u8>>,
+}
+
+impl DirectoryRecord {
+    fn decode(bytes: &[u8]) -> Self {
+        use serde_json::Value;
+        let mut record = Self::default();
+        let Ok(Value::Object(mut fields)) = serde_json::from_slice(bytes) else {
+            use base64::Engine;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            record.preserved.push(Value::String(encoded));
+            record.unreadable = Some(bytes.to_vec());
+            return record;
+        };
+        if let Some(saved) = fields.remove("unparsedDirectoryData") {
+            match saved {
+                Value::Array(parts) => record.preserved = parts,
+                other => record.preserved.push(other),
+            }
+        }
+
+        // Decode each queued logout independently. Keep unknown payloads
+        // outside the actionable list, never log their value or parse errors.
+        if let Some(tasks) = fields.remove("pendingRevocations") {
+            match tasks {
+                Value::Array(tasks) => {
+                    for task in tasks {
+                        match serde_json::from_value(task.clone()) {
+                            Ok(task) => record.pending.push(task),
+                            Err(_) => record.preserved.push(task),
+                        }
+                    }
+                }
+                other => record.preserved.push(other),
+            }
+        }
+
+        // Older builds read the active session at the top level. A slot
+        // holding only pending or preserved data has no active credential.
+        // A truly empty slot is removed by the writer. A stored empty
+        // object is damaged data, not evidence of another host's sign-out.
+        if !fields.is_empty() || (record.pending.is_empty() && record.preserved.is_empty()) {
+            let active = Value::Object(fields.clone());
+            match serde_json::from_value::<PersistedDirectorySession>(active.clone()) {
+                Ok(session) => {
+                    // Keep fields from a newer session shape with the other
+                    // unrecognized data instead of letting serde drop them on
+                    // the next write.
+                    let known = serde_json::to_value(&session)
+                        .ok()
+                        .and_then(|value| value.as_object().cloned())
+                        .unwrap_or_default();
+                    let unknown: serde_json::Map<String, serde_json::Value> = fields
+                        .into_iter()
+                        .filter(|(key, _)| !known.contains_key(key))
+                        .collect();
+                    if !unknown.is_empty() {
+                        record.preserved.push(Value::Object(unknown));
+                    }
+                    record.session = Some(session);
+                }
+                Err(_) => {
+                    record.unreadable = Some(bytes.to_vec());
+                    record.preserved.push(active);
+                }
+            }
+        }
+        record
+    }
+
+    fn retire(&mut self) {
+        if let Some(old) = self.session.take() {
+            self.pending.push(Revocation {
+                nas_pinned: old.nas_pinned,
+                nas_cert_sha256: old.nas_cert_sha256,
+                url: old.url,
+                user_id: old.user_id,
+                token: old.token,
+                retry_at_ms: 0,
+            });
+        }
+    }
+}
+
 /// Where a device's directory session is kept across host starts.
 #[async_trait]
 pub trait DirectorySessionVault: Send + Sync + 'static {
-    async fn load(&self, device_id: &str) -> Result<Option<PersistedDirectorySession>>;
-    async fn save(&self, session: &PersistedDirectorySession) -> Result<()>;
-    async fn clear(&self, device_id: &str) -> Result<()>;
+    /// Execute the synchronous edit under the profile's update lock. Never
+    /// perform an identity check or network call while inside this callback.
+    async fn edit(
+        &self,
+        device_id: &str,
+        action: &mut (dyn for<'r> FnMut(&'r mut DirectoryRecord) + Send),
+    ) -> Result<()>;
+
+    async fn snapshot(&self, device_id: &str) -> Result<DirectoryRecord> {
+        let mut current = DirectoryRecord::default();
+        self.edit(device_id, &mut |record| current = record.clone())
+            .await?;
+        Ok(current)
+    }
+
+    async fn load(&self, device_id: &str) -> Result<Option<PersistedDirectorySession>> {
+        Ok(self.snapshot(device_id).await?.session)
+    }
+
+    async fn replace_if_current(
+        &self,
+        device_id: &str,
+        expected: Option<&PersistedDirectorySession>,
+        next: Option<&PersistedDirectorySession>,
+        revoke_old: bool,
+    ) -> Result<bool> {
+        let mut matched = false;
+        self.edit(device_id, &mut |record| {
+            if record.unreadable.is_none() && record.session.as_ref() == expected {
+                if revoke_old {
+                    record.retire();
+                }
+                record.session = next.cloned();
+                matched = true;
+            }
+        })
+        .await?;
+        Ok(matched)
+    }
 }
 
 /// The profile's credential vault (`<user root>/data`, the same vault as the
@@ -255,26 +421,37 @@ impl VaultDirectorySessions {
 
 #[async_trait]
 impl DirectorySessionVault for VaultDirectorySessions {
-    async fn load(&self, device_id: &str) -> Result<Option<PersistedDirectorySession>> {
-        let Some(bytes) = Self::vault()?.get(&Self::entry(device_id)).await? else {
-            return Ok(None);
-        };
-        // A record this build cannot read is left alone and a new session is
-        // made; it is replaced, never deleted here.
-        Ok(serde_json::from_slice(&bytes).ok())
-    }
-
-    async fn save(&self, session: &PersistedDirectorySession) -> Result<()> {
-        Self::vault()?
-            .set(
-                &Self::entry(&session.device_id),
-                &serde_json::to_vec(session)?,
-            )
-            .await
-    }
-
-    async fn clear(&self, device_id: &str) -> Result<()> {
-        Self::vault()?.remove(&Self::entry(device_id)).await
+    async fn edit(
+        &self,
+        device_id: &str,
+        action: &mut (dyn for<'r> FnMut(&'r mut DirectoryRecord) + Send),
+    ) -> Result<()> {
+        let vault = Self::vault()?;
+        let key = Self::entry(device_id);
+        let _guard = vault.update_lock().await?;
+        let stored = vault.get(&key).await?;
+        let mut record = stored
+            .as_deref()
+            .map(DirectoryRecord::decode)
+            .unwrap_or_default();
+        let original = record.clone();
+        action(&mut record);
+        if record != original {
+            if original.unreadable.is_some() {
+                // No read, failed login or retirement may rewrite this slot.
+                if record.session.is_none() {
+                    return Err(anyhow!("Directory session record is unreadable"));
+                }
+                log::warn!("Preserving unreadable directory data while saving a fresh session");
+            }
+            if record.session.is_none() && record.pending.is_empty() && record.preserved.is_empty()
+            {
+                vault.remove(&key).await?;
+            } else {
+                vault.set(&key, &serde_json::to_vec(&record)?).await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -315,7 +492,7 @@ impl DirectoryLogin for IdentityDirectoryLogin {
     ) -> Result<AccountSession> {
         super::relay_http::directory_nas(url, nas_scope)?;
         let client = AccountClient::with_client_version(self.client_version);
-        let kind = client.reported_device_kind(url, self.host_is_cli).await;
+        let kind = client.reported_device_kind(url, self.host_is_cli);
         let (session, _) = client
             .exchange_identity_scoped(url, device, kind, None, nas_scope)
             .await?;
@@ -326,6 +503,14 @@ impl DirectoryLogin for IdentityDirectoryLogin {
         if let Err(error) = AccountClient::new().revoke_token(url, session).await {
             log::warn!("Account directory sign-out failed: {error}");
         }
+    }
+
+    async fn try_revoke(&self, url: &str, session: &AccountSession) -> Result<()> {
+        AccountClient::new().revoke_token(url, session).await
+    }
+
+    async fn try_revoke_pinned(&self, nas: &NasEndpoint, session: &AccountSession) -> Result<()> {
+        AccountClient::new().revoke_nas_token(nas, session).await
     }
 
     async fn ensure(&self, url: &str) -> Result<()> {
@@ -373,13 +558,18 @@ impl DirectoryLogin for IdentityDirectoryLogin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DirectoryRoute {
     url: String,
-    nas_pinned: bool,
+    nas: Option<NasEndpoint>,
 }
 
 impl DirectoryRoute {
+    fn cert_sha256(&self) -> Option<[u8; 32]> {
+        self.nas.as_ref().map(nas_cert_sha256)
+    }
+
     fn nas_scope(&self) -> Result<Option<reqwest::Url>> {
-        self.nas_pinned
-            .then(|| reqwest::Url::parse(&self.url))
+        self.nas
+            .as_ref()
+            .map(|_| reqwest::Url::parse(&self.url))
             .transpose()
             .map_err(Into::into)
     }
@@ -392,6 +582,18 @@ struct Entry {
     session: AccountSession,
     /// When the directory issued the token (unix ms).
     issued_at_ms: i64,
+    retry_at_ms: i64,
+}
+
+impl Entry {
+    fn record(&self) -> PersistedDirectorySession {
+        PersistedDirectorySession::of(
+            &self.route,
+            &self.device_id,
+            &self.session,
+            self.issued_at_ms,
+        )
+    }
 }
 
 /// The process's directory session (one signed-in account at a time).
@@ -411,7 +613,7 @@ impl DirectorySessions {
         Self {
             configured_route: DirectoryRoute {
                 url: url.into(),
-                nas_pinned: false,
+                nas: None,
             },
             follow_nas_binding: false,
             login,
@@ -471,7 +673,7 @@ impl DirectorySessions {
             if let Some(nas) = bound_nas() {
                 return Ok(DirectoryRoute {
                     url: nas_directory_base(&nas.origin)?.to_string(),
-                    nas_pinned: true,
+                    nas: Some(nas),
                 });
             }
         }
@@ -499,83 +701,144 @@ impl DirectorySessions {
             *entry = None;
         }
         self.retire_stale_nas_entry(&mut entry, &route).await?;
+        let id = &device.device_id;
         if let Some(current) = entry.as_mut() {
-            if current.device_id == device.device_id && current.at.elapsed() < MAX_SESSION_AGE {
+            if current.device_id == *id && current.at.elapsed() < MAX_SESSION_AGE {
+                if current.retry_at_ms <= unix_ms() {
+                    current.retry_at_ms = self.flush(id, false).await?;
+                }
+                self.require_current_route(&route)?;
                 return Ok((current.session.clone(), route.url.clone()));
             }
-            // Aged out: a token that is not near its expiry is kept while the
-            // identity is still its account.
-            if current.device_id == device.device_id
-                && Duration::from_millis(
-                    unix_ms().saturating_sub(current.issued_at_ms).max(0) as u64
-                ) < RENEW_AFTER
-                && (route.nas_pinned
-                    || self.identity_owns(&route, &current.session.user_id).await == Some(true))
-            {
-                self.require_current_route(&route)?;
+            let record = current.record();
+            if current.device_id == *id && self.reusable(&route, device, &record).await? {
+                if let Some(vault) = &self.vault {
+                    let stored = vault.snapshot(id).await?;
+                    if stored.session.as_ref() != Some(&record) {
+                        if stored.unreadable.is_some() {
+                            self.revoke_in_background(route.url.clone(), current.session.clone());
+                        }
+                        *entry = None;
+                        return Err(anyhow!("Directory session changed in another host"));
+                    }
+                }
+                current.retry_at_ms = self.flush(id, false).await?;
                 current.at = Instant::now();
+                self.require_current_route(&route)?;
                 return Ok((current.session.clone(), route.url.clone()));
             }
+            // A device change must retire the original device's credential
+            // before reading the destination's independent vault slot.
+            let previous = entry.take().expect("current session");
+            self.retire(&previous, false).await?;
         }
-        // The first session of this process: the one an earlier start kept.
-        if entry.is_none() {
-            if let Some((session, issued_at_ms)) = self.restore(device, &route).await {
-                self.require_current_route(&route)?;
-                log::info!(
-                    "Account directory session restored: account={}, device={}",
-                    session.user_id,
-                    device.device_id
-                );
-                self.ensure_in_background(&route, &session.user_id);
-                *entry = Some(Entry {
-                    route: route.clone(),
-                    device_id: device.device_id.clone(),
-                    at: Instant::now(),
-                    session: session.clone(),
-                    issued_at_ms,
-                });
-                return Ok((session, route.url.clone()));
+        let mut retry_at_ms = i64::MAX;
+        let mut unreadable = None;
+        let mut prior_route = None;
+        if let Some(vault) = &self.vault {
+            let snapshot = vault.snapshot(id).await?;
+            let saved = snapshot.session;
+            unreadable = snapshot.unreadable;
+            if let Some(record) = &saved {
+                if self.reusable(&route, device, record).await? {
+                    let session = record.session().expect("checked device secret");
+                    if vault.load(id).await? != saved {
+                        return Err(anyhow!("Directory session changed in another host"));
+                    }
+                    retry_at_ms = self.flush(id, false).await?;
+                    self.require_current_route(&route)?;
+                    self.ensure_in_background(&route, &session.user_id);
+                    *entry = Some(Entry {
+                        route: route.clone(),
+                        device_id: id.clone(),
+                        at: Instant::now(),
+                        session: session.clone(),
+                        issued_at_ms: record.issued_at_ms,
+                        retry_at_ms,
+                    });
+                    return Ok((session, route.url.clone()));
+                }
+                if record.nas_pinned != route.nas.is_some()
+                    || (route.nas.is_some()
+                        && (record.url != route.url
+                            || record.nas_cert_sha256 != route.cert_sha256()))
+                {
+                    // A failed login on a different route must not retire a valid binding.
+                    prior_route = saved;
+                } else if !vault
+                    .replace_if_current(id, Some(record), None, true)
+                    .await?
+                {
+                    return Err(anyhow!("Directory session changed in another host"));
+                }
+            }
+            if unreadable.is_none() {
+                retry_at_ms = self.flush(id, false).await?;
             }
         }
+
+        self.require_current_route(&route)?;
         let nas_scope = route.nas_scope()?;
         let session = self
             .login
             .login_scoped(&route.url, device, nas_scope.as_ref())
             .await?;
+        if session.nas_cert_sha256 != route.cert_sha256() {
+            self.revoke_in_background(route.url, session);
+            return Err(anyhow!("Account directory changed; try again"));
+        }
         if let Err(error) = self.check_session_account(&route, &session.user_id).await {
             if self.require_current_route(&route).is_ok() {
-                let login = Arc::clone(&self.login);
-                let url = route.url;
-                tokio::spawn(async move { login.revoke(&url, &session).await });
+                self.revoke_in_background(route.url, session);
             }
             return Err(error);
         }
+
         let issued_at_ms = unix_ms();
-        if let Some(previous) = entry.take() {
-            if previous.session.token != session.token {
-                self.revoke_in_background(previous);
+        if let Some(vault) = &self.vault {
+            let record = PersistedDirectorySession::of(&route, id, &session, issued_at_ms);
+            let mut installed = false;
+            let committed = vault
+                .edit(id, &mut |current| {
+                    if current.session == prior_route && current.unreadable == unreadable {
+                        current.retire();
+                        current.session = Some(record.clone());
+                        installed = true;
+                    }
+                })
+                .await
+                .map(|()| installed);
+            if !matches!(committed, Ok(true)) {
+                // A competing login or a failed write cannot publish an
+                // uncommitted identity into the process cache.
+                if !vault
+                    .load(id)
+                    .await?
+                    .is_some_and(|other| other.token == session.token)
+                {
+                    self.revoke_in_background(route.url.clone(), session);
+                }
+                committed?;
+                return Err(anyhow!("Directory session changed in another host"));
+            }
+            if unreadable.is_some() {
+                retry_at_ms = self.flush(id, false).await?;
             }
         }
         log::info!(
             "Account directory session ready: account={}, device={}",
             session.user_id,
-            device.device_id
+            id
         );
-        self.ensure_in_background(&route, &session.user_id);
-        self.persist(PersistedDirectorySession::of(
-            &route,
-            &device.device_id,
-            &session,
-            issued_at_ms,
-        ))
-        .await;
         self.require_current_route(&route)?;
+        self.ensure_in_background(&route, &session.user_id);
         *entry = Some(Entry {
             route: route.clone(),
-            device_id: device.device_id.clone(),
+            device_id: id.clone(),
             at: Instant::now(),
             session: session.clone(),
             issued_at_ms,
+            retry_at_ms,
         });
         Ok((session, route.url.clone()))
     }
@@ -591,7 +854,8 @@ impl DirectorySessions {
 
     async fn check_session_account(&self, route: &DirectoryRoute, account_id: &str) -> Result<()> {
         self.require_current_route(route)?;
-        if route.nas_pinned && self.account_on_route(route).await?.as_deref() != Some(account_id) {
+        if route.nas.is_some() && self.account_on_route(route).await?.as_deref() != Some(account_id)
+        {
             return Err(anyhow!("Account directory account changed; try again"));
         }
         Ok(())
@@ -604,12 +868,11 @@ impl DirectorySessions {
         entry: &mut Option<Entry>,
         route: &DirectoryRoute,
     ) -> Result<()> {
-        if let Some(current) = entry.as_ref().filter(|_| route.nas_pinned) {
+        if let Some(current) = entry.as_ref().filter(|_| route.nas.is_some()) {
             let account = self.account_on_route(route).await?;
             if account.as_deref() != Some(current.session.user_id.as_str()) {
                 let stale = entry.take().expect("checked entry while locked");
-                self.forget(&stale.device_id).await;
-                self.revoke_in_background(stale);
+                self.retire(&stale, false).await?;
                 if account.is_none() {
                     return Err(anyhow!("Sign in to continue"));
                 }
@@ -618,87 +881,140 @@ impl DirectorySessions {
         Ok(())
     }
 
-    /// Whether the signed-in identity is `account_id` (`None`: unknown now).
-    async fn identity_owns(&self, route: &DirectoryRoute, account_id: &str) -> Option<bool> {
-        match self.account_on_route(route).await {
-            Ok(current) => Some(current.as_deref() == Some(account_id)),
-            Err(error) => {
-                log::debug!("Account directory identity check unavailable: {error:#}");
-                None
-            }
-        }
-    }
-
-    /// The kept session of `device`, when it is for this directory, young
-    /// enough and the identity's. One that is definitely unusable (another
-    /// directory or account, signed out, old) is revoked; the next sign-in
-    /// replaces its record.
-    async fn restore(
+    async fn reusable(
         &self,
-        device: &DeviceIdentity,
         route: &DirectoryRoute,
-    ) -> Option<(AccountSession, i64)> {
-        let vault = self.vault.as_ref()?;
-        let record = match vault.load(&device.device_id).await {
-            Ok(record) => record?,
-            Err(error) => {
-                log::warn!("Account directory session not read from the vault: {error:#}");
-                return None;
-            }
-        };
-        if record.nas_pinned != route.nas_pinned || (record.url != route.url && route.nas_pinned) {
-            return None;
-        }
-        let session = record.session();
-        let usable = if session.is_none()
-            || record.url != route.url
+        device: &DeviceIdentity,
+        record: &PersistedDirectorySession,
+    ) -> Result<bool> {
+        if record.url != route.url
+            || record.nas_pinned != route.nas.is_some()
+            || record.nas_cert_sha256 != route.cert_sha256()
+            || (route.nas.is_some() && record.nas_login_revision.is_none())
             || record.device_id != device.device_id
             || record.age(unix_ms()) >= RENEW_AFTER
+            || record.session().is_none()
         {
-            Some(false)
+            return Ok(false);
+        }
+        Ok(self.account_on_route(route).await?.as_ref() == Some(&record.user_id))
+    }
+
+    async fn retire(&self, entry: &Entry, wait: bool) -> Result<()> {
+        if let Some(vault) = &self.vault {
+            let expected = entry.record();
+            let mut unreadable = false;
+            let mut retired = false;
+            vault
+                .edit(&entry.device_id, &mut |record| {
+                    unreadable = record.unreadable.is_some();
+                    if record.session.as_ref() == Some(&expected) {
+                        record.retire();
+                        retired = true;
+                    }
+                })
+                .await?;
+            if retired {
+                self.flush(&entry.device_id, wait).await?;
+            }
+            if !unreadable {
+                return Ok(());
+            }
+            // Unlike a known competing retirement, an unreadable slot does
+            // not establish that another host revoked our in-memory token.
+        }
+        if wait {
+            self.revoke_current_entry(entry).await;
         } else {
-            self.identity_owns(route, &record.user_id)
-                .await
-                .map(|owns| owns && (!route.nas_pinned || record.nas_login_revision.is_some()))
+            self.require_current_route(&entry.route)?;
+            self.revoke_in_background(entry.route.url.clone(), entry.session.clone());
+        }
+        Ok(())
+    }
+
+    /// Claim before sending. A crash, timeout or rejected write leaves a
+    /// retryable credential outside the session the hosts can restore.
+    async fn flush(&self, id: &str, wait: bool) -> Result<i64> {
+        let Some(vault) = &self.vault else {
+            return Ok(i64::MAX);
         };
-        match usable {
-            Some(true) => Some((session?, record.issued_at_ms)),
-            Some(false) => {
-                // Revoking needs only the token.
-                let session = session.unwrap_or_else(|| {
-                    AccountSession::new(record.token.clone(), record.user_id.clone(), [0; 32])
-                        .with_nas_scope(route.nas_scope().ok().flatten())
-                });
-                let login = Arc::clone(&self.login);
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move { login.revoke(&record.url, &session).await });
+        let mut next = i64::MAX;
+        let route = self.current_route()?;
+        let cert_sha256 = route.cert_sha256();
+        let now = unix_ms();
+        let mut claimed = Vec::new();
+        vault
+            .edit(id, &mut |record| {
+                for task in &mut record.pending {
+                    // An old NAS item with no recorded pin cannot be attributed
+                    // to the current binding, even if the URL still matches.
+                    if task.nas_pinned != route.nas.is_some()
+                        || task.nas_cert_sha256 != cert_sha256
+                        || (task.nas_pinned && task.url != route.url)
+                    {
+                        continue;
+                    }
+                    if task.retry_at_ms <= now {
+                        task.retry_at_ms = now + 5 * 60_000;
+                        claimed.push(task.clone());
+                    }
+                    next = next.min(task.retry_at_ms);
                 }
-                None
-            }
-            None => None,
+            })
+            .await?;
+        if claimed.is_empty() {
+            return Ok(next);
         }
-    }
-
-    async fn persist(&self, record: PersistedDirectorySession) {
-        if let Some(vault) = self.vault.as_ref() {
-            if let Err(error) = vault.save(&record).await {
-                log::warn!("Account directory session not kept in the vault: {error:#}");
+        let scope = route.nas_scope()?;
+        let id = id.to_string();
+        let vault = vault.clone();
+        let login = self.login.clone();
+        let nas = route.nas;
+        let pinned = nas.is_some();
+        let work = async move {
+            for task in claimed {
+                let old = AccountSession::new(task.token.clone(), task.user_id.clone(), [0; 32])
+                    .with_nas_scope(scope.clone(), task.nas_cert_sha256);
+                let result = match nas.as_ref() {
+                    Some(nas) => login.try_revoke_pinned(nas, &old).await,
+                    None => login.try_revoke(&task.url, &old).await,
+                };
+                match result {
+                    Ok(()) => {
+                        if let Err(error) = vault
+                            .edit(&id, &mut |record| {
+                                record.pending.retain(|pending| pending != &task);
+                            })
+                            .await
+                        {
+                            log::warn!(
+                                "Failed to save directory sign-out acknowledgement: {error:#}"
+                            );
+                        }
+                    }
+                    Err(error) => log::warn!("Directory sign-out deferred: {error:#}"),
+                }
             }
-        }
-    }
-
-    async fn forget(&self, device_id: &str) {
-        if let Some(vault) = self.vault.as_ref() {
-            if let Err(error) = vault.clear(device_id).await {
-                log::warn!("Account directory session not removed from the vault: {error:#}");
+        };
+        if wait && pinned {
+            if tokio::time::timeout(NAS_SIGN_OUT_TIMEOUT, work)
+                .await
+                .is_err()
+            {
+                log::warn!("NAS directory sign-out deferred");
             }
+        } else if wait {
+            work.await;
+        } else {
+            tokio::spawn(work);
         }
+        Ok(next)
     }
 
     /// The signed-in identity's account id (`Ok(None)`: signed out; an error
     /// when it cannot be told now, for example offline).
     pub async fn signed_in_account(&self) -> Result<Option<String>> {
-        self.login.current_account().await
+        self.account_on_route(&self.current_route()?).await
     }
 
     /// The fresh cached session. On a NAS, confirm it still belongs to the
@@ -707,7 +1023,10 @@ impl DirectorySessions {
         let mut entry = self.entry.lock().await;
         let route = self.current_route().ok()?;
         let current = entry.as_ref()?;
-        if current.route != route || current.at.elapsed() >= MAX_SESSION_AGE {
+        if current.route != route
+            || current.at.elapsed() >= MAX_SESSION_AGE
+            || current.retry_at_ms <= unix_ms()
+        {
             return None;
         }
         self.retire_stale_nas_entry(&mut entry, &route).await.ok()?;
@@ -725,7 +1044,19 @@ impl DirectorySessions {
             .is_some_and(|entry| entry.session.token == token)
         {
             if let Some(dropped) = entry.take() {
-                self.forget(&dropped.device_id).await;
+                if let Some(vault) = &self.vault {
+                    if let Err(error) = vault
+                        .replace_if_current(
+                            &dropped.device_id,
+                            Some(&dropped.record()),
+                            None,
+                            false,
+                        )
+                        .await
+                    {
+                        log::warn!("Failed to invalidate directory session: {error:#}");
+                    }
+                }
             }
             *entry = None;
         }
@@ -733,22 +1064,10 @@ impl DirectorySessions {
 
     /// Signs out: revokes and forgets the session. Idempotent.
     pub async fn sign_out(&self) {
-        let mut entry = self.entry.lock().await;
-        if let Some(previous) = entry.take() {
-            self.forget(&previous.device_id).await;
-            drop(entry);
-            if previous.route.nas_pinned {
-                // A reset or offline NAS must not stall local sign-out on relay retries.
-                if tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    self.revoke_current_entry(&previous),
-                )
-                .await
-                .is_err()
-                {
-                    log::warn!("NAS directory sign-out timed out");
-                }
-            } else {
+        let previous = self.entry.lock().await.take();
+        if let Some(previous) = previous {
+            if let Err(error) = self.retire(&previous, true).await {
+                log::warn!("Directory sign-out not persisted: {error:#}");
                 self.revoke_current_entry(&previous).await;
             }
             log::info!(
@@ -761,14 +1080,20 @@ impl DirectorySessions {
     /// Forgets the session when it belongs to another account than
     /// `account_id` (an account replacement), revoking it.
     pub async fn retire_other_account(&self, account_id: &str) {
-        let mut entry = self.entry.lock().await;
-        if entry
-            .as_ref()
-            .is_some_and(|entry| entry.session.user_id != account_id)
-        {
-            if let Some(stale) = entry.take() {
-                self.forget(&stale.device_id).await;
-                drop(entry);
+        let stale = {
+            let mut entry = self.entry.lock().await;
+            if entry
+                .as_ref()
+                .is_some_and(|entry| entry.session.user_id != account_id)
+            {
+                entry.take()
+            } else {
+                None
+            }
+        };
+        if let Some(stale) = stale {
+            if let Err(error) = self.retire(&stale, true).await {
+                log::warn!("Directory account switch not persisted: {error:#}");
                 self.revoke_current_entry(&stale).await;
             }
         }
@@ -806,24 +1131,37 @@ impl DirectorySessions {
     }
 
     async fn revoke_current_entry(&self, entry: &Entry) {
-        if self.require_current_route(&entry.route).is_ok() {
-            self.login.revoke(&entry.route.url, &entry.session).await;
+        if self.require_current_route(&entry.route).is_err() {
+            return;
+        }
+        let revoke = self.login.revoke(&entry.route.url, &entry.session);
+        if entry.route.nas.is_some() {
+            if tokio::time::timeout(NAS_SIGN_OUT_TIMEOUT, revoke)
+                .await
+                .is_err()
+            {
+                log::warn!("NAS directory sign-out timed out");
+            }
+        } else {
+            revoke.await;
         }
     }
 
-    fn revoke_in_background(&self, entry: Entry) {
+    fn revoke_in_background(&self, url: String, session: AccountSession) {
         let login = Arc::clone(&self.login);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move { login.revoke(&entry.route.url, &entry.session).await });
+            handle.spawn(async move { login.revoke(&url, &session).await });
         }
     }
 
     fn ensure_in_background(&self, route: &DirectoryRoute, account_id: &str) {
-        // Super Agent 能力暂未开放。
-        if true {
-            let _ = account_id;
-            return;
+        const CLOUD_NODE_PROVISIONING_ENABLED: bool = false;
+        if CLOUD_NODE_PROVISIONING_ENABLED && route.nas.is_none() {
+            self.schedule_ensure(account_id);
         }
+    }
+
+    fn schedule_ensure(&self, account_id: &str) {
         {
             let mut ensured = self
                 .ensured
@@ -840,7 +1178,7 @@ impl DirectorySessions {
             return;
         };
         let login = Arc::clone(&self.login);
-        let url = route.url.clone();
+        let url = self.configured_route.url.clone();
         let ensured = Arc::clone(&self.ensured);
         let account_id = account_id.to_string();
         handle.spawn(async move {
@@ -865,14 +1203,20 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    type LoginHook = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
     #[derive(Default)]
     struct FakeLogin {
         logins: AtomicUsize,
         revoked: StdMutex<Vec<String>>,
+        revoked_urls: StdMutex<Vec<String>>,
+        pinned_revocations: StdMutex<Vec<NasEndpoint>>,
         ensures: AtomicUsize,
         fail_ensure: bool,
-        offline: std::sync::atomic::AtomicBool,
+        stall_revoke: bool,
         account: StdMutex<String>,
+        offline: std::sync::atomic::AtomicBool,
+        during_login: StdMutex<Option<LoginHook>>,
     }
 
     #[async_trait]
@@ -881,6 +1225,13 @@ mod tests {
             assert_eq!(url, "https://directory.test/directory");
             let n = self.logins.fetch_add(1, Ordering::SeqCst) + 1;
             let account = self.account.lock().unwrap().clone();
+            if account.is_empty() || self.offline.load(Ordering::SeqCst) {
+                return Err(anyhow!("identity unavailable"));
+            }
+            let change = self.during_login.lock().unwrap().take();
+            if let Some(change) = change {
+                change.await;
+            }
             Ok(AccountSession::new(
                 format!("token-{n}-{}", device.device_id),
                 account,
@@ -888,8 +1239,36 @@ mod tests {
             ))
         }
 
-        async fn revoke(&self, _url: &str, session: &AccountSession) {
+        async fn login_scoped(
+            &self,
+            url: &str,
+            device: &DeviceIdentity,
+            nas_scope: Option<&reqwest::Url>,
+        ) -> Result<AccountSession> {
+            let session = self.login(url, device).await?;
+            Ok(session.with_nas_scope(
+                nas_scope.cloned(),
+                nas_scope.map(|_| nas_cert_sha256(&test_nas())),
+            ))
+        }
+
+        async fn try_revoke_pinned(
+            &self,
+            nas: &NasEndpoint,
+            session: &AccountSession,
+        ) -> Result<()> {
+            assert_eq!(session.nas_cert_sha256, Some(nas_cert_sha256(nas)));
+            self.pinned_revocations.lock().unwrap().push(nas.clone());
+            self.revoke("", session).await;
+            Ok(())
+        }
+
+        async fn revoke(&self, url: &str, session: &AccountSession) {
+            self.revoked_urls.lock().unwrap().push(url.to_string());
             self.revoked.lock().unwrap().push(session.token.clone());
+            if self.stall_revoke {
+                std::future::pending::<()>().await;
+            }
         }
 
         async fn ensure(&self, _url: &str) -> Result<()> {
@@ -912,30 +1291,367 @@ mod tests {
 
     /// The vault of one profile, shared by the "processes" of a test.
     #[derive(Default)]
-    struct MemoryVault(StdMutex<HashMap<String, PersistedDirectorySession>>);
+    struct MemoryVault(
+        StdMutex<HashMap<String, PersistedDirectorySession>>,
+        StdMutex<HashMap<String, Vec<Revocation>>>,
+    );
 
     #[async_trait]
     impl DirectorySessionVault for MemoryVault {
-        async fn load(&self, device_id: &str) -> Result<Option<PersistedDirectorySession>> {
-            Ok(self.0.lock().unwrap().get(device_id).cloned())
-        }
-
-        async fn save(&self, session: &PersistedDirectorySession) -> Result<()> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(session.device_id.clone(), session.clone());
+        async fn edit(
+            &self,
+            device_id: &str,
+            action: &mut (dyn for<'r> FnMut(&'r mut DirectoryRecord) + Send),
+        ) -> Result<()> {
+            let mut active = self.0.lock().unwrap();
+            let mut pending = self.1.lock().unwrap();
+            let mut record = DirectoryRecord {
+                session: active.remove(device_id),
+                pending: pending.remove(device_id).unwrap_or_default(),
+                ..Default::default()
+            };
+            action(&mut record);
+            if let Some(session) = record.session {
+                active.insert(device_id.into(), session);
+            }
+            if !record.pending.is_empty() {
+                pending.insert(device_id.into(), record.pending);
+            }
             Ok(())
         }
+    }
 
-        async fn clear(&self, device_id: &str) -> Result<()> {
-            self.0.lock().unwrap().remove(device_id);
-            Ok(())
+    fn test_nas() -> NasEndpoint {
+        NasEndpoint {
+            origin: "https://directory.test".into(),
+            cert: vec![1],
+        }
+    }
+
+    fn unpinned(url: &str) -> DirectoryRoute {
+        DirectoryRoute {
+            url: url.into(),
+            nas: None,
         }
     }
 
     fn kept(fake: &Arc<FakeLogin>, vault: &Arc<MemoryVault>) -> DirectorySessions {
         sessions(fake).with_vault(vault.clone())
+    }
+
+    #[tokio::test]
+    async fn signed_out_cli_polls_do_not_probe_the_directory() {
+        // Use the real profile vault in an isolated process. Never change the
+        // profile of other tests or read the user's account credentials.
+        const CHILD_ROOT: &str = "OPENBITFUN_TEST_SIGNED_OUT_CLI_ROOT";
+        if std::env::var_os(CHILD_ROOT).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let mut child = openbitfun_services_core::process_manager::create_tokio_command(
+                std::env::current_exe().unwrap(),
+            );
+            child
+                .args(["--exact", "remote_connect::directory_session::tests::signed_out_cli_polls_do_not_probe_the_directory"])
+                .env(CHILD_ROOT, root.path())
+                .env("OPENBITFUN_USER_ROOT", root.path())
+                .env("OPENBITFUN_ACCOUNT_API_URL", "http://127.0.0.1:1")
+                .env("NO_PROXY", "127.0.0.1")
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(Duration::from_secs(15), child.output())
+                .await
+                .expect("profile vault operation timed out")
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(root
+                .path()
+                .join("data/.market_credentials_vault.key")
+                .is_file());
+            return;
+        }
+        assert_eq!(
+            std::env::var_os(CHILD_ROOT),
+            std::env::var_os("OPENBITFUN_USER_ROOT")
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/directory", listener.local_addr().unwrap());
+        let device = device("dev-a");
+        let id = &device.device_id;
+        let vault = VaultDirectorySessions;
+        let session = AccountSession::new("old".into(), "acct".into(), [7; 32]);
+        let saved = PersistedDirectorySession::of(&unpinned(&url), id, &session, unix_ms());
+        assert!(vault
+            .replace_if_current(id, None, Some(&saved), false)
+            .await
+            .unwrap());
+        let claim = || vault.replace_if_current(id, Some(&saved), None, true);
+        let (a, b) = tokio::join!(claim(), claim());
+        assert_ne!(a.unwrap(), b.unwrap());
+        assert!(vault.load(id).await.unwrap().is_none());
+        let sessions = DirectorySessions::new(url, Arc::new(IdentityDirectoryLogin::new(true)))
+            .with_vault(Arc::new(VaultDirectorySessions));
+        // Simulate a crash before sending the request. On restart a 429
+        // defers retry, and an already revoked credential (401) finishes it.
+        for status in ["429 Too Many Requests", "401 Unauthorized"] {
+            let reply = async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 2048];
+                let len = socket.read(&mut buffer).await.unwrap();
+                assert!(buffer[..len].starts_with(b"POST /directory/api/auth/logout "));
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            };
+            let (sent, _) = tokio::join!(sessions.flush(id, true), reply);
+            sent.unwrap();
+            if status.starts_with("429") {
+                sessions.flush(id, true).await.unwrap();
+                vault
+                    .edit(id, &mut |state| {
+                        assert_eq!(state.pending.len(), 1);
+                        assert!(state.pending[0].retry_at_ms > unix_ms());
+                        state.pending[0].retry_at_ms = 0;
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+        vault
+            .edit(id, &mut |state| assert!(state.pending.is_empty()))
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            tokio::select! {
+                _ = listener.accept() => panic!("signed-out CLI contacted the directory"),
+                result = sessions.context(&device) => {
+                    assert_eq!(result.unwrap_err().to_string(), "Sign in to continue");
+                }
+            }
+        }
+        assert!(vault.load(id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_kept_record_is_left_alone_until_a_new_session_replaces_it() {
+        // Use the real profile vault in an isolated process. Never change the
+        // profile of other tests or read the user's account credentials.
+        const CHILD_ROOT: &str = "OPENBITFUN_TEST_UNREADABLE_DIRECTORY_ROOT";
+        if std::env::var_os(CHILD_ROOT).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let mut child = openbitfun_services_core::process_manager::create_tokio_command(
+                std::env::current_exe().unwrap(),
+            );
+            child
+                .args(["--exact", "remote_connect::directory_session::tests::an_unreadable_kept_record_is_left_alone_until_a_new_session_replaces_it"])
+                .env(CHILD_ROOT, root.path())
+                .env("OPENBITFUN_USER_ROOT", root.path())
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(Duration::from_secs(15), child.output())
+                .await
+                .expect("profile vault operation timed out")
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(root
+                .path()
+                .join("data/.market_credentials_vault.key")
+                .is_file());
+            return;
+        }
+        assert_eq!(
+            std::env::var_os(CHILD_ROOT),
+            std::env::var_os("OPENBITFUN_USER_ROOT")
+        );
+        let root = std::path::PathBuf::from(std::env::var_os("OPENBITFUN_USER_ROOT").unwrap());
+        let data = root.join("data");
+        let vault = openbitfun_services_core::credential_vault::CredentialVault::new(
+            data.join(".market_credentials_vault.key"),
+            data.join("market_credentials_vault.json"),
+        );
+        let key = VaultDirectorySessions::entry("dev-a");
+        let unreadable = b"not json".to_vec();
+        vault.set(&key, &unreadable).await.unwrap();
+        let store = VaultDirectorySessions;
+        assert!(store.load("dev-a").await.unwrap().is_none());
+        let stale = PersistedDirectorySession::of(
+            &unpinned("https://directory.test/directory"),
+            "dev-a",
+            &AccountSession::new("stale".into(), "acct-1".into(), [1; 32]),
+            unix_ms(),
+        );
+        assert!(!store
+            .replace_if_current("dev-a", Some(&stale), None, true)
+            .await
+            .unwrap());
+        assert_eq!(
+            vault.get(&key).await.unwrap().as_deref(),
+            Some(&unreadable[..])
+        );
+        let fake = Arc::new(FakeLogin::default());
+        let sessions = sessions(&fake).with_vault(Arc::new(VaultDirectorySessions));
+        sessions.sign_out().await;
+        assert_eq!(
+            vault.get(&key).await.unwrap().as_deref(),
+            Some(&unreadable[..])
+        );
+        let (fresh, _) = sessions.context(&device("dev-a")).await.unwrap();
+        assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
+        let saved = store.load("dev-a").await.unwrap().unwrap();
+        assert_eq!(saved.token, fresh.token);
+        sessions.sign_out().await;
+        assert!(fake.revoked.lock().unwrap().contains(&fresh.token));
+        assert!(store.load("dev-a").await.unwrap().is_none());
+        let retained = vault.get(&key).await.unwrap().unwrap();
+        let (next, _) = sessions.context(&device("dev-a")).await.unwrap();
+        sessions.sign_out().await;
+        assert!(fake.revoked.lock().unwrap().contains(&next.token));
+        assert_eq!(vault.get(&key).await.unwrap().unwrap(), retained);
+
+        // A live host can still revoke the credential it holds if the vault
+        // becomes unreadable after sign-in. Do not disturb the new bytes.
+        for damaged in [
+            b"{}".as_slice(),
+            br#"{"pendingRevocations":[]}"#,
+            &unreadable,
+        ] {
+            let (active, _) = sessions.context(&device("dev-a")).await.unwrap();
+            vault.set(&key, damaged).await.unwrap();
+            sessions.sign_out().await;
+            assert!(fake.revoked.lock().unwrap().contains(&active.token));
+            assert_eq!(vault.get(&key).await.unwrap().unwrap(), damaged);
+        }
+
+        // Some newly booted hosts cannot represent a monotonic timestamp
+        // twelve hours in the past.
+        if let Some(then) = Instant::now().checked_sub(MAX_SESSION_AGE) {
+            let (aged, _) = sessions.context(&device("dev-a")).await.unwrap();
+            sessions.entry.lock().await.as_mut().unwrap().at = then;
+            vault.set(&key, &unreadable).await.unwrap();
+            assert!(sessions.context(&device("dev-a")).await.is_err());
+            settle().await;
+            assert!(fake.revoked.lock().unwrap().contains(&aged.token));
+        }
+
+        // Another host changes the unreadable slot while login is in flight.
+        // Its new record and outstanding logout must win the race.
+        let future = serde_json::to_vec(&serde_json::json!({
+            "newSessionShape": 2,
+            "pendingRevocations": [{
+                "url": sessions.url(), "user_id": "acct-1", "token": "previous",
+                "retry_at_ms": i64::MAX
+            }]
+        }))
+        .unwrap();
+        let writer = vault.clone();
+        let next = future.clone();
+        let slot = key.clone();
+        *fake.during_login.lock().unwrap() = Some(Box::pin(async move {
+            writer.set(&slot, &next).await.unwrap();
+        }));
+        assert!(sessions.context(&device("dev-a")).await.is_err());
+        assert_eq!(vault.get(&key).await.unwrap().unwrap(), future);
+        assert!(sessions.cached().await.is_none());
+        fake.offline.store(true, Ordering::SeqCst);
+        assert!(sessions.context(&device("dev-a")).await.is_err());
+        assert_eq!(vault.get(&key).await.unwrap().unwrap(), future);
+        fake.offline.store(false, Ordering::SeqCst);
+        let (restored, _) = sessions.context(&device("dev-a")).await.unwrap();
+        let bytes = vault.get(&key).await.unwrap().unwrap();
+        let record = DirectoryRecord::decode(&bytes);
+        assert_eq!(record.session.unwrap().token, restored.token);
+        assert_eq!(record.pending.len(), 1);
+        assert_eq!(record.pending[0].token, "previous");
+        assert_eq!(
+            record.preserved,
+            vec![serde_json::json!({"newSessionShape": 2})]
+        );
+        sessions.sign_out().await;
+        assert!(fake.revoked.lock().unwrap().contains(&restored.token));
+        let after = DirectoryRecord::decode(&vault.get(&key).await.unwrap().unwrap());
+        assert!(after.session.is_none());
+        assert_eq!(after.pending.len(), 1);
+        assert_eq!(after.pending[0].token, "previous");
+        assert_eq!(after.preserved, record.preserved);
+    }
+
+    #[test]
+    fn future_top_level_fields_survive_a_readable_record() {
+        let session = AccountSession::new("active".into(), "acct-1".into(), [3; 32]);
+        let saved = PersistedDirectorySession::of(
+            &unpinned("https://d.test/directory"),
+            "dev-a",
+            &session,
+            42,
+        );
+        let mut json = serde_json::to_value(&saved).unwrap();
+        json["futureTopLevelField"] = serde_json::json!({"shape": 2});
+        json["futureTopLevelScalar"] = serde_json::json!("kept");
+        let record = DirectoryRecord::decode(&serde_json::to_vec(&json).unwrap());
+        assert_eq!(record.session.as_ref(), Some(&saved));
+        assert_eq!(
+            record.preserved,
+            vec![serde_json::json!({
+                "futureTopLevelField": {"shape": 2},
+                "futureTopLevelScalar": "kept"
+            })]
+        );
+        let encoded = serde_json::to_value(&record).unwrap();
+        assert!(encoded.get("futureTopLevelField").is_none());
+        assert_eq!(
+            serde_json::from_value::<PersistedDirectorySession>(encoded).unwrap(),
+            saved
+        );
+        // Retiring the active session leaves both the queued logout and the
+        // preserved future fields readable on the next load.
+        let mut retired = record.clone();
+        retired.retire();
+        let after = DirectoryRecord::decode(&serde_json::to_vec(&retired).unwrap());
+        assert!(after.unreadable.is_none());
+        assert!(after.session.is_none());
+        assert_eq!(after.pending.len(), 1);
+        assert_eq!(after.pending[0].token, retired.pending[0].token);
+        assert_eq!(after.preserved, retired.preserved);
+    }
+
+    #[test]
+    fn unknown_revocations_do_not_hide_readable_sessions_or_other_jobs() {
+        let session = AccountSession::new("active".into(), "acct-1".into(), [3; 32]);
+        let saved = PersistedDirectorySession::of(
+            &unpinned("https://d.test/directory"),
+            "dev-a",
+            &session,
+            42,
+        );
+        let mut json = serde_json::to_value(&saved).unwrap();
+        json["pendingRevocations"] = serde_json::json!([
+            {"future": true},
+            {"url": saved.url, "user_id": "acct-1", "token": "old", "retry_at_ms": 5}
+        ]);
+        let record = DirectoryRecord::decode(&serde_json::to_vec(&json).unwrap());
+        assert!(record.unreadable.is_none());
+        assert_eq!(record.pending.len(), 1);
+        assert_eq!(record.pending[0].token, "old");
+        assert_eq!(record.preserved, vec![serde_json::json!({"future": true})]);
+        let encoded = serde_json::to_vec(&record).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PersistedDirectorySession>(&encoded).unwrap(),
+            saved
+        );
+        assert!(DirectoryRecord::decode(&encoded) == record);
     }
 
     #[tokio::test]
@@ -956,6 +1672,99 @@ mod tests {
         assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
         settle().await;
         assert!(fake.revoked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn signed_out_polls_and_host_restarts_retire_a_kept_token_once() {
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let device = device("dev-a");
+        let (first, _) = kept(&fake, &vault).context(&device).await.unwrap();
+        let desktop = kept(&fake, &vault);
+        let cli = kept(&fake, &vault);
+        fake.account.lock().unwrap().clear();
+        for _ in 0..3 {
+            let (a, b) = tokio::join!(desktop.context(&device), cli.context(&device));
+            assert!(a.is_err() && b.is_err());
+        }
+        settle().await;
+        assert_eq!(*fake.revoked.lock().unwrap(), vec![first.token.clone()]);
+        assert!(vault.load("dev-a").await.unwrap().is_none());
+        assert!(vault.1.lock().unwrap().is_empty());
+
+        // Signing back into the same account must not resurrect the revoked token.
+        let (fresh, _) = kept(&fake, &vault).context(&device).await.unwrap();
+        assert_ne!(fresh.token, first.token);
+        assert_eq!(desktop.context(&device).await.unwrap().0.token, fresh.token);
+        assert_eq!(
+            vault.load("dev-a").await.unwrap().unwrap().token,
+            fresh.token
+        );
+        settle().await;
+        assert_eq!(fake.revoked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn temporary_identity_failure_does_not_retire_a_kept_session() {
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let device = device("dev-a");
+        let (first, _) = kept(&fake, &vault).context(&device).await.unwrap();
+        let restarted = kept(&fake, &vault);
+        fake.offline.store(true, Ordering::SeqCst);
+        assert!(restarted.context(&device).await.is_err());
+        assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
+        fake.offline.store(false, Ordering::SeqCst);
+        assert_eq!(
+            restarted.context(&device).await.unwrap().0.token,
+            first.token
+        );
+        settle().await;
+        assert!(fake.revoked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_lost_login_race_cannot_publish_the_losing_identity() {
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let host = kept(&fake, &vault);
+        let device = device("dev-a");
+        let newer = AccountSession::new("newer".into(), "acct-2".into(), [5; 32]);
+        let record =
+            PersistedDirectorySession::of(&host.configured_route, "dev-a", &newer, unix_ms());
+        *fake.during_login.lock().unwrap() = Some(Box::pin(async move {
+            vault.0.lock().unwrap().insert("dev-a".into(), record);
+        }));
+        assert!(host.context(&device).await.is_err());
+        assert!(host.cached().await.is_none());
+        *fake.account.lock().unwrap() = newer.user_id.clone();
+        assert_eq!(host.context(&device).await.unwrap().0.token, newer.token);
+        settle().await;
+        assert_eq!(*fake.revoked.lock().unwrap(), vec!["token-1-dev-a"]);
+    }
+
+    #[tokio::test]
+    async fn a_stale_host_cannot_retire_or_clear_a_newer_credential() {
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let device = device("dev-a");
+        let desktop = kept(&fake, &vault);
+        let (first, _) = desktop.context(&device).await.unwrap();
+        let stale = vault.load("dev-a").await.unwrap().unwrap();
+        let cli = kept(&fake, &vault);
+        *fake.account.lock().unwrap() = "acct-2".into();
+        let (fresh, _) = cli.context(&device).await.unwrap();
+        assert!(!vault
+            .replace_if_current("dev-a", Some(&stale), None, true)
+            .await
+            .unwrap());
+        desktop.invalidate(&first.token).await;
+        assert_eq!(
+            vault.load("dev-a").await.unwrap().unwrap().token,
+            fresh.token
+        );
+        settle().await;
+        assert_eq!(*fake.revoked.lock().unwrap(), vec![first.token]);
     }
 
     #[tokio::test]
@@ -1025,33 +1834,155 @@ mod tests {
     async fn a_pinned_session_is_not_restored_or_revoked_on_another_route() {
         let fake = Arc::new(FakeLogin::default());
         let vault = Arc::new(MemoryVault::default());
-        let sessions = kept(&fake, &vault);
+        let mut sessions = kept(&fake, &vault);
         let device = device("dev-a");
         let route = DirectoryRoute {
             url: sessions.url().to_owned(),
-            nas_pinned: true,
+            nas: Some(test_nas()),
         };
-        let session = AccountSession::new("old-token".into(), "acct-1".into(), [3; 32]);
+        let session = AccountSession::new("old-token".into(), "acct-1".into(), [3; 32])
+            .with_nas_scope(route.nas_scope().unwrap(), route.cert_sha256());
+        let saved = PersistedDirectorySession::of(&route, &device.device_id, &session, unix_ms());
         vault
-            .save(&PersistedDirectorySession::of(
-                &route,
-                &device.device_id,
-                &session,
-                unix_ms(),
-            ))
+            .replace_if_current(&device.device_id, None, Some(&saved), false)
             .await
             .unwrap();
-        let unpinned = DirectoryRoute {
-            nas_pinned: false,
-            ..route.clone()
+        fake.offline.store(true, Ordering::SeqCst);
+        assert!(sessions.context(&device).await.is_err());
+        assert_eq!(
+            vault.load(&device.device_id).await.unwrap(),
+            Some(saved.clone())
+        );
+        vault
+            .replace_if_current(&device.device_id, Some(&saved), None, true)
+            .await
+            .unwrap();
+        fake.offline.store(false, Ordering::SeqCst);
+        let other_origin = NasEndpoint {
+            origin: "https://another.test".into(),
+            ..test_nas()
         };
-        let other_origin = DirectoryRoute {
-            url: "https://another.test/directory".into(),
-            ..route
+        let new_cert = NasEndpoint {
+            cert: vec![2],
+            ..test_nas()
         };
-        assert!(sessions.restore(&device, &unpinned).await.is_none());
-        assert!(sessions.restore(&device, &other_origin).await.is_none());
-        settle().await;
+        for other in [
+            unpinned(sessions.url()),
+            DirectoryRoute {
+                url: nas_directory_base(&other_origin.origin)
+                    .unwrap()
+                    .to_string(),
+                nas: Some(other_origin),
+            },
+            DirectoryRoute {
+                nas: Some(new_cert),
+                ..route.clone()
+            },
+        ] {
+            sessions.configured_route = other;
+            assert!(!sessions
+                .reusable(&sessions.configured_route, &device, &saved)
+                .await
+                .unwrap());
+            assert_eq!(
+                sessions.flush(&device.device_id, true).await.unwrap(),
+                i64::MAX,
+                "a different binding must not even claim the task"
+            );
+        }
+        let pending = vault.snapshot(&device.device_id).await.unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].retry_at_ms, 0);
+        assert!(fake.revoked.lock().unwrap().is_empty());
+        sessions.configured_route = route;
+        sessions.flush(&device.device_id, true).await.unwrap();
+        assert_eq!(*fake.revoked.lock().unwrap(), vec![session.token]);
+        assert_eq!(*fake.pinned_revocations.lock().unwrap(), vec![test_nas()]);
+        assert!(vault
+            .snapshot(&device.device_id)
+            .await
+            .unwrap()
+            .pending
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_revocations_keep_unknown_nas_items_but_send_non_nas_items() {
+        let legacy = DirectoryRecord::decode(
+            br#"{
+            "pendingRevocations": [
+                {"url":"https://directory.test/directory","nas_pinned":true,
+                 "user_id":"acct-1","token":"old-nas-token","retry_at_ms":0},
+                {"url":"https://legacy.test/directory",
+                 "user_id":"acct-1","token":"old-custom-token","retry_at_ms":0}
+            ]
+        }"#,
+        );
+        assert_eq!(legacy.pending.len(), 2);
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let mut sessions = kept(&fake, &vault);
+        vault
+            .edit("dev-a", &mut |record| {
+                record.pending = legacy.pending.clone()
+            })
+            .await
+            .unwrap();
+
+        sessions.configured_route.nas = Some(test_nas());
+        assert_eq!(sessions.flush("dev-a", true).await.unwrap(), i64::MAX);
+        assert!(fake.revoked.lock().unwrap().is_empty());
+        let untouched = vault.snapshot("dev-a").await.unwrap();
+        assert!(untouched.pending == legacy.pending);
+
+        sessions.configured_route.nas = None;
+        sessions.flush("dev-a", true).await.unwrap();
+        assert_eq!(*fake.revoked.lock().unwrap(), vec!["old-custom-token"]);
+        assert_eq!(
+            *fake.revoked_urls.lock().unwrap(),
+            vec!["https://legacy.test/directory"]
+        );
+        assert!(fake.pinned_revocations.lock().unwrap().is_empty());
+        let remaining = vault.snapshot("dev-a").await.unwrap();
+        assert!(remaining.pending.as_slice() == &legacy.pending[..1]);
+    }
+
+    #[tokio::test]
+    async fn retiring_a_legacy_nas_session_does_not_adopt_the_current_pin() {
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let mut sessions = kept(&fake, &vault);
+        sessions.configured_route.nas = Some(test_nas());
+        let device = device("dev-a");
+        let legacy = PersistedDirectorySession::of(
+            &sessions.configured_route,
+            &device.device_id,
+            &AccountSession::new("old-nas-token".into(), "acct-1".into(), [3; 32]),
+            unix_ms(),
+        );
+        let legacy = DirectoryRecord::decode(&serde_json::to_vec(&legacy).unwrap())
+            .session
+            .unwrap();
+        vault
+            .replace_if_current(&device.device_id, None, Some(&legacy), false)
+            .await
+            .unwrap();
+
+        let (fresh, _) = sessions.context(&device).await.unwrap();
+        assert_ne!(fresh.token, legacy.token);
+        assert_eq!(
+            sessions.flush(&device.device_id, true).await.unwrap(),
+            i64::MAX
+        );
+        let record = vault.snapshot(&device.device_id).await.unwrap();
+        assert_eq!(
+            record.session.unwrap().nas_cert_sha256,
+            Some(nas_cert_sha256(&test_nas()))
+        );
+        assert_eq!(record.pending.len(), 1);
+        assert_eq!(record.pending[0].token, legacy.token);
+        assert_eq!(record.pending[0].nas_cert_sha256, None);
+        assert_eq!(record.pending[0].retry_at_ms, 0);
         assert!(fake.revoked.lock().unwrap().is_empty());
     }
 
@@ -1065,12 +1996,39 @@ mod tests {
         assert!(sessions.cached().await.is_none());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn nas_sign_out_is_bounded_with_or_without_a_vault() {
+        for persist in [false, true] {
+            let fake = Arc::new(FakeLogin {
+                stall_revoke: true,
+                ..Default::default()
+            });
+            let vault = Arc::new(MemoryVault::default());
+            let mut sessions = if persist {
+                kept(&fake, &vault)
+            } else {
+                sessions(&fake)
+            };
+            sessions.configured_route.nas = Some(test_nas());
+            let device = device("dev-a");
+            let session = sessions.context(&device).await.unwrap().0;
+            tokio::time::timeout(Duration::from_secs(4), sessions.sign_out())
+                .await
+                .unwrap();
+            assert!(sessions.cached().await.is_none());
+            assert_eq!(*fake.revoked.lock().unwrap(), vec![session.token]);
+            let record = vault.snapshot(&device.device_id).await.unwrap();
+            assert!(record.session.is_none());
+            assert_eq!(record.pending.len(), usize::from(persist));
+        }
+    }
+
     #[tokio::test]
     async fn nas_disconnection_preserves_session_but_revocation_retires_it() {
         let fake = Arc::new(FakeLogin::default());
         let vault = Arc::new(MemoryVault::default());
         let mut sessions = kept(&fake, &vault);
-        sessions.configured_route.nas_pinned = true;
+        sessions.configured_route.nas = Some(test_nas());
         let device = device("dev-a");
         let first = sessions.context(&device).await.unwrap().0;
 
@@ -1098,16 +2056,21 @@ mod tests {
         let vault = Arc::new(MemoryVault::default());
         let open = || {
             let mut sessions = kept(&fake, &vault);
-            sessions.configured_route.nas_pinned = true;
+            sessions.configured_route.nas = Some(test_nas());
             sessions
         };
         let device = device("dev-a");
         let (old, _) = open().context(&device).await.unwrap();
         let record = vault.load(&device.device_id).await.unwrap().unwrap();
-        let mut legacy = serde_json::to_value(record).unwrap();
+        let mut legacy = serde_json::to_value(&record).unwrap();
         legacy.as_object_mut().unwrap().remove("nasLoginRevision");
         vault
-            .save(&serde_json::from_value(legacy).unwrap())
+            .replace_if_current(
+                &device.device_id,
+                Some(&record),
+                Some(&serde_json::from_value(legacy).unwrap()),
+                false,
+            )
             .await
             .unwrap();
 
@@ -1126,7 +2089,7 @@ mod tests {
         let fake = Arc::new(FakeLogin::default());
         let vault = Arc::new(MemoryVault::default());
         let mut sessions = kept(&fake, &vault);
-        sessions.configured_route.nas_pinned = true;
+        sessions.configured_route.nas = Some(test_nas());
         let device = device("dev-a");
         let (first, url) = sessions.context(&device).await.unwrap();
         assert_eq!(sessions.cached().await.unwrap().0.token, first.token);
@@ -1151,7 +2114,7 @@ mod tests {
     async fn same_nas_account_switch_discards_an_in_flight_device_list() {
         let fake = Arc::new(FakeLogin::default());
         let mut sessions = sessions(&fake);
-        sessions.configured_route.nas_pinned = true;
+        sessions.configured_route.nas = Some(test_nas());
         let device = device("dev-a");
         let result = sessions
             .with_session(&device, |session, _| {
@@ -1176,7 +2139,7 @@ mod tests {
         let fake = Arc::new(FakeLogin::default());
         let vault = Arc::new(MemoryVault::default());
         let mut sessions = kept(&fake, &vault);
-        sessions.configured_route.nas_pinned = true;
+        sessions.configured_route.nas = Some(test_nas());
         let device = device("dev-a");
         let old = sessions.context(&device).await.unwrap().0;
         let result = sessions
@@ -1203,7 +2166,7 @@ mod tests {
     async fn same_nas_account_switch_never_retries_a_401_as_the_new_account() {
         let fake = Arc::new(FakeLogin::default());
         let mut sessions = sessions(&fake);
-        sessions.configured_route.nas_pinned = true;
+        sessions.configured_route.nas = Some(test_nas());
         let calls = AtomicUsize::new(0);
         let result = sessions
             .with_session(&device("dev-a"), |session, _| {
@@ -1221,10 +2184,7 @@ mod tests {
     fn a_kept_record_round_trips_and_hides_its_secrets_from_debug() {
         let session = AccountSession::new("tok".into(), "acct-1".into(), [3; 32]);
         let record = PersistedDirectorySession::of(
-            &DirectoryRoute {
-                url: "https://d.test/directory".into(),
-                nas_pinned: false,
-            },
+            &unpinned("https://d.test/directory"),
             "dev-a",
             &session,
             42,
@@ -1233,7 +2193,12 @@ mod tests {
         json.as_object_mut().unwrap().remove("nasPinned");
         assert_eq!(json["issuedAtMs"], 42);
         assert_eq!(json["deviceId"], "dev-a");
+        assert!(json.get("pendingRevocations").is_none());
         let back: PersistedDirectorySession = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            DirectoryRecord::decode(&serde_json::to_vec(&back).unwrap()).session,
+            Some(back.clone())
+        );
         assert_eq!(back.session().unwrap().master_key, [3; 32]);
         assert!(!back.nas_pinned);
         let debug = format!("{record:?}");
@@ -1296,8 +2261,8 @@ mod tests {
         assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
         assert_eq!(sessions.cached().await.unwrap().0.token, first.token);
         settle().await;
-        // The cloud node was asked for once.
-        assert_eq!(fake.ensures.load(Ordering::SeqCst), 1);
+        // Sign-in must not provision a cloud node while Super Agent is disabled.
+        assert_eq!(fake.ensures.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1365,12 +2330,30 @@ mod tests {
         });
         let sessions = sessions(&fake);
         sessions.context(&device("dev-a")).await.unwrap();
+        sessions.schedule_ensure("acct-1");
         settle().await;
         sessions.sign_out().await;
         sessions.context(&device("dev-a")).await.unwrap();
+        sessions.schedule_ensure("acct-1");
         settle().await;
         assert_eq!(fake.ensures.load(Ordering::SeqCst), 1);
         assert_eq!(fake.logins.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn switching_device_ids_retires_each_original_slot() {
+        let fake = Arc::new(FakeLogin::default());
+        let vault = Arc::new(MemoryVault::default());
+        let host = kept(&fake, &vault);
+        let (a, _) = host.context(&device("a")).await.unwrap();
+        let (b, _) = host.context(&device("b")).await.unwrap();
+        let (fresh, _) = host.context(&device("a")).await.unwrap();
+        assert_ne!(a.token, fresh.token);
+        let (restored, _) = kept(&fake, &vault).context(&device("a")).await.unwrap();
+        assert_eq!(restored.token, fresh.token);
+        assert!(vault.load("b").await.unwrap().is_none());
+        settle().await;
+        assert_eq!(*fake.revoked.lock().unwrap(), vec![a.token, b.token]);
     }
 
     #[tokio::test]

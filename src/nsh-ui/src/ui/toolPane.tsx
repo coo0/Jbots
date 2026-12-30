@@ -12,6 +12,7 @@ import { compactLayout, layout, palette, space, textStyle, uiFontWeight } from "
 import { SceneAtWindowTop, SceneCaptionInset, SceneLeadingNavigation, SceneToolbarBottomPadding, SceneWorkbenchTabs } from "./titleBar";
 import { DeviceBadge, deviceException } from "./fleet";
 import { SegmentedTabs, type SegmentedTabOption } from "./primitives";
+import { createSceneWidth } from "./workbenchLayout";
 import { desktopWheelLineHeight } from "./motion";
 
 export type ToolSceneId = "files" | "git" | "terminal" | "browser";
@@ -52,6 +53,8 @@ function headerTitle(): string {
 }
 
 export function ToolPaneHeader() {
+  const header = createSceneWidth();
+  const stacked = () => compactLayout() && header.stacked();
   const captionInset = SceneCaptionInset();
   const atWindowTop = SceneAtWindowTop();
   const tabs = SceneWorkbenchTabs();
@@ -61,16 +64,17 @@ export function ToolPaneHeader() {
   return (
     <View
       testID="tool-pane-header"
+      onLayout={header.onLayout}
       desktop={atWindowTop() ? { windowDrag: true } : undefined}
       style={{
-        minHeight: layout.topBarHeight,
+        minHeight: compactLayout() ? layout.touchTarget : layout.topBarHeight,
         paddingLeft: leading()?.inset() ?? (tabs?.visible() ? space.xs : compactLayout() ? layout.phoneGutter : space.xxl),
         paddingRight: captionInset() > 0 ? captionInset() + space.sm : compactLayout() ? layout.phoneGutter : space.xxl,
-        paddingTop: compactLayout() ? space.sm : 0,
-        paddingBottom: compactLayout() ? space.sm : toolbarBottomPadding(),
-        flexDirection: compactLayout() ? "column" : "row",
-        alignItems: compactLayout() ? "stretch" : "center",
-        gap: compactLayout() ? space.sm : space.md,
+        paddingTop: stacked() ? space.sm : 0,
+        paddingBottom: stacked() ? space.sm : toolbarBottomPadding(),
+        flexDirection: stacked() ? "column" : "row",
+        alignItems: stacked() ? "stretch" : "center",
+        gap: stacked() ? space.sm : space.md,
         borderBottomWidth: layout.chromeBorderWidth,
         borderColor: palette().borderSubtle,
         backgroundColor: palette().canvas,
@@ -79,7 +83,7 @@ export function ToolPaneHeader() {
       <If when={leading()}>{navigation => navigation().actions()}</If>
       <View
         style={{
-          flex: compactLayout() ? undefined : 1,
+          flex: stacked() ? undefined : 1,
           minWidth: 0,
           flexDirection: "row",
           alignItems: "center",
@@ -110,7 +114,7 @@ export function ToolPaneHeader() {
         </If>
       </View>
       <If
-        when={compactLayout()}
+        when={stacked()}
         else={
           <SegmentedTabs
             options={toolOptions()}

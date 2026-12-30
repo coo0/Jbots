@@ -49,7 +49,7 @@ import { Card } from "../../../../design-system/packages/nsh-ui/src/content";
 import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
 import { DropdownMenu, type DropdownMenuItem } from "./overlays";
-import { EmptyStateCard, IconButton, SettingsTextSelectionContext, SkeletonBlock, focusRingStyle } from "./primitives";
+import { EmptyStateCard, IconButton, SettingsTextSelectionContext, focusRingStyle } from "./primitives";
 import { encodeQr, type QrMatrix } from "./qr";
 
 /** The studio content column (design spec: 720). */
@@ -585,28 +585,6 @@ export function galleryCardStyle(): ViewStyle {
 
 export function galleryCardHoverStyle(): ViewStyle {
   return { backgroundColor: palette().panelHover };
-}
-
-/** Static calm skeleton cards in the gallery grid (visual spec §2.6: no infinite shimmer/pulse). */
-export function GallerySkeleton(props: { count?: number; height?: number; minColumn?: number }) {
-  const items = Array.from({ length: props.count ?? 4 }, (_, index) => index);
-  return (
-    <View
-      accessibilityLabel="gallery-skeleton"
-      style={{
-        display: "grid",
-        gridTemplateColumns: studioGridColumns(props.minColumn ?? 300),
-        gap: space.md,
-        pointerEvents: "none",
-      }}
-    >
-      <Each of={items}>
-        {() => (
-          <SkeletonBlock height={props.height ?? 120} borderRadius={radii.lg} />
-        )}
-      </Each>
-    </View>
-  );
 }
 
 export interface StudioEmptyProps {

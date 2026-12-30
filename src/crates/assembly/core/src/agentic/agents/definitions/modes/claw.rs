@@ -17,6 +17,7 @@ impl ClawMode {
         Self {
             default_tools: [
                 "AskUserQuestion",
+                "NotifyUser",
                 "AgentSpawn",
                 "AgentFork",
                 "AgentSendInput",

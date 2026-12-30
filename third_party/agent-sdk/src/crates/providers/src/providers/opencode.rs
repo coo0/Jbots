@@ -6,20 +6,44 @@
 use crate::{client::AIClient, client::StreamResponse};
 use anyhow::Result;
 use futures::StreamExt;
+use obf_agent_core::types::ai::opencode::Endpoint;
 use obf_agent_core::types::errors::{AiProviderError, ErrorCategory};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const COMPAT_USER_AGENT: &str = "opencode/1.18.31 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14";
 
-pub(super) fn public_endpoint(url: &str) -> bool {
-    super::shared::is_https_endpoint(url, "opencode.ai", "/zen")
-        && reqwest::Url::parse(url).ok().is_some_and(|url| {
-            matches!(
-                url.path(),
-                "/zen/v1/chat/completions" | "/zen/v1/responses" | "/zen/v1/messages"
-            )
-        })
+/// Affinity is shared across both generations of inference routes. Only the
+/// exact public Zen resources can additionally opt into anonymous access.
+#[derive(PartialEq, Eq)]
+enum Inference {
+    PublicZen,
+    AffinityOnly,
+}
+
+fn inference(raw: &str) -> Option<Inference> {
+    let mut url = super::shared::official_https_url(raw, "opencode.ai")?;
+    if !url.path().starts_with("/zen/") && !url.path().starts_with("/inference/") {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    let base = ["/chat/completions", "/responses", "/messages"]
+        .into_iter()
+        .find_map(|wire| url.as_str().strip_suffix(wire))?;
+    Some(if base == Endpoint::Zen.openai() {
+        Inference::PublicZen
+    } else {
+        Inference::AffinityOnly
+    })
+}
+
+pub(super) fn uses_affinity(raw: &str) -> bool {
+    inference(raw).is_some()
+}
+
+fn public_endpoint(raw: &str) -> bool {
+    inference(raw) == Some(Inference::PublicZen)
 }
 
 fn free_model(client: &AIClient, model: &str) -> bool {
@@ -289,6 +313,29 @@ mod tests {
     }
 
     #[test]
+    fn all_catalog_routes_get_affinity_but_only_public_zen_can_use_anonymous_auth() {
+        use obf_agent_core::types::ai::opencode::{Endpoint, SUPPORTED_FORMATS};
+        for endpoint in [
+            Endpoint::Zen,
+            Endpoint::LegacyGo,
+            Endpoint::Go,
+            Endpoint::Console,
+        ] {
+            for format in SUPPORTED_FORMATS {
+                let route = endpoint.route(format).unwrap();
+                assert_eq!(Endpoint::from_base(&route.base_url), Some(endpoint));
+                let url = format!("{}?stream=true", route.request_url);
+                assert!(super::uses_affinity(&url), "{url}");
+                assert_eq!(super::public_endpoint(&url), endpoint == Endpoint::Zen);
+                assert_eq!(
+                    crate::types::resolve_request_url(endpoint.openai(), format, "test"),
+                    route.request_url
+                );
+            }
+        }
+    }
+
+    #[test]
     fn free_zen_headers_replace_custom_values_and_keep_per_request_affinity() {
         use super::super::shared::{
             apply_affinity_headers, apply_header_policy, prepare_request_context,
@@ -363,22 +410,26 @@ mod tests {
 
     #[test]
     fn go_free_named_models_keep_paid_auth_and_do_not_get_zen_placeholders() {
-        let url = "https://opencode.ai/zen/go/v1/chat/completions";
-        let client = client("openai", "test-free", url);
-        let mut body = json!({"model":"test-free"});
-        FreeTools::prepare(&client, &mut body).unwrap();
-        assert_eq!(body, json!({"model":"test-free"}));
-        let req = headers(
-            &client,
-            client.client.post(url).bearer_auth("paid-go-key"),
-            url,
-            "s",
-        )
-        .build()
-        .unwrap();
-        assert_eq!(req.headers()["authorization"], "Bearer paid-go-key");
-        assert!(!req.headers().contains_key("x-opencode-session-id"));
-        assert!(!req.headers().contains_key("user-agent"));
+        for url in [
+            "https://opencode.ai/zen/go/v1/chat/completions",
+            "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        ] {
+            let client = client("openai", "test-free", url);
+            let mut body = json!({"model":"test-free"});
+            FreeTools::prepare(&client, &mut body).unwrap();
+            assert_eq!(body, json!({"model":"test-free"}));
+            let req = headers(
+                &client,
+                client.client.post(url).bearer_auth("paid-go-key"),
+                url,
+                "s",
+            )
+            .build()
+            .unwrap();
+            assert_eq!(req.headers()["authorization"], "Bearer paid-go-key");
+            assert!(!req.headers().contains_key("x-opencode-session-id"));
+            assert!(!req.headers().contains_key("user-agent"));
+        }
     }
 
     #[test]

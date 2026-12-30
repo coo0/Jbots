@@ -147,10 +147,11 @@ dispatch. The hook contract and OpenBitFun's deviations from it are in
   discovery, the `app.hooks` gates, and per-event dispatch helpers belong to
   `openbitfun-core::native_hooks`.
 - Every executable hook registers through `RuntimeHookRegistry` under one
-  `RuntimeHookSource`: `Builtin`, `UserCommand`, `ProjectCommand`,
-  `ImportedCommand`, `SkillCommand`, or `Plugin`. The declaration order is the
-  stable source precedence. Sources share the registry and the engine but keep
-  distinct trust, configuration, contract, and execution-policy semantics.
+  `RuntimeHookSource`: `Builtin`, `UserCommand`, `ImportedUserCommand`,
+  `ProjectCommand`, `ImportedCommand`, `SkillCommand`, or `Plugin`. The
+  declaration order is the stable source precedence. Sources share the registry
+  and the engine but keep distinct trust, configuration, contract, and
+  execution-policy semantics.
 - `post_call_hooks` holds routing decisions for compiled-in hooks; it is not
   user configuration.
 - The external hook catalog of other AI applications is read-only discovery

@@ -314,7 +314,7 @@ pub async fn remote_rename(
 ) -> Result<(), String> {
     let remote_fs = state.get_remote_file_service_async().await?;
     remote_fs
-        .rename(&connection_id, &old_path, &new_path)
+        .rename_new(&connection_id, &old_path, &new_path)
         .await
         .map_err(|e| e.to_string())
 }

@@ -30,7 +30,7 @@ function promptReferenceIcon(kind: PromptReference["kind"]): IconName {
   }
 }
 
-export function PromptReferenceCapsule(props: {
+export function PromptReferenceChip(props: {
   reference: Pick<PromptReference, "kind" | "label" | "detail"> & { context?: CodeSnippetContext | MermaidContext | PullRequestContext };
   labelPrefix: string;
   selected?: boolean;
@@ -58,11 +58,11 @@ export function PromptReferenceCapsule(props: {
   return (
     <View
       accessibilityLabel={`${props.labelPrefix}-${props.reference.kind}-${props.reference.label}`}
-      tooltip={tooltip() ? <TooltipBubble shape="pill" text={tooltip()} /> : undefined}
+      tooltip={tooltip() ? <TooltipBubble text={tooltip()} /> : undefined}
       style={{
         flexDirection: "row", alignItems: "center", gap: space.xs,
         maxWidth: 224, paddingHorizontal: space.sm, marginHorizontal: space.hair,
-        borderWidth: props.selected ? 1 : 0, borderRadius: radii.pill,
+        borderWidth: 1, borderRadius: radii.sm,
         borderCurve: "continuous",
         borderColor: props.selected ? palette().accent : "transparent",
         backgroundColor: palette().panelHover, userSelect: "none",
@@ -137,7 +137,7 @@ export function PromptReferenceText(props: { text: string; labelPrefix: string; 
             };
             const textView = <SearchHitText text={text()} segments={segmentsOf()?.get(part().start) ?? null} active={activeHit()} />;
             return <If when={reference()} else={textView}>
-              {item => <PromptReferenceCapsule reference={item()} labelPrefix={props.labelPrefix} />}
+              {item => <PromptReferenceChip reference={item()} labelPrefix={props.labelPrefix} />}
             </If>;
           }}
         </Each>

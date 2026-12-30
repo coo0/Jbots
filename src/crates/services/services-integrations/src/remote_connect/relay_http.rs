@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use log::warn;
+use openbitfun_services_core::tls_provider::NasEndpoint;
 use reqwest::{
     header::{HeaderMap, RETRY_AFTER},
     RequestBuilder, StatusCode,
@@ -95,8 +96,17 @@ pub(super) fn directory_http_client(
     let Some((nas, directory)) = directory_nas(relay_url, nas_scope)? else {
         return Ok((relay_http_client(), None));
     };
+    Ok((pinned_directory_http_client(&nas)?, Some(directory)))
+}
+
+pub(super) fn nas_cert_sha256(nas: &NasEndpoint) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(&nas.cert).into()
+}
+
+pub(super) fn pinned_directory_http_client(nas: &NasEndpoint) -> Result<reqwest::Client> {
     let tls = nas.tls_config().map_err(|error| anyhow!(error))?;
-    let client = crate::reqwest_client_builder()
+    Ok(crate::reqwest_client_builder()
         .tls_backend_preconfigured(tls)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -104,8 +114,7 @@ pub(super) fn directory_http_client(
         .timeout(RELAY_HTTP_TIMEOUT)
         .connect_timeout(RELAY_HTTP_CONNECT_TIMEOUT)
         .read_timeout(RELAY_HTTP_READ_TIMEOUT)
-        .build()?;
-    Ok((client, Some(directory)))
+        .build()?)
 }
 
 pub(crate) async fn send_with_retry(

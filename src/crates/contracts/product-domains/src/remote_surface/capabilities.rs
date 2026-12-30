@@ -30,6 +30,8 @@ pub enum PeerHostCapability {
     RuntimeAttachmentUploadV1,
     /// Workspace-scoped clipboard destination allocation and binary uploads (including Docker).
     WorkspaceClipboardPasteV1,
+    /// The entry orders workspaces for every device in full and delta navigator views.
+    WorkspaceSortV1,
     /// `btw_ask_stream` applies initial model and reasoning selection before the first turn.
     BtwInitialModelSelectionV1,
     /// BTW accepts typed initial model/pool choices and retains inherited bindings.
@@ -104,6 +106,8 @@ pub enum PeerHostCapability {
     /// `fork_session` branches a session at a persisted turn. Every Desktop host
     /// has implemented it; CLI hosts gained it together with this key.
     SessionForkV1,
+    /// Offline HTML or ZIP with session-scoped range reads and release.
+    SessionHtmlExportV1,
     /// `interrupt_dialog_turn` stops a Turn so `recover_interrupted_dialog_turn`
     /// can resume it. Without this key a controller uses hard cancellation.
     RecoverableInterruptionV1,
@@ -137,6 +141,10 @@ pub enum PeerHostCapability {
     /// Snapshot storage inspection and cleanup (`inspect_snapshot_storage` / `clean_snapshot_storage`)
     /// are proxied over OBP for this Desktop host.
     SnapshotStorageV1,
+    /// Device-wide archive enumeration and project filtering.
+    DeviceArchiveV1,
+    /// The selected runtime can edit skill marketplaces without returning stored tokens.
+    SkillMarketSettingsV1,
 }
 
 impl PeerHostCapability {
@@ -152,6 +160,7 @@ impl PeerHostCapability {
         Self::InlineImageAttachmentsV1,
         Self::RuntimeAttachmentUploadV1,
         Self::WorkspaceClipboardPasteV1,
+        Self::WorkspaceSortV1,
         Self::BtwInitialModelSelectionV1,
         Self::BtwModelPoolSelectionV1,
         Self::BtwModelDefaultsV1,
@@ -189,6 +198,7 @@ impl PeerHostCapability {
         Self::WorkspaceLatexPreviewV1,
         Self::WholeSessionCopyV1,
         Self::SessionForkV1,
+        Self::SessionHtmlExportV1,
         Self::RecoverableInterruptionV1,
         Self::SessionTrajectoryV1,
         Self::SessionReferenceBrowseV1,
@@ -203,6 +213,8 @@ impl PeerHostCapability {
         Self::MiniappMarketListingIdV1,
         Self::MiniappMarketSummariesV1,
         Self::SnapshotStorageV1,
+        Self::DeviceArchiveV1,
+        Self::SkillMarketSettingsV1,
     ];
 
     /// The wire key of this capability.
@@ -217,6 +229,7 @@ impl PeerHostCapability {
             Self::IdempotentDialogSubmit => "idempotent_dialog_submit",
             Self::InlineImageAttachmentsV1 => "inline_image_attachments_v1",
             Self::WorkspaceClipboardPasteV1 => "workspace_clipboard_paste_v1",
+            Self::WorkspaceSortV1 => "workspace_sort_v1",
             Self::RuntimeAttachmentUploadV1 => "runtime_attachment_upload_v1",
             Self::ControlConversationV1 => "control_conversation_v1",
             Self::ControlConversationResetV1 => "control_conversation_reset_v1",
@@ -258,6 +271,7 @@ impl PeerHostCapability {
             Self::AcpClientHostV1 => "acp_client_host_v1",
             Self::WholeSessionCopyV1 => "whole_session_copy_v1",
             Self::SessionForkV1 => "session_fork_v1",
+            Self::SessionHtmlExportV1 => "session_html_export_v1",
             Self::RecoverableInterruptionV1 => "recoverable_interruption_v1",
             Self::UserQuestionResponse => "user_question_response",
             Self::UserQuestionInteractionV1 => "user_question_interaction_v1",
@@ -269,6 +283,8 @@ impl PeerHostCapability {
             Self::MiniappMarketListingIdV1 => "miniapp_market_listing_id_v1",
             Self::MiniappMarketSummariesV1 => "miniapp_market_summaries_v1",
             Self::SnapshotStorageV1 => "snapshot_storage_v1",
+            Self::DeviceArchiveV1 => "device_archive_v1",
+            Self::SkillMarketSettingsV1 => "skill_market_settings_v1",
         }
     }
 
@@ -291,6 +307,7 @@ const DESKTOP_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::InlineImageAttachmentsV1,
     PeerHostCapability::RuntimeAttachmentUploadV1,
     PeerHostCapability::WorkspaceClipboardPasteV1,
+    PeerHostCapability::WorkspaceSortV1,
     PeerHostCapability::BtwInitialModelSelectionV1,
     PeerHostCapability::BtwModelPoolSelectionV1,
     PeerHostCapability::BtwModelDefaultsV1,
@@ -328,6 +345,7 @@ const DESKTOP_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::WorkspaceLatexPreviewV1,
     PeerHostCapability::WholeSessionCopyV1,
     PeerHostCapability::SessionForkV1,
+    PeerHostCapability::SessionHtmlExportV1,
     PeerHostCapability::RecoverableInterruptionV1,
     PeerHostCapability::SessionTrajectoryV1,
     PeerHostCapability::SessionReferenceBrowseV1,
@@ -341,6 +359,8 @@ const DESKTOP_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::MiniappMarketListingIdV1,
     PeerHostCapability::MiniappMarketSummariesV1,
     PeerHostCapability::SnapshotStorageV1,
+    PeerHostCapability::DeviceArchiveV1,
+    PeerHostCapability::SkillMarketSettingsV1,
 ];
 
 /// The CLI peer host has no MiniApp runtime,
@@ -358,6 +378,7 @@ const CLI_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::InlineImageAttachmentsV1,
     PeerHostCapability::RuntimeAttachmentUploadV1,
     PeerHostCapability::WorkspaceClipboardPasteV1,
+    PeerHostCapability::WorkspaceSortV1,
     PeerHostCapability::BtwInitialModelSelectionV1,
     PeerHostCapability::BtwModelPoolSelectionV1,
     PeerHostCapability::BtwModelDefaultsV1,
@@ -373,6 +394,7 @@ const CLI_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::ToolCatalog,
     PeerHostCapability::WholeSessionCopyV1,
     PeerHostCapability::SessionForkV1,
+    PeerHostCapability::SessionHtmlExportV1,
     PeerHostCapability::RecoverableInterruptionV1,
     PeerHostCapability::SessionTrajectoryV1,
     PeerHostCapability::SessionReferenceBrowseV1,
@@ -397,6 +419,8 @@ const CLI_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::GitTrackedChangeCountV1,
     PeerHostCapability::FileTextEncodingV1,
     PeerHostCapability::FileChunkReadV1,
+    PeerHostCapability::DeviceArchiveV1,
+    PeerHostCapability::SkillMarketSettingsV1,
 ];
 
 /// The capabilities a peer host of the given kind publishes.
@@ -469,6 +493,10 @@ mod tests {
         assert!(advertises(
             PeerHostKind::Cli,
             PeerHostCapability::TerminalCursorReplayV1
+        ));
+        assert!(advertises(
+            PeerHostKind::Cli,
+            PeerHostCapability::WorkspaceSortV1
         ));
         assert!(!advertises(
             PeerHostKind::Cli,

@@ -11,18 +11,18 @@ title_en: "Remote Connect, Bots & Peer Devices"
 
 > 功能 / Feature
 
-离开工位也能在 OpenBitFun 手机应用或浏览器中登录同一账号，或接入微信、飞书、Telegram 中的聊天机器人查看对话进度、审批权限并继续指挥；同账号的所有设备经 OpenBitFun Link 在一个界面里互相查看与操作。
+让运行桌面端或 CLI 守护进程的电脑保持在线。在手机应用（iOS、Android、鸿蒙）或浏览器（https://super.openbitfun.com/）登录同一账号，即可通过端到端加密的 OpenBitFun Link 远程操作会话。`openbitfun web` 提供本机或局域网浏览器访问。还可单独授权远程桌面，或绑定微信、飞书、Telegram 机器人处理审批、接收通知。
 
-Follow sessions, approve permissions, and keep working from the OpenBitFun phone app, a browser, or a WeChat, Feishu, or Telegram bot—and see and drive every device of your account from one OpenBitFun window over OpenBitFun Link.
+Keep the computer running Desktop or the CLI daemon online. Sign in with the same account in the phone app (iOS, Android, HarmonyOS) or at https://super.openbitfun.com/ to control sessions over end-to-end encrypted OpenBitFun Link. Use `openbitfun web` for local or LAN browser access. You can enable Remote Desktop separately or connect WeChat, Feishu or Telegram bots for approvals and alerts.
 
 ## 适用场景 / When to use it
 
-- 在工位发起复杂改码任务后下楼买咖啡，用手机网页或微信机器人实时看输出、点一下放行命令权限
-  - Step away from your desk while a refactor runs, then check progress and approve tool permissions from your phone or WeChat
-- 家里 MacBook 想接着推进公司台式机上没关的会话：同账号登录后直接在左侧边栏点开公司电脑（Peer Mode），像本机一样无缝续聊
-  - Open your laptop at home and switch to your office desktop via Peer Device Mode in the sidebar to continue an open session in place
-- 在常驻开发机上用 CLI 启动机器人监听（自动拉起后台 daemon），退出终端后依然全天候响应你的飞书或微信指令
-  - Start a Feishu or Telegram bot from the CLI (backed by the background daemon) so your workstation stays reachable after closing the terminal
+- 在工位发起复杂改码任务后离开电脑：打开 2.0 手机应用、浏览器（https://super.openbitfun.com/）或微信/飞书机器人，实时看流式输出、审批权限，任务完成还会主动推送通知到你的聊天软件。
+  - Step away during a long refactor: watch live output and approve permissions from the 2.0 phone app, browser (https://super.openbitfun.com/), or WeChat/Feishu/Telegram—and get proactive `NotifyUser` alerts when work finishes.
+- 出差时急需点开公司电脑上的原生 GUI 软件或解锁锁屏画面：在手机或笔记本的设备菜单打开「远程桌面」，借助 60 fps 低延迟画面、触控板/计算机键盘与双向文件传输像坐在桌前一样操作。
+  - Need full-screen access to a desktop app or a locked workstation while traveling? Open Remote Desktop from your phone or laptop device menu for 60 fps adaptive streaming, Trackpad/Fn keyboard controls, clipboard sync, and file transfer.
+- 家里 MacBook 想接着推进公司台式机或无界面 Linux CLI 守护进程上的会话：同账号登录后直接在左侧边栏展开那台设备的工作区与会话，像切换标签页一样无缝继续。
+  - Continue an office workstation or headless Linux CLI daemon session from home: expand that device right in the left sidebar and work on its workspaces like switching tabs.
 
 ## 完整功能清单 / Everything included
 
@@ -30,6 +30,10 @@ Follow sessions, approve permissions, and keep working from the OpenBitFun phone
   - Allow control of this device
   - 说明：在设备与连接的概览中切换。关闭后，本机显示为离线，仍可控制其他在线设备。
   - Why & how: Switch this in the Devices & Connections overview. When off, this device appears offline and can still control other online devices.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 同账号低延迟远程桌面
+  - Low-latency Remote Desktop over OpenBitFun Link
+  - 说明：在桌面或手机端的设备菜单打开远程桌面，通过 OpenBitFun Link 连接同账号设备。支持仅查看、键鼠控制、剪贴板同步和文件传输，功能随两端能力提供。被控端默认关闭：需在它的设备设置中开启「允许被远程桌面控制」，用电脑密码（Windows 为管理员授权）确认身份，密码不会保存；macOS 会接着引导授予所需的系统权限。被控端锁屏时，在画面中输入它的密码即可进入。可随时在被控端关闭。
+  - Why & how: Open Remote Desktop from a device menu on desktop or mobile to reach another device on your account over OpenBitFun Link. View-only sessions, keyboard and mouse input, clipboard sync, and file transfers depend on the capabilities of both devices. Hosts are off by default: turn on “Allow remote desktop control” in the device settings there and confirm with the computer’s password (administrator approval on Windows). The password is not saved. macOS then guides you through the system permissions it needs. If the host is locked, type its password in the picture. You can turn it off there at any time.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 经 OpenBitFun Link 在任何网络连接你的设备
   - Reach your devices on any network over OpenBitFun Link
   - 说明：同账号设备登录后自动加入账号设备网络：同一网络直连，跨网络打洞或经服务器中继，端到端加密；OpenBitFun 1.x 的中继与配对邀请在 2.0 中已下线。
@@ -38,18 +42,22 @@ Follow sessions, approve permissions, and keep working from the OpenBitFun phone
   - Start or stop Remote Connect channels and inspect live connection status
   - 说明：各平台机器人都能随时独立启停并查看监听状态、配对情况与异常提示，停用不会清空历史会话。
   - Why & how: Start or stop individual bots independently while inspecting live listener state, pairing status, and recovery hints without losing sessions.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 查看扫码邀请链接
-  - Show shareable QR invitations
-  - 说明：直观展示二维码邀请卡片；二维码仅用于引导识别目标主机，仍需账号权限校验才可访问。
-  - Why & how: View invitation QR cards; scanning identifies the host while still enforcing full account authorization.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在手机或浏览器中打开同一界面，扫码配对并随时撤销
-  - Open the same UI on a phone or browser, pair by QR, and revoke at any time
-  - 说明：原生桌面应用在本机提供网页界面与 OBP 协议：本机浏览器凭一次性启动链接以所有者身份连接；手机加入账号设备网络后，扫描一次性二维码（携带自签名证书指纹）完成配对，配对设备只能执行可远程代理的命令，可在设备页随时撤销。局域网监听已下线，同一网络内的设备经设备网络直连。
-  - Why & how: The native desktop serves its web UI and the OBP protocol: a browser on this computer connects as the owner through a one-time launch link; a phone that joined the account device mesh pairs by scanning a one-time QR code that carries the self-signed certificate fingerprint, runs only proxied commands, and can be revoked in Devices at any time. The LAN listener was retired: devices on the same network connect directly through the mesh.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 展示浏览器远控地址与二维码（super.openbitfun.com）
+  - Show browser controller address & QR (super.openbitfun.com)
+  - 说明：在「设置 → 账号 → 设备与聊天应用」打开「在手机或浏览器中打开」，展示 https://super.openbitfun.com/ 地址与二维码；扫码或直接访问后用同一账号登录即可通过 OpenBitFun Link 端到端加密连接，无需配对码。
+  - Why & how: Open "Use on phone or browser" in Settings → Account → Devices and chat apps to display the https://super.openbitfun.com/ URL and QR code—open it and sign in with the same account over end-to-end encrypted OpenBitFun Link with no pairing code.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在 2.0 手机应用（iOS / Android / 鸿蒙）或浏览器中登录同一账号操控设备
+  - Control your devices from the 2.0 phone app (iOS / Android / HarmonyOS) or browser
+  - 说明：2.0 原生手机应用与浏览器端（https://super.openbitfun.com/）共用同一套 NSH 界面：使用同一账号登录后直接列出名下所有在线设备，经 OpenBitFun Link 端到端加密直连或中继并实时同步会话与审批；CLI 亦可通过 `openbitfun web` 提供本机/局域网浏览器访问。
+  - Why & how: The 2.0 native phone app and browser controller (https://super.openbitfun.com/) share the exact NSH UI: sign in with the same account to see and drive all online devices over end-to-end encrypted OpenBitFun Link; CLI also provides `openbitfun web` for local/LAN browser access.
 - **智能体可直接控制 / Direct Agent control** · 接入微信扫码、飞书或 Telegram 聊天机器人（账号级多渠道托管，支持在线迁移托管设备）
   - Connect WeChat (QR login), Feishu, and Telegram bots across your account devices
   - 说明：支持微信扫码登录、飞书或 Telegram 机器人；一个账号每种渠道连接一个，可由任意在线主机（桌面端或 CLI daemon）托管并支持端到端加密迁移，凭据仅保存在托管主机。
   - Why & how: Connect WeChat (QR), Feishu, and Telegram channels at the account level—each channel runs on any online Desktop or CLI daemon host, can live-migrate over E2E Link, and keeps credentials strictly on its hosting device.
+- **由专用智能体工具控制 / Delegated Agent tool** · `NotifyUser` · 通过已绑定的聊天机器人接收智能体通知
+  - Receive agent notifications through a paired chat bot
+  - 说明：你可以在任务里写「构建完成后通知我」。智能体会在条件满足时尝试通知你，无需再次确认。只有遇到必须由你处理的阻碍时，智能体才会主动提醒。通知可以通过同一账号下其他在线设备发送。
+  - Why & how: Ask the agent to notify you when a task finishes. It will try once when the condition is met, without asking for confirmation. Otherwise it only alerts you when work cannot continue without your help. Another online device on your account can send the notification.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在应用内用邮箱验证码登录（或用 GitHub 在浏览器中登录）并查看身份状态
   - Sign in with an email code inside the app (or with GitHub in the browser) and check account status
   - 说明：统一承载多设备发现、手机远控与 Pages 发布的身份认证，随时查看当前登录账号或安全退出。
@@ -65,22 +73,22 @@ Follow sessions, approve permissions, and keep working from the OpenBitFun phone
 
 ## 怎么用 / How to use it
 
-1. 点击左下角设备状态按钮打开「管理设备」（即「设备与连接」弹窗），先在「概览」或「我的设备」中登录账号；登录后左侧会显示「手机或浏览器」与「聊天应用」
-   Click the bottom-left device status control → Manage devices to open Devices & Connections, and sign in under Overview or My devices; once signed in, Phone or browser and Chat apps appear in the dialog sidebar
-2. 手机或跨电脑互控：在每台设备使用同一种方式（同为 GitHub 或同为邮箱验证码）登录同一账号；设备经 OpenBitFun Link 自动互联，无需额外部署
-   For mobile or cross-computer control, sign in on every device using the exact same login method (GitHub or email code) and account; devices connect over OpenBitFun Link with no setup
-3. 手机或浏览器：打开 OpenBitFun 手机应用或「手机或浏览器」面板中的网页地址，用同一账号登录后即可看到并操作你的设备；跨电脑互控直接在左侧边栏展开对应设备
-   On a phone or in a browser, open the OpenBitFun app or the web address shown under Phone or browser and sign in with the same account to see and drive your devices; on another computer, simply expand that device in the left sidebar
-4. 机器人远控：在「聊天应用」选择微信扫码（或加载飞书 / Telegram 凭据配置），把返回的配对码发给机器人完成绑定
-   For IM bots, open Chat apps to scan the WeChat QR (or supply your Feishu / Telegram bot config) and send the pairing code to the bot chat to finish linking
+1. 打开「设置 → 账号 → 个人资料」（或点击左下角设备按钮），在每台设备上用同一种方式（同为 GitHub 或同为邮箱验证码）登录同一账号，设备会自动加入 OpenBitFun Link
+   Open Settings → Account → Profile (or click the bottom-left device button) and sign in with the same method (GitHub or email code) on every device to join OpenBitFun Link automatically
+2. 手机或浏览器远控：打开 2.0 原生手机应用，或在「设置 → 账号 → 设备与聊天应用」打开「在手机或浏览器中打开」扫码访问 https://super.openbitfun.com/ 登录（CLI 也可运行 `openbitfun web` 提供本机/局域网访问）
+   Phone or browser access: open the 2.0 native phone app, or scan the QR in Settings → Account → Devices and chat apps to open https://super.openbitfun.com/ and sign in (CLI also offers `openbitfun web` for local/LAN access)
+3. 需要查看或操控整机画面时，在被控电脑的「设置 → 账号 → 设备与聊天应用」开启「允许被远程桌面控制」（或终端运行 `openbitfun remote-control desktop on`）并输入系统密码确认；随后即可在另一台电脑或手机的设备菜单进入远程桌面
+   For full-screen control, enable "Allow remote desktop control" on the host in Settings → Account → Devices and chat apps (or run `openbitfun remote-control desktop on`) and confirm with its OS password; then open Remote Desktop from the device menu on another computer or phone
+4. 机器人与主动通知：在「设备与聊天应用」绑定微信（扫码 + 6 位配对码）、飞书或 Telegram，支持在线暂停、恢复或迁移托管主机，并可通过 `NotifyUser` 接收智能体发来的进度与完成提醒
+   Chat bots & alerts: connect WeChat (QR + 6-digit pairing code), Feishu, or Telegram in Devices and chat apps, pause/resume or live-migrate the hosting machine anytime, and receive proactive `NotifyUser` agent notifications
 
-入口 / Entry: 左侧边栏左下角点击设备状态按钮 → 管理设备（设备与连接） / Click the device status button at the bottom-left of the sidebar → Manage devices (Devices & Connections)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 账号 → 设备与聊天应用，或点击左侧边栏左下角设备状态按钮 / Settings (⌘, / Ctrl+,) → Account → Devices and chat apps, or click the device status button at the bottom-left of the sidebar
 
 ## 智能体可替你做什么 / What an agent can do for you
 
 | 操作 / Action | 中文说明 | English description |
 | --- | --- | --- |
-| 查看远控状态 / Inspect Remote Connect status | 读取当前执行主机的监听、配对、停用与恢复错误；不返回凭据，监听任务存活不等于消息已完成往返。 | Read listener, pairing, disabled and restore-error state on the executing host without credentials. A live listener task does not prove a message round trip. |
+| 查看远控状态 / Inspect Remote Connect status | 通过 accountIm.boundChannels 查看同账号各渠道绑定在哪台设备、能否发送通知。bots 只显示当前执行主机的监听、配对、停用与恢复错误。监听中不保证送达。 | Read accountIm.boundChannels for paired channels across devices, their hosts and notification readiness. The bots list only covers the executing host's listener, pairing, disabled and restore-error state. A live listener does not guarantee delivery. |
 | 启动远控渠道 / Start a Remote Connect channel | 启动指定机器人。CLI 自动启动 daemon，退出当前聊天后继续监听。新机器人需将返回的配对码发给机器人。 | Start the selected bot. CLI starts its daemon and keeps listening after this chat exits. Send the returned pairing code to a new bot. |
 | 停用远控渠道 / Stop a Remote Connect channel | 停用选定渠道并保留配置和会话。机器人停用状态跨重启保留。 | Stop the selected channel while retaining configuration and sessions. Bot disablement survives restart. |
 | 解绑远控渠道 / Unbind a Remote Connect channel | 停止选定机器人监听并清除本机保存的该渠道凭据与配对状态。 | Stop the selected bot listener and clear its saved credentials and pairing state on the executing host. |
@@ -101,6 +109,8 @@ Follow sessions, approve permissions, and keep working from the OpenBitFun phone
   - “Show which of my devices are online”
 - “帮我启动微信机器人登录二维码，配好消息监听”
   - “Start WeChat bot QR login and set up message listening”
+- “构建完成后通知我”
+  - “Notify me when the build finishes”
 - “查看当前远控和机器人的运行状态”
   - “Check the current Remote Connect and bot status”
 - “暂时停用 Telegram 机器人，保留已有配置”
@@ -108,12 +118,12 @@ Follow sessions, approve permissions, and keep working from the OpenBitFun phone
 
 ## 实用贴士 / Good to know
 
-- 四种远程模式一秒分清：① 代码在服务器、窗口在本机 → 选「远程工作区」；② 用手机或微信遥控当前电脑 → 选「Remote Connect」；③ 用电脑 A 窗口直接操作电脑 B → 选「Peer Mode」；④ 把任务派给别处跑完再同步、本机直接合盖离线 → 选「Detached Dispatch」。
-  - Which remote mode fits? ① Code on SSH server, UI here → Remote Workspaces; ② Phone or IM bot driving an online host → Remote Connect; ③ Computer A operating Computer B live → Peer Device Mode; ④ Hand off a job and close your laptop → Detached Dispatch.
-- 统一登录方式：GitHub 与邮箱验证码对应两套独立账户，多设备互认时请确保两端都用同一种方式登录。
-  - Keep sign-in methods consistent: GitHub and email-code logins create separate accounts—use the same method across all your devices.
-- 保持被控主机在线：手机、浏览器与另一台电脑都经 OpenBitFun Link 直接读取目标主机的实时流（服务器不存聊天记录），建议在桌面端「通用设置」开启「阻止系统睡眠」。
-  - Keep the host awake: phones, browsers and your other computers stream directly from the online host over OpenBitFun Link (the server stores no chat history); enable Prevent system sleep in General settings for unattended use.
+- 2.0 升级兼容说明：从 1.x 升级可无缝保留现有会话、工作区与设置；但远程控制与多设备互联需两端均为 2.0（1.x 中继与旧版 Mobile Web 已下线）。
+  - 2.0 upgrade compatibility: 1.x sessions, workspaces, and settings carry over cleanly, while remote control and multi-device Link require 2.0 on both ends (the legacy 1.x relay and Mobile Web are retired).
+- 统一登录方式：GitHub 与邮箱验证码属于两套独立账号，多设备互联请确保各端使用同一种方式登录同一账号；如想同步主题、快捷键等非密钥偏好，可在「设置 → 账号 → 个人资料」开启账号配置同步。
+  - Use one sign-in method: GitHub and email verification codes create separate accounts—sign in the same way on every device. Toggle secret-free preference sync in Settings → Account → Profile.
+- 保持被控主机在线且安全：会话与文件始终存在目标机本地，建议在被控桌面端「偏好设置 → 通用」开启「阻止电脑睡眠」；若不想被其他设备访问，可在设备页关闭「本机可被控制」或随时关停「允许被远程桌面控制」。
+  - Stay reachable and in control: sessions and files stay on your machines; enable Keep the computer awake under Preferences → General on hosts you reach remotely, and toggle off inbound control or Remote Desktop anytime.
 
 关联条目 / Related: `feature.remote-workspaces`, `feature.detached-dispatch`, `setting.application.general`
 

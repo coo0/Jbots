@@ -1,7 +1,7 @@
 // The Library groups reusable resources on the selected runtime. Direct
 // shortcuts and older scene links open the same tabs through state.ts.
 
-import { View } from "nsh";
+import { effect, View } from "nsh";
 import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
 import { tr } from "../i18n";
 import { LIBRARY_TAB_ICONS } from "../sidebarNavigation";
@@ -9,6 +9,7 @@ import { LIBRARY_TABS, libraryTab, type LibraryTab } from "../state";
 import { compactLayout, palette } from "../theme";
 import { CaptionDragStrip } from "../ui/titleBar";
 import { createDirectionTracker, SmoothSwap } from "../ui/motion";
+import { ArtworkFlightLayer, createArtworkFlight, type ArtworkFlight } from "../ui/artworkFlight";
 import { UnderlineTabs } from "../ui/primitives";
 import { studioCompact, trackStudioWidth } from "../ui/studio";
 import { AgentsScene } from "./AgentsScene";
@@ -50,16 +51,16 @@ function LibraryHeader() {
   );
 }
 
-function tabScene(tab: LibraryTab) {
+function tabScene(tab: LibraryTab, artwork: ArtworkFlight) {
   switch (tab) {
     case "agents":
       return <AgentsScene embedded />;
     case "skills":
       return <SkillsScene embedded />;
     case "spaces":
-      return <SpacesScene embedded />;
+      return <SpacesScene embedded artwork={artwork} />;
     default:
-      return <AssistantsScene embedded />;
+      return <AssistantsScene embedded artwork={artwork} />;
   }
 }
 
@@ -73,6 +74,11 @@ function detailViewActive(): boolean {
 /** The Library route: header, then the open tab's scene. */
 export function LibraryScene() {
   const tabDirection = createDirectionTracker(() => LIBRARY_TABS, libraryTab);
+  const artwork = createArtworkFlight();
+  effect(() => {
+    libraryTab();
+    artwork.cancel();
+  });
   return (
     <View
       onLayout={trackStudioWidth}
@@ -84,8 +90,9 @@ export function LibraryScene() {
         <LibraryHeader />
       </If>
       <SmoothSwap swapKey={libraryTab} direction={tabDirection} skipInitial>
-        {tab => tabScene(tab as LibraryTab)}
+        {tab => tabScene(tab as LibraryTab, artwork)}
       </SmoothSwap>
+      <ArtworkFlightLayer flight={artwork} />
     </View>
   );
 }

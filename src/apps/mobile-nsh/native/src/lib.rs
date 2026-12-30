@@ -35,6 +35,8 @@ mod nas;
 #[cfg(all(test, feature = "jbots"))]
 use nas as account_identity;
 mod obp;
+mod share_file;
+mod tcp_tunnel;
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -42,6 +44,13 @@ use std::sync::{Arc, OnceLock};
 use nsh_core::prelude::*;
 
 use controller::{Config, Controller as Inner};
+
+// Shared NAS bootstrap fixtures use the same TLS initialization as desktop.
+#[cfg(all(test, feature = "jbots"))]
+fn reqwest_client_builder() -> reqwest::ClientBuilder {
+    openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+    reqwest::Client::builder()
+}
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -402,6 +411,14 @@ impl Controller {
             .map_err(port_error)
     }
 
+    /// Startup list and entry ranking from one Link snapshot (JSON `{ devices, entryCandidates, candidates }`).
+    pub async fn opening_devices() -> Result<String, String> {
+        let inner = controller().map_err(port_error)?;
+        run(async move { inner.opening_devices().await.map(|value| value.to_string()) })
+            .await
+            .map_err(port_error)
+    }
+
     /// This phone's device network (JSON `{ state, reason, role, virtualIp, natType, relayNodes, updatedAtMs, keyStore }`).
     pub async fn network() -> Result<String, String> {
         let inner = controller().map_err(port_error)?;
@@ -462,12 +479,41 @@ impl Controller {
         controller()?.disconnect(connection);
         Ok(())
     }
+
+    /// Opens a loopback TCP tunnel (`127.0.0.1:<localPort>`) forwarding to `remotePort`
+    /// (restricted to the Remote Desktop Link range `47984..=48175`) on `targetDeviceId`.
+    /// Resolves with JSON `{ tunnelId, localPort }`.
+    pub async fn open_tcp_tunnel(
+        target_device_id: String,
+        remote_port: u32,
+        _file_session_id: Option<String>,
+    ) -> Result<String, String> {
+        let inner = controller().map_err(port_error)?;
+        let port = u16::try_from(remote_port).map_err(|_| {
+            port_error("unsupported: invalid remote desktop tunnel port".to_string())
+        })?;
+        run(async move {
+            inner
+                .open_tcp_tunnel(target_device_id, port)
+                .await
+                .map(|value| value.to_string())
+        })
+        .await
+        .map_err(port_error)
+    }
+
+    /// Closes a previously opened Remote Desktop TCP tunnel.
+    pub async fn close_tcp_tunnel(tunnel_id: u32) -> Result<(), String> {
+        controller()?.close_tcp_tunnel(tunnel_id);
+        Ok(())
+    }
 }
 
-/// The crate's UI set: the `Controller` module.
+/// The phone's transport and local share-sheet adapters.
 #[native_module("openbitfun/mobile")]
 fn native(registry: &mut Registry) {
     registry.module::<Controller>();
+    registry.class::<share_file::ShareFile>();
 }
 
 #[cfg(test)]

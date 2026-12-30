@@ -2,7 +2,7 @@
 
 # AGENTS.md
 
-OpenBitFun 2.0 is a Rust workspace plus one shared NSH UI (`src/nsh-ui`), delivered through native desktop (`src/apps/desktop-nsh` over in-process `src/apps/desktop`), CLI/TUI (`src/apps/cli`), native mobile ([`src/apps/mobile-nsh`](src/apps/mobile-nsh/README.md), iOS/Android; legacy 1.x Kotlin/HarmonyOS apps live in [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)), browser (serving the device's NSH web bundle), and server (`src/apps/server`, `src/apps/relay-server`). There is no Tauri desktop runtime or WebView-hosted desktop UI.
+OpenBitFun 2.0 is a Rust workspace plus one shared NSH UI (`src/nsh-ui`), delivered through native desktop (`src/apps/desktop-nsh` over in-process `src/apps/desktop`), CLI/TUI (`src/apps/cli`), native mobile ([`src/apps/mobile-nsh`](src/apps/mobile-nsh/README.md), iOS/Android/HarmonyOS; legacy 1.x Kotlin/HarmonyOS apps live in [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)), browser (serving the device's NSH web bundle), and server (`src/apps/server`, `src/apps/relay-server`). There is no Tauri desktop runtime or WebView-hosted desktop UI.
 
 Repository rule: **keep product logic platform-agnostic, then expose it through platform adapters**.
 
@@ -174,7 +174,7 @@ Rules for all four:
 
 Per-scenario obligations:
 
-- **Remote workspace**: every registered backend command has exactly one row in the Product Operation Registry ([`remote_surface/table.rs`](src/crates/contracts/product-domains/src/remote_surface/table.rs)). New rows may not use `Unaudited`; removed commands keep a `retired(...)` row. Run `pnpm run capabilities:generate` after editing. See [remote-surface-contract.md](docs/architecture/remote-surface-contract.md).
+- **Remote workspace**: every registered backend command has exactly one row in the Product Operation Registry ([`remote_surface/table.rs`](src/crates/contracts/product-domains/src/remote_surface/table.rs)). New rows may not use `Unaudited`; removed commands kept for wire-compatibility tracking use a 1-arg `retired(id)` tombstone row (`OperationSurface::Retired`, pruned once no supported peer calls them). Run `pnpm run capabilities:generate` after editing. See [remote-surface-contract.md](docs/architecture/remote-surface-contract.md).
 - **Fleet & device routing**: forwarded commands carrying a session, workspace, or terminal id need a `ByOwner` row in [`remote_surface/fleet_routing.rs`](src/crates/contracts/product-domains/src/remote_surface/fleet_routing.rs) (checked by `pnpm run desktop-nsh:check-dispatch`). Commands that must stay local declare `ControllerLocal` in the registry row; desktop peer host, CLI peer host, and `src/nsh-ui/src/generated/peerSurface.ts` derive their deny sets from it (`pnpm run check:core-boundaries` rejects hand-written tables). CLI-handled commands require a handler plus `cli_peer: HANDLED` (checked by `src/apps/cli/src/peer_host/commands/mod.rs`). Read [peer-device-mode.md](docs/architecture/peer-device-mode.md) before changing session, account, or hydrate paths.
 - **Remote control (IM bots)**: bots reach sessions via `RemoteCommand` (`obp_remote_command` over Link) and the bot router/menu. When adding or moving session-level capabilities, extend those surfaces or return an explicit unsupported reply.
 - **Detached Dispatch**: jobs run headless under the CLI delivery profile with no interactive host or live submitter. Negotiate new target requirements via typed capabilities instead of assuming them.

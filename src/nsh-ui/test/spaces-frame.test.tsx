@@ -222,6 +222,18 @@ test("frame bridge: SDK calls become miniapp_inline rpc on the device, locale is
   expect(session.status()).toBe("ready");
   expect(calls.find(call => call.method === "ready")?.params).toMatchObject({ instanceId: "inst-1", viewId: "view-1", nonce: opened.params.nonce });
 
+  // A docked frame is a fresh document, while the host view stays ready.
+  const vars = { "--openbitfun-bg": "canvas" };
+  session.setAppearance("dark", vars);
+  const beforeDock = delivered.length;
+  await session.pageLoaded();
+  expect(delivered.slice(beforeDock)).toContainEqual({
+    type: "openbitfun:event", event: "appearanceChange", payload: { mode: "dark", vars },
+  });
+  expect(calls.filter(call => call.method === "ready")).toHaveLength(1);
+  await session.receive(JSON.stringify({ id: "theme", method: "openbitfun/request-appearance" }));
+  expect(delivered).toContainEqual({ jsonrpc: "2.0", id: "theme", result: { mode: "dark", vars } });
+
   // worker.call from the page: one rpc on the device, the answer goes back by id.
   await session.receive(JSON.stringify({ jsonrpc: "2.0", id: "rpc-7", method: "worker.call", params: { method: "status", params: {} } }));
   const rpc = calls.find(call => call.method === "rpc")!;

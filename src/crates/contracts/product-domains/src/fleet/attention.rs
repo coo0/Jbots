@@ -275,7 +275,7 @@ pub fn project_attention(
 
     // Cloud jobs: blocked ones the tray does not hold, then terminal ones.
     let mut jobs: Vec<&AttentionJob> = inputs.jobs.iter().collect();
-    jobs.sort_by(|a, b| b.updated_ms.unwrap_or(0).cmp(&a.updated_ms.unwrap_or(0)));
+    jobs.sort_by_key(|job| std::cmp::Reverse(job.updated_ms.unwrap_or(0)));
     let mut seen_jobs = HashSet::new();
     let mut done = Vec::new();
     let mut failed: Vec<(u64, AttentionItem)> = Vec::new();

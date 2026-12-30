@@ -1,6 +1,6 @@
 // The companion pet as the desktop draws it (tauri-gap §1.5, §4.4): one
-// sprite cell of a Petdex spritesheet, animated along the row of the fleet's
-// attention state, in its own transparent floating window
+// sprite cell of a Petdex spritesheet, following live activity and local
+// interaction in its own transparent floating window
 // (`desktopPresence.ts`), and every pet as a still in Settings › Pet. The
 // stills come from the backend, so the picker never decodes a spritesheet.
 //
@@ -20,9 +20,7 @@ import {
   markPetBubbleRead,
   MAX_PET_BUBBLES,
   PET_COLUMNS,
-  PET_FRAME_MS,
   PET_ROW_FRAMES,
-  petRowFor,
   petRows,
   petSessionBubbles,
   petSheetErrors,
@@ -41,7 +39,9 @@ import { compactLayout, lineBoxHeight, palette, radii, space, textLineHeight, te
 import { StateMark, stateBorderColor, stateColor, stateWord, type MarkState } from "./fleet";
 import { Icon } from "./icons";
 import { motionReduced, pressTransition, tactileActiveStyle, wheelDeltaPoints, desktopWheelLineHeight } from "./motion";
-import { focusRingStyle, SkeletonBlock, TooltipBubble } from "./primitives";
+import { createPetMotion, petCycleMs, petTransforms, type PetMotion } from "./petMotion";
+import type { ReadDesktopPointer } from "../windowShell";
+import { focusRingStyle, LoadingSpinner, TooltipBubble } from "./primitives";
 import { MoreMenu } from "./studio";
 
 /** Dimensions shared with `desktopPresence.tsx` so the pet window fits bubbles without clipping. */
@@ -82,10 +82,9 @@ const DEFAULT_CELL_ASPECT = 192 / 208;
 const PET_TILE_WIDTH = space.x6l + space.x4l + space.sm;
 const PET_PREVIEW_HEIGHT = space.x5l + space.sm;
 
-/** A pet's picture before it arrives (skeleton) and when it cannot (the glyph). */
-function PetPicturePlaceholder(props: { width: number; height: number; failed: boolean }) {
+function PetPicturePlaceholder(props: { failed: boolean }) {
   return (
-    <If when={props.failed} else={<SkeletonBlock width={props.width} height={props.height} borderRadius={radii.sm} />}>
+    <If when={props.failed} else={<LoadingSpinner style={{ flex: 1, minHeight: 0 }} />}>
       <View
         style={{
           flex: 1,
@@ -121,11 +120,7 @@ function PetStill(props: { pet: CompanionPet; height: number }) {
       <If
         when={src()}
         else={
-          <PetPicturePlaceholder
-            width={width()}
-            height={props.height}
-            failed={Boolean(petStillErrors()[props.pet.packagePath])}
-          />
+          <PetPicturePlaceholder failed={Boolean(petStillErrors()[props.pet.packagePath])} />
         }
       >
         {still => (
@@ -142,6 +137,7 @@ function PetStill(props: { pet: CompanionPet; height: number }) {
 
 export interface PetSpriteProps {
   pet: CompanionPet;
+  motion: PetMotion;
   /** The row's state. */
   state: MarkState;
   /** The cell's height in points. */
@@ -154,7 +150,8 @@ export function PetSprite(props: PetSpriteProps) {
   const aspect = signal(DEFAULT_CELL_ASPECT);
   const frame = signal(0);
   const rows = () => petRows(props.pet.spriteVersionNumber);
-  const row = () => petRowFor(props.state);
+  const row = props.motion.row;
+  const transform = petTransforms(props.pet, props.motion);
   const width = () => Math.round(props.height * aspect());
 
   effect(() => {
@@ -173,11 +170,20 @@ export function PetSprite(props: PetSpriteProps) {
   // Animate every state row (including row 0 idle breathing/blinking) even when
   // the main window is in the background.
   effect(() => {
-    const frames = PET_ROW_FRAMES[row()] ?? 1;
+    const currentRow = row();
+    const frames = PET_ROW_FRAMES[currentRow] ?? 1;
     frame.set(0);
-    if (frames <= 1) return;
-    const timer = setInterval(() => frame.update(current => (current + 1) % frames), PET_FRAME_MS);
-    cleanup(() => clearInterval(timer));
+    if (frames <= 1 || motionReduced()) return;
+    const cycle = petCycleMs(currentRow, currentRow === 0 && props.motion.hover());
+    const start = Date.now();
+    const step = () => {
+      const elapsed = Math.max(0, Date.now() - start);
+      const index = Math.floor(elapsed * frames / cycle);
+      frame.set(index % frames);
+      timer = setTimeout(step, Math.ceil((index + 1) * cycle / frames - elapsed));
+    };
+    let timer = setTimeout(step, Math.ceil(cycle / frames));
+    cleanup(() => clearTimeout(timer));
   });
 
   return (
@@ -185,11 +191,12 @@ export function PetSprite(props: PetSpriteProps) {
       testID={`pet-${props.pet.id}-${props.state}`}
       accessibilityLabel={`pet-sprite-${props.pet.id}`}
       accessibilityValue={{ text: stateWord(props.state) }}
-      style={{ width: width(), height: props.height, overflow: "hidden" }}
+      style={{ width: width(), height: props.height, overflow: "hidden", transform: transform() }}
     >
       <If when={sheet()}>
         {src => (
           <Image
+            testID={row() >= 9 ? `pet-look-${row()}-${props.motion.column()}` : `pet-row-${row()}`}
             src={src()}
             style={{
               position: "absolute",
@@ -197,8 +204,11 @@ export function PetSprite(props: PetSpriteProps) {
               top: 0,
               width: width() * PET_COLUMNS,
               height: props.height * rows(),
+              // Fit the rounded cell grid exactly, including the last two
+              // gaze rows. Letterboxing the whole atlas shifts later cells.
+              objectFit: "fill",
               transform: [
-                { translateX: -frame() * width() },
+                { translateX: -(row() >= 9 ? props.motion.column() : frame()) * width() },
                 { translateY: -row() * props.height },
               ],
             }}
@@ -206,17 +216,14 @@ export function PetSprite(props: PetSpriteProps) {
         )}
       </If>
       <If when={!sheet()}>
-        <PetPicturePlaceholder
-          width={width()}
-          height={props.height}
-          failed={Boolean(petSheetErrors()[props.pet.spritesheetPath])}
-        />
+        <PetPicturePlaceholder failed={Boolean(petSheetErrors()[props.pet.spritesheetPath])} />
       </If>
     </View>
   );
 }
 
 export interface PetWindowContentProps {
+  readPointer?: ReadDesktopPointer;
   pet: CompanionPet;
   height: number;
   /** A press on the pet: shows the main window. */
@@ -359,6 +366,7 @@ function PetSessionBubbleCard(props: {
  * right-click.
  */
 export function PetWindowContent(props: PetWindowContentProps) {
+  const motion = createPetMotion(props);
   const bubbles = () => petSessionBubbles();
   const maxScrollY = computed(() => petBubbleMaxScrollY(bubbles()));
   const isWindows = platform.os === "windows";
@@ -382,6 +390,7 @@ export function PetWindowContent(props: PetWindowContentProps) {
   return (
     <View
       accessibilityLabel="pet-window"
+      onMouseMove={motion.onWindowMove}
       style={{
         flex: 1,
         flexDirection: "row",
@@ -434,10 +443,18 @@ export function PetWindowContent(props: PetWindowContentProps) {
         desktop={{ windowDrag: true }}
         role="button"
         accessibilityLabel="pet-show-main"
+        onLayout={motion.onLayout}
+        onMouseEnter={motion.onEnter}
+        onMouseMove={motion.onMove}
+        onPressDown={motion.onDown}
+        onPressUp={motion.onUp}
         hitSlop={touchSlop(props.height)}
         onPress={() => props.onOpen()}
         onWheel={handlePetWheel}
-        onMouseLeave={() => { destination = undefined; }}
+        onMouseLeave={() => {
+          motion.onLeave();
+          destination = undefined;
+        }}
         onContextMenu={event =>
           void Menu.popup(
             [
@@ -464,7 +481,7 @@ export function PetWindowContent(props: PetWindowContentProps) {
           ...pressTransition(),
         }}
       >
-        <PetSprite pet={props.pet} state={petState()} height={props.height} />
+        <PetSprite pet={props.pet} state={petState()} motion={motion} height={props.height} />
       </View>
     </View>
   );
@@ -480,11 +497,7 @@ export function PetCharacterGrid() {
   return (
     <View style={{ gap: space.sm }}>
       <If when={companionPets() === null}>
-        <View accessibilityLabel="pet-characters-loading" style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-          <SkeletonBlock width={PET_TILE_WIDTH} height={space.x6l + space.xxl} borderRadius={radii.md} />
-          <SkeletonBlock width={PET_TILE_WIDTH} height={space.x6l + space.xxl} borderRadius={radii.md} />
-          <SkeletonBlock width={PET_TILE_WIDTH} height={space.x6l + space.xxl} borderRadius={radii.md} />
-        </View>
+        <LoadingSpinner accessibilityLabel="pet-characters-loading" />
       </If>
       <If when={companionPets() !== null && (companionPets() ?? []).length === 0}>
         <Text accessibilityLabel="pet-characters-empty" style={textStyle("caption")}>

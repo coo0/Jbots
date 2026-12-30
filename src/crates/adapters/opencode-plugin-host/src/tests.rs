@@ -3,11 +3,11 @@ use super::{
     PluginHost, PluginHostConfig, PluginHostError, PluginHostShutdownDisposition,
     PluginHostShutdownPolicy, DEFAULT_MAX_FRAME_BYTES, MAX_FRAME_BYTES, MIN_NEGOTIATED_FRAME_BYTES,
 };
+use openbitfun_services_core::process_manager::create_tokio_command;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 
 mod peer_tests;
 
@@ -106,7 +106,7 @@ async fn startup_timeout_covers_a_connected_client_that_never_handshakes() {
 
 #[tokio::test]
 async fn startup_failure_waits_until_the_spawned_process_is_reaped() {
-    let runtime_available = Command::new("node")
+    let runtime_available = create_tokio_command("node")
         .arg("--version")
         .output()
         .await
@@ -153,7 +153,7 @@ setInterval(() => {}, 1000);
 #[cfg(windows)]
 async fn process_is_running(process_id: u32) -> bool {
     let filter = format!("PID eq {process_id}");
-    Command::new("tasklist")
+    create_tokio_command("tasklist")
         .args(["/FI", &filter, "/FO", "CSV", "/NH"])
         .output()
         .await
@@ -165,7 +165,7 @@ async fn process_is_running(process_id: u32) -> bool {
 
 #[cfg(unix)]
 async fn process_is_running(process_id: u32) -> bool {
-    Command::new("kill")
+    create_tokio_command("kill")
         .args(["-0", &process_id.to_string()])
         .status()
         .await
@@ -253,7 +253,7 @@ async fn configured_bun_host_connects_and_completes_authenticated_handshake() {
 
 #[tokio::test]
 async fn child_stdout_and_stderr_are_written_to_plugin_host_log() {
-    let runtime_available = Command::new("node")
+    let runtime_available = create_tokio_command("node")
         .arg("--version")
         .output()
         .await
@@ -324,7 +324,7 @@ socket.write(Buffer.concat([header, request]));
 
 #[tokio::test]
 async fn plugin_host_shutdown_waits_for_rpc_response_and_process_exit() {
-    let runtime_available = Command::new("node")
+    let runtime_available = create_tokio_command("node")
         .arg("--version")
         .output()
         .await
@@ -371,7 +371,7 @@ async fn plugin_host_shutdown_waits_for_rpc_response_and_process_exit() {
 
 #[tokio::test]
 async fn plugin_host_shutdown_reports_a_nonzero_exit_as_not_graceful() {
-    let runtime_available = Command::new("node")
+    let runtime_available = create_tokio_command("node")
         .arg("--version")
         .output()
         .await
@@ -407,7 +407,7 @@ async fn plugin_host_shutdown_reports_a_nonzero_exit_as_not_graceful() {
 
 #[tokio::test]
 async fn plugin_host_shutdown_forces_a_host_that_ignores_shutdown_and_eof() {
-    let runtime_available = Command::new("node")
+    let runtime_available = create_tokio_command("node")
         .arg("--version")
         .output()
         .await
@@ -446,7 +446,7 @@ async fn plugin_host_shutdown_forces_a_host_that_ignores_shutdown_and_eof() {
 }
 
 async fn assert_runtime_child_connects(runtime_command: &str) {
-    let runtime_available = Command::new(runtime_command)
+    let runtime_available = create_tokio_command(runtime_command)
         .arg("--version")
         .output()
         .await

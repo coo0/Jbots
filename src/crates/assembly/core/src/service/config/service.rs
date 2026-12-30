@@ -6,6 +6,9 @@ use super::manager::{
     validate_current_config_value, validate_openbitfun_product_identity, ConfigManager,
     ConfigManagerSettings, ConfigStatistics,
 };
+use super::settings_mutations::skill_market::{
+    SetSkillMarketSourcesRequest, SkillMarketSaveResult, SkillMarketSettings, SOURCES_PATH,
+};
 use super::types::*;
 use crate::util::errors::*;
 use log::{info, warn};
@@ -184,6 +187,41 @@ impl ConfigService {
         T: serde::de::DeserializeOwned,
     {
         self.manager.read().await.get(path.unwrap_or_default())
+    }
+
+    pub async fn skill_market_settings(&self) -> SkillMarketSettings {
+        let manager = self.manager.read().await;
+        SkillMarketSettings::new(
+            &manager.get_config().app.skill_market.sources,
+            &manager.skill_market_revision,
+        )
+    }
+
+    pub async fn set_skill_market_sources(
+        &self,
+        request: SetSkillMarketSourcesRequest,
+    ) -> OpenBitFunResult<SkillMarketSaveResult> {
+        let mut manager = self.manager.write().await;
+        let current = &manager.get_config().app.skill_market.sources;
+        let next = match request.into_sources(current, &manager.skill_market_revision, || {
+            uuid::Uuid::new_v4().to_string()
+        }) {
+            Ok(sources) => sources,
+            Err(result) => return Ok(result),
+        };
+        let changed = next != *current;
+        if changed {
+            manager.set(SOURCES_PATH, next).await?;
+        }
+        let settings = SkillMarketSettings::new(
+            &manager.get_config().app.skill_market.sources,
+            &manager.skill_market_revision,
+        );
+        drop(manager);
+        if changed {
+            self.after_config_change(SOURCES_PATH).await;
+        }
+        Ok(SkillMarketSaveResult::Saved { settings })
     }
 
     /// Project the permissions page from one committed device configuration.
@@ -1608,6 +1646,113 @@ mod tests {
         })
         .await
         .expect("restart config service")
+    }
+
+    #[tokio::test]
+    async fn skill_market_stale_clear_cannot_erase_a_rotated_token() {
+        use serde_json::{json, to_value};
+        let (service, _dir) = test_service("market-rotation").await;
+        let source = SkillMarketSource {
+            api_token: "first-token".into(),
+            ..Default::default()
+        };
+        service.set_config(SOURCES_PATH, [source]).await.unwrap();
+        let before = to_value(service.skill_market_settings().await).unwrap();
+        let edit = |token: &str| {
+            let mut sources = before["sources"].clone();
+            sources[0]["apiToken"] = json!(token);
+            serde_json::from_value(json!({"expected": before["sources"], "sources": sources}))
+                .unwrap()
+        };
+        let stale_clear = edit("");
+        let saved = service
+            .set_skill_market_sources(edit("second-token"))
+            .await
+            .unwrap();
+        assert!(matches!(saved, SkillMarketSaveResult::Saved { .. }));
+        assert!(matches!(
+            service.set_skill_market_sources(stale_clear).await.unwrap(),
+            SkillMarketSaveResult::Conflict
+        ));
+        let stored: Vec<SkillMarketSource> = service.get_config(Some(SOURCES_PATH)).await.unwrap();
+        assert_eq!(stored[0].api_token, "second-token");
+        let after = to_value(service.skill_market_settings().await).unwrap();
+        assert_eq!(after, to_value(saved).unwrap()["settings"]);
+        assert_eq!(after["sources"][0]["hasToken"], true);
+        assert_eq!(after["sources"][0]["id"], before["sources"][0]["id"]);
+        assert_ne!(
+            after["sources"][0]["tokenRevision"],
+            before["sources"][0]["tokenRevision"]
+        );
+        assert!(!after.to_string().contains("second-token"));
+    }
+
+    #[tokio::test]
+    async fn skill_market_edits_persist_without_echoing_or_reassigning_tokens() {
+        use serde_json::{json, to_value};
+        let (service, dir) = test_service("markets").await;
+        let settings = to_value(service.skill_market_settings().await).unwrap();
+        let mut official = settings["sources"][0].clone();
+        assert_eq!(official["id"], "skills-sh");
+        assert!(official.get("apiToken").is_none());
+        official["enabled"] = json!(false);
+        let private = json!({
+            "name": "  ", "url": " https://corp.example/hub/// ", "enabled": true,
+            "provider": "skillhub", "apiToken": " private-key "
+        });
+        let request = json!({"expected":settings["sources"], "sources":[official, private]});
+        let saved = service
+            .set_skill_market_sources(serde_json::from_value(request.clone()).unwrap())
+            .await
+            .unwrap();
+        let response = to_value(saved).unwrap();
+        assert_eq!(response["status"], "saved");
+        assert!(!response.to_string().contains("private-key"));
+        let restarted = restart_test_service(&dir, "markets").await;
+        let view = to_value(restarted.skill_market_settings().await).unwrap();
+        // The edit guard is local to this manager. All persisted fields survive a restart.
+        let mut previous = response["settings"].clone();
+        let revision = &view["sources"][1]["tokenRevision"];
+        assert!(revision.is_string());
+        assert_ne!(previous["sources"][1]["tokenRevision"], *revision);
+        previous["sources"][1]["tokenRevision"] = revision.clone();
+        assert_eq!(view, previous);
+        let sources = &view["sources"];
+        assert_eq!(sources[0]["enabled"], false);
+        assert_ne!(sources[1]["id"], "skills-sh");
+        assert_eq!(sources[1]["name"], "https://corp.example/hub");
+        assert_eq!(sources[1]["url"], "https://corp.example/hub");
+        assert_eq!(sources[1]["hasToken"], true);
+        assert!(matches!(
+            restarted
+                .set_skill_market_sources(serde_json::from_value(request).unwrap())
+                .await
+                .unwrap(),
+            SkillMarketSaveResult::Conflict
+        ));
+
+        let mut edit = json!({"expected": sources, "sources": [sources[1]]});
+        edit["sources"][0]["name"] = json!(" Team ");
+        let saved = restarted
+            .set_skill_market_sources(serde_json::from_value(edit).unwrap())
+            .await
+            .unwrap();
+        let stored: Vec<SkillMarketSource> =
+            restarted.get_config(Some(SOURCES_PATH)).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].name, "Team");
+        assert_eq!(stored[0].api_token, "private-key");
+        let clear =
+            json!({"expected":to_value(saved).unwrap()["settings"]["sources"], "sources":[]});
+        restarted
+            .set_skill_market_sources(serde_json::from_value(clear).unwrap())
+            .await
+            .unwrap();
+        let empty = restart_test_service(&dir, "markets").await;
+        assert_eq!(
+            to_value(empty.skill_market_settings().await).unwrap()["sources"],
+            json!([])
+        );
     }
 
     fn current_export(config: GlobalConfig) -> ConfigExport {

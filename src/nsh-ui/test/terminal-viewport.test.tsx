@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { layout, space } from "../src/theme";
 import { createTerminalColorOutput, encodeTerminalPaste, TERMINAL_PALETTES } from "../src/ui/terminalColors";
-import { createBackend, openSession, openSessionToolTab, openToolScene } from "./support";
+import { composerValue, createBackend, openSession, openSessionToolTab, openToolScene } from "./support";
 
 test("terminal input keeps Enter behind a pending write without blocking other shells", async () => {
   const { backendConnection, installBackendConnection } = await import("../src/bridge");
@@ -173,6 +173,28 @@ test("terminal color projection preserves explicit RGB, inverse and control stri
   expect(project("\x1b[27mPlain")).toBe("\x1b[27mPlain");
   expect(project("\x1b[39m\x1b[2K\x1b[2;1H")).toBe("\x1b[39m\x1b[2K\x1b[2;1H");
   expect(project("\x1b[>4;2m")).toBe("\x1b[>4;2m");
+});
+
+test("switching to the terminal and creating a shell route typing away from the composer", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { width: 1440, height: 900, platform: "macos", host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "draft");
+  await openSessionToolTab(app, "terminal");
+  for (const id of ["terminal-1", "terminal-2"]) {
+    if (id === "terminal-2") {
+      await app.type("composer", "draft");
+      await app.press("New shell");
+    }
+    await app.waitFor(id + " %");
+    const draft = composerValue(app);
+    await app.keyboard.press("p");
+    expect(composerValue(app)).toBe(draft);
+    await app.waitUntil(() => backend.calls.some(call => {
+      const input = call.request as { sessionId?: string; data?: string };
+      return call.action === "terminal_write" && input?.sessionId === id && input?.data === "p";
+    }));
+  }
 });
 
 test("a new terminal keeps the whole first prompt visible", async () => {

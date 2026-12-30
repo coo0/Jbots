@@ -1,0 +1,85 @@
+[package]
+name = "openbitfun-remote-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+description = "Remote desktop session orchestration over OpenBitFun Link backed by the isolated RustDesk sidecar"
+
+[features]
+default = []
+desktop-process = ["openbitfun-services-core/process-runtime", "tokio/process"]
+# Controlled host: supervises the external `openbitfun-rustdesk` sidecar and the local-only access switch.
+host = [
+    "openbitfun-services-core/product-identity",
+    "dep:tempfile",
+    "dep:fs2",
+    "dep:libc",
+    "dep:libloading",
+    "dep:zbus",
+    "dep:zeroize",
+    "dep:core-foundation",
+    "desktop-process",
+    "windows/Win32_Foundation",
+    "windows/Win32_Media",
+    "windows/Win32_Security",
+    "windows/Win32_Security_Authorization",
+    "windows/Win32_Storage_FileSystem",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_IO",
+    "windows/Win32_System_JobObjects",
+    "windows/Win32_System_LibraryLoader",
+    "windows/Win32_System_Pipes",
+    "windows/Win32_System_Registry",
+    "windows/Win32_System_RemoteDesktop",
+    "windows/Win32_System_Services",
+    "windows/Win32_System_Shutdown",
+    "windows/Win32_System_StationsAndDesktops",
+    "windows/Win32_System_Threading",
+    "windows/Win32_UI_Input_KeyboardAndMouse",
+    "windows/Win32_UI_Shell",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
+# Desktop controller: tunnels Link TCP to host and supervises the native `openbitfun-rd` desktop client.
+viewer = ["desktop-process"]
+
+[[bin]]
+name = "openbitfun-rd-service"
+path = "src/bin/openbitfun-rd-service.rs"
+required-features = ["host"]
+
+[dependencies]
+openbitfun-link = { path = "../link" }
+openbitfun-product-domains = { path = "../../contracts/product-domains" }
+openbitfun-services-core = { path = "../services-core" }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+rand = { workspace = true }
+uuid = { workspace = true }
+dirs = { workspace = true }
+log = { workspace = true }
+tempfile = { workspace = true, optional = true }
+fs2 = { workspace = true, optional = true }
+zeroize = { workspace = true, features = ["alloc"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "ios", target_os = "android"))'.dependencies]
+libc = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = { workspace = true, optional = true }
+zbus = { workspace = true, features = ["async-io"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
+
+[lints]
+workspace = true

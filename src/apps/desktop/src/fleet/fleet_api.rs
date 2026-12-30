@@ -39,6 +39,9 @@ pub async fn fleet_call(request: FleetCallRequest) -> Result<Value, String> {
 }
 
 pub(crate) async fn fleet_call_typed(request: FleetCallRequest) -> Result<Value, FleetCallError> {
+    if crate::jbots::command_disabled(&request.command) {
+        return Err(crate::host::unsupported_in_native_host(&request.command).into());
+    }
     match super::serving("fleet_call") {
         Ok(host) => host.router().fleet_call(request).await,
         // A call aimed here still runs here while the backend runtime starts.

@@ -3,17 +3,17 @@
 id: setting.tools.execution
 kind: setting
 category: assistant
-title_zh: "执行与协作"
-title_en: "Execution & Collaboration"
+title_zh: "执行"
+title_en: "Execution"
 ---
 
-# 执行与协作 / Execution & Collaboration
+# 执行 / Execution
 
 > 设置 / Setting
 
-集中调优工具超时、向用户提问等待时间、子智能体默认模型与并发策略、按需加载工具、PTC 工具呈现、参数 JSON 修复、Deep Review 容量，并串联权限及设备控制开关。
+集中调优工具超时、向用户提问等待时间、子智能体默认模型与并发策略、按需加载工具、PTC 工具呈现、JSON 修复与 Deep Review 容量，并同页集成编码后快捷操作与事件 Hooks。
 
-Tune tool call and user-question timeouts, subagent default models and concurrency, Load tools as needed, PTC presentation, JSON argument repair, Deep Review capacity alongside linked permission and device controls.
+Tune tool and question timeouts, subagent default models and concurrency, Load tools as needed, PTC presentation, JSON repair, and Deep Review capacity—with Quick actions and Agent Hooks right on the same page.
 
 ## 适用场景 / When to use it
 
@@ -60,43 +60,45 @@ Tune tool call and user-question timeouts, subagent default models and concurren
   - Why & how: Match parallel Deep Review worker counts and queue wait limits to your provider rate limits so thorough reviews do not trigger 429 throttling.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 选择需要确认、自动审批或完全访问权限模式并确认高风险提示
   - Choose Ask, Auto-approve, or Full access permission mode and confirm high-risk warnings
-  - 说明：点击后将自动跳转至“模型与智能体 → 权限规则”页调整全局默认权限姿态与自动审批审查器。
-  - Why & how: Routes directly to Models & Agents → Permission Rules to switch your default permission posture and tune Auto-approve.
+  - 说明：点击后跳转至「设备 → 权限」页调整全局默认权限姿态与自动审批审查器。
+  - Why & how: Routes to Device → Permissions to switch your default permission posture and tune Auto-approve.
 - **智能体可直接控制 / Direct Agent control** · 控制权限模式快捷选择器是否显示在聊天输入框下方
   - Choose whether the permission-mode switcher appears below the chat input
-  - 说明：对应“模型与智能体 → 权限规则”中的快捷选择器显隐开关，智能体可直接按你的指令开启或隐藏。
-  - Why & how: Backed by the quick-switcher toggle in Models & Agents → Permission Rules and directly controllable by an agent on request.
+  - 说明：对应「设备 → 权限」中的快捷选择器显隐开关，智能体可直接按你的指令开启或隐藏。
+  - Why & how: Backed by the quick-switcher toggle in Device → Permissions and directly controllable by an agent on request.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 创建、排序和保存全局或项目级 Allow、Ask、Deny 规则
   - Create, reorder, and save global or project-level Allow, Ask, and Deny rules
-  - 说明：全局规则位于“模型与智能体 → 权限规则”，项目级规则绑定在具体工作区中并可按需覆盖全局预设。
-  - Why & how: Global rules live under Models & Agents → Permission Rules, while project-scoped rules stay with the workspace and can override global defaults.
+  - 说明：全局规则位于「设备 → 权限」，项目级规则绑定在具体工作区中并可按需覆盖全局预设。
+  - Why & how: Global rules live under Device → Permissions, while project-scoped rules stay with the workspace and can override global defaults.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 查看、撤销或清空当前项目中已记住的权限授权与审计记录
   - Review, revoke, or clear remembered project permission grants and audit records
   - 说明：当你在会话中勾选了“记住此授权”，可随时审查或撤回单条项目授权记录，恢复每次询问。
   - Why & how: Inspect or revoke project-scoped "remember this choice" permission grants and audit entries whenever you want prompts restored.
 - **智能体可直接控制 / Direct Agent control** · 开启或关闭已获系统授权的“允许桌面控制”开关
   - Enable or disable the Allow desktop control switch after OS authorization
-  - 说明：界面位于“工具与集成 → 浏览器与桌面控制”，无需撤销系统隐私权限即可一键暂停或恢复桌面操作能力。
-  - Why & how: Located in Tools & Integrations → Browser & Desktop Control so you can pause or resume desktop control without revoking OS privacy grants.
+  - 说明：界面位于「设备 → 浏览器与桌面控制」，无需撤销系统隐私权限即可一键暂停或恢复桌面操作能力。
+  - Why & how: Located in Device → Browser and desktop control so you can pause or resume desktop control without revoking OS privacy grants.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 查看并请求辅助功能与屏幕录制系统权限
   - Inspect and request Accessibility and Screen Recording OS permissions
-  - 说明：打开“工具与集成 → 浏览器与桌面控制”核查系统授权状态并拉起操作系统隐私设置。
-  - Why & how: Opens Tools & Integrations → Browser & Desktop Control to check OS permission status and jump to system privacy settings.
+  - 说明：打开「设备 → 浏览器与桌面控制」核查系统授权状态并拉起操作系统隐私设置。
+  - Why & how: Opens Device → Browser and desktop control to check OS permission status and jump to system privacy settings.
 - **智能体可直接控制 / Direct Agent control** · 控制 OpenBitFun 启动时是否自动连接外部 CDP 浏览器
   - Choose whether OpenBitFun automatically connects to your CDP browser on startup
   - 说明：默认关闭，避免每次启动客户端时触发外部浏览器的远程调试确认弹窗；需要高频自动化时可开启。
   - Why & how: Off by default so launching OpenBitFun does not trigger unexpected browser remote-debugging prompts; enable it if you automate Chrome or Edge daily.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 发现并选择外部浏览器、开启默认 CDP 配置或按需重启连接
   - Discover and choose an external browser, enable default CDP, or reconnect on demand
-  - 说明：前往“工具与集成 → 浏览器与桌面控制”选择 Chrome / Edge 并查看实时 CDP 端口连接状态。
-  - Why & how: Opens Tools & Integrations → Browser & Desktop Control to pick Chrome or Edge and manage live CDP connections.
+  - 说明：前往「设备 → 浏览器与桌面控制」选择 Chrome / Edge 并查看实时 CDP 端口连接状态。
+  - Why & how: Opens Device → Browser and desktop control to pick Chrome or Edge and manage live CDP connections.
 - **智能体可直接控制 / Direct Agent control** · 允许 Agent 指定子 Agent 模型
   - Allow agents to choose subagent models
+  - 说明：控制主智能体派生子智能体时，是否允许其按任务复杂度临时覆盖默认子智能体模型；关闭后严格遵守你在本页设定的子智能体默认模型。
+  - Why & how: Controls whether a primary agent may override the default subagent model when delegating tasks; turning this off enforces the default subagent model configured here.
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“模型与智能体 → 执行与协作”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Models & Agents → Execution & Collaboration
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 执行」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Device → Execution
 2. 在“工具运行”与“执行行为”区块按任务耗时设置“工具超时”与“提问超时”（默认 180 秒，设为 0 表示不限制）
    Under Tool execution, adjust the per-tool timeout and user-question timeout (180s default; set 0 for no timeout)
 3. 在“子智能体”区块选择“子智能体默认模型”，并调整普通子智能体、Swarm 的并发上限与任务并行方式（“尽量并行”或“安全并行”）
@@ -104,7 +106,7 @@ Tune tool call and user-question timeouts, subagent default models and concurren
 4. 按需开启“按需加载工具”、切换“工具呈现模式”（首条消息发送时锁定）、调整 Deep Review 容量
    Toggle Load tools as needed, tool presentation mode (bound on first submission), Deep Review capacity
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 模型与智能体 → 执行与协作 / Settings (⌘, / Ctrl+,) → Models & Agents → Execution & Collaboration (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 执行 / Settings (⌘, / Ctrl+,) → Device → Execution (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -116,14 +118,14 @@ Tune tool call and user-question timeouts, subagent default models and concurren
 
 | 选项 / Option | 可用值 / Values | 中文说明 | English description |
 | --- | --- | --- | --- |
-| 显示权限模式选择器 / Show permission-mode selector | `boolean` | 在聊天输入框下方显示或隐藏权限模式快捷切换器（界面位于“模型与智能体 → 权限规则”）。 | Show or hide the quick permission-mode switcher below the chat input (configured in Models & Agents → Permission Rules). |
+| 显示权限模式选择器 / Show permission-mode selector | `boolean` | 在聊天输入框下方显示或隐藏权限模式快捷切换器（界面位于「设备 → 权限」）。 | Show or hide the quick permission-mode switcher below the chat input (configured in Device → Permissions). |
 | 按需加载工具 / Load tools as needed | `boolean` | 按需向模型提供大型或低频工具详情，显著减少每轮对话的初始上下文占用。 | Provide large or infrequent tool details to the model on demand to keep initial turn context compact. |
 | 工具呈现模式 / Tool presentation mode | `native` / `ptc` / `ptc_python` | 选择标准原生工具调用，或允许模型通过 PTC TypeScript / Python 脚本编排多步工具调用（首条消息发送时锁定）。 | Choose standard native tool calls or let capable models orchestrate multi-step tool pipelines via PTC TypeScript or Python (bound on first submission). |
 | 子智能体任务并行方式 / Subagent batch policy | `safe_only` / `force_parallel` / `serial` | 在尽量并行（界面默认）、安全并行（仅并发执行不会修改内容的任务）或串行执行之间选择。 | Choose maximizing parallel execution (UI default), safe-only parallelism for read-only tasks, or serial execution. |
 | 子智能体最大并发 / Maximum subagent concurrency | `integer` (1–32) | 限制同一时刻并行运行的普通子智能体任务数（范围 1–20）。 | Maximum number of regular subagents allowed to run concurrently (1–20). |
 | Swarm 工作并发上限 / Maximum Swarm concurrency | `integer` (1–64) | 限制 Swarm 协作中同时运行的工作与审核智能体上限（范围 1–32）。 | Maximum concurrent worker and reviewer agents inside a Swarm (1–32). |
 | 单次工具调用超时 / Tool execution timeout | `integer` (1–86400) / `null` | 单次工具或命令执行允许持续的最长秒数；设为 null（或界面填 0）表示不限制。 | Timeout in seconds for a single tool execution; null (or 0 in the UI) disables the timeout. |
-| 允许桌面控制 / Allow desktop control | `boolean` | 在系统权限已授予的前提下，一键允许或暂停智能体使用桌面控制能力（界面位于“工具与集成 → 浏览器与桌面控制”）。 | Allow or pause desktop-control actions once OS permissions are granted (displayed in Tools & Integrations → Browser & Desktop Control). |
+| 允许桌面控制 / Allow desktop control | `boolean` | 在系统权限已授予的前提下，一键允许或暂停智能体使用桌面控制能力（界面位于「设备 → 浏览器与桌面控制」）。 | Allow or pause desktop-control actions once OS permissions are granted (displayed in Device → Browser and desktop control). |
 | 启动时自动连接浏览器 / Auto-connect browser on startup | `boolean` | 控制 OpenBitFun 启动时是否自动尝试连接外部 CDP 浏览器（默认关闭）。 | Choose whether OpenBitFun automatically tries to connect external CDP browser control on launch (off by default). |
 | 工具参数 JSON 安全修复 / Safe tool-argument JSON repair | `boolean` | 在严格安全边界内自动修复模型输出的轻微 JSON 语法瑕疵，减少因格式小错导致的调用失败。 | Automatically repair minor JSON syntax glitches in model tool arguments within strict safety bounds. |
 | 允许 Agent 指定子 Agent 模型 / Allow agents to choose subagent models | `boolean` | 控制 Agent 能否在启动或继续执行子 Agent 时指定模型。 | Control whether agents can override subagent models when launching or continuing work. |
@@ -140,8 +142,8 @@ Tune tool call and user-question timeouts, subagent default models and concurren
 
 ## 实用贴士 / Good to know
 
-- 旧版“执行与权限”已拆分为三个更清晰的页面：日常运行与并发参数在本页（“模型与智能体 → 执行与协作”），审批策略与全局规则在“模型与智能体 → 权限规则”，浏览器与桌面控制则在“工具与集成 → 浏览器与桌面控制”。
-  - Settings formerly grouped under Execution & Permissions now live in three focused places: runtime and concurrency here in Execution & Collaboration, approval policy in Models & Agents → Permission Rules, and Browser/Computer Use in Tools & Integrations → Browser & Desktop Control.
+- 2.0 页面分工清晰：日常执行参数、子智能体并发、快捷操作与 Agent Hooks 均在「设备 → 执行」；审批模式与全局规则在「设备 → 权限」；浏览器与桌面控制在「设备 → 浏览器与桌面控制」。
+  - Clear 2.0 page layout: runtime tuning, subagent concurrency, Quick actions, and Agent Hooks live on Device → Execution; approval policy lives on Device → Permissions; Browser and Computer Use live on Device → Browser and desktop control.
 - 多个子智能体同时改写同一目录文件容易产生冲突；如果任务包含写文件，把任务并行方式切到“安全并行”可确保只有只读探索任务并发执行，写操作稳妥排队。
   - If subagents will edit files in the same repository, switch the batch policy to safe-only parallelism so read-only exploration runs concurrently while file writes queue safely.
 - 空白会话使用发送第一条消息时的工具呈现模式，后续消息沿用该模式。

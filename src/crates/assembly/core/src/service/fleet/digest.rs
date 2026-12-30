@@ -18,11 +18,10 @@
 //! also carries this device's model catalog (ids, names, providers,
 //! capabilities, the primary; never endpoints or keys).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,6 +59,16 @@ pub struct FleetDigestSnapshot {
 /// Where the producer reads its snapshots.
 pub trait FleetDigestSource: Send + Sync + 'static {
     fn snapshot(&self) -> FleetDigestFuture<'_, Result<FleetDigestSnapshot, String>>;
+
+    /// Return a complete snapshot, reusing unchanged workspace pages where possible.
+    fn snapshot_for_workspaces<'a>(
+        &'a self,
+        _ids: &'a BTreeSet<String>,
+        _catalog_changed: bool,
+        _previous: &'a FleetDigestJournal,
+    ) -> FleetDigestFuture<'a, Result<FleetDigestSnapshot, String>> {
+        self.snapshot()
+    }
 }
 
 /// One pending permission request of a Detached Dispatch job on this host.
@@ -348,13 +357,40 @@ fn absorb_map<T: PartialEq>(
 // The producer
 // ---------------------------------------------------------------------------
 
+/// Event callbacks run outside the async journal lock. Take their union only
+/// after acquiring that lock, so a change during a read survives for the next one.
+#[derive(Default)]
+struct PendingChanges {
+    full: bool,
+    catalog_changed: bool,
+    workspaces: BTreeSet<String>,
+    deleted_sessions: BTreeSet<String>,
+}
+
+impl PendingChanges {
+    fn workspace(&mut self, id: Option<&str>) {
+        if let Some(id) = id.filter(|id| !id.trim().is_empty()) {
+            self.workspaces.insert(id.to_owned());
+        } else {
+            self.full = true;
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.full
+            && !self.catalog_changed
+            && self.workspaces.is_empty()
+            && self.deleted_sessions.is_empty()
+    }
+}
+
 /// This host's digest: snapshots in, revisions and deltas out, one coalesced
 /// `fleet://digest-changed` hint per burst of changes.
 pub struct FleetDigestProducer {
     source: Arc<dyn FleetDigestSource>,
     emitter: Option<Arc<dyn EventEmitter>>,
     journal: tokio::sync::Mutex<FleetDigestJournal>,
-    dirty: AtomicBool,
+    pending: Mutex<PendingChanges>,
     wake: Arc<Notify>,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     coalesce: Duration,
@@ -389,7 +425,10 @@ impl FleetDigestProducer {
             source,
             emitter,
             journal: tokio::sync::Mutex::new(FleetDigestJournal::new(device_id, instance_id)),
-            dirty: AtomicBool::new(true),
+            pending: Mutex::new(PendingChanges {
+                full: true,
+                ..Default::default()
+            }),
             wake: Arc::new(Notify::new()),
             worker: Mutex::new(None),
             coalesce,
@@ -492,30 +531,64 @@ impl FleetDigestProducer {
         self.journal.lock().await.revision()
     }
 
+    fn pending(&self) -> std::sync::MutexGuard<'_, PendingChanges> {
+        self.pending.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    async fn read_pending(
+        &self,
+        journal: &FleetDigestJournal,
+        force_full: bool,
+    ) -> Result<Option<FleetDigestSnapshot>, String> {
+        let mut pending = std::mem::take(&mut *self.pending());
+        // Deletion events only carry a session id. Resolve against the page
+        // before replacement. Unindexed sessions can still affect totals.
+        for id in std::mem::take(&mut pending.deleted_sessions) {
+            if let Some((session, _)) = journal.sessions.get(&id) {
+                pending.workspaces.insert(session.workspace_id.clone());
+            } else if !journal
+                .tombstones
+                .iter()
+                .rev()
+                .any(|(kind, removed, _)| *kind == Kind::Session && removed == &id)
+            {
+                // The event can arrive while the command is reading the page.
+                // A tombstone means that deletion was already published.
+                pending.full = true;
+                break;
+            }
+        }
+        if !force_full && pending.is_empty() {
+            return Ok(None);
+        }
+        let result = if force_full || pending.full || !journal.absorbed {
+            self.source.snapshot().await
+        } else {
+            self.source
+                .snapshot_for_workspaces(&pending.workspaces, pending.catalog_changed, journal)
+                .await
+        };
+        result.map(Some).inspect_err(|_| self.pending().full = true)
+    }
+
     /// Answer `fleet_digest`. Reads the owners first when a change is
     /// pending, nothing was read yet, or a full snapshot is asked for
     /// (anti-entropy repairs a missed change notification too).
     pub async fn digest(&self, request: FleetDigestRequest) -> Result<FleetDigest, String> {
         let mut journal = self.journal.lock().await;
-        let pending = self.dirty.swap(false, Ordering::SeqCst);
-        let mut changed = false;
-        if pending || !journal.absorbed || request.since_revision.is_none() {
-            match self.source.snapshot().await {
-                Ok(snapshot) => {
-                    let initialized = journal.absorbed;
-                    changed = journal.absorb(snapshot) && initialized;
-                }
-                Err(error) => {
-                    if pending {
-                        self.dirty.store(true, Ordering::SeqCst);
-                    }
-                    if !journal.absorbed {
-                        return Err(error);
-                    }
-                    log::warn!("Fleet digest snapshot failed, answering the held one: {error}");
-                }
+        let initialized = journal.absorbed;
+        let changed = match self
+            .read_pending(&journal, !initialized || request.since_revision.is_none())
+            .await
+        {
+            Ok(Some(snapshot)) => journal.absorb(snapshot) && initialized,
+            Ok(None) => false,
+            Err(error) if !initialized => return Err(error),
+            Err(error) => {
+                log::warn!("Fleet digest snapshot failed, answering the held one: {error}");
+                false
             }
-        }
+        };
         let answer = journal.digest(&request);
         drop(journal);
         // A pull can consume the dirty flag before the coalescing worker.
@@ -528,19 +601,15 @@ impl FleetDigestProducer {
 
     /// Re-read the owners now; returns the revision when it moved.
     pub async fn refresh(&self) -> Result<Option<u64>, String> {
-        self.dirty.store(true, Ordering::SeqCst);
+        self.pending().full = true;
         self.refresh_if_dirty().await
     }
 
     async fn refresh_if_dirty(&self) -> Result<Option<u64>, String> {
         let mut journal = self.journal.lock().await;
-        // A read that started after these mutations already covers them.
-        if !self.dirty.swap(false, Ordering::SeqCst) {
+        let Some(snapshot) = self.read_pending(&journal, false).await? else {
             return Ok(None);
-        }
-        let snapshot = self.source.snapshot().await.inspect_err(|_| {
-            self.dirty.store(true, Ordering::SeqCst);
-        })?;
+        };
         Ok(journal.absorb(snapshot).then(|| journal.revision()))
     }
 
@@ -548,7 +617,17 @@ impl FleetDigestProducer {
     /// when the revision moved (used after explicit local mutations such as
     /// closing or renaming a workspace).
     pub async fn refresh_and_announce(&self) -> Result<Option<u64>, String> {
-        let moved = self.refresh().await?;
+        self.refresh_workspace_and_announce(None).await
+    }
+
+    /// Session mutations wait for their own workspace and any concurrent invalidations.
+    /// Older callers without an owner id still get a full read.
+    pub async fn refresh_workspace_and_announce(
+        &self,
+        workspace_id: Option<&str>,
+    ) -> Result<Option<u64>, String> {
+        self.pending().workspace(workspace_id);
+        let moved = self.refresh_if_dirty().await?;
         if let Some(revision) = moved {
             self.announce(revision).await;
         }
@@ -558,7 +637,36 @@ impl FleetDigestProducer {
     /// An owner changed (a workspace, session, turn state or prompt). The
     /// change is read after the coalescing window and announced once.
     pub fn notify_changed(self: &Arc<Self>) {
-        self.dirty.store(true, Ordering::SeqCst);
+        self.pending().full = true;
+        self.wake_worker();
+    }
+
+    pub fn notify_event(self: &Arc<Self>, event: &str, payload: &Value) {
+        if !is_digest_relevant_event(event) {
+            return;
+        }
+        let mut pending = self.pending();
+        match event {
+            crate::service::workspace::WORKSPACE_CATALOG_CHANGED_EVENT => {
+                pending.catalog_changed = true
+            }
+            "agentic://session-created" => {
+                pending.workspace(payload.get("workspaceId").and_then(Value::as_str))
+            }
+            "agentic://session-deleted" => {
+                if let Some(id) = payload.get("sessionId").and_then(Value::as_str) {
+                    pending.deleted_sessions.insert(id.to_owned());
+                } else {
+                    pending.full = true;
+                }
+            }
+            _ => pending.full = true,
+        }
+        drop(pending);
+        self.wake_worker();
+    }
+
+    fn wake_worker(self: &Arc<Self>) {
         self.ensure_worker();
         self.wake.notify_one();
     }
@@ -725,6 +833,7 @@ pub fn workspace_summary_with_primary(
             info,
         ),
         is_host_current: current_id == Some(info.id.as_str()),
+        opened_at_ms: Some(info.opened_at.timestamp_millis()),
         last_accessed_ms: info.last_accessed.timestamp_millis().max(0) as u64,
         is_primary_assistant: info.workspace_kind == WorkspaceKind::Assistant
             && primary_assistant_id == Some(info.id.as_str()),
@@ -942,6 +1051,51 @@ pub fn dispatch_question_prompt(
 // The core owners
 // ---------------------------------------------------------------------------
 
+/// A project and its linked worktrees read the same session storage. Re-read
+/// them together, preserving their order when the journal deduplicates ids.
+/// If the set of visible owners changed, let the normal full read reconcile it.
+fn reuse_workspace_pages(
+    records: &mut Vec<WorkspaceInfo>,
+    ids: &BTreeSet<String>,
+    previous: &FleetDigestJournal,
+    snapshot: &mut FleetDigestSnapshot,
+) {
+    if previous.workspaces.len() != records.len()
+        || records
+            .iter()
+            .any(|info| !previous.workspaces.contains_key(&info.id))
+        || ids.iter().any(|id| !previous.workspaces.contains_key(id))
+    {
+        return;
+    }
+    let projects: BTreeSet<String> = records
+        .iter()
+        .filter(|info| ids.contains(&info.id))
+        .filter_map(|info| info.project_workspace_id().ok().map(str::to_owned))
+        .collect();
+    let mut reused = BTreeSet::new();
+    records.retain(|info| {
+        if info
+            .project_workspace_id()
+            .map_or(true, |id| projects.contains(id))
+        {
+            return true;
+        }
+        reused.insert(info.id.clone());
+        snapshot
+            .workspaces
+            .push(previous.workspaces[&info.id].0.clone());
+        false
+    });
+    snapshot.sessions.extend(
+        previous
+            .sessions
+            .values()
+            .filter(|(session, _)| reused.contains(&session.workspace_id))
+            .map(|(session, _)| session.clone()),
+    );
+}
+
 /// Reads the core owners of a desktop or CLI host.
 pub struct CoreFleetDigestSource {
     workspace_service: Arc<crate::service::workspace::WorkspaceService>,
@@ -970,7 +1124,10 @@ impl CoreFleetDigestSource {
         self
     }
 
-    async fn read(&self) -> Result<FleetDigestSnapshot, String> {
+    async fn read(
+        &self,
+        reuse: Option<(&BTreeSet<String>, bool, &FleetDigestJournal)>,
+    ) -> Result<FleetDigestSnapshot, String> {
         use openbitfun_runtime_ports::SessionStorePort;
 
         let service = &self.workspace_service;
@@ -1000,12 +1157,49 @@ impl CoreFleetDigestSource {
             records.truncate(MAX_WORKSPACES_PER_DEVICE);
             snapshot.sessions_truncated = true;
         }
+        if let Some((ids, catalog_changed, previous)) = reuse {
+            let mut ids = ids.clone();
+            if catalog_changed {
+                // Session creation also touches workspace recency. Its delayed
+                // catalog hint often describes headers we have already read.
+                for info in &records {
+                    let Some((held, _)) = previous.workspaces.get(&info.id) else {
+                        continue; // membership changes force a full read below
+                    };
+                    let mut header = workspace_summary_with_primary(
+                        info,
+                        current.as_deref(),
+                        primary_assistant.as_deref(),
+                    );
+                    header.device_id.clone_from(&held.device_id);
+                    header.session_total = held.session_total;
+                    header.has_more = held.has_more;
+                    if &header != held {
+                        ids.insert(info.id.clone());
+                    }
+                }
+            }
+            reuse_workspace_pages(&mut records, &ids, previous, &mut snapshot);
+        }
+        #[cfg(feature = "external-sources")]
+        let projects = crate::external_session_import::auto_discovery::group_local_projects(
+            service.list_workspace_infos().await,
+        );
         const DIGEST_WORKSPACE_CONCURRENCY: usize = 8;
         let store = crate::agentic::session::CoreSessionStorePort::default();
         let pages =
             futures::stream::StreamExt::collect::<Vec<_>>(futures::stream::StreamExt::buffered(
                 futures::stream::iter((0..records.len()).map(|idx| {
                     let info = &records[idx];
+                    #[cfg(feature = "external-sources")]
+                    let sources = info
+                        .project_workspace_id()
+                        .ok()
+                        .and_then(|id| projects.get(id))
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
+                    #[cfg(not(feature = "external-sources"))]
+                    let sources = &[];
                     let store = &store;
                     let compatibility = &self.compatibility;
                     let agent_runtime = &self.agent_runtime;
@@ -1016,12 +1210,11 @@ impl CoreFleetDigestSource {
                             workspace_summary_with_primary(info, current, primary_assistant);
                         let page = match store.resolve_workspace_storage(&info.id).await {
                             Ok(resolution) => compatibility
-                                .list_persisted_sessions_page_with_activity(
+                                .list_fleet_session_page(
                                     agent_runtime,
                                     &resolution.effective_storage_path,
-                                    None,
                                     MAX_TOP_LEVEL_SESSIONS_PER_WORKSPACE,
-                                    None,
+                                    sources,
                                 )
                                 .await
                                 .map_err(|error| error.to_string()),
@@ -1157,7 +1350,16 @@ impl CoreFleetDigestSource {
 
 impl FleetDigestSource for CoreFleetDigestSource {
     fn snapshot(&self) -> FleetDigestFuture<'_, Result<FleetDigestSnapshot, String>> {
-        Box::pin(self.read())
+        Box::pin(self.read(None))
+    }
+
+    fn snapshot_for_workspaces<'a>(
+        &'a self,
+        ids: &'a BTreeSet<String>,
+        catalog_changed: bool,
+        previous: &'a FleetDigestJournal,
+    ) -> FleetDigestFuture<'a, Result<FleetDigestSnapshot, String>> {
+        Box::pin(self.read(Some((ids, catalog_changed, previous))))
     }
 }
 

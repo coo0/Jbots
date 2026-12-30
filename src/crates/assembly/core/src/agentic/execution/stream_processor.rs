@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use openbitfun_agent_stream::{
     is_token_limit_finish_reason, HiddenTextBlock, HiddenTextTag, ModelResponseReplayCapture,
-    StreamProcessOptions, StreamProcessorError, ToolCall as StreamToolCall,
+    StreamProcessOptions, StreamProcessorError, ToolCall as StreamToolCall, ToolCallCompletion,
 };
 
 const MEMORY_CITATION_HIDDEN_TEXT_TAG: &str = "memory_citation";
@@ -40,6 +40,7 @@ pub struct StreamResult {
     pub first_visible_output_ms: Option<u64>,
     pub partial_recovery_reason: Option<String>,
     pub finish_reason: Option<String>,
+    pub tool_call_completion: Option<ToolCallCompletion>,
 }
 
 impl StreamResult {
@@ -81,6 +82,7 @@ impl From<openbitfun_agent_stream::StreamResult> for StreamResult {
             first_visible_output_ms: result.first_visible_output_ms,
             partial_recovery_reason: result.partial_recovery_reason,
             finish_reason: result.finish_reason,
+            tool_call_completion: result.tool_call_completion,
         }
     }
 }

@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "7c73c1192a112c6107053cc4babdcc6099d0197505f9f3af4c96843fbc493156",
-  "count": 150,
+  "catalogDigest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
+  "count": 152,
   "reasonCounts": {
     "externalAuth": 3,
-    "secretEntry": 6,
-    "unstructuredInteraction": 115,
+    "secretEntry": 7,
+    "unstructuredInteraction": 116,
     "visualSelection": 26
   },
   "entries": [
     {
       "capabilityId": "feature.home-search",
       "itemId": "split-workbench",
-      "titleZh": "在双栏工作台中并排查看会话与代码/终端，拖拽移动标签页或使用分屏快捷键",
-      "titleEn": "Work side by side in the split workbench with draggable tabs, pane maximize, and canvas overview shortcuts",
+      "titleZh": "在分栏工作台中并排查看会话、代码、Git、白板或终端，并自由停靠与收放面板",
+      "titleEn": "Work side by side across chat, code, Git, Whiteboard, and terminals with dockable split panes",
       "reasonCode": "visualSelection",
       "reasonZh": "分栏比例、标签拖拽位置与面板焦点属于窗口视觉布局交互，由你在顶部标签栏与分割线上直接拖拽或按键完成。",
       "reasonEn": "Pane sizing, tab drag-and-drop placement, and split focus are visual layout interactions controlled directly via the tab bar, splitter, or keyboard shortcuts.",
@@ -63,6 +63,7 @@
         "command:fork_session",
         "command:export_session_transcript",
         "command:render_session_markdown",
+        "command:render_session_html",
         "command:archive_all_sessions",
         "command:get_session_lineage",
         "command:mark_session_seen"
@@ -205,11 +206,11 @@
     {
       "capabilityId": "feature.ai-assistant",
       "itemId": "btw-editor-ai",
-      "titleZh": "用 /btw（或 Ctrl+Alt+B）随手发起临时「侧问」，以及在代码编辑器中使用内联 AI",
-      "titleEn": "Ask quick ephemeral side questions with /btw (or Ctrl+Alt+B) and invoke inline AI inside the code editor",
+      "titleZh": "用 /btw 随手发起临时「侧问」，以及在代码编辑器中使用内联 AI",
+      "titleEn": "Ask quick ephemeral side questions with /btw and invoke inline AI inside the code editor",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「用 /btw（或 Ctrl+Alt+B）随手发起临时「侧问」，以及在代码编辑器中使用内联 AI」是在你当前阅读或编码位置即开即用的轻量交互，可随时发起或按取消键中止。",
-      "reasonEn": "“Ask quick ephemeral side questions with /btw (or Ctrl+Alt+B) and invoke inline AI inside the code editor” is an on-the-spot lightweight interaction launched from your active chat composer or editor cursor and cancellable anytime.",
+      "reasonZh": "「用 /btw 随手发起临时「侧问」，以及在代码编辑器中使用内联 AI」是在当前会话或代码光标处即开即用的轻量交互，可随时取消；侧问模型可在「设置 → 设备 → 会话与记忆」配置。",
+      "reasonEn": "“Ask quick ephemeral side questions with /btw and invoke inline AI inside the code editor” is an on-the-spot lightweight interaction cancellable anytime; configure its model in Settings → Device → Sessions and memory.",
       "presentationTarget": {
         "kind": "scene",
         "sceneId": "session"
@@ -570,8 +571,8 @@
     {
       "capabilityId": "feature.files-editor",
       "itemId": "search-index-management",
-      "titleZh": "启用本地工作区加速搜索索引，实现毫秒级大仓库内容检索",
-      "titleEn": "Maintain accelerated local workspace search indexes for instant large-repo lookups",
+      "titleZh": "在本地与远程 SSH 工作区启用 FlashGrep 加速搜索索引，查看进度并管理磁盘预算",
+      "titleEn": "Enable FlashGrep accelerated search indexes on local and remote SSH workspaces with progress and budget controls",
       "reasonCode": "visualSelection",
       "reasonZh": "Glob/Grep 可直接完成智能体搜索，而界面搜索索引的启停状态归属工作区搜索设置管理。",
       "reasonEn": "Glob and Grep provide direct agent search, while UI search-index lifecycle is managed through workspace search settings.",
@@ -587,8 +588,8 @@
     {
       "capabilityId": "feature.files-editor",
       "itemId": "attachments",
-      "titleZh": "在本地桌面会话中直接粘贴剪贴板截图，或把本机文件与文件夹拖进聊天框",
-      "titleEn": "Paste clipboard images or drag local files and folders straight into Desktop sessions",
+      "titleZh": "跨设备粘贴剪贴板截图，或将文件与文件夹拖放进本地及远程工作区",
+      "titleEn": "Paste clipboard screenshots or drag files and folders into both local and remote workspaces",
       "reasonCode": "visualSelection",
       "reasonZh": "该流程需要用户选择或提供本地附件；智能体可读取已经进入会话的文件，但不会自行声称完成了用户侧拖放或剪贴板选择。",
       "reasonEn": "This flow requires the user to select or provide local attachments; the Agent can read files already in context without pretending it performed the user's drag, drop, or clipboard selection.",
@@ -740,11 +741,11 @@
     {
       "capabilityId": "feature.cli-tui",
       "itemId": "install-quickstart",
-      "titleZh": "一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态",
-      "titleEn": "Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health",
+      "titleZh": "安装、校验更新 `openbitfun` 命令行工具，并用 `doctor` / `health` 自检环境",
+      "titleEn": "Install and update `openbitfun`, and verify environment health with `doctor` and `health`",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态」是在你的系统终端或内置终端中执行的命令行安装与环境巡检操作，智能体可为你打开终端方便直接运行。",
-      "reasonEn": "“Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health” is run directly from your terminal shell; the Agent can open the terminal surface so you can run install or doctor commands.",
+      "reasonZh": "「安装、校验更新 `openbitfun` 命令行工具，并用 `doctor` / `health` 自检环境」是在你的系统终端或内置终端中执行的命令行安装与环境巡检操作，智能体可为你打开终端方便直接运行。",
+      "reasonEn": "“Install and update `openbitfun`, and verify environment health with `doctor` and `health`” is run directly from your terminal shell; the Agent can open the terminal surface so you can run install or doctor commands.",
       "presentationTarget": {
         "kind": "scene",
         "sceneId": "terminal"
@@ -757,11 +758,11 @@
     {
       "capabilityId": "feature.cli-tui",
       "itemId": "interactive-tui",
-      "titleZh": "在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器",
-      "titleEn": "Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view",
+      "titleZh": "在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/timeline`、`/prune`、`/diff`、`/undo`、`/editor`、`/login` 与子智能体树检视器",
+      "titleEn": "Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/timeline`, `/prune`, `/diff`, `/undo`, `/editor`, `/login`, prompt stash, and subagent tree view",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器」是运行在终端中的全屏交互界面能力，启动 `openbitfun` 后即可通过斜杠命令与命令面板调出。",
-      "reasonEn": "“Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view” is an interactive full-screen terminal session launched by running `openbitfun` in your project directory.",
+      "reasonZh": "「在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/timeline`、`/prune`、`/diff`、`/undo`、`/editor`、`/login` 与子智能体树检视器」是运行在终端中的全屏交互界面能力，启动 `openbitfun` 后即可通过斜杠命令与命令面板调出。",
+      "reasonEn": "“Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/timeline`, `/prune`, `/diff`, `/undo`, `/editor`, `/login`, prompt stash, and subagent tree view” is an interactive full-screen terminal session launched by running `openbitfun` in your project directory.",
       "presentationTarget": {
         "kind": "scene",
         "sceneId": "terminal"
@@ -808,11 +809,11 @@
     {
       "capabilityId": "feature.cli-tui",
       "itemId": "daemon-dispatch-server",
-      "titleZh": "使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务",
-      "titleEn": "Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host",
+      "titleZh": "使用 `web` 开启浏览器界面、`daemon` 与 `remote-control [desktop]` 托管远控及远程桌面、`computer-use` 自检、`dispatch outbound` 派发，或启动 stdio `server`",
+      "titleEn": "Serve browser UI via `web`, host Link/bots/Remote Desktop via `daemon` & `remote-control [desktop]`, inspect `computer-use`, submit `dispatch outbound`, or run stdio `server`",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务」涵盖守护进程、跨机派发与编辑器协议宿主等命令行入口，可根据部署场景在终端中直接运行对应子命令。",
-      "reasonEn": "“Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host” provides dedicated CLI subcommands for background daemons, cross-device dispatch, and stdio JSON-RPC editor integrations.",
+      "reasonZh": "「使用 `web` 开启浏览器界面、`daemon` 与 `remote-control [desktop]` 托管远控及远程桌面、`computer-use` 自检、`dispatch outbound` 派发，或启动 stdio `server`」涵盖守护进程、跨机派发与编辑器协议宿主等命令行入口，可根据部署场景在终端中直接运行对应子命令。",
+      "reasonEn": "“Serve browser UI via `web`, host Link/bots/Remote Desktop via `daemon` & `remote-control [desktop]`, inspect `computer-use`, submit `dispatch outbound`, or run stdio `server`” provides dedicated CLI subcommands for background daemons, cross-device dispatch, and stdio JSON-RPC editor integrations.",
       "presentationTarget": {
         "kind": "scene",
         "sceneId": "terminal"
@@ -829,8 +830,8 @@
       "titleZh": "管理仓库信任授权，以及创建、绑定、提升、重建和清理隔离的 Git Worktree",
       "titleEn": "Manage repository trust and create, bind, promote, recreate, or clean up isolated Git worktrees",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「管理仓库信任授权，以及创建、绑定、提升、重建和清理隔离的 Git Worktree」涉及仓库安全信任确认及多会话工作树生命周期管理，可在会话工作树入口或「设置 → 工作区与 Git → Worktrees」中直观操作。",
-      "reasonEn": "“Manage repository trust and create, bind, promote, recreate, or clean up isolated Git worktrees” involves repository trust confirmation and worktree lifecycle choices managed in session worktree controls and Workspace & Git settings.",
+      "reasonZh": "「管理仓库信任授权，以及创建、绑定、提升、重建和清理隔离的 Git Worktree」涉及仓库安全信任确认及多会话工作树生命周期管理，可在会话工作树入口或「设置 → 设备 → 工作区与 Git → Worktrees」中直观操作。",
+      "reasonEn": "“Manage repository trust and create, bind, promote, recreate, or clean up isolated Git worktrees” involves repository trust confirmation and worktree lifecycle choices managed in session worktree controls and Settings → Device → Workspaces and Git.",
       "presentationTarget": {
         "kind": "scene",
         "sceneId": "git"
@@ -880,7 +881,8 @@
         "pageId": "tools.execution"
       },
       "evidence": [
-        "command:computer_use_open_system_settings"
+        "command:computer_use_open_system_settings",
+        "command:permission_guide"
       ]
     },
     {
@@ -968,6 +970,23 @@
       "evidence": [
         "command:computer_use_share_grants",
         "command:computer_use_share_forget_grant"
+      ]
+    },
+    {
+      "capabilityId": "feature.skills",
+      "itemId": "market-sources",
+      "titleZh": "配置技能市场源",
+      "titleEn": "Configure Skill marketplace sources",
+      "reasonCode": "secretEntry",
+      "reasonZh": "请在市场源编辑器中为目标设备输入令牌，避免在对话中发送凭据。",
+      "reasonEn": "Enter tokens in the marketplace editor for the target device to keep credentials out of chat.",
+      "presentationTarget": {
+        "kind": "action",
+        "actionId": "surface.skills.open"
+      },
+      "evidence": [
+        "command:get_skill_market_settings",
+        "command:set_skill_market_sources"
       ]
     },
     {
@@ -1267,8 +1286,8 @@
       "titleZh": "发现、移除与恢复 ZCode 来源会话，并在 OpenBitFun 独立分支中安全续聊",
       "titleEn": "Discover, remove, and restore ZCode source sessions, then continue in independent OpenBitFun branches",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“发现、移除与恢复 ZCode 来源会话，并在 OpenBitFun 独立分支中安全续聊”由用户在“外部导入”设置页开启自动发现或管理已移除来源；打开来源会话时刷新历史，首次发送自动派生独立分支，原应用历史保持不变。智能体会为你打开精确入口。",
-      "reasonEn": "“Discover, remove, and restore ZCode source sessions, then continue in independent OpenBitFun branches” lets you enable discovery or restore removed sources on the External import settings page; opening a source refreshes its history and your first send forks an independent branch without modifying original history. The Agent opens the entry for you.",
+      "reasonZh": "「发现、移除与恢复 ZCode 来源会话，并在 OpenBitFun 独立分支中安全续聊」：在「设置 → 设备 → 从其他工具导入」中开启对应来源的历史会话发现或恢复已移除记录；打开会话自动刷新原历史，首次发送自动派生独立分支，原应用数据零改动。",
+      "reasonEn": "“Discover, remove, and restore ZCode source sessions, then continue in independent OpenBitFun branches”: Enable discovery or restore removed sources in Settings → Device → Import from other tools; opening refreshes source history and your first send forks an independent branch without altering original files.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.external-import"
@@ -1440,6 +1459,32 @@
     },
     {
       "capabilityId": "feature.remote-connect",
+      "itemId": "remote-desktop",
+      "titleZh": "同账号低延迟远程桌面",
+      "titleEn": "Low-latency Remote Desktop over OpenBitFun Link",
+      "reasonCode": "unstructuredInteraction",
+      "reasonZh": "「同账号低延迟远程桌面」涉及实时画面浏览与键鼠操控，请在左侧边栏设备的右键菜单中点击「远程桌面」开启实时画面控制。",
+      "reasonEn": "Low-latency Remote Desktop over OpenBitFun Link involves continuous screen streaming and pointer and keyboard control. Open it from a device's context menu in the sidebar.",
+      "presentationTarget": {
+        "kind": "event",
+        "eventName": "openbitfun:open-remote-connect"
+      },
+      "evidence": [
+        "command:remote_desktop_capabilities",
+        "command:remote_desktop_open",
+        "command:remote_desktop_control",
+        "command:remote_desktop_close",
+        "command:remote_desktop_host_status",
+        "command:remote_desktop_local_viewer_open",
+        "command:remote_desktop_local_viewer_close",
+        "command:remote_desktop_local_setup",
+        "command:permission_guide",
+        "command:remote_desktop_unlock_status",
+        "command:remote_desktop_set_unlock"
+      ]
+    },
+    {
+      "capabilityId": "feature.remote-connect",
       "itemId": "connection-methods",
       "titleZh": "经 OpenBitFun Link 在任何网络连接你的设备",
       "titleEn": "Reach your devices on any network over OpenBitFun Link",
@@ -1458,11 +1503,11 @@
     {
       "capabilityId": "feature.remote-connect",
       "itemId": "network",
-      "titleZh": "查看扫码邀请链接",
-      "titleEn": "Show shareable QR invitations",
+      "titleZh": "展示浏览器远控地址与二维码（super.openbitfun.com）",
+      "titleEn": "Show browser controller address & QR (super.openbitfun.com)",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「查看扫码邀请链接」涉及在屏幕上展示邀请二维码供手机扫描；智能体会为你直接打开「设备与连接」中的「手机或浏览器」连接面板。",
-      "reasonEn": "\"Show shareable QR invitations\" involves displaying a visual QR invitation for your phone; the Agent opens the Phone or browser panel in Devices & Connections directly for you.",
+      "reasonZh": "「展示浏览器远控地址与二维码（super.openbitfun.com）」：展示 https://super.openbitfun.com/ 入口地址与二维码供手机浏览器快捷打开；智能体会直接带你进入「设备与聊天应用」面板。",
+      "reasonEn": "“Show browser controller address & QR (super.openbitfun.com)”: Displays the https://super.openbitfun.com/ address and QR code for quick mobile access; the Agent opens Devices and chat apps directly.",
       "presentationTarget": {
         "kind": "event",
         "eventName": "openbitfun:open-remote-connect"
@@ -1475,11 +1520,11 @@
     {
       "capabilityId": "feature.remote-connect",
       "itemId": "phone-browser-access",
-      "titleZh": "在手机或浏览器中打开同一界面，扫码配对并随时撤销",
-      "titleEn": "Open the same UI on a phone or browser, pair by QR, and revoke at any time",
+      "titleZh": "在 2.0 手机应用（iOS / Android / 鸿蒙）或浏览器中登录同一账号操控设备",
+      "titleEn": "Control your devices from the 2.0 phone app (iOS / Android / HarmonyOS) or browser",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在手机或浏览器中打开同一界面，扫码配对并随时撤销」涉及在屏幕上展示配对二维码供手机扫描并打开本机浏览器；智能体会为你直接打开「设备」中的「在手机或浏览器中打开」卡片。",
-      "reasonEn": "\"Open the same UI on a phone or browser, pair by QR, and revoke at any time\" involves showing a pairing QR code for a phone to scan and opening this computer's browser; the Agent opens the Open on phone or browser card in Devices directly for you.",
+      "reasonZh": "「在 2.0 手机应用（iOS / Android / 鸿蒙）或浏览器中登录同一账号操控设备」：在手机应用或浏览器登录同一账号需要你本人在目标设备上完成打开与账号登录；智能体会为你打开「设备与聊天应用」中的入口说明与二维码卡片。",
+      "reasonEn": "“Control your devices from the 2.0 phone app (iOS / Android / HarmonyOS) or browser”: Opening and signing in on your phone or browser happens on that client device; the Agent opens the Devices and chat apps entry card for you.",
       "presentationTarget": {
         "kind": "event",
         "eventName": "openbitfun:open-remote-connect"
@@ -1607,11 +1652,11 @@
     {
       "capabilityId": "feature.voice-input",
       "itemId": "realtime-assistant-call",
-      "titleZh": "从右下角 Hi 悬浮窗或悬浮窗模式切换到实时语音通话，边聊边让助手跨项目执行或停止任务",
-      "titleEn": "Switch to a client-wide realtime voice call from the Hi dock or Floating Window mode to run or stop project tasks",
+      "titleZh": "实时语音通话后端兼容接口（2.0 NSH 界面未开放入口）",
+      "titleEn": "Realtime voice call backend compatibility (not exposed in 2.0 NSH UI)",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「从右下角 Hi 悬浮窗或悬浮窗模式切换到实时语音通话，边聊边让助手跨项目执行或停止任务」依赖实时麦克风收音、双向音频流与你的口头指令；智能体会打开对应入口并将通话控制与任务进展保留在可见界面。",
-      "reasonEn": "\"Switch to a client-wide realtime voice call from the Hi dock or Floating Window mode to run or stop project tasks\" depends on live microphone input, streaming audio playback, and spoken commands; the Agent opens the voice setup and keeps call controls visible.",
+      "reasonZh": "「实时语音通话后端兼容接口（2.0 NSH 界面未开放入口）」：实时语音通话界面未在 OpenBitFun 2.0 NSH 客户端开放，系统会明确返回不可用而不会静默失败。",
+      "reasonEn": "“Realtime voice call backend compatibility (not exposed in 2.0 NSH UI)”: The realtime voice call UI is not exposed in the OpenBitFun 2.0 NSH client and reports explicit unavailability.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.voice"
@@ -1629,11 +1674,11 @@
     {
       "capabilityId": "feature.voice-input",
       "itemId": "realtime-assistant-config",
-      "titleZh": "在「宠物与助手」页配置实时语音开关、火山引擎 API Key 与音色角色",
-      "titleEn": "Configure the realtime voice assistant toggle, Volcengine API Key, and voice persona",
+      "titleZh": "实时语音配置后端兼容接口（2.0 NSH 界面未展示配置项）",
+      "titleEn": "Realtime voice config backend compatibility (not shown in 2.0 NSH UI)",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在「宠物与助手」页配置实时语音开关、火山引擎 API Key 与音色角色」包含私密 API Key 凭据与音色选择，必须由你在设置界面亲自填写，不会经过大模型上下文。",
-      "reasonEn": "\"Configure the realtime voice assistant toggle, Volcengine API Key, and voice persona\" includes private API Key credentials and voice selection that you enter directly in Settings outside model context.",
+      "reasonZh": "「实时语音配置后端兼容接口（2.0 NSH 界面未展示配置项）」：OpenBitFun 2.0 偏好设置界面不展示实时语音配置表单；旧配置字段保持只读兼容。",
+      "reasonEn": "“Realtime voice config backend compatibility (not shown in 2.0 NSH UI)”: The OpenBitFun 2.0 Preferences UI does not display a realtime voice configuration form; legacy config fields remain preserved for compatibility.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.voice"
@@ -1649,8 +1694,8 @@
       "titleZh": "在通用页切换简体中文、English 或繁體中文界面语言",
       "titleEn": "Switch the UI language among Simplified Chinese, English, and Traditional Chinese in General",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“在通用页切换简体中文、English 或繁體中文界面语言”在图形界面中位于“应用与界面 → 通用”顶部下拉框；智能体既可通过语言选项直接修改，也可为你打开通用设置页直观选择。",
-      "reasonEn": "“Switch the UI language among Simplified Chinese, English, and Traditional Chinese in General” lives at the top of Application & Interface → General in the graphical UI; the Agent can either switch the language option directly or open General settings for visual selection.",
+      "reasonZh": "「在通用页切换简体中文、English 或繁體中文界面语言」：在图形界面中位于「偏好设置 → 通用」顶部下拉框；智能体既可直接切换语言选项，也可打开通用设置页供你选择。",
+      "reasonEn": "“Switch the UI language among Simplified Chinese, English, and Traditional Chinese in General”: Located at the top of Preferences → General in the graphical UI; the Agent can switch the language directly or open General settings.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.general"
@@ -1735,11 +1780,11 @@
     {
       "capabilityId": "setting.application.pet",
       "itemId": "realtime-voice-call",
-      "titleZh": "配置客户端实时语音通话开关、火山引擎 API Key 与播报音色",
-      "titleEn": "Configure client-wide realtime voice calls, Volcengine API key, and voice ID",
+      "titleZh": "实时语音通话配置（2.0 NSH 界面未展示，仅兼容保留）",
+      "titleEn": "Realtime voice call config (not shown in 2.0 NSH UI; compatibility only)",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“配置客户端实时语音通话开关、火山引擎 API Key 与播报音色”涉及本机语音服务 API Key 凭据录入与音色核对；智能体会直接打开“宠物与助手 → 实时语音通话”区域，不会代收你的密钥。",
-      "reasonEn": "“Configure client-wide realtime voice calls, Volcengine API key, and voice ID” involves entering your local speech-service API key credential and voice preference; the Agent opens Pet & assistant → Realtime Voice Call directly without handling your secret.",
+      "reasonZh": "「实时语音通话配置（2.0 NSH 界面未展示，仅兼容保留）」：实时语音通话配置未在 OpenBitFun 2.0 偏好设置界面暴露，仅作兼容映射保留。",
+      "reasonEn": "“Realtime voice call config (not shown in 2.0 NSH UI; compatibility only)”: Realtime voice call settings are not exposed in the OpenBitFun 2.0 Preferences UI and remain for compatibility only.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.pet",
@@ -1753,11 +1798,11 @@
     {
       "capabilityId": "setting.application.shortcuts",
       "itemId": "shortcut-browser",
-      "titleZh": "搜索和查看全局、智能体会话、代码编辑器、终端与 Git 等全部快捷键",
-      "titleEn": "Search and browse all shortcuts across Global, Agent Session, Code Editor, Terminal, and Git scopes",
+      "titleZh": "在「偏好设置 → 快捷键」查看全部 10 项核心快捷键及其当前覆盖状态",
+      "titleEn": "View all 10 core shell and view shortcuts and your active overrides in Preferences → Shortcuts",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“搜索和查看全局、智能体会话、代码编辑器、终端与 Git 等全部快捷键”包含当前系统的修饰键显示与你已有的自定义覆盖记录；智能体会直接定位到“输入与交互”页的快捷键分区供你检索对照。",
-      "reasonEn": "“Search and browse all shortcuts across Global, Agent Session, Code Editor, Terminal, and Git scopes” reflects your OS modifier symbols and any custom overrides you have saved; the Agent opens the Keyboard Shortcuts section in Input & Interaction so you can browse them.",
+      "reasonZh": "「在「偏好设置 → 快捷键」查看全部 10 项核心快捷键及其当前覆盖状态」：查看快捷键页会按当前设备操作系统与桌面/网页环境实时呈现修饰键；智能体会直接带你打开「偏好设置 → 快捷键」。",
+      "reasonEn": "“View all 10 core shell and view shortcuts and your active overrides in Preferences → Shortcuts”: The Shortcuts page reflects live OS modifier symbols and web/desktop defaults; the Agent opens Preferences → Shortcuts directly.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.shortcuts"
@@ -1770,11 +1815,11 @@
     {
       "capabilityId": "setting.application.shortcuts",
       "itemId": "shortcut-remap",
-      "titleZh": "录制新快捷键、实时检测冲突、恢复单项或重置全部键位并点击应用保存",
-      "titleEn": "Record new shortcuts, detect conflicts live, revert single bindings or reset all, and click Apply to save",
+      "titleZh": "录制新快捷键、实时拦截冲突与保留键，立即保存并支持单项还原或全部重置",
+      "titleEn": "Record new shortcuts with live conflict and reservation checks, save instantly, or reset bindings",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“录制新快捷键、实时检测冲突、恢复单项或重置全部键位并点击应用保存”需要你亲自按下物理键盘组合并确认冲突状态后再点击“应用”；智能体会直达快捷键分区入口。",
-      "reasonEn": "“Record new shortcuts, detect conflicts live, revert single bindings or reset all, and click Apply to save” requires pressing physical key combinations on your keyboard, reviewing conflict badges, and clicking Apply; the Agent opens the Keyboard Shortcuts section directly.",
+      "reasonZh": "「录制新快捷键、实时拦截冲突与保留键，立即保存并支持单项还原或全部重置」：重绑快捷键需要你在本机键盘实际按下组合键完成录制；智能体会直接为你打开「偏好设置 → 快捷键」。",
+      "reasonEn": "“Record new shortcuts with live conflict and reservation checks, save instantly, or reset bindings”: Remapping shortcuts requires pressing physical keys on your keyboard; the Agent opens Preferences → Shortcuts directly.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.shortcuts"
@@ -1788,11 +1833,11 @@
     {
       "capabilityId": "setting.ai.models",
       "itemId": "providers",
-      "titleZh": "添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务",
-      "titleEn": "Add built-in or custom providers, probe Magpie gateways, and set up standalone image services",
+      "titleZh": "按供应商连接添加内置或自定义模型服务、发现模型并配置独立生图服务",
+      "titleEn": "Add built-in or custom provider connections, discover models, and set up standalone image services",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Add built-in or custom providers, probe Magpie gateways, and set up standalone image services” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
+      "reasonZh": "「按供应商连接添加内置或自定义模型服务、发现模型并配置独立生图服务」：添加或编辑供应商连接与独立生图服务涉及表单校验、密钥保护与实时连通测试；智能体会直接带你打开「设备 → 模型」页签。",
+      "reasonEn": "“Add built-in or custom provider connections, discover models, and set up standalone image services”: Adding or editing provider connections and image services involves secrets and live connectivity tests; the Agent opens Settings → Device → Models directly.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "ai.models"
@@ -1800,6 +1845,8 @@
       "evidence": [
         "command:get_ai_model_settings",
         "command:update_ai_model_provider",
+        "command:jbots_usage_list",
+        "command:jbots_usage_settings",
         "command:get_model_configs",
         "command:get_image_generation_providers",
         "command:refresh_model_client"
@@ -1896,8 +1943,8 @@
       "titleZh": "为自动审批选择聊天审查模型或专用 Jev 决策模型并加密保存凭据",
       "titleEn": "Choose a chat screener model or dedicated Jev decision model for auto-approval with encrypted credentials",
       "reasonCode": "secretEntry",
-      "reasonZh": "专用决策模型（Jev）的 API Key 属于设备级机密凭据，必须在受保护的权限规则设置页中录入或清除，智能体不会读取或回显密钥原值。",
-      "reasonEn": "The dedicated Jev decision-model API key is a device-encrypted secret that must be saved or cleared in the protected Permission Rules form; the Agent never reads or echoes raw keys.",
+      "reasonZh": "专用决策模型（Jev）的 API Key 属于设备级机密凭据，必须在受保护的「设备 → 权限」设置页中录入或清除，智能体不会读取或回显密钥原值。",
+      "reasonEn": "The dedicated Jev decision-model API key is a device-encrypted secret that must be saved or cleared in Settings → Device → Permissions; the Agent never reads or echoes raw keys.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "ai.permissions"
@@ -2010,11 +2057,11 @@
     {
       "capabilityId": "setting.workspace.session",
       "itemId": "search-index",
-      "titleZh": "后台自动维护本地 Flashgrep 搜索索引并在文件搜索入口查看状态",
-      "titleEn": "Maintain local Flashgrep search indexes automatically and inspect status from search surfaces",
+      "titleZh": "查看 FlashGrep 实时索引进度、磁盘占用预算，并手动构建、重建或清理索引",
+      "titleEn": "Inspect FlashGrep indexing progress and storage budget, and Build, Rebuild, or Clear indexes",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“后台自动维护本地 Flashgrep 搜索索引并在文件搜索入口查看状态”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Maintain local Flashgrep search indexes automatically and inspect status from search surfaces” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
+      "reasonZh": "「查看 FlashGrep 实时索引进度、磁盘占用预算，并手动构建、重建或清理索引」涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
+      "reasonEn": "“Inspect FlashGrep indexing progress and storage budget, and Build, Rebuild, or Clear indexes” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "workspace.session"
@@ -2082,8 +2129,8 @@
       "titleZh": "指定子智能体默认模型：继承父会话、快速/主模型、指定模型或模型池",
       "titleEn": "Choose the default model for subagents: inherit parent, Fast/Primary, a model, or a model pool",
       "reasonCode": "visualSelection",
-      "reasonZh": "可选目标来自当前实时启用的模型与模型池列表，需在“执行与协作”设置页按当前目录选择；单个子智能体的独立模型仍可在智能体管理中覆盖。",
-      "reasonEn": "Selectable targets come from your live enabled models and model pools in Execution & Collaboration settings, while per-subagent overrides live in Agent management.",
+      "reasonZh": "可选目标来自当前实时启用的模型与模型池列表，需在「设备 → 执行」设置页按当前目录选择；单个子智能体的独立模型可在「资源库 → 智能体」中覆盖。",
+      "reasonEn": "Selectable targets come from your live enabled models and model pools under Device → Execution, while per-subagent overrides live in Library → Agents.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.execution",
@@ -2650,16 +2697,17 @@
     {
       "capabilityId": "setting.data.archived",
       "itemId": "search",
-      "titleZh": "通过会话侧栏或聊天框 @ 引用按标题与正文检索历史会话",
-      "titleEn": "Search historical sessions by title and content from the session panel or `@` picker",
+      "titleZh": "搜索归档会话",
+      "titleEn": "Search archived sessions",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“通过会话侧栏或聊天框 @ 引用按标题与正文检索历史会话”结合你在聊天框或会话列表输入的实时关键词进行检索；若需要按项目找回已归档记录，智能体也会为你打开已归档会话页。",
-      "reasonEn": "“Search historical sessions by title and content from the session panel or `@` picker” runs interactively as you type keywords in the session panel or `@` picker, while Archived Sessions lets you browse and restore archived threads by workspace.",
+      "reasonZh": "“搜索归档会话”需要你指定关键词和搜索范围。智能体会打开归档页，供你输入关键词并按需筛选工作区。",
+      "reasonEn": "“Search archived sessions” depends on your search term and scope. The Agent opens the archive so you can enter a term and optionally filter by workspace.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "data.archived"
       },
       "evidence": [
+        "command:list_device_archived_sessions",
         "command:search_referenceable_sessions",
         "command:search_session_content"
       ]

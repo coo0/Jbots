@@ -3,33 +3,33 @@
 id: setting.ai.permissions
 kind: setting
 category: assistant
-title_zh: "权限规则与自动审批"
-title_en: "Permission Rules & Auto-Approval"
+title_zh: "权限与自动审批"
+title_en: "Permissions & Auto-Approval"
 ---
 
-# 权限规则与自动审批 / Permission Rules & Auto-Approval
+# 权限与自动审批 / Permissions & Auto-Approval
 
 > 设置 / Setting
 
-设定智能体执行工具时的默认安全边界（需要确认、自动审批或完全访问），配置自动审批审查模型与超时兜底策略，并集中维护全局 Allow / Ask / Deny 规则。
+OpenBitFun Agent 默认使用“完全访问”，可以直接运行命令和修改文件。你可以在这里更改默认权限模式、配置自动审批模型和超时处理方式，以及管理全局 Allow / Ask / Deny 规则。
 
-Set the default safety posture for agent tool calls (Ask, Auto-approve, or Full access), configure the auto-approval screener model and timeout fallbacks, and manage global Allow / Ask / Deny rules.
+OpenBitFun Agent defaults to Full access and can run commands and edit files without prompting. Here you can change the default mode, configure the auto-approval model and timeout behavior, and manage global Allow / Ask / Deny rules.
 
 ## 适用场景 / When to use it
 
-- 想顺畅推进开发又不愿盲目放开全部权限：切到“自动审批”，让快速模型或专用 Jev 决策模型自动放行常规构建与查看命令，遇到删改关键资源或拿不准的操作再交回给你确认。
-  - Staying in flow without giving up safety: switch to Auto-approve so your Fast chat model or the dedicated Jev decision model clears routine build/test steps automatically and only prompts you when an action looks risky or ambiguous.
+- 如果希望模型先评估操作风险，可在设置中选择“智能审批”，让快速模型或专用 Jev 决策模型审查需要审批的操作。
+  - To have a model assess risk before you intervene, choose Auto in Settings. Your Fast model or the dedicated Jev decision model will review approval requests.
 - 团队或个人有明确的红线命令（如禁止访问特定目录或禁止执行发布脚本）：打开“全局规则”配置高优先级 Deny 规则，同时为高频本地测试脚本添加 Allow 规则免打扰。
   - Enforcing personal or team guardrails: add Deny rules in Global Rules for sensitive paths or deploy commands while whitelisting trusted local test scripts with Allow.
-- 在隔离容器或临时实验分支里跑无人值守长任务：阅读风险提示后临时切到“完全访问”，任务结束后直接从聊天输入框下方切回“需要确认”或“自动审批”。
-  - Running unattended experiments inside a disposable sandbox: confirm the warning to use Full access during the run, then switch right back to Ask or Auto-approve from below the chat input.
+- 如果只想在当前会话中手动审批，可以在聊天输入框下方选择“询问”。选回“跟随默认”即可恢复设备的默认权限模式。
+  - To review approval requests yourself for just one session, choose Ask below the chat input. Choose Follow default to use the device’s default mode again.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 在需要确认（默认）、自动审批与完全访问三种默认权限模式间切换
-  - Switch the default permission mode between Ask (default), Auto-approve, and Full access
-  - 说明：“需要确认”默认放行普通工作区编辑、已识别的只读命令、任务调度和会话间消息，对其他命令、删除、敏感文件和发布操作保持人工把关；“自动审批”先由模型评估风险；“完全访问”需二次确认高风险提示，跳过常规询问但依然遵守产品底层硬性安全限制。
-  - Why & how: Ask allows ordinary workspace edits, recognized read-only commands, scheduling, and messages between sessions, while keeping other commands, deletions, sensitive files, and publishing subject to confirmation; Auto-approve screens calls with an AI reviewer first; Full access requires confirming a risk warning and skips routine prompts while keeping hard product safety limits intact.
+- **智能体可直接控制 / Direct Agent control** · 在“完全访问”（默认）、“先询问”和“智能审批”之间切换
+  - Switch between Full access (default), Ask first, and Auto
+  - 说明：“完全访问”跳过常规询问。显式设置的 Ask 规则仍会要求你确认，Deny 规则和产品安全限制也依然生效。在设置中从其他模式切换到“完全访问”时，需要确认风险提示。“先询问”允许普通工作区编辑、已识别的只读命令、任务调度和会话间消息，执行其他命令、删除文件、访问敏感文件或发布时会请你确认。“智能审批”则先由模型评估需要审批的操作。
+  - Why & how: Full access skips routine prompts. Explicit Ask rules still require your confirmation, and Deny rules and built-in safety limits still apply. Switching to Full access from another mode in Settings requires confirming a warning. Ask first allows ordinary workspace edits, recognized read-only commands, scheduling, and messages between sessions. It prompts you for other commands, deletions, sensitive file access, and publishing. In Auto mode, a model reviews requests that would otherwise need your approval.
 - **智能体可直接控制 / Direct Agent control** · 决定 OpenBitFun 能否在本设备上开展工作、能否代你批准它所启动任务的请求
   - Decide whether OpenBitFun may start work on this device and approve requests from the jobs it started
   - 说明：“接收 OpenBitFun 的任务”关闭后，OpenBitFun 不会在此设备上开展工作；“允许 OpenBitFun 代我回答”开启时，它可以批准自己在本机启动的任务所发出的请求，并显示批准了什么。两者默认开启，按设备分别设置。
@@ -48,21 +48,21 @@ Set the default safety posture for agent tool calls (Ask, Auto-approve, or Full 
   - Why & how: Maintain cross-workspace Allow, Ask, and Deny baseline rules in a dedicated dialog; project- or agent-specific rules can override global defaults when needed.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 控制是否在聊天输入框下方显示权限模式快捷选择器
   - Choose whether to show the quick permission-mode switcher below the chat input
-  - 说明：开启后可在每个会话底部一眼确认当前处于需要确认、自动审批还是完全访问，并随时按当前任务切换。
-  - Why & how: Keep the active permission posture visible right below the composer for per-session switching, or hide it if you prefer a minimal input area.
+  - 说明：开启后可在聊天输入框下方查看当前会话的权限模式，随时切换到“询问”、“自动”或“完全访问”，也可以选择“跟随默认”。
+  - Why & how: Show the current session’s permission mode below the chat input. Choose Ask, Auto, or Full access for that session, or select Follow default.
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“模型与智能体 → 权限规则”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Models & Agents → Permission Rules
-2. 在“默认权限模式”中选择“需要确认”、“自动审批”或“完全访问”，并按习惯决定是否在聊天输入框下方保留快捷切换器
-   Under Default permission mode, pick Ask for confirmation, Automatic approval, or Full access, and choose whether to show the quick switcher below the chat input
-3. 若选择“自动审批”，在下方挑选聊天审查模型（推荐快速模型）或配置专用决策模型（Jev）及加密 API Key，再核对 30 秒超时与异常兜底策略
-   If using Automatic approval, select a chat screener model (Fast model recommended) or configure Decision model (Jev) and its encrypted API key, then review the 30s timeout and fallback policies
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 权限」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Device → Permissions
+2. 选择“先询问”、“智能审批”或“完全访问”作为默认权限模式，并决定是否在聊天输入框下方显示快捷切换器
+   Choose Ask first, Auto, or Full access as your default permission mode and decide whether to show the quick switcher below the chat input
+3. 若选择“智能审批”，在下方挑选聊天审查模型（推荐快速模型）或配置专用决策模型（Jev）及加密 API Key，再核对 30 秒超时与异常兜底策略
+   If using Auto, select a chat screener model (Fast model recommended) or configure Decision model (Jev) and its encrypted API key, then review the 30s timeout and fallback policies
 4. 在“全局规则”行点击“管理规则”，添加并排序跨项目通用的允许、询问或拒绝规则后保存
    Click Manage rules beside Global rules to add, reorder, and save cross-workspace Allow, Ask, or Deny rules
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 模型与智能体 → 权限规则 / Settings (⌘, / Ctrl+,) → Models & Agents → Permission Rules (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 权限 / Settings (⌘, / Ctrl+,) → Device → Permissions (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -82,8 +82,8 @@ Set the default safety posture for agent tool calls (Ask, Auto-approve, or Full 
 
 ## 可以直接对智能体说 / Try saying
 
-- “打开权限规则设置，我想开启自动审批”
-  - “Open Permission Rules settings so I can set up Auto-approve”
+- “打开权限设置，我想开启自动审批”
+  - “Open Permissions settings so I can set up Auto-approve”
 - “带我去配置全局 Allow 和 Deny 权限规则”
   - “Take me to global Allow and Deny permission rules”
 - “我想看看 Jev 决策模型在哪里配置”
@@ -91,8 +91,8 @@ Set the default safety posture for agent tool calls (Ask, Auto-approve, or Full 
 
 ## 实用贴士 / Good to know
 
-- “自动审批”模式下，只有默认设为“自动审批”时下方的模型类型、超时与回退下拉框才可编辑；若在远程控制或手机端使用，建议将“不确定时”和“出错时”保留为“询问”，这样远端也能收到审批卡片而不会静默失败。
-  - The Auto-approve screener, timeout, and fallback controls become editable once the default mode is set to Auto-approve; keeping both fallbacks on Ask ensures mobile or Remote Connect sessions can still approve edge cases interactively.
+- 将默认权限模式设为“智能审批”后，就能配置审批模型、超时和回退方式。使用远程控制或手机端时，建议将“无法判断时”和“评估失败时”都保留为“交由我确认”，方便在远端处理审批请求。
+  - Set the default mode to Auto to configure the approval model, timeout, and fallback actions. Keep both fallbacks set to Ask me if you want to review requests on mobile or through Remote Connect when the model is unsure or fails.
 - 填写专用决策模型（Jev）的 API Key 后，记得点击输入框右侧的保存图标写入主机加密凭据库；清空密钥同理点击删除图标。
   - After typing a dedicated Jev decision-model API key, click the Save icon beside the password box to store it in the host encrypted credential vault.
 - 即使开启“完全访问”，OpenBitFun 内置的产品级硬性安全边界依然生效；项目级规则可在具体工作区中覆盖全局规则。

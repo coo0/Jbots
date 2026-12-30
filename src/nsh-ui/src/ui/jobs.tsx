@@ -1007,7 +1007,7 @@ export interface SuperComposerProps {
   maxFieldHeight?: number;
   /** An attached session ("{device} · {session}"), drawn as a chip above the text. */
   context?: { label: string; onClear: () => void } | null;
-  /** A control drawn in the bottom row before the send circle (the model picker). */
+  /** A control drawn in the bottom row before the send button (the model picker). */
   accessory?: JSX.Element;
   testID?: string;
 }
@@ -1015,7 +1015,7 @@ export interface SuperComposerProps {
 /**
  * The one input box (spec §3 SuperComposer): radius 16, `inputBg`, hairline,
  * `shadowComposer` (focus `fieldFocusBorder` + `shadowComposerFocus`); field
- * 15/24; attach and mic on the left, the send circle on the right, an optional
+ * 15/24; attach and mic on the left, the send button on the right, an optional
  * accessory (the model picker) before it. No device picker, no mode chip, no
  * hint line.
  */
@@ -1144,7 +1144,7 @@ export function SuperComposer(props: SuperComposerProps) {
             />
             <View style={{ flex: 1 }} />
             {props.accessory}
-            <SendCircle
+            <SendAction
               running={Boolean(props.running)}
               empty={empty()}
               onSend={() => props.onSubmit()}
@@ -1187,8 +1187,8 @@ export function SuperComposer(props: SuperComposerProps) {
   );
 }
 
-/** The send circle: 32, `actionPrimaryBg` with `arrow-up` 16; muted when empty; `pause` 14 stops a running turn. */
-function SendCircle(props: { running: boolean; empty: boolean; onSend: () => void; onStop: () => void }) {
+/** The send button: 32, `actionPrimaryBg` with `arrow-up` 16; muted when empty; `pause` 14 stops a running turn. */
+function SendAction(props: { running: boolean; empty: boolean; onSend: () => void; onStop: () => void }) {
   const hovered = signal(false);
   const live = () => props.running || !props.empty;
   return (
@@ -1206,7 +1206,7 @@ function SendCircle(props: { running: boolean; empty: boolean; onSend: () => voi
       style={{
         width: compactLayout() ? layout.touchTarget : controlHeight.md,
         height: compactLayout() ? layout.touchTarget : controlHeight.md,
-        borderRadius: radii.pill,
+        borderRadius: radii.md, borderCurve: "continuous",
         alignItems: "center",
         justifyContent: "center",
         cursor: live() ? "pointer" : "default",
@@ -1220,7 +1220,7 @@ function SendCircle(props: { running: boolean; empty: boolean; onSend: () => voi
         style={{
           width: controlHeight.md,
           height: controlHeight.md,
-          borderRadius: radii.pill,
+          borderRadius: radii.md, borderCurve: "continuous",
           alignItems: "center",
           justifyContent: "center",
           backgroundColor: live()

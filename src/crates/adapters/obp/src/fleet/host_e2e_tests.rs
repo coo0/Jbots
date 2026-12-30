@@ -41,6 +41,7 @@ struct HostBackend {
     hub: Arc<EventHub>,
     fleet: OnceLock<Arc<FleetHost>>,
     instance: OnceLock<String>,
+    advertises_usage: bool,
 }
 
 impl ObpBackend for HostBackend {
@@ -59,6 +60,9 @@ impl ObpBackend for HostBackend {
                     .unwrap_or_else(|| Err("not a fleet verb".into()));
             }
             match command.as_str() {
+                // Both fixtures answer if reached, so the test can distinguish
+                // a refusal at the Fleet entry from a refusal at the peer.
+                "jbots_usage_list" => Ok(json!({ "owner": instance })),
                 "list_miniapps" => {
                     let count = args["request"]["count"].as_u64().unwrap_or(1);
                     let tag = args["request"]["tag"].as_str().unwrap_or_default();
@@ -126,11 +130,15 @@ impl ObpBackend for HostBackend {
     }
 
     fn mesh_capabilities(&self) -> Vec<&'static str> {
-        if self.fleet.get().is_some() {
+        let mut capabilities = if self.fleet.get().is_some() {
             vec![FLEET_V1_CAPABILITY, FLEET_BOTS_V1_CAPABILITY]
         } else {
             Vec::new()
+        };
+        if self.advertises_usage {
+            capabilities.push(crate::client::links::JBOTS_USAGE_CAPABILITY);
         }
+        capabilities
     }
 
     fn fleet_mux(&self) -> Option<Arc<FleetMux>> {
@@ -203,6 +211,9 @@ impl FleetBackend for FakeOwner {
                         paired: true,
                         enabled: true,
                         listener_running: true,
+                        agent_notification: BotNotificationAvailability::WeixinWindow {
+                            last_inbound_ms: crate::now_ms() as i64,
+                        },
                         bound_device_id: Some("bot-a".into()),
                         bound_session_id: Some("s-bot-a".into()),
                         ..openbitfun_product_domains::fleet::FleetBotChannel::default()
@@ -343,6 +354,7 @@ async fn host_with(
         hub: Arc::clone(&hub),
         fleet: OnceLock::new(),
         instance: OnceLock::new(),
+        advertises_usage: id == "usage-new",
     });
     let mut options = ObpServerOptions::new(dir.path().join("obp"));
     options.loopback_port = 0;
@@ -443,6 +455,69 @@ async fn navigator_until(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Reusing the index link across a process restart must not suppress hints
+/// until the new peer catches up with the old process's event sequence.
+#[tokio::test]
+async fn index_link_receives_low_sequence_digest_after_peer_restart() {
+    async fn next_event(sub: &mut FleetPeerSubscription, name: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match sub.signals.recv().await.expect("index subscription closed") {
+                    FleetPeerSignal::Event { event, payload } if event == name => return payload,
+                    FleetPeerSignal::Closed { reason } => panic!("index link closed: {reason}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {name} on the index link"))
+    }
+
+    let ports: Ports = Arc::default();
+    let old = host_with("owner", vec![], None, &ports).await;
+    let links = PeerLinks::new(Arc::new(PortConnector {
+        dialer: MeshDialer {
+            connector: Arc::new(LoopbackConnector),
+            authority: Arc::new(SharedKey("controller".into())),
+        },
+        ports: Arc::clone(&ports),
+    }));
+    let transport = LinksPeerTransport::new(Arc::clone(&links), Arc::new(FixedPresence(vec![])));
+    let mut sub = transport.subscribe_index("owner").await.unwrap();
+    for _ in 0..100 {
+        old.hub.publish("test://unrelated", json!({}));
+    }
+    let old_seq = old
+        .hub
+        .publish(FLEET_DIGEST_CHANGED_EVENT, json!({ "revision": 20 }));
+    assert_eq!(
+        next_event(&mut sub, FLEET_DIGEST_CHANGED_EVENT).await["revision"],
+        20
+    );
+
+    // Same device, fresh server instance. Let the restart notice arrive
+    // before the first live digest hint, as on a quiet, newly started host.
+    let new = host_with("owner", vec![], None, &ports).await;
+    old.fleet.shutdown();
+    old.server.shutdown();
+    assert_eq!(
+        next_event(&mut sub, EVENTS_DROPPED_EVENT).await["reason"],
+        "backend_restarted"
+    );
+    let new_seq = new
+        .hub
+        .publish(FLEET_DIGEST_CHANGED_EVENT, json!({ "revision": 2 }));
+    assert!(new_seq < old_seq);
+    assert_eq!(
+        next_event(&mut sub, FLEET_DIGEST_CHANGED_EVENT).await["revision"],
+        2
+    );
+
+    links.disconnect_all().await;
+    new.fleet.shutdown();
+    new.server.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -603,6 +678,70 @@ async fn new_route_recovers_a_stalled_authenticated_link() {
         json!({"published":1})
     );
     links.disconnect_all().await;
+    new.fleet.shutdown();
+    new.server.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_usage_list_negotiates_the_target_mesh_capability() {
+    use crate::client::links::JBOTS_USAGE_CAPABILITY;
+
+    let ports: Ports = Arc::default();
+    let old = host("usage-old", "usage-new", &ports).await;
+    let new = host("usage-new", "usage-old", &ports).await;
+    let via_old = connect("usage-client-old", &old, None).await;
+    let via_new = connect("usage-client-new", &new, None).await;
+    assert!(via_new.hello()["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(JBOTS_USAGE_CAPABILITY)));
+    assert!(!via_new.hello()["hostCapabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(JBOTS_USAGE_CAPABILITY)));
+    let ready = |navigator: &FleetNavigator| {
+        navigator.devices.len() == 2
+            && navigator
+                .devices
+                .iter()
+                .all(|device| !device.workspaces.is_empty())
+    };
+    for (entry, target, supported) in [
+        (&via_old, "usage-new", true),
+        (&via_new, "usage-old", false),
+    ] {
+        let navigator = navigator_until(entry, ready).await;
+        let peer = navigator
+            .devices
+            .iter()
+            .find(|d| d.device_id == target)
+            .unwrap();
+        assert_eq!(
+            peer.host_capabilities
+                .iter()
+                .any(|key| key == JBOTS_USAGE_CAPABILITY),
+            supported
+        );
+        let answer = entry
+            .call(
+                "fleet_call",
+                json!({"request": {"target": target, "command": "jbots_usage_list",
+                    "args": {"request": {"action": "list"}}}}),
+            )
+            .await;
+        if supported {
+            assert_eq!(answer.unwrap()["owner"], new.server.instance_id());
+        } else {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code, -32000);
+            assert_eq!(
+                error.message,
+                "unsupported_in_native_host: jbots_usage_list"
+            );
+        }
+    }
+    old.fleet.shutdown();
+    old.server.shutdown();
     new.fleet.shutdown();
     new.server.shutdown();
 }
@@ -1115,6 +1254,7 @@ async fn a_local_only_fleet_runs_its_own_commands_and_refuses_other_devices() {
         hub: Arc::clone(&hub),
         fleet: OnceLock::new(),
         instance: OnceLock::new(),
+        advertises_usage: false,
     });
     backend.instance.set("inst-local".into()).unwrap();
     let fleet = FleetHost::start_local(
@@ -1207,6 +1347,7 @@ async fn fleet_call_without_a_fleet_runs_here_and_refuses_elsewhere() {
         hub: EventHub::new(16),
         fleet: OnceLock::new(),
         instance: OnceLock::new(),
+        advertises_usage: false,
     };
     let args = |target: Option<&str>, command: &str| {
         let mut request = json!({ "command": command, "args": { "request": { "count": 0 } } });
@@ -1385,6 +1526,19 @@ async fn fleet_bots_projection_migration_rollback_and_force_unbind() {
         .unwrap();
     assert_eq!(wx.state, FleetBotState::Listening);
     assert_eq!(wx.owner_device_id.as_deref(), Some("mac"));
+    // A legacy listening channel does not advertise the new payload.
+    assert!(view.notification_target(crate::now_ms() as i64).is_none());
+    assert!(fleet
+        .bot_deliver(BotChannelDeliverRequest {
+            bot_type: "weixin".into(),
+            chat_id: None,
+            payload: BotChannelDeliveryPayload::AgentNotification {
+                text: "done".into()
+            },
+        })
+        .await
+        .is_err());
+    assert!(calls.lock().unwrap().is_empty());
     let tg = view
         .channels
         .iter()
@@ -1496,6 +1650,34 @@ async fn fleet_bots_projection_migration_rollback_and_force_unbind() {
         .unwrap();
     assert!(delivered.delivered);
     assert_eq!(delivered.owner_device_id.as_deref(), Some("bot-b"));
+
+    let mut received = b.hub.subscribe(None);
+    let bots = a.fleet.bots();
+    let target = bots
+        .notification_target(crate::now_ms() as i64)
+        .expect("peer notification support");
+    let notification = BotChannelDeliverRequest {
+        bot_type: target.bot_type.clone(),
+        chat_id: target.chat_id.clone(),
+        payload: BotChannelDeliveryPayload::AgentNotification {
+            text: "Build finished".into(),
+        },
+    };
+    let ack = a.fleet.bot_deliver(notification.clone()).await.unwrap();
+    assert!(ack.delivered);
+    assert_eq!(ack.owner_device_id.as_deref(), Some("bot-b"));
+    let pushed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            for event in received.next_batch(32).await.events {
+                if event.event == "test://bot-delivered" {
+                    return event.payload.clone();
+                }
+            }
+        }
+    })
+    .await
+    .expect("notification reached the remote owner");
+    assert_eq!(pushed, serde_json::to_value(notification).unwrap());
 
     // Pushing to an unconnected channel degrades loudly with `bot_channel_offline`.
     let offline_err = a

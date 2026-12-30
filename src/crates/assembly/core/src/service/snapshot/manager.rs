@@ -257,6 +257,39 @@ impl SnapshotManager {
         }))
     }
 
+    #[cfg(feature = "remote-connect")]
+    pub async fn attach_transcript_changes(
+        &self,
+        view: &mut crate::SessionTranscriptView,
+        indices: &std::collections::BTreeSet<usize>,
+    ) -> SnapshotResult<()> {
+        let service = self.snapshot_service.read().await;
+        let core = service.get_snapshot_core().await;
+        core.attach_transcript_changes(view, indices).await
+    }
+
+    pub async fn recorded_patch_before(
+        &self,
+        session_id: &str,
+        file_path: &str,
+        first_id: &str,
+        last_id: &str,
+        max_turn_exclusive: Option<usize>,
+    ) -> SnapshotResult<serde_json::Value> {
+        let service = self.snapshot_service.read().await;
+        let core = service.get_snapshot_core().await;
+        let patch = core
+            .recorded_patch_before(
+                Path::new(file_path),
+                session_id,
+                first_id,
+                last_id,
+                max_turn_exclusive,
+            )
+            .await?;
+        Ok(serde_json::json!({ "filePath":file_path, "patch":patch }))
+    }
+
     pub async fn get_operation_diff_before(
         &self,
         session_id: &str,
@@ -1146,7 +1179,7 @@ impl Tool for WrappedTool {
 
         if let Some(prepared) = prepared {
             let complete_started_at = Instant::now();
-            if let Err(error) = prepared
+            match prepared
                 .snapshot_service
                 .complete_file_modification(
                     &prepared.session_id,
@@ -1155,37 +1188,49 @@ impl Tool for WrappedTool {
                 )
                 .await
             {
-                warn!(
-                    "Snapshot completion failed after tool execution; preserving tool result: tool_name={} operation_id={} error={}",
-                    self.name(), prepared.operation_id, error
-                );
-                snapshot_warning = Some(format!(
-                    "The tool completed, but snapshot tracking could not finish: {}. Snapshot review and rollback may be unavailable for this modification. The tool was not repeated; do not repeat it to repair snapshot tracking.",
-                    error
-                ));
-            } else {
-                if let Some(ToolResult::Result {
-                    data: Value::Object(data),
-                    ..
-                }) = results.last_mut()
-                {
-                    // Additive evidence for consumers of persisted tool results;
-                    // legacy, skipped and failed tracking never receive it.
-                    data.insert("snapshot_recorded".into(), Value::Bool(true));
+                Err(error) => {
+                    warn!(
+                        "Snapshot completion failed after tool execution; preserving tool result: tool_name={} operation_id={} error={}",
+                        self.name(), prepared.operation_id, error
+                    );
+                    snapshot_warning = Some(format!(
+                        "The tool completed, but snapshot tracking could not finish: {}. Snapshot review and rollback may be unavailable for this modification. The tool was not repeated; do not repeat it to repair snapshot tracking.",
+                        error
+                    ));
                 }
-                let complete_ms = crate::util::elapsed_ms_u64(complete_started_at);
-                let total_ms = prepared
-                    .intercept_ms
-                    .saturating_add(tool_call_ms)
-                    .saturating_add(complete_ms);
-                debug!(
-                    "File modification tool completed: tool_name={}, operation_id={}, total_ms={}, intercept_ms={}, tool_call_ms={}, complete_ms={}, file_path={}",
-                    self.name(), prepared.operation_id, total_ms, prepared.intercept_ms,
-                    tool_call_ms, complete_ms, prepared.file_path.display()
-                );
+                Ok(summary) => {
+                    if let Some(ToolResult::Result {
+                        data: Value::Object(data),
+                        ..
+                    }) = results.last_mut()
+                    {
+                        // Additive evidence for consumers of persisted tool results;
+                        // legacy, skipped and failed tracking never receive it.
+                        data.insert("snapshot_recorded".into(), Value::Bool(true));
+                        data.insert(
+                            "snapshot_diff".into(),
+                            serde_json::json!({
+                                "operationId": prepared.operation_id,
+                                "filePath": prepared.file_path.to_string_lossy(),
+                                "added": summary.lines_added,
+                                "removed": summary.lines_removed,
+                                "unavailable": summary.unavailable,
+                            }),
+                        );
+                    }
+                    let complete_ms = crate::util::elapsed_ms_u64(complete_started_at);
+                    let total_ms = prepared
+                        .intercept_ms
+                        .saturating_add(tool_call_ms)
+                        .saturating_add(complete_ms);
+                    debug!(
+                        "File modification tool completed: tool_name={}, operation_id={}, total_ms={}, intercept_ms={}, tool_call_ms={}, complete_ms={}, file_path={}",
+                        self.name(), prepared.operation_id, total_ms, prepared.intercept_ms,
+                        tool_call_ms, complete_ms, prepared.file_path.display()
+                    );
+                }
             }
         }
-
         if let Some(warning) = snapshot_warning {
             self.append_snapshot_warning(&mut results, &warning);
         }
@@ -1206,11 +1251,14 @@ impl WrappedTool {
             return Ok(());
         }
 
+        let Some(binding) = context.workspace.as_ref() else {
+            return Ok(());
+        };
         let raw_path = self
             .extract_file_path(input, context)
             .map_err(|error| crate::util::errors::OpenBitFunError::Tool(error.to_string()))?;
         let resolved = context.resolve_tool_path(raw_path.to_string_lossy().as_ref())?;
-        if resolved.is_runtime_artifact() {
+        if resolved.is_runtime_artifact() || !Self::is_path_within_workspace(&resolved, binding) {
             return Ok(());
         }
         let workspace_fs = context.file_system_for_path(&resolved)?;
@@ -1229,6 +1277,24 @@ impl WrappedTool {
         }
     }
 
+    fn is_path_within_workspace(
+        resolved: &crate::agentic::tools::framework::ToolPathResolution,
+        binding: &crate::agentic::WorkspaceBinding,
+    ) -> bool {
+        if resolved.uses_remote_workspace_backend() {
+            crate::agentic::tools::restrictions::is_remote_posix_path_within_root(
+                &resolved.resolved_path,
+                &binding.root_path_string(),
+            )
+        } else {
+            crate::agentic::tools::restrictions::is_local_path_within_root(
+                std::path::Path::new(&resolved.resolved_path),
+                binding.root_path(),
+            )
+            .unwrap_or(false)
+        }
+    }
+
     /// Prepare tracking without invoking the underlying tool. Only failures in
     /// this stage may safely degrade to execution without a snapshot.
     async fn prepare_file_modification(
@@ -1236,6 +1302,10 @@ impl WrappedTool {
         input: &Value,
         context: &ToolUseContext,
     ) -> crate::util::errors::OpenBitFunResult<Option<PreparedFileModification>> {
+        let Some(binding) = context.workspace.as_ref() else {
+            // Workspace-less edits are intentional host operations, not workspace snapshot history.
+            return Ok(None);
+        };
         let session_id = context.session_id.clone().ok_or_else(|| {
             crate::util::errors::OpenBitFunError::Tool(
                 "session_id is required in ToolUseContext".to_string(),
@@ -1248,15 +1318,10 @@ impl WrappedTool {
         };
 
         let resolved = context.resolve_tool_path(raw_path.to_string_lossy().as_ref())?;
-        if resolved.is_runtime_artifact() {
-            // Artifacts belong to controller storage, not workspace history.
+        if resolved.is_runtime_artifact() || !Self::is_path_within_workspace(&resolved, binding) {
+            // Artifacts and explicit out-of-workspace edits are outside workspace snapshot history.
             return Ok(None);
         }
-        let binding = context.workspace.as_ref().ok_or_else(|| {
-            crate::util::errors::OpenBitFunError::Tool(
-                "workspace is required in ToolUseContext for snapshot tracking".into(),
-            )
-        })?;
         let workspace_fs = context.file_system_for_path(&resolved)?;
         let runtime_context = context.ensure_current_workspace_runtime().await?;
         let snapshot_manager = get_or_create_snapshot_manager_with_workspace(
@@ -1761,6 +1826,9 @@ mod tests {
             data.get("snapshot_recorded"),
             Some(&serde_json::Value::Bool(true))
         );
+        assert_eq!(data["snapshot_diff"]["operationId"], "snapshot-write-call");
+        assert_eq!(data["snapshot_diff"]["added"], 1);
+        assert_eq!(data["snapshot_diff"]["removed"], 0);
         assert_eq!(result_for_assistant.as_deref(), Some("Mutation applied"));
         assert_eq!(
             tool.render_result_for_assistant(&input),

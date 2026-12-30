@@ -61,8 +61,8 @@ Customize one-click post-coding Quick actions (Commit, Create PR, or custom prom
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“工具与集成 → 自动化”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Tools & Integrations → Automation
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 执行」并滚动到「快捷操作」与「Agent Hooks」区块
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, go to Device → Execution, and scroll to Quick actions and Agent Hooks
 2. 在上方“快捷动作”区块开关或编辑内置的提交 / 创建 PR 动作，或点击新增自定义编码后快捷按钮
    Under Quick actions, toggle or customize built-in Commit / Create PR prompts, or add your own post-coding action buttons
 3. 在下方“事件 Hooks”区块确认“启用 Hooks”总开关；若需编辑个人规则，修改用户配置目录下的 `config/hooks.json` 即可即时热重载
@@ -70,7 +70,7 @@ Customize one-click post-coding Quick actions (Commit, Create PR, or custom prom
 4. 若当前仓库带有 `.openbitfun/config/hooks.json`，请先审阅文件内容确认安全，再按需开启“启用项目 Hook 文件”
    If a repository includes `.openbitfun/config/hooks.json`, inspect its commands first and only then turn on Enable project hook files
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 工具与集成 → 自动化 / Settings (⌘, / Ctrl+,) → Tools & Integrations → Automation (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 执行（快捷操作与 Agent Hooks 区块） / Settings (⌘, / Ctrl+,) → Device → Execution (Quick actions & Agent Hooks sections) (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

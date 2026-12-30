@@ -39,6 +39,7 @@ import {
   createSessionInWorkspace,
 } from "./state";
 import { SessionsScene } from "./scenes/SessionsScene";
+import { SessionKeyboardRoot } from "./ui/SessionKeyboard";
 import { DeviceSidebarTree } from "./ui/deviceSidebar";
 import { IconButton, TooltipBubble } from "./ui/primitives";
 import { WindowsChromeTitleBar } from "./ui/titleBar";
@@ -148,7 +149,7 @@ export function CompactChatSurface(props: {
   };
 
   return (
-    <View
+    <SessionKeyboardRoot
       testID="compact-chat-surface"
       accessibilityLabel="compact-chat-surface"
       style={{
@@ -248,7 +249,7 @@ export function CompactChatSurface(props: {
           </Scroll>
         </If>
       </View>
-    </View>
+    </SessionKeyboardRoot>
   );
 }
 

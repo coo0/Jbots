@@ -150,7 +150,7 @@ Runtime 接口，不经过对外能力接口，也不经过公开语言 SDK pack
 当前外部 Subagent 输入切片落实了上述边界：`contracts/product-domains` 只定义来源无关的 Subagent contribution、
 来源、兼容状态、摘要和冲突契约；OpenCode adapter 独立维护本生态来源与字段语义；`ExternalSourceControlPlane` 隔离 provider
 失败并发布不可变候选；现有 AgentRegistry/Task 归属模块再解析模型、工具、权限上限和同名路由。产品主体不读取
-OpenCode 类型，也不通过统一 agent JSON 理解未来 Codex/Claude Code。
+OpenCode 类型，也不通过统一 agent JSON 理解已接入的同级 Codex/Claude Code 适配器或未来其他生态。
 
 新的外部 Subagent 调用在执行前取得现有运行租约，固定 `runtime_agent_key` 和模型绑定；前台或后台调用
 都持有该 lease 到结束。来源更新或撤下只改变后续调用，已接受调用继续使用启动时固定的 prompt/model/tool；安全策略收紧
@@ -160,7 +160,10 @@ OpenCode 类型，也不通过统一 agent JSON 理解未来 Codex/Claude Code�
 当前外部来源控制能力进一步落实了内部宿主共享边界：Command、Tool、Subagent、MCP 的调用内容、审批与冲突仍归各自
 归属模块；`ExternalSourceControlPlane` 只统一有限的来源刷新、provider 隔离和旧结果拒绝；
 `ExternalSourceControlSnapshotV1` 只包含 discovery/desired/review/runtime/support、Host 能力、诊断和恢复动作。
-Desktop、TUI 和 Peer 发送同一组固定控制动作，Server 只返回相同 DTO 的只读视图。该 DTO 是当前产品宿主契约，
+Desktop、TUI 和 Peer 发送同一组固定控制动作；目标态下 Server 只返回相同 DTO 的只读视图（App Server 已注册
+external-source schema 与 handler，Embedded TUI 注入 management owner 后可调用，但通用 Server `/ws` 当前尚未注入
+绑定可信工作区的 management owner，请求会返回类型化 `unsupported`，不能把通用 Server 只读投影列为已交付）。该 DTO
+是当前产品宿主契约，
 不是公共插件 SDK；没有独立仓库外消费方和版本策略前，不扩张为外部宿主 adapter 的通用接口。
 
 对外能力接口不等于公开 OpenBitFun Agent SDK。前者只为一个外部宿主暴露当前场景需要的最小能力子集；后者通过
@@ -291,8 +294,8 @@ observed    UI、SDK 和遥测看到的只读视图
 - 查询、健康检查和明确允许重复执行的准备步骤可以在有限次数等待后重试。
 - 工具写入、发送消息、删除、支付、发布、外部变更和未知副作用默认不自动重放。
 - 每次调用带稳定请求身份和当前能力版本；接收方用请求身份去重，但不承诺跨所有外部系统只执行一次。
-- `process-lost`、网络断开或宿主超时只说明结果未知，不能直接推导为“未执行”；当前独立脚本 worker 可以继续使用
-  已有的 `worker-lost` 窄错误码。
+- `process_lost`、网络断开或宿主超时只说明结果未知，不能直接推导为“未执行”；当前独立脚本 worker 可以继续使用
+  已有的 `external_tool.worker_lost` 窄错误码。
 - 失败回退不能绕过权限拒绝、用户取消、组织上限或明确不支持。
 
 ## 6. 冲突识别与确定性解析
@@ -368,7 +371,7 @@ observed    UI、SDK 和遥测看到的只读视图
 - outcome、类型化错误、是否可重试、是否可能已产生副作用。
 - payload 或 artifact reference，以及隐私/脱敏分类。
 
-外部来源控制错误已经统一提供 `code/stage/retryable/correlation/causation/recoveryActions`，供 GUI、TUI、
+外部来源控制错误已经统一提供 `code/detail/stage/retryable/correlationId/causationId/recoveryActions`，供 GUI、TUI、
 Peer 和 Server 做一致映射；用户文案仍归各宿主，不能解析 `detail` 控制流程。当前实现只使用有界结构化日志，不据此
 宣称公共事件或完整产品分析打点已经固定；后续指标应复用 operation、运行版本和 stage 等已有身份，不能另建权威状态。
 
@@ -481,7 +484,8 @@ Agent SDK 负责语言 API 与 callback 通信；两者都不能建立私有 Hoo
 
 - 同一事实出现第二个写入模块，或 adapter 开始保存内核权威状态。
 - 新增无当前调用方的 DTO、trait、registry、事件 taxonomy 或配置格式。
-- 为一个宿主特例修改通用内核语义，或让兄弟 adapter 互相依赖。
+- 为一个宿主特例修改通用内核语义，或让兄弟 adapter 互相依赖（经核心边界规则放行的同格式只读会话存储协议复用例外除外，
+  如 `zcode-adapter` 复用 `opencode-adapter` 的只读 SQLite 协议实现，见 `scripts/core-boundaries/rules/crate-rules.mjs`）。
 - 无法解释权限上限、取消、副作用结果、成本或用户恢复动作。
 - 只有静态解析、单测或编译成功，却把能力标记为可用或兼容。
 - 单项能力扩大需要同时改 Runtime、插件协议、所有入口、权限系统和 UI。

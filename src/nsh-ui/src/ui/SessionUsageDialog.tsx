@@ -26,7 +26,13 @@ type TokenBreakdown = TokenCounts & {
   cacheCoverage?: string;
   cacheHitRate?: number | null;
 };
-type ModelUsage = TokenCounts & { modelId: string; callCount: number };
+type ModelUsage = TokenCounts & {
+  modelId: string;
+  callCount: number;
+  cachedTokens?: number | null;
+  cacheCoverage?: string;
+  cacheHitRate?: number | null;
+};
 
 type UsageReport = {
   tokens?: TokenBreakdown;
@@ -141,9 +147,20 @@ export function SessionUsageDialog() {
               style={{ height: Math.min(dialog()?.models?.length ?? 0, 5) * modelRowHeight() }}>
               {model => <View style={{ minHeight: modelRowHeight(), justifyContent: "center", paddingHorizontal: space.md }}>
                 <Text style={{ ...textStyle("label"), numberOfLines: 1, textOverflow: "ellipsis" }}>{model().modelId}</Text>
-                <Text style={textStyle("caption", { tabular: true })}>{tr("settings.usage.summaryRequestsTokens", {
-                  requests: countLabel(model().callCount), tokens: countLabel(model().totalTokens),
-                })}</Text>
+                <Text style={textStyle("caption", { tabular: true })}>
+                  {(() => {
+                    const summary = tr("settings.usage.summaryRequestsTokens", {
+                      requests: countLabel(model().callCount),
+                      tokens: countLabel(model().totalTokens),
+                    });
+                    const rate = model().cacheHitRate;
+                    if (typeof rate === "number" && Number.isFinite(rate)) {
+                      const clamped = Math.min(1, Math.max(0, rate));
+                      return `${summary} · ${tr("settings.usage.cacheBadge", { rate: formatPercent(clamped, 1) })}`;
+                    }
+                    return summary;
+                  })()}
+                </Text>
               </View>}
             </List>
           </ConfigSection>

@@ -3,33 +3,31 @@
 id: setting.application.pet
 kind: setting
 category: application
-title_zh: "宠物与助手"
-title_en: "Pet & assistant"
+title_zh: "桌面形象"
+title_en: "Desktop avatar"
 ---
 
-# 宠物与助手 / Pet & assistant
+# 桌面形象 / Desktop avatar
 
 > 设置 / Setting
 
-按序配置客户端免提实时语音通话、桌面智能体宠物角色与 Petdex 包，以及桌面小卡片开关与 Windows 桌面固定。
+在桌面端开关像素智能体宠物伙伴、切换内置角色或导入 Petdex 自定义包，以及管理桌面实时小卡片总开关。
 
-Configure client-wide hands-free realtime voice calls, your desktop pet mascot and Petdex character packs, and desktop cards with Windows desktop-layer pinning.
+Toggle the desktop agent pet companion, switch built-in characters or import custom Petdex packs, and control the desktop cards master switch on desktop hosts.
 
 ## 适用场景 / When to use it
 
-- 手头正翻看纸质资料或双屏调试不便打字，在页面顶部配好实时语音通话后点右下角“Hello”，直接动嘴让语音助手进项目查进展、跑任务并语音播报结果。
-  - Configure Realtime Voice Call at the top of the page once, click the bottom-right Hello button, and talk hands-free while the voice assistant enters projects, runs tasks, and speaks concise updates.
-- 写代码累了想换个桌面陪伴形象，导入自定义 Petdex `.zip` 包（或让智能体直接加载 `/path/to/pet` 文件夹），也可以在录屏演示前一句话暂时隐藏桌面宠物与小卡片。
-  - Swap your desktop companion by importing a Petdex `.zip` package in the UI (or giving a `/path/to/pet` folder path to the Agent), or hide both the pet and desktop cards before a clean screen share.
-- 在 Windows 上摆了几张倒计时、待办或指标小卡片，开启单卡“固定到桌面”让它们稳稳贴在桌面图标层上方、普通应用窗口下方，看桌面时一眼扫到却绝不挡窗口。
-  - On Windows, pin specific countdown, checklist, or metric cards to the desktop layer so they sit neatly above desktop icons and behind regular app windows.
+- 写代码时想换个桌面陪伴形象：在此页导入自定义 Petdex `.zip` 包（或直接让智能体加载本地角色目录），演示或录屏前随时一键隐藏。
+  - Personalize your workspace companion by importing a custom Petdex `.zip` archive (or asking an agent to import a local folder), and hide it before screen sharing.
+- 桌面上摆了几张待办、倒计时或监控小卡片：录屏前一键关闭「启用桌面小卡片」即可全部隐藏，演示完再打开，原有卡片完整恢复。
+  - Hide all live desktop cards in one toggle before a presentation without deleting them—turn the switch back on afterward to bring them back.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 配置客户端实时语音通话开关、火山引擎 API Key 与播报音色
-  - Configure client-wide realtime voice calls, Volcengine API key, and voice ID
-  - 说明：位于本页最上方：填写本机专属的火山引擎实时语音 API Key（仅保存在当前客户端，绝不转发到远程工作区或 Peer 主机），可自定义音色（默认 Jupiter 女声），开启后通过右下角“Hello”按钮发起免提语音协作。
-  - Why & how: Located at the top of Pet & assistant: enter your Volcengine Realtime Voice API key (stored strictly on this local client and never sent to remote workspaces or peer hosts), customize the voice ID (Jupiter female voice by default), and launch hands-free calls from the bottom-right Hello button.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 实时语音通话配置（2.0 NSH 界面未展示，仅兼容保留）
+  - Realtime voice call config (not shown in 2.0 NSH UI; compatibility only)
+  - 说明：旧版实时语音配置在升级时宽容保留，但 OpenBitFun 2.0 的「偏好设置 → 桌面形象」页不展示语音通话配置表单。
+  - Why & how: Legacy realtime voice config is preserved tolerantly on upgrade, while Settings → Preferences → Desktop avatar in 2.0 displays pet and desktop cards only.
 - **智能体可直接控制 / Direct Agent control** · 整体启用或隐藏桌面智能体宠物
   - Enable or hide the desktop agent pet companion
   - 说明：默认开启。关闭后会隐藏独立桌面宠物窗口，但你已导入的角色包与偏好都会完整保留，随时可重新唤出。
@@ -53,14 +51,14 @@ Configure client-wide hands-free realtime voice calls, your desktop pet mascot a
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“应用与界面 → 宠物与助手”
-   Open Settings (⌘, / Ctrl+,) and go to Application & Interface → Pet & assistant
-2. 在顶部“实时语音通话”区按需开启语音通话、录入本机火山引擎 API Key 并设置音色
-   At the top under Realtime Voice Call, toggle voice calls, enter your local Volcengine API key, and set your preferred voice ID
-3. 向下在“桌面宠物”区开关伙伴或导入 `.zip` 角色包，并在底部“桌面小卡片”区管理卡片总开关与 Windows 桌面固定
-   Scroll down to Desktop Pet (toggle visibility, switch characters, or import a `.zip` pack) and Desktop Cards (master switch and Windows desktop pinning)
+1. 打开设置（⌘, / Ctrl+,），进入「偏好设置 → 桌面形象」
+   Open Settings (⌘, / Ctrl+,) and go to Preferences → Desktop avatar
+2. 开启桌面伙伴开关，在角色网格中点选内置形象，或点击「导入」选择本地 Petdex `.zip` 角色包
+   Turn on the desktop pet switch, pick a built-in character from the grid, or click Import to add a local Petdex `.zip` pack
+3. 在下方切换「启用桌面小卡片」总开关，决定是否允许智能体在桌面展示实时小卡片
+   Toggle Desktop cards below to enable or hide live agent cards on your desktop
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 应用与界面 → 宠物与助手 / Settings (⌘, / Ctrl+,) → Application & Interface → Pet & assistant (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 偏好设置 → 桌面形象 / Settings (⌘, / Ctrl+,) → Preferences → Desktop avatar (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -90,12 +88,12 @@ Configure client-wide hands-free realtime voice calls, your desktop pet mascot a
 
 ## 实用贴士 / Good to know
 
-- “实时语音通话”位于本页顶部，而聊天输入框里的“本地离线语音转文字（听写）”位于“输入与交互”页——两者互不干扰，可按需分别开启。
-  - Client-wide Realtime Voice Call sits right at the top of Pet & assistant, whereas composer dictation (local SenseVoice / Qwen3-ASR speech-to-text) lives in Input & Interaction — you can use either or both.
-- 实时语音通话的 API Key 只存放在你当前这台控制端电脑上，即使连接了 SSH 远程工作区或同账号其他设备也不会外发。
-  - Your Realtime Voice API key stays strictly on this local controller device and is never forwarded to SSH remote workspaces or peer devices.
-- 关闭“启用桌面小卡片”不会清空已有卡片；等演示或录屏结束重新打开开关，原来的卡片会按原尺寸和位置回来。
-  - Turning off Enable Desktop Cards never deletes existing cards; toggle it back on after your meeting and every card returns in place.
+- 在手机或浏览器访问 OpenBitFun 时，本页会显示「仅桌面端」说明；若想查看某台桌面主机上已创建的桌面小卡片，可打开「资源库 → 空间 → 卡片」。
+  - On phones and browsers this page displays a "Desktop only" note; to inspect a desktop host’s live cards remotely, open Library → Spaces → Cards.
+- 关闭「启用桌面小卡片」不会清空已有卡片记录；重新开启后会按原内容恢复。
+  - Turning off Desktop cards hides existing cards without erasing them—re-enabling restores them.
+- 删除某个已导入的自定义 Petdex 包时，系统会自动回退到内置角色，不会出现空白或报错。
+  - Removing an imported custom Petdex pack automatically falls back to a built-in character without breaking the companion window.
 
 关联条目 / Related: `feature.desktop-pet`, `feature.voice-input`, `setting.application.input`
 

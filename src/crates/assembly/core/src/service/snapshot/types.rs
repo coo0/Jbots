@@ -64,6 +64,9 @@ pub struct DiffSummary {
     pub lines_added: usize,
     pub lines_removed: usize,
     pub lines_modified: usize,
+    /// A binary, missing or over-budget source is not an empty file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
 }
 
 /// Line-level diff stats for a session file (badge / toolbars), without full file contents.
@@ -89,6 +92,10 @@ pub struct TurnFileChangeSummary {
     /// `create`, `modify`, `delete`, or `rename`.
     pub change_kind: String,
     pub operation_id: String,
+    #[serde(default)]
+    pub first_operation_id: Option<String>,
+    #[serde(default)]
+    pub stats_unavailable: bool,
 }
 
 /// File modification status

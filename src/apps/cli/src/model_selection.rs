@@ -1,7 +1,13 @@
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Result};
-use openbitfun_core::service::config::AIConfig;
+use openbitfun_core::service::config::{
+    get_global_config_service,
+    settings_mutations::{preview_request_url, stored_request_url},
+    AIConfig, AIModelConfig,
+};
+use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
+use openbitfun_core_types::ai::opencode;
 use openbitfun_core_types::model::{
     ModelListProjection, ModelMutation, ModelSummary, SecretUpdate,
 };
@@ -91,22 +97,64 @@ pub(crate) fn tui_model_display_name(models: &[ModelSummary], model_id: &str) ->
         .map(|item| item.display_name())
 }
 
+pub(crate) async fn update_model(model_id: &str, mutation: ModelMutation) -> Result<()> {
+    anyhow::ensure!(
+        mutation.id == model_id,
+        "Model update identity does not match the request target"
+    );
+    get_global_config_service()
+        .await?
+        .update_config("ai.models", |models: &mut Vec<AIModelConfig>| {
+            apply_model_edit(models, mutation)
+        })
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
+// Merge fields absent from the CLI form against the row under the config write lock.
+fn apply_model_edit(models: &mut [AIModelConfig], mutation: ModelMutation) -> OpenBitFunResult<()> {
+    let existing = models
+        .iter_mut()
+        .find(|model| model.id == mutation.id)
+        .ok_or_else(|| {
+            OpenBitFunError::config(format!("AI model '{}' was not found", mutation.id))
+        })?;
+    *existing = model_from_mutation(mutation, Some(existing.clone()))
+        .map_err(|error| OpenBitFunError::validation(error.to_string()))?;
+    Ok(())
+}
+
 pub(crate) fn model_from_mutation(
     mutation: ModelMutation,
-    existing: Option<openbitfun_core::service::config::AIModelConfig>,
-) -> Result<openbitfun_core::service::config::AIModelConfig> {
+    existing: Option<AIModelConfig>,
+) -> Result<AIModelConfig> {
     let current = existing.unwrap_or_default();
+    let mut base_url = mutation.base_url;
+    let request_url = if current.base_url == base_url && current.provider == mutation.provider {
+        // Only discard a saved URL tied to the old model name. The runtime derives
+        // the new endpoint when absent; explicit gateway overrides stay intact.
+        current.request_url.filter(|url| {
+            current.model_name == mutation.model_name
+                || *url != preview_request_url(&base_url, &mutation.provider, &current.model_name)
+                || *url == preview_request_url(&base_url, &mutation.provider, &mutation.model_name)
+        })
+    } else if let Some(route) = opencode::resolve(&base_url, &mutation.provider) {
+        base_url = route.base_url;
+        Some(route.request_url)
+    } else {
+        Some(stored_request_url(&base_url, &mutation.provider))
+    };
     let api_key = secret_update_value(mutation.api_key, Some(current.api_key));
     let custom_headers = headers_update(mutation.custom_headers, current.custom_headers)?;
     let custom_request_body =
         string_update(mutation.custom_request_body, current.custom_request_body);
-    Ok(openbitfun_core::service::config::AIModelConfig {
+    Ok(AIModelConfig {
         id: mutation.id,
         name: mutation.name,
         provider: mutation.provider,
         model_name: mutation.model_name,
-        base_url: mutation.base_url,
-        request_url: current.request_url,
+        base_url,
+        request_url,
         api_key,
         context_window: mutation.context_window,
         max_tokens: mutation.max_tokens,
@@ -209,6 +257,27 @@ mod tests {
     }
 
     #[test]
+    fn model_name_edit_preserves_overrides_but_rederives_model_specific_urls() {
+        let mutation: ModelMutation = serde_json::from_value(serde_json::json!({
+            "id":"model-1", "name":"Gemini", "provider":"gemini", "modelName":"new",
+            "baseUrl":"https://fixture.invalid", "enabled":true,
+            "inlineThinkInText":false, "skipSslVerify":false
+        }))
+        .unwrap();
+        let mut existing = model_from_mutation(mutation.clone(), None).unwrap();
+        existing.model_name = "old".into();
+        existing.request_url = Some("https://proxy.example/override".into());
+        let edited = model_from_mutation(mutation.clone(), Some(existing.clone())).unwrap();
+        assert_eq!(edited.request_url, existing.request_url);
+
+        existing.request_url =
+            Some("https://fixture.invalid/v1beta/models/old:streamGenerateContent?alt=sse".into());
+        let edited = model_from_mutation(mutation, Some(existing)).unwrap();
+        assert_eq!(edited.model_name, "new");
+        assert_eq!(edited.request_url, None);
+    }
+
+    #[test]
     fn legacy_model_mutation_preserves_channel_selection_and_credentials() {
         let mutation: ModelMutation = serde_json::from_value(serde_json::json!({
             "id":"model-1", "name":"Edited", "provider":"openai", "modelName":"model",
@@ -216,7 +285,8 @@ mod tests {
             "inlineThinkInText":false, "skipSslVerify":false
         }))
         .unwrap();
-        let existing = openbitfun_core::service::config::AIModelConfig {
+        let existing = AIModelConfig {
+            id: "model-1".into(),
             api_key: "synthetic-existing".into(),
             max_images_per_request: Some(3),
             channel_routing: Some(serde_json::from_value(serde_json::json!({"version":1,"fallback_model_ids":["backup"],"manual_channel":"backup"})).unwrap()),
@@ -227,6 +297,29 @@ mod tests {
         assert_eq!(preserved.api_key, existing.api_key);
         assert_eq!(preserved.max_images_per_request, Some(3));
         assert_eq!(preserved.name, "Edited");
+
+        let mut rows = [existing.clone()];
+        rows[0].api_key = "rotated-while-editing".into();
+        apply_model_edit(&mut rows, mutation.clone()).unwrap();
+        assert_eq!(rows[0].api_key, "rotated-while-editing");
+        assert_eq!(rows[0].channel_routing, existing.channel_routing);
+        assert_eq!(rows[0].base_url, "https://fixture.invalid/v1");
+        assert!(apply_model_edit(&mut [], mutation.clone()).is_err());
+        rows[0].request_url = Some("https://proxy.example/override".into());
+        apply_model_edit(&mut rows, mutation.clone()).unwrap();
+        assert_eq!(
+            rows[0].request_url.as_deref(),
+            Some("https://proxy.example/override")
+        );
+        let mut reroute = mutation.clone();
+        reroute.provider = "anthropic".into();
+        reroute.base_url = "https://opencode.ai/inference/openai/v1".into();
+        apply_model_edit(&mut rows, reroute).unwrap();
+        assert_eq!(rows[0].base_url, "https://opencode.ai/inference/anthropic");
+        assert_eq!(
+            rows[0].request_url.as_deref(),
+            Some("https://opencode.ai/inference/anthropic/v1/messages")
+        );
 
         let mut limited = mutation;
         limited.max_images_per_request = Some(Some(5));

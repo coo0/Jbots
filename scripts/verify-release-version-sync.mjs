@@ -2,7 +2,7 @@
 import { readFileSync } from 'fs';
 
 const args = parseArgs(process.argv.slice(2));
-// Native mobile releases are owned by openBitFun/OpenBitFun-Mobile.
+// The Android job projects and verifies the mobile version in a separate checkout.
 const expected = args.version || readJsonVersion('package.json');
 const versions = new Map([
   ['package.json', readJsonVersion('package.json')],

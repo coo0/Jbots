@@ -16,9 +16,14 @@ export function ControlBackground(props: {
   }} />;
 }
 
-/** Editor or input hosted inside a composed control surface. */
+/**
+ * Editor or input hosted inside a composed control surface. Fields hold names,
+ * paths, commands and code, which the platforms' spelling corrections would
+ * rewrite as they are typed (Windows does since NSH 0.11), so they are off, as
+ * they are in NSH's `RichEditor`. A field of prose turns them on.
+ */
 export function FieldInput(props: InputProps) {
-  return <Input {...props} style={[textRecipe("type.label.md"), {
+  return <Input {...props} autoCorrect={props.autoCorrect ?? false} style={[textRecipe("type.label.md"), {
     minWidth: 0, color: token("color.content.primary"), placeholderColor: token("color.field.placeholder"),
     caretColor: token("color.accent.default"),
   }, props.style]} />;

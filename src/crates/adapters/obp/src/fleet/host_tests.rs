@@ -31,6 +31,20 @@ fn row(id: &str, name: &str, kind: Option<&str>, online: bool) -> FleetDirectory
 }
 
 #[test]
+fn a_route_reports_a_latency_only_once_measured() {
+    let latency = |value| {
+        route_of(&peer("desk", "device", Some("direct_ipv4"), value))
+            .unwrap()
+            .latency_ms
+    };
+    assert_eq!(latency(None), None);
+    // A fresh direct connection without a ping sample is not "0 ms away".
+    assert_eq!(latency(Some(0.0)), None);
+    assert_eq!(latency(Some(0.3)), Some(1));
+    assert_eq!(latency(Some(34.6)), Some(35));
+}
+
+#[test]
 fn presence_merges_the_device_network_with_the_directory() {
     let peers = vec![
         peer("self-dev", "device", Some("direct_lan"), Some(0.2)),

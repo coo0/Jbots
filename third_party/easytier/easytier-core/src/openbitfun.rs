@@ -11,8 +11,8 @@
 //! - a join-token registry: a node attaches the current token of its network
 //!   to every handshake it starts (`HandshakeRequest.obf_join_token`);
 //! - a foreign-network admission gate: a relay node consults it for every
-//!   accepted tunnel of a network other than its own, after the handshake and
-//!   before the peer is added. Without a gate, upstream behaviour is unchanged.
+//!   accepted tunnel of a network other than its own, before acknowledging
+//!   a plain handshake. Without a gate, upstream behaviour is unchanged.
 //!
 //! A third registry marks controller-only members (phone app, browser
 //! gateway session): their route info carries `PeerFeatureFlag.obf_controller`
@@ -39,8 +39,23 @@ fn token_key(network_name: &str, hostname: &str) -> String {
     format!("{network_name}\u{0}{hostname}")
 }
 
-fn tokens() -> &'static RwLock<HashMap<String, Vec<u8>>> {
-    static TOKENS: OnceLock<RwLock<HashMap<String, Vec<u8>>>> = OnceLock::new();
+struct JoinToken {
+    bytes: Vec<u8>,
+    expires_at: Option<i64>,
+}
+
+impl JoinToken {
+    fn live(&self) -> bool {
+        self.expires_at.is_none_or(|deadline| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|now| (now.as_secs() as i64) < deadline)
+        })
+    }
+}
+
+fn tokens() -> &'static RwLock<HashMap<String, JoinToken>> {
+    static TOKENS: OnceLock<RwLock<HashMap<String, JoinToken>>> = OnceLock::new();
     TOKENS.get_or_init(Default::default)
 }
 
@@ -48,20 +63,39 @@ fn tokens() -> &'static RwLock<HashMap<String, Vec<u8>>> {
 /// `hostname` of `network_name` carry from now on. Established connections
 /// are unaffected.
 pub fn set_join_token(network_name: &str, hostname: &str, token: Option<Vec<u8>>) {
+    set_join_token_until(network_name, hostname, token, None);
+}
+
+/// Replace the bytes and their issuer-provided Unix deadline atomically.
+pub fn set_join_token_until(
+    network_name: &str,
+    hostname: &str,
+    token: Option<Vec<u8>>,
+    expires_at: Option<i64>,
+) {
     let key = token_key(network_name, hostname);
     let mut tokens = tokens().write().unwrap_or_else(|error| error.into_inner());
     match token {
-        Some(token) if token.len() <= MAX_JOIN_TOKEN_LEN => {
-            tokens.insert(key, token);
+        Some(bytes) if !bytes.is_empty() && bytes.len() <= MAX_JOIN_TOKEN_LEN => {
+            tokens.insert(key, JoinToken { bytes, expires_at });
         }
         Some(_) => {
-            tracing::warn!(network_name, "join token too large; not attached");
+            tracing::warn!(network_name, "invalid join token length; not attached");
             tokens.remove(&key);
         }
         None => {
             tokens.remove(&key);
         }
     }
+}
+
+/// Check before dialing an issuer relay, including after sleep or a clock jump.
+pub fn has_live_join_token(network_name: &str, hostname: &str) -> bool {
+    tokens()
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&token_key(network_name, hostname))
+        .is_some_and(JoinToken::live)
 }
 
 /// The join token handshakes of member `hostname` of `network_name` carry
@@ -71,7 +105,8 @@ pub fn join_token(network_name: &str, hostname: &str) -> Vec<u8> {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .get(&token_key(network_name, hostname))
-        .cloned()
+        .filter(|token| token.live())
+        .map(|token| token.bytes.clone())
         .unwrap_or_default()
 }
 
@@ -174,6 +209,12 @@ pub struct ForeignJoinRequest<'a> {
 pub trait ForeignNetworkAdmission: Send + Sync {
     /// `Err(reason)` refuses the tunnel; the reason is logged, never sent.
     fn admit(&self, request: &ForeignJoinRequest<'_>) -> Result<(), String>;
+
+    /// Older Link clients redial immediately after a close. Only the shared
+    /// relay opts into pacing rejected handshakes.
+    fn refusal_delay(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 fn gate() -> &'static RwLock<Option<Arc<dyn ForeignNetworkAdmission>>> {
@@ -187,20 +228,49 @@ pub fn set_foreign_network_admission(admission: Option<Arc<dyn ForeignNetworkAdm
 }
 
 /// Runs the gate, if one is installed.
-pub(crate) fn admit_foreign_peer(request: &ForeignJoinRequest<'_>) -> Result<(), String> {
+pub(crate) async fn admit_foreign_peer(request: &ForeignJoinRequest<'_>) -> Result<(), String> {
     let admission = gate()
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    match admission {
-        Some(admission) => admission.admit(request),
-        None => Ok(()),
+    let Some(admission) = admission else {
+        return Ok(());
+    };
+    let result = admission.admit(request);
+    if result.is_err() {
+        // Never queue or hold an unbounded number of rejected sockets. The
+        // gate lock has already been released and valid peers skip this path.
+        static PACED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+        let delay = admission.refusal_delay();
+        if !delay.is_zero()
+            && let Ok(_slot) = PACED.try_acquire()
+        {
+            crate::foundation::time::sleep(delay).await;
+        }
     }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expiry_stops_dials_and_handshakes_until_replacement() {
+        let name = "obf-expiry";
+        let host = "x".repeat(64);
+        let live = || has_live_join_token(name, &host);
+        assert!(!live());
+        set_join_token_until(name, &host, Some(b"old".to_vec()), Some(0));
+        assert!(!live());
+        assert!(join_token(name, &host).is_empty());
+        set_join_token_until(name, &host, Some(b"fresh".to_vec()), Some(i64::MAX));
+        assert!(live());
+        assert_eq!(join_token(name, &host), b"fresh");
+        assert!(!has_live_join_token(name, &host[..32]));
+        set_join_token(name, &host, None);
+        assert!(!live());
+    }
 
     #[test]
     fn tokens_are_per_member_and_bounded() {

@@ -3019,9 +3019,17 @@ impl AcpClientService {
         let mut registry = registry.write().await;
         registry.unregister_tools_by_prefix(ACP_TOOL_PREFIX);
 
-        let tools = configs
+        let mut enabled_clients = configs
             .iter()
             .filter(|(_, config)| config.enabled && config.subagent.enabled)
+            .collect::<Vec<_>>();
+        // Deterministic ordering prevents `HashMap` iteration order from
+        // shuffling `acp__*__prompt` declarations in `tools[]` across restarts
+        // or config reloads and invalidating prompt/KV caches.
+        enabled_clients.sort_by(|(left_id, _), (right_id, _)| left_id.cmp(right_id));
+
+        let mut tools = enabled_clients
+            .into_iter()
             .map(|(id, config)| {
                 Arc::new(AcpAgentTool::new(
                     id.clone(),
@@ -3032,6 +3040,7 @@ impl AcpClientService {
                 )) as Arc<dyn openbitfun_core::agentic::tools::framework::Tool>
             })
             .collect::<Vec<_>>();
+        tools.sort_by(|left, right| left.name().cmp(right.name()));
 
         for tool in tools {
             debug!("Registering ACP client tool: name={}", tool.name());

@@ -186,7 +186,17 @@ impl FleetRouter {
 
     /// `fleet_navigator`.
     pub fn navigator(&self, request: FleetNavigatorRequest) -> FleetNavigator {
-        self.index.navigator(request.since_revision)
+        let mut view = self.index.navigator(request.since_revision);
+        for device in &mut view.devices {
+            request.workspace_sort.apply(&mut device.workspaces, |w| {
+                (
+                    w.kind == FleetWorkspaceKind::Assistant,
+                    &w.name,
+                    w.opened_at_ms,
+                )
+            });
+        }
+        view
     }
 
     /// `fleet_prompts`.

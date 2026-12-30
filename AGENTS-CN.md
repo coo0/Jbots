@@ -2,7 +2,7 @@
 
 # AGENTS-CN.md
 
-OpenBitFun 2.0 由 Rust workspace 与一套共享 NSH UI（`src/nsh-ui`）组成，通过多种宿主交付：原生桌面端（`src/apps/desktop-nsh` 进程内加载 `src/apps/desktop`）、CLI/TUI（`src/apps/cli`）、原生移动端（[`src/apps/mobile-nsh`](src/apps/mobile-nsh/README.md)，iOS/Android；旧版 1.x Kotlin/HarmonyOS 应用留在 [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)）、浏览器（加载设备自带的 NSH Web 包）以及服务端（`src/apps/server`、`src/apps/relay-server`）。桌面端已无 Tauri 运行时，也不再用 WebView 承载主 UI。
+OpenBitFun 2.0 由 Rust workspace 与一套共享 NSH UI（`src/nsh-ui`）组成，通过多种宿主交付：原生桌面端（`src/apps/desktop-nsh` 进程内加载 `src/apps/desktop`）、CLI/TUI（`src/apps/cli`）、原生移动端（[`src/apps/mobile-nsh`](src/apps/mobile-nsh/README.md)，iOS/Android/HarmonyOS；旧版 1.x Kotlin/HarmonyOS 应用留在 [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)）、浏览器（加载设备自带的 NSH Web 包）以及服务端（`src/apps/server`、`src/apps/relay-server`）。桌面端已无 Tauri 运行时，也不再用 WebView 承载主 UI。
 
 仓库核心原则：**先保持产品逻辑平台无关，再通过平台适配层对外暴露能力**。
 
@@ -174,7 +174,7 @@ await invokeCommand('your_command', { ... }); // 发送 { request: { ... } }
 
 各场景的具体约束：
 
-- **远程工作区**：每个已注册的后端命令在 Product Operation Registry（[`remote_surface/table.rs`](src/crates/contracts/product-domains/src/remote_surface/table.rs)）中有且只有一行。新行不得使用 `Unaudited`；删除的命令保留 `retired(...)` 行。修改后运行 `pnpm run capabilities:generate`。见 [remote-surface-contract.md](docs/architecture/remote-surface-contract.md)。
+- **远程工作区**：每个已注册的后端命令在 Product Operation Registry（[`remote_surface/table.rs`](src/crates/contracts/product-domains/src/remote_surface/table.rs)）中有且只有一行。新行不得使用 `Unaudited`；需保留线协议兼容记录的已删除命令使用单参数 `retired(id)` 墓碑行（`OperationSurface::Retired`，待不再有受支持对端调用后清理）。修改后运行 `pnpm run capabilities:generate`。见 [remote-surface-contract.md](docs/architecture/remote-surface-contract.md)。
 - **Fleet 与设备路由**：被转发且请求携带 session、workspace 或 terminal id 的命令，需要在 [`remote_surface/fleet_routing.rs`](src/crates/contracts/product-domains/src/remote_surface/fleet_routing.rs) 中有一行 `ByOwner`（由 `pnpm run desktop-nsh:check-dispatch` 校验）。必须留在控制端的命令在注册表行中声明为 `ControllerLocal`；桌面端 peer host、CLI peer host 与 `src/nsh-ui/src/generated/peerSurface.ts` 均由此派生拒绝集合（`pnpm run check:core-boundaries` 拒绝手写清单）。CLI 宿主处理的命令需同时具备处理分支与行内 `cli_peer: HANDLED`（由 `src/apps/cli/src/peer_host/commands/mod.rs` 闭包测试校验）。改动 session、account 或 hydrate 路径前先读 [peer-device-mode.md](docs/architecture/peer-device-mode.md)。
 - **远程控制（IM Bot）**：Bot 通过 `RemoteCommand`（经 Link 的 `obp_remote_command`）与 bot command router / menu 触达会话。新增或迁移会话级能力时，同步扩展这些入口或返回明确的不支持回复。
 - **Dispatch 分离任务**：任务在目标端以 CLI delivery profile 无界面运行，不依赖交互宿主或提交方常驻。新的目标端要求必须通过类型化 capability 协商，不能默认假设。

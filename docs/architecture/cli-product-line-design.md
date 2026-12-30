@@ -225,4 +225,4 @@ CLI 只消费 typed summary 与 typed action：
 | terminal lifecycle | Linux PTY / Windows ConPTY 对应 smoke 或 deterministic fixture |
 | product/packaging | product assembly + archive 双入口和签名/摘要 smoke |
 
-跨共享 Rust owner 的变更最终遵循仓库 `AGENTS.md` 的 workspace 验证矩阵。不能运行的检查必须在 PR 中说明原因、替代证据和剩余风险。
+跨共享 Rust owner 的变更遵循仓库 `AGENTS.md` 的 owner 级聚焦验证规则：在最近 `AGENTS.md` 对应的 owner 上运行覆盖变更的最窄单包、单测试目标与最小 feature 集命令，仅在相关契约变化时补充 `check:repo-hygiene`、`check:github-config` 或 `check:core-boundaries`，不要在本地以 `product-full`、`--all-features` 或全 workspace 验证矩阵作为捷径（大范围构建、workspace 套件、打包与平台矩阵交由 CI 执行，除非变更直接影响这些路径或用于复现 CI 失败）。不能运行的检查必须在 PR 中说明原因、替代证据和剩余风险。

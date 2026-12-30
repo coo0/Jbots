@@ -11,12 +11,14 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { createControllerKeyStore } from '../host.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, 'launcher.js'), 'utf8');
 
-function loadLauncher() {
+function loadLauncher(overrides = {}) {
   const context = vm.createContext({
+    createControllerKeyStore,
     URL,
     URLSearchParams,
     TextEncoder,
@@ -29,6 +31,7 @@ function loadLauncher() {
     clearInterval,
     crypto: globalThis.crypto,
     MessageChannel,
+    ...overrides,
   });
   vm.runInContext(source, context, { filename: 'launcher.js' });
   return context.ObfWebLauncher;
@@ -292,6 +295,75 @@ test('fetchManifestOverE2e completes obp-e2e-v1 handshake and prefers fleet_ui_b
   assert.deepEqual(direct.calls, ['ui_bundle_manifest']);
   assert.equal(direct.resolved.ownerDeviceId, 'desk-1');
   assert.deepEqual([...direct.resolved.holders], ['desk-1']);
+});
+
+function signedInBrowser(existing) {
+  const runtime = loadLauncher({
+    indexedDB: {},
+    createControllerKeyStore: () => ({ existing: async () => existing }),
+  });
+  const window = {
+    location: { href: 'https://super.openbitfun.com/', hash: '' },
+    document: { documentElement: {}, getElementById: () => null },
+    navigator: {},
+    sessionStorage: { setItem() {} },
+    fetch: async () => Response.json({
+      signedIn: true,
+      account: { deviceId: 'web-current' },
+      devices: [{ deviceId: 'desk-1', name: 'Mac', online: true, connectable: true }],
+      entryCandidates: ['desk-1'],
+    }),
+  };
+  return { runtime, window };
+}
+
+test('a stale session cannot open a cached bundle with a missing or different device key', async () => {
+  for (const existing of [null, { deviceId: 'web-other' }]) {
+    const { window, runtime } = signedInBrowser(existing);
+    const result = await new Promise(resolve => runtime.createLauncher(window, state => {
+      if (state.phase !== 'starting') resolve(state);
+    }));
+    assert.equal(result.phase, 'email');
+    assert.equal(result.signedIn, false);
+    assert.match(result.error, /Sign in again/);
+  }
+});
+
+test('a same-URL old worker is updated before a wrapped-key fast handoff', async () => {
+  const { window, runtime } = signedInBrowser({ deviceId: 'web-current', wrapped: true });
+  const bundleId = 'a'.repeat(64);
+  let updates = 0;
+  const worker = controllerPage => ({
+    state: 'activated', addEventListener() {},
+    postMessage(message, [port]) {
+      assert.equal(message.type, 'obf-ui-lookup');
+      port.postMessage({ ok: true, bundleId, controllerPage });
+      port.close();
+    },
+  });
+  const registration = {
+    active: worker(false),
+    async update() {
+      updates++;
+      this.installing = worker(true);
+      this.installing.state = 'installing';
+      this.installing.addEventListener = (_, listener) => {
+        if (this.installing.state !== 'installing') return;
+        setTimeout(() => {
+          this.installing.state = 'activated';
+          this.active = this.installing;
+          listener();
+        }, 0);
+      };
+    },
+  };
+  window.navigator.serviceWorker = { register: async () => registration };
+  const target = await new Promise((resolve, reject) => {
+    window.location.replace = resolve;
+    runtime.createLauncher(window, state => { if (state.error) reject(new Error(state.error)); });
+  });
+  assert.equal(updates, 1);
+  assert.equal(target, `https://super.openbitfun.com/b/${bundleId}/.obf-controller.html?wrapped=1#device=desk-1`);
 });
 
 test('askWorker honors short custom timeout when an older worker ignores obf-ui-lookup', async () => {

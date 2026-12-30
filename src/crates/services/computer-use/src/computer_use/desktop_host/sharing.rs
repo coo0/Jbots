@@ -17,7 +17,29 @@ async fn native_targets() -> Result<Vec<ShareTarget>, String> {
     {
         return Ok(crate::computer_use::windows_list_apps::list_share_targets());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(target_env = "ohos")]
+    {
+        return Ok(Screen::all()?
+            .into_iter()
+            .map(|screen| {
+                let d = screen.display_info;
+                ShareTarget {
+                    selection_id: String::new(),
+                    unavailable_reason: None,
+                    id: crate::computer_use::ohos::display_target(d.id),
+                    pid: None,
+                    window_id: None,
+                    application: "HarmonyOS Desktop".into(),
+                    title: format!("Display {} ({} × {})", d.id, d.width, d.height),
+                    bundle_id: None,
+                    background_pointer: false,
+                    background_semantic: false,
+                    selection_required: true,
+                }
+            })
+            .collect());
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         let mut result = vec![ShareTarget {
             selection_id: String::new(),
@@ -130,6 +152,9 @@ impl NativeComputerUseHost {
             return Err(reason);
         }
         if target.selection_required && mode == ControlMode::Background {
+            #[cfg(target_env = "ohos")]
+            return Err("[BACKGROUND_UNSUPPORTED] Select foreground mode to control the shared HarmonyOS desktop.".into());
+            #[cfg(not(target_env = "ohos"))]
             return Err("[BACKGROUND_UNSUPPORTED] Portal input controls the foreground seat. Select an AT-SPI application for background semantic control, or explicitly choose foreground mode.".into());
         }
         let label = if target.title.is_empty() {
@@ -199,7 +224,14 @@ impl NativeComputerUseHost {
         }
         #[cfg(target_os = "linux")]
         if target.selection_required {
-            crate::computer_use::linux_control::start_session(mode == ControlMode::Foreground)
+            #[cfg(target_env = "ohos")]
+            crate::computer_use::ohos::start_on_display(
+                mode == ControlMode::Foreground,
+                Some(&target.id),
+            )
+            .await?;
+            #[cfg(not(target_env = "ohos"))]
+            crate::computer_use::surface_control::start_session(mode == ControlMode::Foreground)
                 .await?;
             self.screenshot_display(Default::default())
                 .await

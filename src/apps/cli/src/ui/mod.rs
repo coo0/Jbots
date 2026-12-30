@@ -64,6 +64,7 @@ type CliTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 
 pub(crate) struct TerminalGuard {
     terminal: Option<CliTerminal>,
+    mouse_capture: bool,
 }
 
 impl Deref for TerminalGuard {
@@ -85,6 +86,19 @@ impl DerefMut for TerminalGuard {
 }
 
 impl TerminalGuard {
+    pub(crate) fn set_mouse_capture(&mut self, enabled: bool) -> io::Result<()> {
+        if self.mouse_capture == enabled {
+            return Ok(());
+        }
+        if enabled {
+            execute!(self.backend_mut(), EnableMouseCapture)?;
+        } else {
+            execute!(self.backend_mut(), DisableMouseCapture)?;
+        }
+        self.mouse_capture = enabled;
+        Ok(())
+    }
+
     /// Temporarily return the process terminal to normal mode while a blocking
     /// foreground operation (such as an editor) inherits its stdio.
     pub(crate) fn with_restored<T>(&mut self, operation: impl FnOnce() -> T) -> Result<T> {
@@ -102,7 +116,7 @@ impl TerminalGuard {
             drop(resumed);
             return Err(error.into());
         }
-        self.terminal = resumed.terminal.take();
+        *self = resumed;
         Ok(operation_result)
     }
 }
@@ -139,6 +153,7 @@ pub(crate) fn init_terminal() -> Result<TerminalGuard> {
     };
     Ok(TerminalGuard {
         terminal: Some(terminal),
+        mouse_capture: true,
     })
 }
 

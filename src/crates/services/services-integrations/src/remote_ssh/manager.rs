@@ -16,12 +16,14 @@ use crate::remote_ssh::types::{
     SSHConfigLookupResult, SSHConnectionConfig, SSHConnectionResult, SavedConnection, ServerInfo,
 };
 use anyhow::{anyhow, Context};
-use async_trait::async_trait;
+use base64::Engine as _;
 use openbitfun_services_core::{process_manager, product_identity::hidden_data_directory};
 use russh::client::{DisconnectReason, Handle, Handler, Msg};
+use russh::keys::{
+    agent::{client::AgentClient, AgentIdentity},
+    Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+};
 use russh::Sig;
-use russh_keys::key::{KeyPair, PublicKey};
-use russh_keys::PublicKeyBase64;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{File as SftpFile, StatusCode as SftpStatusCode};
@@ -1073,19 +1075,33 @@ impl From<String> for HandlerError {
     }
 }
 
-#[async_trait]
+// russh-keys 0.45 persisted the unpadded SHA-256 digest without OpenSSH's prefix.
+// Keep this representation so known hosts remain readable by older builds too.
+fn ssh_key_fingerprint(key: &PublicKey) -> String {
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .encode(key.fingerprint(HashAlg::Sha256).as_bytes())
+}
+
 impl Handler for SSHHandler {
     type Error = HandlerError;
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        presented: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let server_fingerprint = server_public_key.fingerprint();
+        let PublicKeyOrCertificate::PublicKey {
+            key: server_public_key,
+            ..
+        } = presented
+        else {
+            return Err(HandlerError("SSH host certificates are unsupported".into()));
+        };
+        let server_fingerprint = ssh_key_fingerprint(server_public_key);
 
         // 1. If we have an expected key, verify it matches
         if let Some((ref host, port, ref expected)) = self.expected_key {
-            if expected.fingerprint() == server_fingerprint {
+            let expected_fingerprint = ssh_key_fingerprint(expected);
+            if expected_fingerprint == server_fingerprint {
                 log::debug!("Server key matches expected key for {}:{}", host, port);
                 return Ok(true);
             }
@@ -1093,15 +1109,12 @@ impl Handler for SSHHandler {
                 "Server key mismatch for {}:{}. Expected fingerprint: {}, got: {}",
                 host,
                 port,
-                expected.fingerprint(),
+                expected_fingerprint,
                 server_fingerprint
             );
             return Err(HandlerError(format!(
                 "Host key mismatch for {}:{}: expected {}, got {}",
-                host,
-                port,
-                expected.fingerprint(),
-                server_fingerprint
+                host, port, expected_fingerprint, server_fingerprint
             )));
         }
 
@@ -1258,7 +1271,24 @@ fn parse_proxy_jump_token(value: &str) -> anyhow::Result<(Option<String>, String
     Ok((user, host, port))
 }
 
-fn load_key_pair(auth: &SSHAuthMethod) -> anyhow::Result<Option<KeyPair>> {
+async fn signature_hash(
+    handle: &Handle<SSHHandler>,
+    algorithm: Algorithm,
+) -> anyhow::Result<Option<HashAlg>> {
+    if !algorithm.is_rsa() {
+        return Ok(None);
+    }
+    // Without server-sig-algs use SHA-2. Passing None to russh selects legacy ssh-rsa.
+    Ok(handle
+        .best_supported_rsa_hash()
+        .await?
+        .unwrap_or(Some(HashAlg::Sha256)))
+}
+
+async fn load_key_pair(
+    handle: &Handle<SSHHandler>,
+    auth: &SSHAuthMethod,
+) -> anyhow::Result<Option<PrivateKeyWithHashAlg>> {
     let SSHAuthMethod::PrivateKey {
         key_path,
         passphrase,
@@ -1292,39 +1322,50 @@ fn load_key_pair(auth: &SSHAuthMethod) -> anyhow::Result<Option<KeyPair>> {
             })?
         }
     };
-    russh_keys::decode_secret_key(&key_content, passphrase.as_deref())
-        .map(Some)
-        .map_err(|error| anyhow!("Failed to decode private key '{}': {}", key_path, error))
+    let key = russh::keys::decode_secret_key(&key_content, passphrase.as_deref())
+        .map_err(|error| anyhow!("Failed to decode private key '{}': {}", key_path, error))?;
+    let hash = signature_hash(handle, key.algorithm()).await?;
+    Ok(Some(PrivateKeyWithHashAlg::new(Arc::new(key), hash)))
 }
 
 fn build_ssh_client_config() -> Arc<russh::client::Config> {
-    Arc::new(russh::client::Config {
-        inactivity_timeout: Some(Duration::from_secs(180)),
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 6,
-        preferred: russh::Preferred {
-            kex: std::borrow::Cow::Owned(vec![
-                russh::kex::CURVE25519,
-                russh::kex::CURVE25519_PRE_RFC_8731,
-                russh::kex::DH_G16_SHA512,
-                russh::kex::DH_G14_SHA256,
-                russh::kex::DH_G14_SHA1,
-                russh::kex::DH_G1_SHA1,
-                russh::kex::EXTENSION_SUPPORT_AS_CLIENT,
-                russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
-            ]),
-            key: std::borrow::Cow::Owned(vec![
-                russh_keys::key::ED25519,
-                russh_keys::key::ECDSA_SHA2_NISTP256,
-                russh_keys::key::ECDSA_SHA2_NISTP521,
-                russh_keys::key::RSA_SHA2_256,
-                russh_keys::key::RSA_SHA2_512,
-                russh_keys::key::SSH_RSA,
-            ]),
-            ..russh::Preferred::DEFAULT
+    let mut config = russh::client::Config::default();
+    config.inactivity_timeout = Some(Duration::from_secs(180));
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.keepalive_max = 6;
+    config.preferred.kex = std::borrow::Cow::Owned(vec![
+        russh::kex::CURVE25519,
+        russh::kex::CURVE25519_PRE_RFC_8731,
+        russh::kex::DH_G16_SHA512,
+        russh::kex::DH_G14_SHA256,
+        russh::kex::DH_G14_SHA1,
+        russh::kex::DH_G1_SHA1,
+        russh::kex::EXTENSION_SUPPORT_AS_CLIENT,
+        russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+    ]);
+    config.preferred.key = std::borrow::Cow::Owned(vec![
+        Algorithm::Ed25519,
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
         },
-        ..Default::default()
-    })
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP521,
+        },
+        Algorithm::Rsa {
+            hash: Some(HashAlg::Sha256),
+        },
+        Algorithm::Rsa {
+            hash: Some(HashAlg::Sha512),
+        },
+        Algorithm::Rsa { hash: None },
+    ]);
+    // Preserve the previous client's last-resort MACs for older SSH hosts.
+    config
+        .preferred
+        .mac
+        .to_mut()
+        .extend([russh::mac::HMAC_SHA1_ETM, russh::mac::HMAC_SHA1]);
+    Arc::new(config)
 }
 
 async fn authenticate_agent_client<R>(
@@ -1332,7 +1373,7 @@ async fn authenticate_agent_client<R>(
     config: &SSHConnectionConfig,
     stage: &str,
     fingerprint: Option<&str>,
-    mut agent: russh_keys::agent::client::AgentClient<R>,
+    mut agent: AgentClient<R>,
 ) -> anyhow::Result<bool>
 where
     R: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1342,16 +1383,31 @@ where
         .await
         .with_context(|| format!("{} could not list SSH agent identities", stage))?;
     let mut matched = 0usize;
-    for key in keys {
-        if fingerprint.is_some_and(|expected| expected != key.fingerprint()) {
+    for identity in keys {
+        let key = identity.public_key();
+        if fingerprint.is_some_and(|expected| {
+            expected.strip_prefix("SHA256:").unwrap_or(expected) != ssh_key_fingerprint(&key)
+        }) {
             continue;
         }
         matched += 1;
-        let (returned_agent, result) = handle
-            .authenticate_future(&config.username, key, agent)
-            .await;
-        agent = returned_agent;
-        if result.with_context(|| format!("{} SSH agent signing failed", stage))? {
+        let hash = signature_hash(handle, key.algorithm()).await?;
+        let result = match identity {
+            AgentIdentity::PublicKey { key, .. } => {
+                handle
+                    .authenticate_publickey_with(&config.username, key, hash, &mut agent)
+                    .await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                handle
+                    .authenticate_certificate_with(&config.username, certificate, hash, &mut agent)
+                    .await
+            }
+        };
+        if result
+            .with_context(|| format!("{} SSH agent signing failed", stage))?
+            .success()
+        {
             return Ok(true);
         }
     }
@@ -1374,7 +1430,7 @@ async fn authenticate_with_agent(
     stage: &str,
     fingerprint: Option<&str>,
 ) -> anyhow::Result<bool> {
-    let agent = russh_keys::agent::client::AgentClient::connect_env()
+    let agent = AgentClient::connect_env()
         .await
         .with_context(|| format!("{} could not connect to SSH_AUTH_SOCK", stage))?;
     authenticate_agent_client(handle, config, stage, fingerprint, agent).await
@@ -1396,7 +1452,7 @@ async fn authenticate_with_agent(
     let stream = ClientOptions::new()
         .open(&pipe)
         .with_context(|| format!("{} could not connect to SSH agent pipe '{}'", stage, pipe))?;
-    let agent = russh_keys::agent::client::AgentClient::connect(stream);
+    let agent = AgentClient::connect(stream);
     authenticate_agent_client(handle, config, stage, fingerprint, agent).await
 }
 
@@ -1423,7 +1479,7 @@ async fn authenticate_keyboard_interactive(
         for round in 0..max_rounds {
             match response {
                 KeyboardInteractiveAuthResponse::Success => return Ok(true),
-                KeyboardInteractiveAuthResponse::Failure => return Ok(false),
+                KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
                 KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
                     let count = prompts.len();
                     if cursor + count > responses.len() {
@@ -1485,13 +1541,13 @@ async fn authenticate_handle(
             SSHAuthMethod::Password { password } => handle
                 .authenticate_password(&config.username, password.clone())
                 .await
-                .map_err(|error| {
-                    anyhow!("{} password authentication failed: {:?}", stage, error)
-                })?,
+                .map_err(|error| anyhow!("{} password authentication failed: {:?}", stage, error))?
+                .success(),
             SSHAuthMethod::PrivateKey {
                 certificate_path, ..
             } => {
-                let key_pair = load_key_pair(&config.auth)?
+                let key_pair = load_key_pair(handle, &config.auth)
+                    .await?
                     .ok_or_else(|| anyhow!("{} private key was not loaded", stage))?;
                 if let Some(certificate_path) = certificate_path
                     .as_deref()
@@ -1499,7 +1555,7 @@ async fn authenticate_handle(
                     .filter(|value| !value.is_empty())
                 {
                     let expanded = shellexpand::tilde(certificate_path);
-                    let certificate = russh_keys::load_openssh_certificate(expanded.as_ref())
+                    let certificate = russh::keys::load_openssh_certificate(expanded.as_ref())
                         .with_context(|| {
                             format!(
                                 "{} failed to load OpenSSH certificate '{}'",
@@ -1507,22 +1563,20 @@ async fn authenticate_handle(
                             )
                         })?;
                     handle
-                        .authenticate_openssh_cert(
-                            &config.username,
-                            Arc::new(key_pair),
-                            certificate,
-                        )
+                        .authenticate_openssh_cert(&config.username, key_pair, certificate)
                         .await
                         .map_err(|error| {
                             anyhow!("{} certificate authentication failed: {:?}", stage, error)
                         })?
+                        .success()
                 } else {
                     handle
-                        .authenticate_publickey(&config.username, Arc::new(key_pair))
+                        .authenticate_publickey(&config.username, key_pair)
                         .await
                         .map_err(|error| {
                             anyhow!("{} public key authentication failed: {:?}", stage, error)
                         })?
+                        .success()
                 }
             }
             SSHAuthMethod::Agent {
@@ -1540,10 +1594,11 @@ async fn authenticate_handle(
                         passphrase: None,
                         certificate_path: None,
                     };
-                    let key_pair = load_key_pair(&fallback)?
+                    let key_pair = load_key_pair(handle, &fallback)
+                        .await?
                         .ok_or_else(|| anyhow!("{} fallback private key was not loaded", stage))?;
                     handle
-                        .authenticate_publickey(&config.username, Arc::new(key_pair))
+                        .authenticate_publickey(&config.username, key_pair)
                         .await
                         .map_err(|error| {
                             anyhow!(
@@ -1552,6 +1607,7 @@ async fn authenticate_handle(
                                 error
                             )
                         })?
+                        .success()
                 }
                 Ok(false) => false,
                 Err(error) => return Err(error),
@@ -1565,7 +1621,8 @@ async fn authenticate_handle(
             SSHAuthMethod::None => handle
                 .authenticate_none(&config.username)
                 .await
-                .map_err(|error| anyhow!("{} none authentication failed: {:?}", stage, error))?,
+                .map_err(|error| anyhow!("{} none authentication failed: {:?}", stage, error))?
+                .success(),
         })
     };
     let authenticated = tokio::time::timeout(
@@ -2431,11 +2488,10 @@ impl SSHConnectionManager {
         let entry = KnownHostEntry {
             host: host.clone(),
             port,
-            key_type: format!("{:?}", key.name()),
-            fingerprint: key.fingerprint(),
+            key_type: format!("{:?}", key.algorithm().as_str()),
+            fingerprint: ssh_key_fingerprint(key),
             public_key: key
-                .public_key_bytes()
-                .to_vec()
+                .to_bytes()?
                 .iter()
                 .map(|b| format!("{:02x}", b))
                 .collect(),
@@ -5760,6 +5816,51 @@ impl SSHConnectionManager {
     ) -> anyhow::Result<Vec<u8>> {
         self.container_read_file_with_progress(connection_id, path, &mut |_, _| true)
             .await
+    }
+
+    /// Docker exec and WSL expose a sequential pipe. Seek on the target using
+    /// portable dd block units and trim only the two boundary blocks here.
+    pub(super) async fn container_read_file_range(
+        &self,
+        connection_id: &str,
+        path: &str,
+        offset: u64,
+        limit: u64,
+    ) -> anyhow::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+
+        const BLOCK: u64 = 64 * 1024;
+        let path = self.resolve_sftp_path(connection_id, path).await?;
+        let skip = offset / BLOCK;
+        let prefix = offset % BLOCK;
+        let count = prefix
+            .checked_add(limit)
+            .context("File range overflow")?
+            .div_ceil(BLOCK);
+        let read_cap = count
+            .checked_mul(BLOCK)
+            .and_then(|bytes| bytes.checked_add(1))
+            .context("File range overflow")?;
+        let command = format!(
+            "[ -f {file} ] || {{ echo 'Workspace path is not a readable regular file' >&2; exit 1; }}; \
+             exec dd if={file} bs={BLOCK} skip={skip} count={count}",
+            file = crate::remote_ssh::shell::quote_arg(&path),
+        );
+        let transport = self.open_workspace_stdio(connection_id, &command).await?;
+        // Read through EOF to observe the command's exit status even when the
+        // last block is full. An oversized reply is a stream error.
+        let mut bytes = Vec::with_capacity(read_cap.min(4 * 1024 * 1024) as usize);
+        ContainerFileReader::from_transport(transport)
+            .take(read_cap)
+            .read_to_end(&mut bytes)
+            .await?;
+        anyhow::ensure!(
+            (bytes.len() as u64) < read_cap,
+            "Unexpected data in workspace file stream"
+        );
+        bytes.drain(..bytes.len().min(prefix as usize));
+        bytes.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(bytes)
     }
 
     pub async fn open_workspace_file_write_new(

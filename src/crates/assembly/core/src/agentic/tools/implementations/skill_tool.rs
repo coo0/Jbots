@@ -13,7 +13,12 @@ use openbitfun_services_core::markdown::expand_prompt_template_arguments_with_na
 use serde_json::{json, Value};
 
 // Use skills module
+use super::skills::core_skills::{
+    append_whiteboard_guidance, VISUALIZE_INSTRUCTIONS, WHITEBOARD_INSTRUCTIONS, WHITEBOARD_KEY,
+};
 use super::skills::{get_skill_registry, render_loaded_skill_for_assistant};
+
+const VISUALIZE_KEY: &str = "user::openbitfun-system::visualize";
 
 /// Skill tool
 pub struct SkillTool;
@@ -105,6 +110,52 @@ impl SkillTool {
             );
         }
         Some(section)
+    }
+
+    pub(crate) async fn visualize_entry(
+        mode: &str,
+    ) -> Option<openbitfun_agent_runtime::skill_agent_snapshot::SkillSnapshotEntry> {
+        use super::skills::mode_overrides::{
+            load_globally_disabled_user_skills, load_user_mode_skill_overrides,
+        };
+        use super::skills::policy::resolve_builtin_default_enabled;
+        if resolve_builtin_default_enabled("visualize", mode) != Some(true) {
+            return None;
+        }
+        let disabled = load_globally_disabled_user_skills()
+            .await
+            .unwrap_or_default();
+        let overrides = load_user_mode_skill_overrides(mode)
+            .await
+            .unwrap_or_default();
+        if disabled
+            .iter()
+            .chain(&overrides.disabled_skills)
+            .any(|s| s == VISUALIZE_KEY)
+        {
+            return None;
+        }
+        Some(Self::visualize_intro())
+    }
+
+    pub(crate) fn visualize_intro(
+    ) -> openbitfun_agent_runtime::skill_agent_snapshot::SkillSnapshotEntry {
+        openbitfun_agent_runtime::skill_agent_snapshot::SkillSnapshotEntry {
+            name: "visualize".into(),
+            description: format!(
+                r#"Show charts, maps, diagrams, mockups and interactive explanations inline in the conversation. Load with Skill(command: "{VISUALIZE_KEY}") unless its instructions are still visible."#
+            ),
+            location: VISUALIZE_KEY.into(),
+        }
+    }
+
+    /// Keep the built-in visual capability visible when the full skill catalog
+    /// is deferred behind FindSkill. The model still loads the full SKILL.md
+    /// only when it chooses the capability.
+    pub(crate) fn core_capability_context_section() -> String {
+        openbitfun_agent_runtime::skill_agent_snapshot::render_full_skill_listing_body(&[
+            Self::visualize_intro(),
+        ])
     }
 }
 
@@ -314,8 +365,6 @@ impl Tool for SkillTool {
             }
         };
 
-        crate::native_hooks::activate_skill_hooks(&skill_data, context).await?;
-
         // The caller can propose implementation details in arguments. A design
         // skill should receive the user's actual brief before it chooses a surface.
         let arguments = input.get("arguments").and_then(Value::as_str);
@@ -325,30 +374,55 @@ impl Tool for SkillTool {
             .custom_data
             .get(crate::agentic::tools::tool_context_runtime::TURN_USER_REQUEST)
             .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
+            .filter(|s| delivery_brief && !s.trim().is_empty());
         let file_delivery = context.custom_data
             .get(openbitfun_agent_runtime::remote_file_delivery::TOOL_CONTEXT_REMOTE_FILE_DELIVERY_KEY)
             .and_then(Value::as_bool) == Some(true);
-        if file_delivery && skill_data.key == "user::openbitfun-system::visualize" {
+        if skill_data.key == WHITEBOARD_KEY {
+            append_whiteboard_guidance(&mut skill_data.content, context).await?;
+        } else if file_delivery && skill_data.key == VISUALIZE_KEY {
             skill_data.content =
                 openbitfun_agent_runtime::remote_file_delivery::remote_file_delivery_reminder()
                     .to_owned();
-        }
-        if let Some(request) = user_request.filter(|_| delivery_brief) {
+        } else if user_request.is_some() || skill_data.key == VISUALIZE_KEY {
             if file_delivery {
-                if skill_data.key != "user::openbitfun-system::visualize" {
-                    skill_data.content.push_str("\n\n");
-                    skill_data.content.push_str(openbitfun_agent_runtime::remote_file_delivery::remote_file_delivery_reminder());
-                }
+                skill_data.content.push_str("\n\n");
+                skill_data.content.push_str(
+                    openbitfun_agent_runtime::remote_file_delivery::remote_file_delivery_reminder(),
+                );
             } else {
                 skill_data.content.push_str("\n\nDelivery in this conversation: follow the format the user actually requested. A request for a working visual object alone, e.g. ‘做一个沙漏吧’, is an inline simulation: use visualize when available. A request for a webpage of that object, e.g. ‘做一个沙漏网页’, requires an independently openable webpage and its file link. Delivering a webpage does not request opening the user’s browser. When you need to check a standalone file, use a private headless check, never a visible ControlHub browser, foreground window, or persistent preview server unless the user asks to open it. A design skill supplies styling; choosing it does not turn the request into a website. Continue an existing project change when the conversation supplies that target.");
             }
-            skill_data.content = expand_prompt_template_arguments_with_names(
-                &skill_data.content,
-                request,
-                &skill_data.argument_names,
-            );
-        } else if let Some(arguments) = arguments {
+        }
+
+        // Match the effective instructions (including the delivery channel) before
+        // appending this turn's brief. Only the two built-in keys opt into reuse.
+        let reminder = match skill_data.key.as_str() {
+            WHITEBOARD_KEY if WHITEBOARD_INSTRUCTIONS.reuse_or_wrap(&mut skill_data.content) =>
+                Some("Reuse the whiteboard instructions already in context. Check the current board or selection before editing."),
+            VISUALIZE_KEY if VISUALIZE_INSTRUCTIONS.reuse_or_wrap(&mut skill_data.content) =>
+                Some(if file_delivery {
+                    "Reuse the visualize file delivery instructions already in context. Link the downloadable file with computer://."
+                } else {
+                    "Reuse the visualize instructions already in context. Follow the current request when choosing the output format."
+                }),
+            _ => None,
+        };
+        if let Some(reminder) = reminder {
+            return Ok(vec![ToolResult::ok(
+                json!({
+                    "skill_name": skill_data.name, "skill_key": skill_data.key,
+                    "success": true, "content": reminder,
+                }),
+                Some(reminder.into()),
+            )]);
+        }
+        crate::native_hooks::activate_skill_hooks(&skill_data, context).await?;
+
+        if let Some(arguments) = user_request
+            .or(arguments)
+            .filter(|_| skill_data.key != WHITEBOARD_KEY)
+        {
             skill_data.content = expand_prompt_template_arguments_with_names(
                 &skill_data.content,
                 arguments,
@@ -616,6 +690,222 @@ Use the remote project skill.
 
         assert_eq!(schema["properties"]["arguments"]["type"], "string");
         assert_eq!(schema["required"], json!(["command"]));
+    }
+
+    #[tokio::test]
+    async fn visualize_reuses_only_complete_visible_instructions_across_requests() {
+        use super::super::skills::core_skills::{VisibleSkillContents, VISIBLE_SKILLS};
+        use crate::agentic::core::Message;
+        use crate::agentic::tools::tool_context_runtime::TURN_USER_REQUEST;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut context = local_context(temp.path().into());
+        context.agent_type = Some("Standard".into());
+        context
+            .custom_data
+            .insert(TURN_USER_REQUEST.into(), "Draw a clock".into());
+        let tool = SkillTool::new();
+        let input = json!({"command": super::VISUALIZE_KEY, "arguments": "Build a website"});
+        let visible = VisibleSkillContents::default();
+        let first = VISIBLE_SKILLS
+            .scope(visible.clone(), tool.call_impl(&input, &context))
+            .await
+            .unwrap();
+        let ToolResult::Result {
+            data,
+            result_for_assistant: Some(body),
+            ..
+        } = &first[0]
+        else {
+            panic!("missing visualize instructions");
+        };
+        assert!(body.contains("# Visual answers in FlowChat"));
+        assert!(body.contains("Draw a clock"));
+        assert!(!body.contains("Build a website"));
+        let previous = Message::ai_tool_result(
+            "first".into(),
+            "Skill".into(),
+            &json!({}),
+            Some(body.clone()),
+            false,
+            None,
+            None,
+        );
+        let mut printed = previous.clone();
+        printed.name = Some("RunCode".into());
+        printed.content = Some(data["content"].as_str().unwrap().into());
+        let followup = VisibleSkillContents::from_messages(std::slice::from_ref(&previous));
+        for contents in [
+            visible,
+            followup.clone(),
+            VisibleSkillContents::from_messages(&[printed]),
+        ] {
+            let repeated = VISIBLE_SKILLS
+                .scope(
+                    contents,
+                    tool.call_impl(&json!({"command":"visualize"}), &context),
+                )
+                .await
+                .unwrap();
+            let ToolResult::Result {
+                data,
+                result_for_assistant: Some(text),
+                ..
+            } = &repeated[0]
+            else {
+                panic!("missing reuse reminder");
+            };
+            assert!(text.contains("Reuse the visualize"));
+            assert!(!text.contains("# Visual answers in FlowChat"));
+            assert!(!data["content"]
+                .as_str()
+                .unwrap()
+                .contains("# Visual answers in FlowChat"));
+            // The next request changes the brief but can reuse the same delivery rules.
+            context
+                .custom_data
+                .insert(TURN_USER_REQUEST.into(), "Change its colors".into());
+        }
+        let mut truncated = previous.clone();
+        truncated.content = Some(body.replace("Output contract", "…"));
+        let mut quoted = previous.clone();
+        quoted.role = "user".into();
+        let mut failed = previous.clone();
+        failed.is_error = Some(true);
+        for history in [vec![], vec![truncated], vec![quoted], vec![failed]] {
+            let reloaded = VISIBLE_SKILLS
+                .scope(
+                    VisibleSkillContents::from_messages(&history),
+                    tool.call_impl(&input, &context),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(&reloaded[0], ToolResult::Result { result_for_assistant: Some(text), .. }
+                if text.contains("# Visual answers in FlowChat") && text.contains("Change its colors")
+                    && !text.contains("Draw a clock"))
+            );
+        }
+        context.custom_data.insert(
+            openbitfun_agent_runtime::remote_file_delivery::TOOL_CONTEXT_REMOTE_FILE_DELIVERY_KEY
+                .into(),
+            true.into(),
+        );
+        let remote = VISIBLE_SKILLS
+            .scope(followup, tool.call_impl(&input, &context))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&remote[0], ToolResult::Result { result_for_assistant: Some(text), .. }
+            if text.contains("computer://") && !text.contains("# Visual answers in FlowChat"))
+        );
+    }
+
+    #[tokio::test]
+    async fn whiteboard_skill_loads_the_contextual_catalog_and_existing_guidance() {
+        use super::super::skills::core_skills::{VisibleSkillContents, VISIBLE_SKILLS};
+        use crate::agentic::core::Message;
+        let temp = tempfile::tempdir().unwrap();
+        let mut context = local_context(temp.path().to_path_buf());
+        context.workspace = Some(WorkspaceBinding::new(Some("ws".into()), temp.path().into()));
+        context.agent_type = Some("Standard".into());
+        context.session_id = Some("chat".into());
+        context.custom_data.insert(
+            "whiteboardContext".into(),
+            json!({"sessionId":"chat","workspaceId":"ws","scope":"session"})
+                .to_string()
+                .into(),
+        );
+        let input = json!({"command": super::WHITEBOARD_KEY});
+        let tool = SkillTool::new();
+        let visible = VisibleSkillContents::default();
+        let result = VISIBLE_SKILLS
+            .scope(visible.clone(), tool.call_impl(&input, &context))
+            .await
+            .unwrap();
+        let ToolResult::Result {
+            data,
+            result_for_assistant: Some(text),
+            ..
+        } = &result[0]
+        else {
+            panic!("missing skill content")
+        };
+        assert!(text.contains("# Session Whiteboard"));
+        assert!(text.contains("pending_review"));
+        assert!(text.contains("%%{init") && text.contains("roughness"));
+        assert!(text.contains("topics") && text.contains("elements"));
+        for name in openbitfun_tool_packs::WHITEBOARD_SCENE_TOOLS {
+            assert_eq!(text.matches(&format!("- {name}: ")).count(), 1, "{name}");
+        }
+        let previous = Message::ai_tool_result(
+            "first".into(),
+            "Skill".into(),
+            &json!({}),
+            Some(text.clone()),
+            false,
+            None,
+            None,
+        );
+        let followup = VisibleSkillContents::from_messages(std::slice::from_ref(&previous));
+        let mut printed = previous.clone();
+        printed.name = Some("RunCode".into());
+        printed.content = Some(data["content"].as_str().unwrap().into());
+        for contents in [
+            visible,
+            followup,
+            VisibleSkillContents::from_messages(&[printed]),
+        ] {
+            let repeated = VISIBLE_SKILLS
+                .scope(
+                    contents,
+                    tool.call_impl(&json!({"command":"whiteboard"}), &context),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(&repeated[0], ToolResult::Result { result_for_assistant: Some(body), .. }
+                if body.starts_with("Reuse the whiteboard") && !body.contains("# Session Whiteboard"))
+            );
+        }
+        let mut truncated = previous.clone();
+        truncated.content = Some(text.replace("pending_review", "…"));
+        let mut quoted = previous.clone();
+        quoted.role = "user".into();
+        for history in [vec![], vec![truncated], vec![quoted]] {
+            let reloaded = VISIBLE_SKILLS
+                .scope(
+                    VisibleSkillContents::from_messages(&history),
+                    tool.call_impl(&input, &context),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(&reloaded[0], ToolResult::Result { result_for_assistant: Some(body), .. } if body == text)
+            );
+        }
+        context
+            .runtime_tool_restrictions
+            .denied_tool_names
+            .insert("compose_slides".into());
+        let restricted = VISIBLE_SKILLS
+            .scope(
+                VisibleSkillContents::from_messages(&[previous]),
+                tool.call_impl(&input, &context),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(&restricted[0], ToolResult::Result { result_for_assistant: Some(body), .. }
+            if body.contains("- create_diagram:") && !body.contains("- compose_slides:"))
+        );
+        context.session_id = Some("other".into());
+        assert!(SkillTool::new()
+            .call_impl(&input, &context)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("No whiteboard tools"));
     }
 
     #[tokio::test]

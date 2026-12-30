@@ -43,6 +43,19 @@ import {
   type WorkspaceKey,
 } from "./fleetTypes";
 
+export const workspaceSortOptions = ["recent", "nameAsc", "nameDesc", "createdAsc", "createdDesc"] as const;
+export type WorkspaceSort = typeof workspaceSortOptions[number];
+export const workspaceSort = signal<WorkspaceSort>("recent");
+
+// A revision alone cannot identify the order of the cached rows. Keep the
+// negotiated order with the entry that served them, including across failover.
+const heldSort = signal<{ connection: BackendConnection; entry: string | null; sort: WorkspaceSort | null } | null>(null);
+const currentEntryOrder = computed(() => {
+  const held = heldSort();
+  return held && held.connection === backendConnection() && held.entry === entryDeviceId() ? held : null;
+});
+export const appliedFleetWorkspaceSort = computed(() => currentEntryOrder()?.sort ?? null);
+
 /** The latest whole navigator view (backend order and totals), or `null` before the first read. */
 export const fleetNavigator = signal<FleetNavigator | null>(null);
 /** The latest prompt tray, or `null` before the first read. */
@@ -340,10 +353,18 @@ function noteEntryFromNavigator(view: FleetNavigator): void {
 async function readNavigator(full: boolean): Promise<void> {
   const connection = backendConnection();
   const current = fleetNavigator();
-  const since = !full && current ? current.revision : undefined;
+  const order = untracked(currentEntryOrder);
+  const sort = order?.sort ? untracked(workspaceSort) : "recent";
+  // A failed full read leaves the old order in place. Never merge a delta
+  // for a different order, even if the next read is an ordinary index hint.
+  const since = !full && current && order && sort === (order.sort ?? "recent") ? current.revision : undefined;
+  navigatorReadIsFull = since === undefined;
   const reply = await invokeCommand<FleetNavigator>(
     "fleet_navigator",
-    since === undefined ? {} : { sinceRevision: since },
+    {
+      ...(since === undefined ? {} : { sinceRevision: since }),
+      ...(sort === "recent" ? {} : { workspaceSort: sort }),
+    },
   );
   if (connection !== backendConnection()) return;
   if (!reply || !Array.isArray(reply.devices)) throw new Error("fleet_navigator answered without devices");
@@ -369,7 +390,15 @@ async function readNavigator(full: boolean): Promise<void> {
   }
   batch(() => {
     noteEntryFromNavigator(nextView);
+    // Sorting happens on the entry, including for workspaces from older owners.
+    const entry = entryDeviceId();
+    const host = nextView.devices.find(device => entry ? device.deviceId === entry : device.route?.kind === "local");
+    const supported = host?.hostCapabilities.includes("workspace_sort_v1") === true;
+    heldSort.set({ connection, entry, sort: supported ? sort : null });
     fleetNavigator.set(nextView);
+    // The first view advertises the capability. Apply any restored preference
+    // through the existing coalesced reader before startup selection settles.
+    if (supported && sort !== untracked(workspaceSort)) fullRequested = true;
   });
   fleetStoreError.set("");
 }
@@ -408,7 +437,6 @@ export async function refreshFleetNavigator(options?: { full?: boolean; minRevis
         navigatorAgain = false;
         const revisionAtStart = wantedRevision;
         const wantFull = full || fullRequested;
-        navigatorReadIsFull = wantFull || fleetNavigator() === null;
         fullRequested = false;
         full = false;
         try {
@@ -469,6 +497,7 @@ export async function refreshFleetPrompts(): Promise<void> {
 /** Drops the held views (the connection moved to an entry with another index, or lost fleet). */
 export function resetFleetStore(): void {
   wantedRevision = null;
+  heldSort.set(null);
   liveSessionTitlesByConnection.get(backendConnection())?.clear();
   fleetNavigator.set(null);
   fleetPrompts.set(null);

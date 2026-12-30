@@ -97,6 +97,117 @@ fn superseded_external_start_token_cannot_clean_up_current_instance() {
 }
 
 #[tokio::test]
+async fn busy_ephemeral_removal_preserves_session_scope_until_unregister() {
+    let (_root, manager, _) = persisted_test_manager().await;
+    let id = "session-owned";
+    manager
+        .add_ephemeral_server_for_session(persisted_local_config(id), Some("owner".into()))
+        .await
+        .unwrap();
+
+    // A start in progress can still publish tools after a rejected removal.
+    let starting = manager.try_begin_persisted_server_operation(id).unwrap();
+    assert!(manager.remove_ephemeral_server(id).await.is_err());
+    assert!(manager.runtime.contains(id).await);
+    assert_eq!(
+        manager
+            .ephemeral_session_scopes
+            .read()
+            .await
+            .get(id)
+            .map(String::as_str),
+        Some("owner")
+    );
+    drop(starting);
+
+    manager.remove_ephemeral_server(id).await.unwrap();
+    assert!(!manager.runtime.contains(id).await);
+    assert!(manager.runtime.get_runtime_config(id).await.is_none());
+    assert!(!manager
+        .ephemeral_session_scopes
+        .read()
+        .await
+        .contains_key(id));
+}
+
+#[tokio::test]
+async fn busy_ephemeral_registration_does_not_publish_a_competing_owner() {
+    let (_root, manager, _) = persisted_test_manager().await;
+    let id = "session-registering";
+    let _registering = manager.try_begin_persisted_server_operation(id).unwrap();
+    assert!(manager
+        .add_ephemeral_server_for_session(persisted_local_config(id), Some("other".into()))
+        .await
+        .is_err());
+    assert!(!manager.runtime.contains(id).await);
+    assert!(manager.runtime.get_runtime_config(id).await.is_none());
+    assert!(!manager
+        .ephemeral_session_scopes
+        .read()
+        .await
+        .contains_key(id));
+}
+
+#[tokio::test]
+async fn failed_scoped_start_releases_the_registration_for_retry() {
+    let (root, manager, _) = persisted_test_manager().await;
+    let id = "session-retry";
+    let mut config = persisted_local_config(id);
+    config.auto_start = true;
+    config.command = Some(
+        root.path()
+            .join("missing-mcp")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        manager.add_ephemeral_server_for_session(config, Some("owner".into())),
+    )
+    .await
+    .expect("startup rollback must not reacquire its own lifecycle lock");
+    assert!(result.is_err());
+    assert!(!manager.runtime.contains(id).await);
+    assert!(manager.runtime.get_runtime_config(id).await.is_none());
+    manager
+        .add_ephemeral_server(persisted_local_config(id))
+        .await
+        .unwrap();
+    assert!(!manager
+        .ephemeral_session_scopes
+        .read()
+        .await
+        .contains_key(id));
+    manager.remove_ephemeral_server(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_forgets_scoped_runtime_configs_and_keeps_persisted_servers() {
+    let (_root, manager, config_service) = persisted_test_manager().await;
+    let id = "session-shutdown";
+    config_service
+        .save_server_config(&persisted_local_config("saved"))
+        .await
+        .unwrap();
+    manager.initialize_all().await.unwrap();
+    manager
+        .add_ephemeral_server_for_session(persisted_local_config(id), Some("owner".into()))
+        .await
+        .unwrap();
+
+    manager.shutdown().await.unwrap();
+    assert!(manager.runtime.get_runtime_config(id).await.is_none());
+    assert!(!manager
+        .ephemeral_session_scopes
+        .read()
+        .await
+        .contains_key(id));
+    manager.initialize_all().await.unwrap();
+    assert!(manager.runtime.contains("saved").await);
+    assert!(!manager.runtime.contains(id).await);
+}
+
+#[tokio::test]
 async fn duplicate_persisted_lifecycle_operation_is_rejected_without_queueing() {
     let (_root, manager, _config_service) = persisted_test_manager().await;
     let first = manager

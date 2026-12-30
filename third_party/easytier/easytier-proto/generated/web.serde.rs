@@ -334,6 +334,9 @@ impl serde::Serialize for HeartbeatRequest {
         if self.support_dns_config_patch.is_some() {
             len += 1;
         }
+        if self.support_port_forward_comments {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("web.HeartbeatRequest", len)?;
         if let Some(v) = self.machine_id.as_ref() {
             struct_ser.serialize_field("machine_id", v)?;
@@ -374,6 +377,9 @@ impl serde::Serialize for HeartbeatRequest {
         if let Some(v) = self.support_dns_config_patch.as_ref() {
             struct_ser.serialize_field("support_dns_config_patch", v)?;
         }
+        if self.support_port_forward_comments {
+            struct_ser.serialize_field("support_port_forward_comments", &self.support_port_forward_comments)?;
+        }
         struct_ser.end()
     }
 }
@@ -409,6 +415,8 @@ impl<'de> serde::Deserialize<'de> for HeartbeatRequest {
             "supportManualRoutesPatch",
             "support_dns_config_patch",
             "supportDnsConfigPatch",
+            "support_port_forward_comments",
+            "supportPortForwardComments",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -426,6 +434,7 @@ impl<'de> serde::Deserialize<'de> for HeartbeatRequest {
             SupportHeartbeatPolicy,
             SupportManualRoutesPatch,
             SupportDnsConfigPatch,
+            SupportPortForwardComments,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -460,6 +469,7 @@ impl<'de> serde::Deserialize<'de> for HeartbeatRequest {
                             "supportHeartbeatPolicy" | "support_heartbeat_policy" => Ok(GeneratedField::SupportHeartbeatPolicy),
                             "supportManualRoutesPatch" | "support_manual_routes_patch" => Ok(GeneratedField::SupportManualRoutesPatch),
                             "supportDnsConfigPatch" | "support_dns_config_patch" => Ok(GeneratedField::SupportDnsConfigPatch),
+                            "supportPortForwardComments" | "support_port_forward_comments" => Ok(GeneratedField::SupportPortForwardComments),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -492,6 +502,7 @@ impl<'de> serde::Deserialize<'de> for HeartbeatRequest {
                 let mut support_heartbeat_policy__ = None;
                 let mut support_manual_routes_patch__ = None;
                 let mut support_dns_config_patch__ = None;
+                let mut support_port_forward_comments__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::MachineId => {
@@ -572,6 +583,12 @@ impl<'de> serde::Deserialize<'de> for HeartbeatRequest {
                             }
                             support_dns_config_patch__ = map_.next_value()?;
                         }
+                        GeneratedField::SupportPortForwardComments => {
+                            if support_port_forward_comments__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("supportPortForwardComments"));
+                            }
+                            support_port_forward_comments__ = Some(map_.next_value()?);
+                        }
                     }
                 }
                 Ok(HeartbeatRequest {
@@ -588,6 +605,7 @@ impl<'de> serde::Deserialize<'de> for HeartbeatRequest {
                     support_heartbeat_policy: support_heartbeat_policy__.unwrap_or_default(),
                     support_manual_routes_patch: support_manual_routes_patch__.unwrap_or_default(),
                     support_dns_config_patch: support_dns_config_patch__,
+                    support_port_forward_comments: support_port_forward_comments__.unwrap_or_default(),
                 })
             }
         }

@@ -5,8 +5,14 @@
 // Requests and the system settings pane run on that device.
 
 import { signal } from "nsh";
-import { backendConnection, invokeCommand } from "./bridge";
+import { backendConnection, entryDeviceId, invokeCommand } from "./bridge";
 import { isCommandUnavailable } from "./hostCommands";
+import {
+  permissionGuideAvailable,
+  permissionRestartRequired,
+  startPermissionGuide,
+  type PermissionGuideScope,
+} from "./permissionGuideStore";
 import { deviceContext } from "./state";
 import { errorMessageOf } from "./shared/errorUtils";
 
@@ -103,6 +109,31 @@ async function permissionAction(kind: string, action: "request" | "open"): Promi
     } else {
       await invokeCommand("computer_use_open_system_settings", { pane: systemSettingsPane(kind) }, { target });
     }
+  } catch (error) {
+    if (current()) computerUseNotice.set(errorMessageOf(error));
+  } finally {
+    if (current()) computerUseBusy.set(null);
+  }
+}
+
+/** The guide's scope for a grant of the Mac in front of the user, else `null`. */
+export function computerPermissionGuideScope(kind: string): PermissionGuideScope | null {
+  if (kind !== "accessibility" && kind !== "screen_recording") return null;
+  const target = deviceContext();
+  const local = !target || target === entryDeviceId();
+  return local && computerUseStatus()?.platform === "macos" && permissionGuideAvailable() ? kind : null;
+}
+
+export async function guideComputerPermission(kind: string): Promise<void> {
+  const guide = computerPermissionGuideScope(kind);
+  if (!guide || computerUseBusy()) return;
+  const { current } = permissionContext();
+  computerUseBusy.set(kind);
+  computerUseNotice.set("");
+  try {
+    await startPermissionGuide(guide, status => {
+      if (status.current === null && !permissionRestartRequired(status) && current()) void loadComputerUseStatus();
+    });
   } catch (error) {
     if (current()) computerUseNotice.set(errorMessageOf(error));
   } finally {

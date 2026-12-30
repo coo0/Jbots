@@ -204,7 +204,16 @@ fn projected(r: &Resource) -> ControlSnapshot {
         ]
         .map(str::to_owned),
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(target_env = "ohos")]
+    s.capabilities.extend(
+        [
+            "portal-capture",
+            "foreground-portal-seat-input",
+            "app-zoom-v1",
+        ]
+        .map(str::to_owned),
+    );
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     s.capabilities.extend(
         [
             "portal-capture",
@@ -619,7 +628,8 @@ fn stop_native(ticket: u64) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        super::linux_control::stop_session();
+        super::surface_control::stop_session();
+        #[cfg(not(target_env = "ohos"))]
         super::linux_control_ax::clear_observations();
     }
     Ok(())

@@ -112,11 +112,48 @@ impl InProgressToolCall {
     }
 }
 
-fn responses_completed_tool_call_completion(saw_function_call: bool) -> ToolCallCompletion {
-    if saw_function_call {
+fn responses_completed_tool_call_completion(
+    saw_function_call: bool,
+    saw_refusal: bool,
+) -> ToolCallCompletion {
+    if saw_refusal {
+        ToolCallCompletion::Failed
+    } else if saw_function_call {
         ToolCallCompletion::NormalToolUse
     } else {
         ToolCallCompletion::NormalNoToolUse
+    }
+}
+
+fn responses_item_contains_refusal(item: &Value) -> bool {
+    item.get("type").and_then(Value::as_str) == Some("message")
+        && item
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|part| part.get("type").and_then(Value::as_str) == Some("refusal"))
+            })
+}
+
+fn responses_output_contains_refusal(response: &Value) -> bool {
+    response
+        .get("output")
+        .and_then(Value::as_array)
+        .is_some_and(|output| output.iter().any(responses_item_contains_refusal))
+}
+
+fn responses_refusal_event(event: &Value) -> bool {
+    match event["type"].as_str() {
+        Some("response.refusal.delta" | "response.refusal.done") => true,
+        Some("response.content_part.added" | "response.content_part.done") => {
+            event["part"]["type"] == "refusal"
+        }
+        Some("response.output_item.added" | "response.output_item.done") => {
+            responses_item_contains_refusal(&event["item"])
+        }
+        _ => false,
     }
 }
 
@@ -448,6 +485,7 @@ pub(crate) async fn handle_responses_events<'a>(
     let mut received_text_delta_indices: HashSet<usize> = HashSet::new();
     let mut received_unindexed_text_delta = false;
     let mut saw_function_call = false;
+    let mut saw_refusal = false;
     let mut tool_calls_by_output_index: HashMap<usize, InProgressToolCall> = HashMap::new();
     let mut tool_call_index_by_id: HashMap<String, usize> = HashMap::new();
     let mut done_items_by_output_index: BTreeMap<usize, Value> = BTreeMap::new();
@@ -549,6 +587,21 @@ pub(crate) async fn handle_responses_events<'a>(
             return false;
         }
 
+        // A refusal may be the last event before [DONE], a transport error,
+        // or an incomplete response. Report it once without inventing a stop.
+        if !saw_refusal && responses_refusal_event(&event_json) {
+            saw_refusal = true;
+            emit_unified_response(
+                &mut timeout_controller,
+                &tx_event,
+                &mut stats,
+                UnifiedResponse {
+                    tool_call_completion: Some(ToolCallCompletion::Failed),
+                    ..Default::default()
+                },
+            );
+        }
+
         let event: ResponsesStreamEvent = match serde_json::from_value(event_json) {
             Ok(event) => event,
             Err(e) => {
@@ -561,7 +614,27 @@ pub(crate) async fn handle_responses_events<'a>(
             }
         };
 
-        match event.kind.as_str() {
+        let kind = match event.kind.as_str() {
+            "response.done"
+                if event
+                    .response
+                    .as_ref()
+                    .is_some_and(|r| r["status"] == "incomplete") =>
+            {
+                "response.incomplete"
+            }
+            other => other,
+        };
+        if matches!(
+            kind,
+            "response.completed" | "response.done" | "response.incomplete"
+        ) {
+            saw_refusal |= event
+                .response
+                .as_ref()
+                .is_some_and(responses_output_contains_refusal);
+        }
+        match kind {
             "response.created" => {
                 response_created_count += 1;
                 if let Some(response) = event.response.as_ref() {
@@ -794,6 +867,7 @@ pub(crate) async fn handle_responses_events<'a>(
                             usage: response.usage.map(Into::into),
                             tool_call_completion: Some(responses_completed_tool_call_completion(
                                 saw_function_call,
+                                saw_refusal,
                             )),
                             finish_reason: Some("stop".to_string()),
                             model_response_replay,
@@ -827,6 +901,7 @@ pub(crate) async fn handle_responses_events<'a>(
                         let unified_response = UnifiedResponse {
                             tool_call_completion: Some(responses_completed_tool_call_completion(
                                 saw_function_call,
+                                saw_refusal,
                             )),
                             finish_reason: Some("stop".to_string()),
                             model_response_replay,
@@ -860,6 +935,7 @@ pub(crate) async fn handle_responses_events<'a>(
                             usage: response.usage.map(Into::into),
                             tool_call_completion: Some(responses_completed_tool_call_completion(
                                 saw_function_call,
+                                saw_refusal,
                             )),
                             finish_reason: Some("stop".to_string()),
                             model_response_replay,
@@ -892,6 +968,7 @@ pub(crate) async fn handle_responses_events<'a>(
                         let unified_response = UnifiedResponse {
                             tool_call_completion: Some(responses_completed_tool_call_completion(
                                 saw_function_call,
+                                saw_refusal,
                             )),
                             finish_reason: Some("stop".to_string()),
                             model_response_replay,
@@ -939,6 +1016,7 @@ pub(crate) async fn handle_responses_events<'a>(
                     .map(|r| format!("incomplete:{r}"))
                     .unwrap_or_else(|| "incomplete".to_string());
                 let completion = match reason.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    _ if saw_refusal => ToolCallCompletion::Failed,
                     Some("max_output_tokens") | Some("max_tokens") => {
                         ToolCallCompletion::OutputLimit
                     }
@@ -1127,12 +1205,16 @@ mod tests {
     #[test]
     fn completed_responses_stream_marks_tool_use_only_when_a_function_call_was_seen() {
         assert_eq!(
-            responses_completed_tool_call_completion(true),
+            responses_completed_tool_call_completion(true, false),
             ToolCallCompletion::NormalToolUse
         );
         assert_eq!(
-            responses_completed_tool_call_completion(false),
+            responses_completed_tool_call_completion(false, false),
             ToolCallCompletion::NormalNoToolUse
+        );
+        assert_eq!(
+            responses_completed_tool_call_completion(false, true),
+            ToolCallCompletion::Failed
         );
     }
 
@@ -1418,5 +1500,206 @@ mod tests {
         }
         assert_eq!(texts, vec!["done"]);
         assert!(saw_finish);
+    }
+
+    #[tokio::test]
+    async fn structured_refusal_completion_keeps_visible_text_and_marks_terminal_completion() {
+        let (tx_event, mut rx_event) = tokio::sync::mpsc::unbounded_channel();
+        let stream = futures::stream::iter(vec![
+            Ok(serde_json::json!({
+                "type": "response.refusal.delta",
+                "output_index": 0,
+                "delta": "I cannot help with that."
+            })
+            .to_string()),
+            Ok(serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{
+                        "type": "refusal",
+                        "refusal": "I cannot help with that."
+                    }]
+                }
+            })
+            .to_string()),
+            Ok(serde_json::json!({
+                "type": "response.completed",
+                "response": {"id": "resp_refusal", "output": []}
+            })
+            .to_string()),
+        ]);
+
+        let finished = super::handle_responses_events(
+            Box::pin(stream),
+            tx_event,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert!(finished);
+        let mut texts = String::new();
+        let mut completions = Vec::new();
+        while let Ok(item) = rx_event.try_recv() {
+            let chunk = item.expect("no error expected");
+            if let Some(text) = chunk.text {
+                texts.push_str(&text);
+            }
+            if let Some(completion) = chunk.tool_call_completion {
+                completions.push((chunk.finish_reason, completion));
+            }
+        }
+        assert_eq!(texts, "I cannot help with that.");
+        assert_eq!(
+            completions,
+            vec![
+                (None, ToolCallCompletion::Failed),
+                (Some("stop".to_string()), ToolCallCompletion::Failed),
+            ]
+        );
+    }
+
+    async fn responses_chunks(events: Vec<String>) -> Vec<anyhow::Result<super::UnifiedResponse>> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stream = futures::stream::iter(events.into_iter().map(Ok));
+        super::handle_responses_events(Box::pin(stream), tx, None, None, None, None, false).await;
+        let mut chunks = Vec::new();
+        while let Ok(chunk) = rx.try_recv() {
+            chunks.push(chunk);
+        }
+        chunks
+    }
+
+    #[tokio::test]
+    async fn refusal_events_survive_done_marker_and_interrupted_streams() {
+        for event in [
+            json!({"type":"response.refusal.delta","delta":"blocked"}),
+            json!({"type":"response.refusal.done","refusal":"blocked"}),
+            json!({"type":"response.content_part.added","part":{"type":"refusal","refusal":""}}),
+            json!({"type":"response.content_part.done","part":{"type":"refusal","refusal":"blocked"}}),
+            json!({"type":"response.output_item.done","item":{
+                "type":"message","content":[{"type":"refusal","refusal":"blocked"}]
+            }}),
+        ] {
+            for interrupted in [true, false] {
+                let mut events = vec![event.to_string()];
+                if !interrupted {
+                    events.push("[DONE]".into());
+                }
+                let chunks = responses_chunks(events).await;
+                let marker = chunks.first().unwrap().as_ref().unwrap();
+                assert_eq!(
+                    marker.tool_call_completion,
+                    Some(ToolCallCompletion::Failed)
+                );
+                assert!(marker.finish_reason.is_none());
+                assert_eq!(chunks.last().unwrap().is_err(), interrupted);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_responses_keep_usage_and_prioritize_refusal_over_truncation() {
+        for kind in ["response.incomplete", "response.done"] {
+            for (reason, refusal, expected) in [
+                ("max_output_tokens", None, ToolCallCompletion::OutputLimit),
+                ("content_filter", None, ToolCallCompletion::ContentFiltered),
+                (
+                    "max_output_tokens",
+                    Some("delta"),
+                    ToolCallCompletion::Failed,
+                ),
+                (
+                    "max_output_tokens",
+                    Some("output"),
+                    ToolCallCompletion::Failed,
+                ),
+            ] {
+                let mut events = Vec::new();
+                if refusal == Some("delta") {
+                    events.push(
+                        json!({"type":"response.refusal.delta","delta":"blocked"}).to_string(),
+                    );
+                }
+                let output = if refusal == Some("output") {
+                    json!([{"type":"message","content":[{"type":"refusal","refusal":"blocked"}]}])
+                } else {
+                    json!([])
+                };
+                events.push(
+                    json!({"type":kind, "response":{
+                        "status":"incomplete", "incomplete_details":{"reason":reason},
+                        "output":output, "usage":{"input_tokens":7,"output_tokens":3}
+                    }})
+                    .to_string(),
+                );
+                let chunks = responses_chunks(events).await;
+                let terminal = chunks.last().unwrap().as_ref().unwrap();
+                assert_eq!(terminal.tool_call_completion, Some(expected));
+                assert_eq!(terminal.finish_reason, Some(format!("incomplete:{reason}")));
+                assert_eq!(terminal.usage.as_ref().unwrap().candidates_token_count, 3);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_done_refusal_marks_failed_completion() {
+        let (tx_event, mut rx_event) = tokio::sync::mpsc::unbounded_channel();
+        let stream = futures::stream::iter(vec![
+            Ok(serde_json::json!({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "delta": "partial"
+            })
+            .to_string()),
+            Ok(serde_json::json!({
+                "type": "response.done",
+                "response": {
+                    "id": "resp_done_refusal",
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "refusal",
+                            "refusal": "I cannot help with that."
+                        }]
+                    }]
+                }
+            })
+            .to_string()),
+        ]);
+
+        let finished = super::handle_responses_events(
+            Box::pin(stream),
+            tx_event,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert!(finished);
+        let mut texts = String::new();
+        let mut completions = Vec::new();
+        while let Ok(item) = rx_event.try_recv() {
+            let chunk = item.expect("no error expected");
+            if let Some(text) = chunk.text {
+                texts.push_str(&text);
+            }
+            if let Some(completion) = chunk.tool_call_completion {
+                completions.push((chunk.finish_reason, completion));
+            }
+        }
+        assert_eq!(texts, "partial");
+        assert_eq!(
+            completions,
+            vec![(Some("stop".to_string()), ToolCallCompletion::Failed)]
+        );
     }
 }

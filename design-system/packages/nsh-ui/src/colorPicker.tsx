@@ -92,7 +92,7 @@ export function ColorPicker(props: { value: string; onChange: (value: string) =>
         skipBlur = false;
         editing.set(false);
       }} inputRef={ref => { field = ref; }} maxLength={7} invalid={!isColorHex(props.value)} disabled={props.disabled}
-        style={{ width: 176, maxWidth: "70%", minHeight: height(), borderRadius: radius(), boxShadow: token("shadow.sm") }}
+        style={{ width: 176, maxWidth: "70%", minHeight: height(), boxShadow: token("shadow.sm") }}
         inputStyle={{ textAlign: "center", fontFamily: useAppearance().monospace, fontSize: Number.parseFloat(token("type.code.md.fontSize")) }}
         suffix={<IconButton label={editing() ? props.labels.apply : props.labels.edit} paths={editing() ? check : edit} disabled={props.disabled}
           onPress={() => { if (editing()) finishEdit(); else { field?.focus(); field?.setSelection(0, props.value.length); } }} />} />

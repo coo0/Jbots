@@ -69,7 +69,20 @@ The native module is a transport and identity adapter, not a product backend:
   unreachable device), the device list (directory rows joined with the Link
   route: `direct_lan`, `direct_ipv4`, `direct_ipv6`, `relayed_peer` with the
   relaying device's name, `relayed_server`), and device connections that redial
-  and resume the event stream after a drop.
+  and resume the event stream after a drop. At startup, `openingDevices`
+  returns the device list and the entry ranking from one Link snapshot.
+  If the route or OBP listener is still unreachable on the first fleet
+  connection, the phone repeats just the read-only lookup once after 300 ms,
+  with a one-second timeout. Older modules keep the separate list and ranking
+  calls.
+- `tcp_tunnel.rs` connects the phone's loopback WebView to the RustDesk Web
+  Viewer on the selected computer over OpenBitFun Link. RustDesk handles
+  clipboard and file transfers within the session.
+- `share_file.rs` writes incoming file chunks to a private directory on
+  the phone. The system share sheet receives the file only after the last
+  byte is written. Cancelled shares are removed immediately. Successful
+  shares stay available for the receiving app until the next cleanup after
+  24 hours.
 - `obp.rs`: OBP to a device over a Link stream, the client side of the account
   mesh handshake (`backend_protocol/ws/mesh_client.rs` in the desktop is the
   reference): TLS to the device's self-signed certificate, `Authorization:
@@ -84,6 +97,71 @@ A device connection is the same JSON wire as the desktop's in-process backend
 Port errors are `<code>: <sentence>` with the `ControllerErrorCode` codes; the
 UI maps codes to copy. Device commands keep the device backend's own errors.
 
+## Remote desktop on a phone
+
+Open a connected computer's device menu and choose **Remote desktop**.
+The phone connects to the computer's RustDesk Web Viewer over OpenBitFun
+Link. In **Quality & display**, choose a monitor and adjust the frame rate
+and bitrate. **Controls & shortcuts** shows the connection route and whether
+you can control the computer or only view it.
+
+In **Controls & shortcuts**, choose a touch mode.
+
+- **Tap & drag** sends a click where you tap. Drag with one finger or hold
+  still for a right click. Use two fingers to scroll, pinch to zoom and
+  drag with two fingers to pan the zoomed desktop.
+- **Trackpad** moves a local pointer. Tap to click, tap with two fingers
+  for a right click, or hold **L** with one thumb while moving the other
+  to drag. Swipe the middle button to scroll or tap it for a middle click.
+  The picture pans to keep the pointer clear of the keyboard and mouse
+  buttons. Choose **Reset zoom** to return to the full desktop.
+- **Windows multi-touch** passes up to ten contacts to a supported Windows
+  host. Use this for Windows touch gestures. Switch back to **Tap & drag**
+  to zoom or pan the viewer itself.
+
+### Keyboard
+
+Tap the keyboard icon in the toolbar. In landscape the toolbar sits on the
+right. Use **Desktop** to show the desktop or **Windows** on a Mac to
+see open windows. Opening the keyboard keeps the desktop at its current
+scale and moves the last tapped area or trackpad pointer into view.
+Drag the tab bar up or down to see another part of the desktop.
+Tap **×** to dismiss the panel and restore the original position.
+
+- **Input method** opens the phone keyboard. For Chinese and other composed
+  text, choose a candidate before switching modes.
+- **Computer keyboard** shows letters, numbers and modifiers for the remote
+  computer. Tap a modifier and then a key, such as **⌘** then **A** on a Mac.
+  Turn on **Hold keys** to reuse the selection for several shortcuts.
+  Tap a highlighted modifier to deselect it.
+- Tap **Fn** or swipe left for F1–F12, symbols, arrows and navigation keys.
+  Tap **ABC** or swipe right to go back.
+- Use **Send shortcut** for combinations the phone reserves. The copy and
+  paste buttons follow the host's shortcuts.
+
+If the computer denies keyboard or mouse access, choose **View only** on the
+error screen. You can also switch to **View only** in **Controls & shortcuts**.
+This reconnects without keyboard, mouse, clipboard sync or file transfer.
+You can still toggle the performance overlay and reconnect.
+
+Enable **Allow remote desktop control** on the computer before connecting.
+If the computer is locked, open a control session and type your password
+on its lock screen. A view-only session cannot open a locked desktop.
+On Wayland, unlock the computer locally first.
+
+If **Lock and disconnect** appears, finish pending transfers and confirm
+the remote computer's name before locking it. Close any other sessions
+on that computer first. If the lock cannot be confirmed, check the host.
+An ordinary disconnect leaves lock behavior to the computer.
+
+### Clipboard and files
+
+In a control session, open **Controls & shortcuts** and turn on **Sync
+clipboard** to share text. Allow clipboard access when prompted, then copy the
+text you want to send. Choose **Transfer files** to open the RustDesk file
+manager when the computer allows transfers. Keep the session open until the
+transfer finishes.
+
 ## Build and run
 
 NSH requires Rust 1.97 or newer. Add the targets to the toolchain you use to build the app.
@@ -94,6 +172,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi
 rustup target add aarch64-unknown-linux-ohos
 pnpm run mobile-nsh:check                 # TS (with the shared UI) and the native crate
 pnpm run mobile-nsh:test                  # native unit tests (handshake, sign-in parsing, device rows, keystore)
+pnpm exec nsh test src/apps/mobile-nsh/test/file-share.test.tsx   # share sheet and interrupted downloads
 pnpm run mobile-nsh:package:ios-sim -- --run
 pnpm run mobile-nsh:package:ios -- --sign "Apple Distribution: ..." --profile App.mobileprovision
 pnpm run mobile-nsh:package:android       # needs the Android SDK (platform 35), the NDK and a JDK
@@ -102,10 +181,29 @@ pnpm run mobile-nsh:package:harmonyos     # needs DevEco Studio, its signing con
 ```
 
 Output goes to `target/mobile-nsh/<target>/` (or `-o <dir>`). Android needs
-`ANDROID_HOME` (with `platforms/android-35`), `ANDROID_NDK_HOME` (r27c is
+`ANDROID_HOME` (with `platforms/android-36`), `ANDROID_NDK_HOME` (r27c is
 known to work) and `JAVA_HOME`; the APK holds arm64-v8a and armeabi-v7a
 unless `--abi` says otherwise. For development, run `node scripts/nsh-motion-runtime.mjs run
 src/apps/mobile-nsh/App.tsx --target ios` (or `--target android`).
+
+Download the Android APK from the same [GitHub Release](https://github.com/openBitFun/OpenBitFun/releases)
+as the desktop app. Preview 2 introduced a dedicated release certificate.
+If you have the Beta.1 debug-signed APK, back up any local data before
+uninstalling it. Uninstalling clears the app's local data. Install the new
+APK and sign in again. Subsequent releases use the same certificate.
+
+For local Android builds, use `pnpm run mobile-nsh:package:android`. The Android
+WebView reaches Remote Desktop through the controller's local Link tunnel.
+The package script attaches `android/res/xml/openbitfun_loopback.xml` before
+NSH signs the APK or App Bundle. It permits HTTP and WebSocket connections
+to `127.0.0.1` only. The temporary build directory links to the installed
+SDK and is removed after packaging. NSH's development host already allows
+loopback. A direct `nsh package` with NSH 0.11.1 skips this step and can
+produce `ERR_CLEARTEXT_NOT_PERMITTED` on the first frame.
+
+Standard Cargo builds keep the caller's `CARGO_TARGET_DIR`. With the
+`huacnlee/cargo` fork that ignores this variable, the Android package
+command also omits it for NSH so both tools find the same native library.
 
 The app icon goes through `actool`, which needs a simulator runtime that
 matches the Xcode SDK (`xcodebuild -downloadPlatform iOS`); with an older
@@ -119,8 +217,11 @@ debug.openbitfun.mesh_disable_p2p 1` turns P2P off (relay only, like
 
 HarmonyOS packaging uses the community
 [`nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos) module,
-pinned in `nsh.json` and `nsh.lock` to the NSH 0.9 update from
-[adapter PR #79](https://github.com/huacnlee/nsh-platform-harmonyos/pull/79). Install the Rust target
+pinned in `nsh.json` and `nsh.lock` to its NSH 0.10 release line.
+`patches/nsh-0.11.1/harmonyos.patch` ports that revision to NSH 0.11.1, so the
+adapter and OpenBitFun's own crates build against one NSH version. Always package
+through `pnpm run mobile-nsh:package:harmonyos`, which stages the patched
+adapter; a direct `nsh package` uses the unpatched one. Install the Rust target
 and DevEco Studio's command-line tools before building:
 
 ```sh

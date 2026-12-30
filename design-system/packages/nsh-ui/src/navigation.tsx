@@ -5,7 +5,8 @@ import { focusPaint, lineBoxHeight, sizeToken, space, TextLabel, token, useAppea
 import { NumberBadge, ScrollArea } from "./content";
 import { IconButton } from "./controls";
 import { ControlBackground } from "./fieldSurface";
-import { MOTION_DURATION } from "./motion";
+import { MOTION_DURATION, MOTION_EASE_OUT } from "./motion";
+import { resolveTooltipElement } from "./tooltipBubble";
 
 const navigationSize = (name: string) => sizeToken(`layout.navigationPanel.${name}`);
 
@@ -65,7 +66,7 @@ export function NavigationItem(props: {
 }) {
   const disabled = () => props.disabled || Boolean(props.disabledReason);
   const search = () => props.variant === "search";
-  const radius = () => search() ? sizeToken("radius.pill") : navigationSize("itemRadius");
+  const radius = () => navigationSize("itemRadius");
   const resting = () => props.selected ? token("color.selection.surface") : "transparent";
   const size = () => props.leadingSize ?? (search() ? sizeToken("control.iconButton.xsSize") : navigationSize("itemIconSize"));
   const row = () => ({ flexDirection: "row" as const, alignItems: "center" as const, gap: navigationSize("itemGap"), minWidth: 0 });
@@ -87,7 +88,7 @@ export function NavigationItem(props: {
     }</If>
     <View ref={node => props.pressRef?.(node)} role="button" testID={props.testID} accessibilityLabel={props.label} accessibilityHint={props.disabledReason}
       accessibilityState={{ disabled: disabled(), selected: props.expanded === undefined ? Boolean(props.selected) : undefined, expanded: props.expanded }}
-      disabled={disabled()} tooltip={props.tooltip} onPress={disabled() ? undefined : props.onPress}
+      disabled={disabled()} tooltip={resolveTooltipElement(props.tooltip)} onPress={disabled() ? undefined : props.onPress}
       onLongPress={props.onLongPress}
       focusVisibleStyle={{ outlineWidth: 2, outlineColor: token("color.focus.ring"), outlineOffset: -1 }}
       style={{ ...row(), alignSelf: "stretch", flex: 1, borderRadius: radius(),
@@ -178,7 +179,7 @@ export function DocumentTabTrigger(props: Pick<ViewProps, "onPress" | "onLongPre
   label: string; selected: boolean; children?: JSX.Element;
 }) {
   return <View role="tab" accessibilityLabel={props.label} accessibilityState={{ selected: props.selected }}
-    onPress={props.onPress} onLongPress={props.onLongPress} onMouseUp={props.onMouseUp} tooltip={props.tooltip} activeStyle={props.activeStyle}
+    onPress={props.onPress} onLongPress={props.onLongPress} onMouseUp={props.onMouseUp} tooltip={resolveTooltipElement(props.tooltip)} activeStyle={props.activeStyle}
     focusVisibleStyle={props.focusVisibleStyle ?? focusPaint()}
     style={[{ flexDirection: "row", alignItems: "center", minWidth: 0, flexShrink: 1, cursor: "pointer",
       userSelect: "none", borderCurve: "continuous", borderRadius: sizeToken("control.tabGroup.itemRadius") }, props.style]}>
@@ -193,7 +194,7 @@ function tabFill(row: boolean, active: boolean, appearance: UiAppearance = useAp
   return token(active ? "color.surface.chrome" : "color.action.neutral.surface", appearance);
 }
 
-/** Rows align titles to a common leading edge. Pills center their contents.
+/** Rows align titles to a common leading edge. Other tabs center their contents.
  * Both reserve the close target even before hover so titles never move. */
 export function DocumentTabs(props: {
   label: string;
@@ -232,7 +233,7 @@ export function DocumentTabs(props: {
   // (4px actionInset + 4px inner margin).
   const rowLeadingInset = (hasLeading: boolean) => (hasLeading ? space(2) : inset());
   const closeInset = () => Math.max(inset(), actionSize() + actionInset() + (row() ? space(1) : 0));
-  const tabRadius = () => sizeToken(row() ? "radius.md" : "radius.pill");
+  const tabRadius = () => sizeToken(props.shape === "pill" ? "radius.pill" : "control.tabGroup.itemRadius");
   const activeAppearance = () => props.activeAppearance ?? useAppearance();
   const hoveredId = signal<string | null>(null);
   const highlighted = (id: string) => props.activeId === id || hoveredId() === id;
@@ -281,9 +282,9 @@ export function DocumentTabs(props: {
           }}
           hoverStyle={active() ? undefined : { backgroundColor: tabFill(row(), false) }}>
           <Tab selected={active()} testID={id} accessibilityLabel={item().label}
-            tooltip={item().label} onPress={() => props.onSelect(id)} focusVisibleStyle={focusPaint()}
+            tooltip={resolveTooltipElement(item().label)} onPress={() => props.onSelect(id)} focusVisibleStyle={focusPaint()}
             style={{ position: "relative", flexGrow: 1, flexShrink: 1, minWidth: 0, height: "100%", flexDirection: "row",
-              borderRadius: tabRadius(), cursor: "pointer" }}>
+              borderRadius: tabRadius(), borderCurve: "continuous", cursor: "pointer" }}>
             <View
               onLongPress={props.onContextMenu ? event => props.onContextMenu?.(id, event?.pagePosition ?? { x: 0, y: 0 }) : undefined}
               style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: "100%",
@@ -342,9 +343,9 @@ export interface PillTabItem {
 }
 
 /**
- * Shared Apple-grade borderless pill tab bar used by inspector panels and tool strips.
- * Supports adaptive `compactInactive` mode where the active tab shows icon + label
- * while inactive tabs smoothly collapse to icon-only pills with tooltips.
+ * Borderless tab bar for inspector panels and tool strips.
+ * With `compactInactive`, only the active tab shows its label.
+ * Inactive tabs collapse to icons with tooltips.
  */
 export function PillTabs(props: {
   label?: string;
@@ -364,7 +365,7 @@ export function PillTabs(props: {
   const row = () => props.shape === "row";
   const tabHeight = () => Math.max(row() ? sizeToken("control.tabGroup.itemHeightSm") : props.size === "md" ? 34 : 26,
     lineBoxHeight(labelLine()));
-  const tabRadius = () => sizeToken(row() ? "radius.md" : "radius.pill");
+  const tabRadius = () => sizeToken(props.shape === "pill" ? "radius.pill" : "control.tabGroup.itemRadius");
   const labelSize = () => {
     const base = sizeToken(row() || props.size === "md" ? "type.label.md.fontSize" : "type.label.sm.fontSize");
     return useAppearance().scaleText?.(base) ?? base;
@@ -385,7 +386,7 @@ export function PillTabs(props: {
         role="tab"
         accessibilityLabel={item().accessibilityLabel ?? item().label}
         accessibilityState={{ selected: active() }}
-        tooltip={!showLabel() ? (item().tooltip ?? item().label) : undefined}
+        tooltip={resolveTooltipElement(!showLabel() ? (item().tooltip ?? item().label) : undefined)}
         onMouseEnter={() => hovered.set(true)}
         onMouseLeave={() => hovered.set(false)}
         onMouseUp={props.onClose ? onMiddleClick(() => props.onClose?.(item().id)) : undefined}
@@ -410,7 +411,7 @@ export function PillTabs(props: {
           cursor: "pointer", userSelect: "none",
           transitionProperty: "background-color, transform",
           transitionDuration: MOTION_DURATION.fast,
-          transitionTimingFunction: "linear",
+          transitionTimingFunction: MOTION_EASE_OUT,
         }}
         activeStyle={{ transform: [{ scale: 0.97 }] }}
         focusVisibleStyle={focusPaint()}
@@ -691,7 +692,7 @@ export function SplitHandle(props: SplitHandleProps) {
           backgroundColor: dragging() ? activeColor() : hoverColor(),
           transitionProperty: "opacity, transform, background-color",
           transitionDuration: duration(),
-          transitionTimingFunction: "linear",
+          transitionTimingFunction: MOTION_EASE_OUT,
         }}
       />
     </View>

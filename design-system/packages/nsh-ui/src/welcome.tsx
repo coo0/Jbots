@@ -1,4 +1,4 @@
-import { Image, effect, lifecycle, reduceMotion, signal, Text, View, type JSX, type TextStyle } from "nsh";
+import { Image, effect, lifecycle, reduceMotion, signal, Text, untracked, View, type JSX, type Motion, type TextStyle } from "nsh";
 import { OpenBitFunMark } from "./brand";
 import { OpenBitFunLogoMark } from "./brandArtwork";
 import { sizeToken, space, TextLabel, textRecipe, token, useAppearance, uiFontWeight } from "./appearance";
@@ -95,7 +95,11 @@ export function ConversationGreeting(props: {
   markColor?: string;
   titleStyle?: TextStyle;
   titleTestID?: string;
+  /** The entrance of the artwork (0) and then the title (1). */
+  enter?: (index: number) => Motion | null;
 }) {
+  const artworkEnter = untracked(() => props.enter?.(0));
+  const titleEnter = untracked(() => props.enter?.(1));
   const appearance = useAppearance();
   const fontSize = () => {
     const size = props.narrow ? 18 : 22;
@@ -105,17 +109,19 @@ export function ConversationGreeting(props: {
 
   return <If when={props.avatar} else={
     <View style={{ alignItems: "center", gap: space(4) }}>
-      {props.mark
-        ? <Image src={props.mark} style={{ width: props.narrow ? 48 : 64, height: props.narrow ? 48 : 64, objectFit: "contain" }} />
-        : <OpenBitFunLogoMark size={props.narrow ? 48 : 64} color={props.markColor ?? token("color.content.primary")} />}
-      <Text style={{ color: color(), fontSize: fontSize(), lineHeight: Math.round(fontSize() * 1.28),
+      <View style={artworkEnter?.style}>
+        {props.mark
+          ? <Image src={props.mark} style={{ width: props.narrow ? 48 : 64, height: props.narrow ? 48 : 64, objectFit: "contain" }} />
+          : <OpenBitFunLogoMark size={props.narrow ? 48 : 64} color={props.markColor ?? token("color.content.primary")} />}
+      </View>
+      <Text style={{ ...titleEnter?.style, color: color(), fontSize: fontSize(), lineHeight: Math.round(fontSize() * 1.28),
         fontWeight: uiFontWeight("600"), textAlign: "center", ...props.titleStyle }}>{props.title}</Text>
     </View>
   }>{avatar => (
     <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.narrow ? "stretch" : "center",
       gap: props.narrow ? space(3) : space(4), minWidth: 0, maxWidth: "100%", transform: [{ translateY: space(2) }] }}>
-      {avatar()}
-      <Text role="header" testID={props.titleTestID} style={{ ...textRecipe("type.heading.welcome"),
+      <View style={[{ flexShrink: 0 }, artworkEnter?.style]}>{avatar()}</View>
+      <Text role="header" testID={props.titleTestID} style={{ ...titleEnter?.style, ...textRecipe("type.heading.welcome"),
         color: color(), flexShrink: 1, minWidth: 0, ...props.titleStyle }}>{props.title}</Text>
     </View>
   )}</If>;

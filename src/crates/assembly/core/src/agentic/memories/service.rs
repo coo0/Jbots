@@ -1044,6 +1044,7 @@ mod tests {
             tool_calls: None,
             usage: None,
             finish_reason: None,
+            tool_call_completion: None,
             provider_metadata: None,
         }
     }

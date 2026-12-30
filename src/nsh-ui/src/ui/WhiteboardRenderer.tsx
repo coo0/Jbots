@@ -1,6 +1,6 @@
 import { cleanup, signal, View, WebView, type WebViewRef } from "nsh";
 import { rendererAssets } from "../documentRenderers";
-import { readRendererAsset } from "./documentRendererAssets";
+import { readMermaidScript, readWhiteboardScript } from "./documentRendererAssets";
 
 const channel = "whiteboard-renderer";
 const html = `<!doctype html><html><head><meta charset="utf-8">
@@ -26,9 +26,10 @@ export async function renderWhiteboardScene(request: Record<string, unknown>): P
   if (!mounted || !asset || !(await WebView.available())) {
     throw new Error("The native desktop whiteboard renderer is unavailable");
   }
-  const scripts = await Promise.all(
-    (mermaidAsset ? [mermaidAsset, asset] : [asset]).map(readRendererAsset),
-  );
+  const scripts = await Promise.all([
+    ...(mermaidAsset ? [readMermaidScript(mermaidAsset)] : []),
+    readWhiteboardScript(asset),
+  ]);
   const script = scripts.join("\n");
   if (!mounted) throw new Error("The native desktop whiteboard renderer closed");
   const id = ++nextId;

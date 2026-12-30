@@ -362,7 +362,14 @@ export class SessionBoardFile {
         { workspaceId: this.owner.workspaceId, path: this.directory },
         this.route,
       );
-      if (!exists) await createWorkspaceDirectory(this.owner.workspaceId, this.directory, this.route);
+      if (!exists) {
+        try {
+          await createWorkspaceDirectory(this.owner.workspaceId, this.directory, this.route);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/FILE_ALREADY_EXISTS|already exists/i.test(message)) throw error;
+        }
+      }
     }
     await invokeCommand(
       "write_file_content",

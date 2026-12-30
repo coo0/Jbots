@@ -1,3 +1,4 @@
+use obf_agent_core::stream::ToolCallCompletion;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,6 +16,10 @@ pub struct GeminiResponse {
     pub usage: Option<GeminiUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    /// Provider-neutral terminal completion classification retained alongside
+    /// the raw finish reason for one-shot callers that validate completeness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_completion: Option<ToolCallCompletion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_metadata: Option<Value>,
 }

@@ -473,6 +473,8 @@ pub struct PeerConnNoiseMsg1Pb {
     pub client_encryption_algorithm: ::prost::alloc::string::String,
     #[prost(string, repeated, tag = "6")]
     pub features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub client_static_pubkey: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PeerConnNoiseMsg2Pb {
@@ -498,6 +500,8 @@ pub struct PeerConnNoiseMsg2Pb {
     pub server_encryption_algorithm: ::prost::alloc::string::String,
     #[prost(string, repeated, tag = "11")]
     pub features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(bytes = "vec", optional, tag = "12")]
+    pub encrypted_root_key: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RelayNoiseMsg1Pb {
@@ -509,6 +513,8 @@ pub struct RelayNoiseMsg1Pb {
     pub a_conn_id: ::core::option::Option<super::common::Uuid>,
     #[prost(string, tag = "5")]
     pub client_encryption_algorithm: ::prost::alloc::string::String,
+    #[prost(bool, tag = "6")]
+    pub protected_session: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RelayNoiseMsg2Pb {
@@ -526,6 +532,8 @@ pub struct RelayNoiseMsg2Pb {
     pub a_conn_id_echo: ::core::option::Option<super::common::Uuid>,
     #[prost(string, tag = "10")]
     pub server_encryption_algorithm: ::prost::alloc::string::String,
+    #[prost(bool, tag = "11")]
+    pub protected_session: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PeerConnNoiseMsg3Pb {

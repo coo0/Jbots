@@ -35,8 +35,8 @@ Choose whether chat web links open in the built-in browser or your system defaul
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“工具与集成 → 浏览器与桌面控制”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Tools & Integrations → Browser & Desktop Control
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 浏览器与桌面控制」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Device → Browser and desktop control
 2. 在顶部“网页链接”区块选择点击会话链接时默认用“内置浏览器”还是“系统默认浏览器”打开
    Under Web links, choose whether chat links open in the Built-in browser or your System default browser by default
 3. 在“浏览器控制”区块选择目标浏览器（如 Chrome 或 Edge）；若想复用正在运行的已登录浏览器，先在浏览器访问 `chrome://inspect/#remote-debugging`（或 `edge://inspect/#remote-debugging`）开启调试，再点击连接
@@ -44,7 +44,7 @@ Choose whether chat web links open in the built-in browser or your system defaul
 4. 按日常使用频率决定是否开启“启动时自动连接”
    Optionally toggle Connect on startup if you use external browser automation every day
 
-入口 / Entry: 设置 → 设备 → 浏览器与桌面控制 / Settings → Device → Browser and desktop control (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 浏览器与桌面控制 / Settings (⌘, / Ctrl+,) → Device → Browser and desktop control (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

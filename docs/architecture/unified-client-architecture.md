@@ -12,21 +12,23 @@ OpenBitFun is a distributed Agent runtime with one display-and-control surface.
 |---|---|---|
 | Runtime node | An Agent runtime (backend) and the UI | The native desktop (`src/apps/desktop-nsh` over `src/apps/desktop`) and the CLI host (`src/apps/cli`) |
 | Frontend-only client | The UI only | A browser (`https://super.openbitfun.com/`), the NSH phone app (`src/apps/mobile-nsh`), IM bots |
-| Cloud node | The account's superagent: a model loop and management tools, no Agent runtime | `openbitfun-superagent` (`src/apps/relay-server/superagent`), shown as "OpenBitFun" |
+| Cloud node | The account's superagent: a model loop and management tools, no Agent runtime | `openbitfun-superagent` (`src/apps/relay-server/superagent`), shown as `"Super Agent"` (`CLOUD_DEVICE_DISPLAY_NAME`; `"OpenBitFun"` is retained only as `LEGACY_CLOUD_DEVICE_DISPLAY_NAME`) |
 
 - Any frontend displays and operates any runtime of the account through one fleet entry (below). Which device
   executes a session is a backend fact shown as a label ("on <device>", a device badge), never a mode the user
   switches into.
 - Runtime nodes are symmetric peers: any desktop or CLI host can be the entry; there is no home device.
-- The cloud superagent is the main entry of the UI (the OpenBitFun conversation). It is on by default, and full
-  access is the default: jobs it dispatches auto-approve, and per-device switches fence a device off or turn
-  auto-approval off.
+- The cloud superagent is a control-plane node whose UI entry is currently gated off by default in
+  `src/nsh-ui/src/productGates.ts` (`SUPER_AGENT_UI_DEFAULT = false`, owner decision in wave 23; the app opens
+  on the device → workspace → session layout). On runtime hosts, the per-device backend switches
+  `superagent.acceptDispatch` and `superagent.allowAutoApproval` default to `true` so devices can be fenced off
+  or have auto-approval disabled individually when Super Agent is enabled.
 - The OpenBitFun server is reachable only through its domain over HTTPS.
 
 ## Goals
 
 1. **The desktop is a native NSH app.** The OpenBitFun desktop client renders the NSH TSX UI (`src/nsh-ui`) in a
-   native window (AppKit on macOS; Win32 and GTK next) and runs the existing Rust backend in the same process.
+   native window (AppKit on macOS, Win32 on Windows, GTK on Linux) and runs the existing Rust backend in the same process.
    No WebView, no browser shell, no Tauri event loop at runtime. The reasons are memory, CPU and jank in long
    and parallel sessions.
 2. **One UI for every client.** The same TSX code renders the desktop, phones (NSH iOS/Android packages or a
@@ -74,7 +76,7 @@ URL gets the same UI that then connects to `/obp`.
 
 ### Scopes and controller-local commands
 
-Each connection is bound to a scope: `owner` (in-process, or loopback with a per-launch token and Origin check),
+Each connection has a scope. The `owner` uses the in-process bridge or the local web listener with a per-launch token and Origin check. Other scopes include
 `account-device` (same-account device key handshake), `cloud-agent` (the same handshake from the account's cloud
 node: the `account-device` allowlist plus the model relay, under the device's superagent switches),
 `paired-client` (revocable QR credential) or `observer` (read-only). The Product Operation Registry (`remote_surface/table.rs`) decides per command: `Proxied` runs for any
@@ -98,8 +100,11 @@ Owner: `openbitfun-obp` (`src/crates/adapters/obp`, server), the desktop's adapt
 The native host starts it in `start_native_backend`. `OPENBITFUN_OBP_LISTENER=off` disables it; `OPENBITFUN_OBP_PORT`
 overrides the preferred loopback port (47610, ephemeral when taken).
 
-- **Listeners.** Loopback `http://127.0.0.1:<port>` always; the mesh listener (TLS, next sections) while the device
-  mesh runs. There is no LAN listener (retired in wave 6, see "Mesh only"). Both serve the NSH web bundle at `/` (`pnpm run desktop-nsh:web`, found via
+- **Listeners.** The local HTTP owner WebUI listener runs on `http://127.0.0.1:<port>` and binds LAN (`0.0.0.0`)
+  by default on both desktop and CLI daemon/`openbitfun web` unless `OPENBITFUN_OBP_BIND_LAN=off` (`0`) so
+  browsers on the local network can open it with the per-launch owner token; the separate TLS LAN listener on
+  port 47611 (`OPENBITFUN_OBP_LAN_PORT`) and LAN pairing were retired in wave 6 (see "Mesh only"). The mesh
+  listener (TLS, next sections) runs while the device mesh is active. Both serve the NSH web bundle at `/` (`pnpm run desktop-nsh:web`, found via
   `OPENBITFUN_WEB_UI_DIR`, `Contents/Resources/nsh-web`, `nsh-web/` next to the executable, or the dev output) with
   `index.html` carrying `#nsh-params` `{obp: {url, path, protocol}}`, precompressed files, immutable caching for
   content-hashed names, and the CSP `script-src 'self' 'wasm-unsafe-eval'` plus `frame-ancestors 'none'`.
@@ -116,8 +121,9 @@ overrides the preferred loopback port (47610, ephemeral when taken).
   outer `code`, `message` and `data.command = "fleet_call"` and names the missing operation in
   `data.unknownCommand`. The shared UI matches that name to the current call before displaying
   an update hint for the target. It recognizes older hosts by their command-specific refusal text.
-- **Scopes.** `owner`: loopback, `Host` must be a loopback name (DNS rebinding), `Origin` must be the listener's
-  own, and the per-launch token (`<data>/obp/owner-token`, 0600, removed at shutdown) presented as
+- **Scopes.** An `owner` web session requires a loopback `Host` or, when LAN access is enabled, an allowed
+  local network address. Browsers must supply a matching `Origin`. The client presents its per-launch token
+  (`<data>/obp/owner-token`, 0600, removed at shutdown) as
   `Authorization: Bearer` or as the HttpOnly cookie the `/?token=` launch link sets. `paired-client`: mesh
   listener only; `/pair?code=` (browsers, cookie) or `POST /obp/pair` (native clients, bearer) redeems a one-time
   code (5 min) for a revocable credential stored as SHA-256 in `<data>/obp/paired-clients.json`; the QR carries
@@ -127,6 +133,12 @@ overrides the preferred loopback port (47610, ephemeral when taken).
 - **Allowlist.** Non-owner scopes run only registry rows with `PeerStance::Proxied`; owner-only events are the
   registry's `event_stance` prefixes (`account://`, `window://`, `tray://`, updater, `peer-host-invoke://`, ...).
   The `obp_*` Devices commands are `ControllerLocal`.
+- **Device settings.** The NSH desktop sends `remote_desktop_local_setup`,
+  `remote_desktop_unlock_status` and `remote_desktop_set_unlock`
+  directly to the native process. Local tools with the owner token may use a direct loopback socket.
+  A LAN owner session, a request carrying proxy headers, or a missing peer address cannot prompt for
+  OS permissions or switch remote desktop access. Peer capability probes are always passive.
+  The server checks the TCP peer independently of HTTP headers. The fleet refuses these commands before routing.
 - **Backpressure.** A client that sends `ack: true` gets a byte window (default 1 MiB, clamped 64 KiB–16 MiB),
   checked per event; a stalled client whose unread backlog passes 8 MiB is skipped to the newest event with
   `events-dropped {reason: "slow_client"}`. Batches read while behind merge consecutive `agentic://text-chunk`
@@ -138,7 +150,7 @@ overrides the preferred loopback port (47610, ephemeral when taken).
 
 ### Device mesh: OBP between account devices over OpenBitFun Link (wave 4, Link core wave 7)
 
-The devices of one account connect through **OpenBitFun Link**, an EasyTier v2.7.1 fork
+The devices of one account connect through **OpenBitFun Link**, an EasyTier v2.7.2 fork
 (`third_party/easytier`, LGPL-3.0, changes in its `OPENBITFUN-PATCH.md`) that every end embeds, instead of
 the old relay transport. The account's device directory (names, X25519 public keys, the cloud node's row) is
 OpenBitFun 2.0's own directory, `https://super.openbitfun.com/directory` (a relay-service instance with its own
@@ -204,13 +216,69 @@ binaries as a sidecar; wave 7 replaced them.
   `openbitfun_link::gateway::LinkGateway` (one member per account network, the account from the session
   only, the target checked against that account's directory). It lives in its own process because it
   needs the issuer key (to mint its membership) and the relay node must not hold it. Inside the pipe the
-  browser's page realm (`host.js`: WebCrypto key, non-extractable, in IndexedDB) and the device run OBP's
-  **end-to-end channel** `obp-e2e-v1` (`backend_protocol/ws/e2e.rs`): a stream that opens with its magic
+  browser's page realm (`src/nsh-ui/host.js` and the launcher host `src/nsh-ui/web/launcher/host.js`: WebCrypto
+  key, non-extractable, in IndexedDB) and the device run OBP's **end-to-end channel** `obp-e2e-v1`
+  (`openbitfun_obp::server::e2e`, `src/crates/adapters/obp/src/server/e2e.rs`): a stream that opens with its magic
   instead of a TLS `ClientHello` gets the account-device proof over the directory pair key bound to fresh
   X25519 ephemeral keys, then AES-256-GCM records carrying the OBP messages; the connection then runs as
   `account-device` like any other. The gateway sees and logs only byte counts. A device on a build
   without the channel hangs up on the hello and the page asks to update it; a device off Link answers
   `4404` from the gateway.
+
+### Remote desktop over Link
+
+The desktop and phone apps target a **device**, independently of the selected workspace, the fleet
+entry and the foreground session. Desktop and CLI hosts use the same
+[remote desktop service](../../src/crates/services/remote-desktop/AGENTS.md). The host needs the
+signed-in user's graphical desktop, the local grant to allow remote control, and **Allow remote
+desktop control**. That second switch is off by default, is turned on only on the host with the
+password of its OS account (an administrator's approval on Windows), and is the single permission for
+desktop sessions: viewing, input, the lock screen and, on Windows, the LocalSystem host. The password
+is checked once and never stored. A locked host shows its lock screen and the controller types the
+password there. A view-only session and a Wayland session cannot start while the host is locked,
+and the error says so. A headless process,
+SSH host, bot, browser gateway or detached job cannot substitute its own screen or receive automatic
+permission. The browser gateway carries OBP but has no native viewer tunnel.
+
+1. The controller calls `remote_desktop_open` on the target over authenticated OBP. A desktop with
+   the native `openbitfun-rd` client requests a RustDesk server (`hostViewer: false`). Phones and
+   desktops without that client request the host's RustDesk Web Viewer (`hostViewer: true`).
+   The host checks the local grant, session, display, permissions and media resources. A successful
+   response identifies the transport as `rustdesk_link` and reports `supportsRustdeskLink` and
+   `rustdeskInstalled`. View-only sessions cannot send input, synchronize the clipboard or transfer
+   files. Changing access creates a fresh session.
+2. The desktop or CLI host starts a session-scoped `openbitfun-rustdesk --host` sidecar and
+   configures it through stdin. On macOS and Linux it runs as the interactive user. On Windows a
+   user process cannot send input to administrator windows or show UAC prompts and the lock screen,
+   so the installed `OpenBitFunRemoteDesktopService` starts its own protected copy as LocalSystem in
+   the caller's session. While Windows has disconnected that session (Remote Desktop closed, user
+   switched), the host runs at the console's sign-in screen instead. When the login becomes active
+   again, the service replaces the host with one in that session (`hostMoved`, then a second
+   `ready`), the tunnel targets the new ports and the viewer reconnects with the same token. A
+   console used by another account is refused and never shown. An administrator approves each OS account once. The service never accepts a
+   program or path from a client, and ends the host when the client disconnects. Files, clipboard and
+   terminals are handled by a companion process with the signed-in user's token. There is no
+   user-level fallback. macOS and Linux install no privileged helper.
+3. The native desktop client uses KCP over a loopback `ViewerUdpTunnel` to the selected Link UDP
+   port. Its launcher passes the session address and one-time password through the process environment
+   and watches the client process to tear down the tunnel on exit. The Web Viewer uses a TCP
+   `ViewerTunnel` instead. Its token travels in the launch URL fragment (`/#v2.<64-hex>`) and must
+   stay out of request paths, navigation history, telemetry and logs.
+4. Video encoding, adaptive quality/resolution, display switching, audio, clipboard, and input handling are
+   executed by the isolated `openbitfun-rustdesk` host and `openbitfun-rd` / host Web Viewer endpoints
+   without altering the host display mode. Turning off either remote-control switch on the host, including
+   from another OpenBitFun process, terminates the sidecar and revokes access immediately.
+5. Session retirement closes incoming media and outgoing viewer bridges before account replacement.
+   A pending desktop viewer open belongs to its original account; a response from an earlier account cannot
+   activate a new viewer. Explicit sign-out and rejected credentials end access. Short-lived network failures
+   can still reuse a valid Link identity.
+6. The host separately advertises lock-and-disconnect (`supportsLockAndDisconnect`), clipboard, file
+   transfer and input capabilities. Lock-and-disconnect requires an active interactive attachment and no
+   competing session; a dropped connection never sends a lock request, and an old reconnect or delayed dialog
+   cannot lock a newer session.
+
+For operating instructions see the [desktop](../../src/apps/desktop/README.md#remote-desktop),
+[CLI](../../src/apps/cli/README.md) and [mobile](../../src/apps/mobile-nsh/README.md) guides.
 
 ### Fleet: every runtime of the account in one surface
 
@@ -238,11 +306,10 @@ any of them can be the entry, there is no home device, and the user never picks 
   `<data>/fleet/index.json`, read per device record, and an unreadable file is kept aside, never deleted. An
   unreachable owner keeps its partition, marked with its state and `asOfMs`.
 - **Replication** (`fleet/sync.rs`). The entry keeps an index-only link to every reachable peer (hello `events:
-  {prefixes: ["fleet://"]}`; a peer that ignores the filter is filtered locally). A `fleet_v1` peer is pulled on
-  connect, on every digest hint and on an instance change, with a full snapshot every 5 minutes (anti-entropy).
-  A device-network host without `fleet_v1` is a leaf owner, indexed by polling its navigator, first sessions
-  page and pending permissions (on events and every 60 s); a relay-only host is never dialed and shows
-  `update_required`.
+  {prefixes: ["fleet://"]}`; a peer that ignores the filter is filtered locally). `FleetSync` syncs `fleet_v1`
+  peers via `fleet_digest` on connect, on every digest hint and on an instance change, with a full snapshot every
+  5 minutes (anti-entropy). Non-mesh / relay-only hosts are never dialed and show `update_required` (leaf-owner
+  polling for pre-`fleet_v1` hosts was removed).
 - **Device states.** Decided by the backend with a reason: `online`, `offline`, `stale`, `unreachable`,
   `update_required`, `not_indexed`.
 - **Commands: routing by owner.** A frontend sends every product command as `fleet_call {target, command, args}`
@@ -253,7 +320,7 @@ any of them can be the entry, there is no home device, and the user never picks 
   reroute; a missing target resolves to the owner when the index knows exactly one, otherwise
   `fleet_target_required`), `ByTarget` (device-scoped commands; the UI passes its device context), `EntryLocal`
   (controller-local and host-control-plane rows, native desktop only). Other refusals: `fleet_device_offline`,
-  `fleet_device_outdated`, `fleet_nested_call` (a `fleet_*` verb wrapped in `fleet_call`).
+  `fleet_device_outdated`, `fleet_nested_call` (a fleet verb or device login setting wrapped in `fleet_call`).
 - **Entry verbs** (`PeerStance::FleetEntry`, answered by the entry for the `owner`, `account-device` and
   `cloud-agent` scopes, never forwarded, refused for paired clients): `fleet_call`, `fleet_navigator
   {sinceRevision?}` (devices, workspaces, sessions, totals and per-device action gates, all ordered and counted
@@ -317,11 +384,11 @@ any of them can be the entry, there is no home device, and the user never picks 
   them. Settings sync binds it to the config (`services-integrations` `remote_connect::settings_sync`, see
   [peer-device-mode.md](peer-device-mode.md)). Phones and browsers read and write through their entry.
 - **Account records (wave 24).** The rest of the account's data rides the same replica, one collection per
-  kind with its own budget (`product_domains::fleet::account_records::ACCOUNT_COLLECTIONS`, declared by every
-  runtime device when it opens the replica): quick actions, user custom agents and agent profiles, user skills
-  (files as blobs), routine definitions (each names the one device that runs it), MCP server shapes, SSH
-  profiles, the consolidated memory document, assistant persona documents, desktop card definitions, imported
-  pets and the pet choice, and IM bot binding metadata. The binder
+  kind with its own budget (`product_domains::fleet::account_records::ACCOUNT_COLLECTIONS`, 10 collections
+  declared by every runtime device when it opens the replica): quick actions, user custom agents and agent
+  profiles, user skills (files as blobs), routine definitions (each names the one device that runs it), MCP
+  server shapes, SSH profiles, the consolidated memory document, desktop card definitions, imported pets and the
+  pet choice, and IM bot binding metadata. The binder
   (`services-integrations` `remote_connect::account_records`) follows the settings pattern: each owner lists
   its items as replica-safe projections and applies account items through its own typed mutation, a device's
   first sync offers only its non-default items at the lowest clock, the 1.x files are read in place and never
@@ -376,20 +443,38 @@ any of them can be the entry, there is no home device, and the user never picks 
   execute natively on the target runtime via `bot_channel_run_turn` (no 2-second polling; older 2.0 peers fall
   back cleanly). Inside the bot command router, `/devices` reads the live `FleetNavigator` and `/model` merges
   account-wide `FleetModels` (`fleet:<deviceId>/<modelId>`).
-- **Compatibility.** An entry without `fleet` on its hello leaves the UI on that one backend (with an "update
-  this device" notice) and its legacy Peer Device Mode ([peer-device-mode.md](peer-device-mode.md)). Fleet DTOs
+- **Agent IM notifications.** The deferred `NotifyUser` tool is for a notification explicitly requested
+  in the user's prompt when its condition is met, or a blocker that requires their intervention.
+  For `feature.remote-connect`, the agent's `OpenBitFunControl` get and status results distinguish the
+  inspected host's `bots` from `accountIm.boundChannels` across the account. The latter uses the same
+  Fleet projection as `NotifyUser` and shows the owning device label and notification readiness.
+  A paired channel can be offline or unable to send. An incomplete view cannot establish that the
+  account has no bindings. Only `no_bound_im` reports an unbound account.
+  `NotifyUser` selects one live account binding advertising support via `agentNotification`, preferring Feishu, then
+  WeChat, then Telegram. The owner checks the paired recipient again. WeChat also requires a reply
+  token, available quota and a user message in the past 12 hours. The three providers store the latest
+  inbound time in `last_inbound_ms`. The live WeChat digest includes this timestamp so the caller
+  can skip an expired window. Restoring a listener preserves the original `connected_at` binding
+  time. Older records without a known inbound time need a new WeChat message to open the window.
+  A notification never changes the selected session, waits for a user reply, queues a retry or
+  switches channels after a delivery attempt. The agent continues the session regardless of delivery.
+- **Compatibility.** An entry without `fleet` on its hello leaves the UI on that one backend as a single device
+  (with an "update this device" notice; legacy Peer Device Mode was retired in 2.0, see
+  [peer-device-mode.md](peer-device-mode.md)). Fleet DTOs
   read tolerantly: every field defaults, unknown fields are ignored, every enum has an `Unknown` variant.
 
 ### The cloud superagent node
 
 Each account has one cloud node, the OpenBitFun superagent (`openbitfun-superagent`,
 `src/apps/relay-server/superagent`; contract and pure policy in `openbitfun_product_domains::superagent`;
-deployment in `deploy/superagent/README.md`). It is the main entry of the UI: one input box, a model, and the
-management tools. There is no fixed workflow; the model chooses devices, fans out and compares results through
-the tools.
+deployment in `deploy/superagent/README.md`). When its UI entry is enabled (`SUPER_AGENT_UI_DEFAULT` in
+`src/nsh-ui/src/productGates.ts`; currently `false` by owner decision), it acts as a single-input
+control-plane conversation with a model and management tools; there is no fixed workflow — the model chooses
+devices, fans out and compares results through the tools.
 
-- **Place in the fleet.** `hostKind: "cloud"`, device id `cloud-<hash(account)>`, display name "OpenBitFun", its
-  own X25519 key in the 2.0 account directory under the server-only kind `cloud_agent`
+- **Place in the fleet.** `hostKind: "cloud"`, device id `cloud-<hash(account)>`, display name `"Super Agent"`
+  (`CLOUD_DEVICE_DISPLAY_NAME`; `"OpenBitFun"` is mapped from legacy directory rows via
+  `LEGACY_CLOUD_DEVICE_DISPLAY_NAME`), its own X25519 key in the 2.0 account directory under the server-only kind `cloud_agent`
   (`relay-service/src/routes/cloud_agent.rs`, enabled on `openbitfun-directory` with a 0600 key file; client
   logins can never write that kind). The node is created on the account's first sign-in (`/agent/api/v1/ensure`). It is a fleet owner
   (`fleet_digest` / `fleet_replay`: one assistant workspace whose sessions are its conversations) and serves the
@@ -411,8 +496,11 @@ the tools.
   the device for it, polling resumes by sequence, and usage is recorded there as "OpenBitFun agent". A
   conversation runs on **Auto** (the backend ranks the holder: the last one, then desktop over CLI, then
   latency, and the holder runs its primary model) or on the device and model the user picked
-  (`Conversation.pinnedHolder` + `modelId`, persisted in the encrypted store; `superagent_set_model`, or `model`
-  on `superagent_send` for a new conversation). A lost Auto holder's round retries elsewhere; a pick never moves
+  (`Conversation.pinnedHolder` + `modelId`, stored in the cloud node's TTL-bounded working state —
+  `ACCOUNT_TTL_MS = 180 days` — while durable conversation history is archived onto account devices as
+  content-addressed chunks in the Account Replica via `openbitfun_obp::fleet::superagent_archive`, collection
+  `superagent.conversations`, capability `superagent_archive_v1`, and reconstructed from device replicas on
+  demand; `superagent_set_model`, or `model` on `superagent_send` for a new conversation). A lost Auto holder's round retries elsewhere; a pick never moves
   to another device. With no holder the turn ends at once with a `no_holder` card that names the offline
   devices, the ones without a model and the ones that need an update, and says what to do; it never parks on
   model availability (a turn parked by an earlier build resumes into that answer). Queued jobs for offline
@@ -427,30 +515,30 @@ the tools.
   `_get_conversation`, `_rename_conversation`, `_delete_conversation`, `_send {conversationId?, message,
   clientMessageId}` (idempotent), `_cancel_turn`, `_job_action`, `_delete_data`; events
   `superagent://turn-delta`, `superagent://card-changed`. Job cards, their states, reasons and allowed actions are
-  projected by the node. On by default: an account's node is created on first use; turning it off and deleting
-  its data are each one step.
+  projected by the node. The cloud node and per-device backend switches (`superagent.acceptDispatch`,
+  `superagent.allowAutoApproval`) remain enabled by default (turning it off and deleting its data are each one
+  step), while the NSH UI entry is currently gated off by default (`SUPER_AGENT_UI_DEFAULT = false` in
+  `src/nsh-ui/src/productGates.ts`).
 - **Runtime shape.** A control-plane node, not an Agent Runtime deployment
   ([agent-runtime-deployment-design.md](agent-runtime-deployment-design.md#10-cloud-superagent-control-plane-node)).
 
 ### Dispatch, bots, phones and Peer Device Mode over the mesh
 
 OpenBitFun 2.0 devices talk to each other only over OBP on Link. The 1.x relay transport
-(`account_device_rpc`, relay `rpc-call`, `machine-event`, `HostStream`, HostInvoke, pairing invitations) is not
-part of 2.0: its commands are `retired(...)` registry rows (`RELAY_TRANSPORT_RETIRED`,
-`RELAY_HOST_INVOKE_RETIRED`), and nothing in 2.0 falls back to it. A device that is not on Link (offline, or an
-OpenBitFun 1.x device) gets an explicit refusal, never a silent fallback.
+(`account_device_rpc`, relay `rpc-call`, `machine-event`, `HostStream`, HostInvoke, pairing invitations) was
+removed from the 2.0 tree (including pruning its legacy tombstones from `remote_surface/table.rs`, which now
+keeps only 14 `retired(id)` rows for retired subscription login and local remote-desktop commands), and nothing
+in 2.0 falls back to it. A device that is not on Link (offline, or an OpenBitFun 1.x device) gets an explicit
+refusal, never a silent fallback.
 
-- **Peer Device Mode** ([peer-device-mode.md](peer-device-mode.md#obp-over-the-device-mesh-new-hosts)), the
-  path for a backend without the fleet layer; on a fleet entry the device context replaces it. A device in the
-  account mesh whose listener advertises `obp_v1` + `mesh_v1` is driven over OBP: the controller's backend holds
-  the authenticated link (`mesh/peer_link.rs`; `peer_link_connect`, `peer_link_call`, `peer_link_events` long poll
-  with the peer's own `seq` and resume, `peer_link_disconnect`, all `ControllerLocal`), and the NSH bridge makes
-  it the surface's data backend: registry `ControllerLocal` commands and owner-only events stay local, everything
-  else is the peer's, unchanged and live. Chosen over a UI-side socket because the device handshake key stays in
-  the backend; the extra hop is in-process. The hello adds `hostCapabilities` (the registry's peer-host list) for
-  feature gates and `hostKind` (`desktop`, `cli`, `cloud`; additive, display only). HTML preview of a peer's
-  workspace reads `html_preview_read_resource` over the same kind of link (`workspace_html_preview_v1` in
-  `hostCapabilities`).
+- **Peer Device Mode (retired)** ([peer-device-mode.md](peer-device-mode.md#obp-over-the-device-mesh-new-hosts)).
+  The fleet layer's device context (`fleet_call`) replaces Peer Device Mode on every 2.0 host. Both the NSH UI's
+  legacy non-fleet peer path and the four `peer_link_*` backend commands (`peer_link_connect`, `peer_link_call`,
+  `peer_link_events`, `peer_link_disconnect`) have been removed; `mesh/peer_link.rs` now exposes only the internal
+  `PeerLinks` connection pool used by the fleet layer and tests. The `hello` continues to advertise
+  `hostCapabilities` (the registry's peer-host list) for feature gates and `hostKind` (`desktop`, `cli`, `cloud`;
+  additive, display only). HTML preview of a peer's workspace reads `html_preview_read_resource` over the same
+  Link transport (`workspace_html_preview_v1` in `hostCapabilities`).
 - **Detached Dispatch and IM bots.** The `account-device` scope also runs `dispatch_target_*` and
   `obp_remote_command` (a bot `RemoteCommand`), advertised as `dispatch_target_v1` / `remote_command_v1`.
   Controllers go through `remote_connect::mesh_route::call_mesh` (desktop route `mesh/route.rs`, CLI route
@@ -470,7 +558,7 @@ OpenBitFun 1.x device) gets an explicit refusal, never a silent fallback.
 |---|---|
 | Phone (Android, iOS) | The NSH phone app (`src/apps/mobile-nsh`) joins Link as a controller after GitHub or email-code sign-in and enters the fleet through the best-ranked runtime host; the OpenBitFun-Mobile apps are 1.x clients and do not reach 2.0 hosts |
 | A browser anywhere (phone or computer) | `https://super.openbitfun.com/`: GitHub or email sign-in, then the device's own web UI over the gateway with the end-to-end channel, entering the fleet through the best-ranked runtime host; on this computer, the loopback owner link |
-| The native desktop | Its own backend is its fleet entry; every other device of the account appears in the same surface (legacy Peer Device Mode only toward a backend without the fleet layer) |
+| The native desktop | Its own backend is its fleet entry; every other device of the account appears in the same surface |
 | A CLI host (`openbitfun`, the daemon) | A runtime node: joins Link while it serves this machine's device identity, OBP on its port like a desktop, fleet owner and entry (below) |
 | OpenBitFun 1.x host or client | Not supported by 2.0: 1.x clients keep using the 1.x relay against 1.x hosts only |
 
@@ -489,7 +577,10 @@ rounds for the cloud agent (`fleet_model_*`), and is the durable Detached Dispat
   holds the secondary device routing claim (`routing_lease::DeviceRoutingLease`, an OS lock next to
   `device_identity.json`) while no desktop holds the primary one (a signed-in desktop with remote control on). Link re-checks on routing changes and every 15 s; `OPENBITFUN_MESH=off`
   turns it off. State lives in `<user data>/cli-host/` (`mesh/` credential cache, `obp/` TLS identity and
-  pairings, `remote-control.json` status without secrets). No loopback listener (the terminal is the CLI's UI).
+  pairings, `remote-control.json` status without secrets). The CLI daemon (and `openbitfun web` /
+  `openbitfun --web`) also serves the local/LAN HTTP owner WebUI listener (`obp_host::start_web_loopback()`,
+  preferred port 47610 / `OPENBITFUN_OBP_PORT`, disabled with `OPENBITFUN_OBP_LISTENER=off`, LAN opt-out via
+  `OPENBITFUN_OBP_BIND_LAN=off`).
 - **Calls.** `account-device` connections run the Peer Device host's registry-derived handlers
   (`peer_host::handle_obp_call`: the registry verdict for `PeerHostKind::Cli`, arguments and results in the
   canonical agent-identity dialect like every OBP host). A command the CLI does not run answers with the
@@ -551,7 +642,8 @@ A browser runs the exact web UI bundle of the device it controls, never a server
 (`https://super.openbitfun.com/`) signs in, gets the device's manifest over the end-to-end channel, and a Service Worker
 runs the device's bundle from a content-addressed pool on the server, verifying every byte against that manifest.
 
-- **Launcher and loader** (`src/nsh-ui/web/ui-loader.js`, `host.js`). After sign-in the launcher opens the newest
+- **Launcher and loader** (`src/nsh-ui/web/ui-loader.js`, `src/nsh-ui/web/launcher.js`,
+  `src/nsh-ui/web/launcher/host.js`, and the app host `src/nsh-ui/host.js`). After sign-in the launcher opens the newest
   connectable device by itself (`pickUiSourceDevice`, the next one on failure) and calls `ui_bundle_manifest`. When
   the bundleId is the launcher's own it drives the device in place; otherwise it stores `{bundleId, manifest,
   deviceId}` and navigates to `/b/<bundleId>/index.html#device=<deviceId>`, where the Service Worker (scope
@@ -604,16 +696,19 @@ The new version's multi-device connectivity is the account device mesh only. Dev
 connect directly through it (every device runs a direct-connect listener and the mesh picks the LAN path), so the
 separate LAN options are gone:
 
-- **Removed.** The OBP LAN listener (TLS, 47611, `OPENBITFUN_OBP_LAN_PORT`), LAN pairing QR codes, the Devices
-  "same network" options, the desktop's embedded LAN relay (`remote_connect` LAN mode, `RelayRoute::Lan`) and the
-  LAN-only commands. Registry rows: `obp_set_lan_enabled`, `remote_connect_get_lan_ip` and
-  `remote_connect_get_lan_network_info` are `retired(...)`. Kept: the loopback owner listener (a browser on the
-  same computer), the mesh listener, and the `paired-client` scope on it (phones that joined the mesh).
-- **Answers to older callers.** A retired command answers
-  `unsupported_in_native_host: <command> (retired: <reason>)` and a non-owner scope gets `-32003` with the
-  reason; `obp_create_pairing {via: "lan"}` answers `obp_lan_retired: …` (the default route is now `mesh`);
-  `remote_connect_start`/`_stop` with `lan` answer `unsupported: the LAN relay was retired; …` before touching
-  any service, and `remote_connect_get_methods` no longer lists it. No silent fallback to the cloud relay.
+- **Removed.** The separate TLS OBP LAN listener (port 47611, `OPENBITFUN_OBP_LAN_PORT`), LAN pairing QR codes,
+  the Devices "same network" options, the desktop's embedded LAN relay (`remote_connect` LAN mode,
+  `RelayRoute::Lan`) and the LAN-only commands (`obp_set_lan_enabled`, `remote_connect_get_lan_ip`,
+  `remote_connect_get_lan_network_info`, now fully removed from `remote_surface/table.rs`). Kept: the local HTTP
+  owner WebUI listener (which binds loopback and, unless `OPENBITFUN_OBP_BIND_LAN=off`, LAN `0.0.0.0` for
+  owner-token browser access), the mesh listener, and the `paired-client` scope on it (phones that joined the
+  mesh).
+- **Answers to older callers.** An unregistered/removed command answers `unsupported_in_native_host: <command>`
+  (or `data.reason = "unknown_command"` / `-32003` for non-owner scopes); `obp_create_pairing {via: "lan"}`
+  answers `unsupported pairing route 'lan'; expected "mesh"` (the default route is `mesh`);
+  `remote_connect_start`/`_stop` with `lan` or `openbitfun_server` answer `RELAY_METHOD_RETIRED`
+  (`unsupported: the OpenBitFun relay (phone pairing invitations and the LAN relay) was retired in OpenBitFun 2.0; …`)
+  before touching any service, and `remote_connect_get_methods` no longer lists them. No silent fallback to the cloud relay.
 - **Compatibility.** The cloud relay invitation and `remote_connect` `openbitfun_server` were retired in 2.0 as
   well (`remote_connect_start` answers `RELAY_METHOD_RETIRED`). Phones paired on the LAN listener
   keep their credential record in `<data>/obp/paired-clients.json` and the same certificate
@@ -638,8 +733,7 @@ The backend dispatcher is generated from the `backend_commands!` list in `src/ap
 (`scripts/generate-desktop-native-dispatch.mjs`): every `// @backend-command` handler gets a typed arm, and a
 command that works on the host or its UI shell rather than typed arguments is a host adapter
 (`backend_protocol/native_commands/`, registered as `backend_protocol::native_commands::<command>`, same argument
-and response shapes older clients send). An unknown name answers `unsupported_in_native_host: <command>`; a
-retired one adds its registry reason.
+and response shapes older clients send). An unregistered command answers `unsupported_in_native_host: <command>`.
 
 - **Shell channel.** Window, tray, notifications, clipboard, the login item and the app lifecycle belong to the
   NSH shell, not to the backend library. The backend asks the shell: `host://shell-request {id, op, args}`
@@ -657,10 +751,13 @@ retired one adds its registry reason.
   bridge: an installed Tauri build installs the same signed archive through its `Contents/MacOS/openbitfun-desktop`
   link and restarts into the native runner; same identifier and key). Only an archive with
   `Contents/MacOS/<runner>` and `Contents/Resources/nsh/bundle.nshc` is staged, so an old Tauri package never
-  replaces a native install. The cache is `app-updates-nsh`. Install replaces the bundle and asks the shell to
-  restart. Windows and Linux report that in-place install is not available yet; their manifests carry no
-  `platforms` key, so installed Tauri builds there report that no package exists, and the native zip/tarball are
-  manual downloads listed in `manual_installers`.
+  replaces a native install. The cache is `app-updates-nsh`. Verified in-app updates are supported on all three
+  desktop platforms (`update_maintenance/`): macOS (`nsh-app`, bundle replacement + shell restart), Windows
+  (`nsh-setup` via signed Inno Setup installer or `nsh-zip` portable ZIP via a detached update helper), and
+  Linux (`nsh-tar` portable `.tar.gz` via atomic `renameat2` directory exchange and detached helper script).
+  `scripts/generate-tauri-latest-json.mjs` populates `platforms["windows-<arch>-nsh"]` (Inno Setup, with `setup`
+  entry) and `platforms["linux-<arch>-nsh"]` alongside macOS `darwin-<arch>-nsh` and the `darwin-<arch>` Tauri
+  bridge, while also publishing manual download links under `manual_installers`.
 - **Embedded browser.** Pages are NSH `WebView`s in the UI process, kept alive by `BrowserPageLayer` (the
   Browser scene places the presented page over its viewport; other pages, such as an agent's, stay mounted off
   screen). The backend keeps the target registry of `api::browser_api` and owns every agent-facing semantic
@@ -668,17 +765,20 @@ retired one adds its registry reason.
   CDP-shaped primitives of `BrowserActions` translated by `openbitfun_webdriver::actuated` onto shell
   operations `browser.{create,navigate,reload,inject,evaluate,input,state,setBounds,close}`. Clicks and the four
   special keys use NSH `sendInput` (trusted) while the page is on screen, synthetic DOM events otherwise; text is
-  inserted through the DOM (trusted typing lands key by key after the call returns). Scripts with a result run
-  injected and post their envelope back through `window.nsh.postMessage` with a per-request nonce, because NSH
-  0.6's `WebViewRef.evaluate` never answers on macOS (every call times out, `1 + 1` included). Not available: screenshots/previews (no snapshot API), cookies
-  (`Network.getCookies`/`setCookie`, page scripts cannot see HttpOnly cookies), CDP-only `DOM.*`. A browser tab
+  inserted through the DOM (trusted typing lands key by key after the call returns). Scripts with a result use
+  `WebViewRef.evaluate`. The shell normalizes JSON results (including `undefined` to `null`) and cancels
+  requests on navigation or close. NSH limits the whole serialized result to 1 MiB, including escaped HTML.
+  The native WebView has no API for pixel screenshots or CDP-only `DOM.*` operations.
+  Cookie commands (`Network.getCookies`/`setCookie`) are unavailable because page scripts cannot access HttpOnly cookies. A browser tab
   shows the Browser scene's unsupported state (only the native shell holds web views the
   backend can drive). `browser-webview-page-load` is owner-only.
 - **MiniApp windows.** The native host claims the MiniApp host lease without waiting, starts the local MiniApp
-  IPC endpoint and launches the same lightweight shell sidecar (`openbitfun-miniapp-shell`, bundled next to the
-  runner; still a Tauri app of its own), so a Space runs with the full bridge. In-product tabs are refused
-  (`kind: tab`), and when another host (an older Tauri desktop) already owns the profile's lease the native host
-  says so. Agent MiniApp automation (`miniapp_web_host`) drives independent windows through their agent bridge.
+  IPC endpoint, and opens standalone Space windows as native NSH secondary windows via `host://shell-request`
+  (`miniapp.window.open`, handled by `src/nsh-ui/src/miniAppWindows.tsx` using `nsh/desktop`'s `Window.open` and
+  driving `SpaceFrameSession` over `miniapp_inline`; cold startup via `--miniapp-launch <launch.json>`). The
+  retired Tauri `openbitfun-miniapp-shell` sidecar is gone. In-product tabs via `miniapp_presentation` are still
+  refused (`kind: tab`), and when another host already owns the profile's lease the native host says so. Agent
+  MiniApp automation (`miniapp_web_host`) drives independent windows through their agent bridge.
 
 | Commands | Native host |
 |---|---|
@@ -686,58 +786,63 @@ retired one adds its registry reason.
 | `get_clipboard_files`, `get_clipboard_image`, `write_clipboard_image` | Adapter over the shell channel (NSH `Clipboard`); `write_clipboard_image` takes `{png: base64}` or bytes |
 | Launch at login (product-control option `desktop-lifecycle:launch-at-login`) | Shell channel (`Application.launchAtLogin`) |
 | `open_html_file_in_browser` | Adapter (system opener) |
-| `check_for_updates`, `download_update`, `get_pending_update`, `install_pending_update`, `install_update` | Adapter (native update channel above) |
-| `miniapp_presentation` | Adapter (independent windows); `miniapp_ai_chat` now takes `HostHandle` and runs natively |
-| `browser_webview_{create,navigate,reload,eval,set_bounds}`, `browser_get_url` | Adapter over the shell channel (embedded browser below) |
-| `browser_webview_capture_preview` | Adapter, `Proxied` (wave 22): `{label?, conversationId?}` picks the page (the conversation's newest, else the device's newest) and answers a script-free copy of its document made in the page through `browser.evaluate` (`status: "snapshot"`, or `noPage`, `tooLarge` over 1 MiB, `unsupported` when the window offers no browser). Phones, browsers and other desktops draw it as a read-only live view. NSH 0.6 has no web view pixel snapshot, so agent `Page.captureScreenshot` still fails with that reason |
+| `check_for_updates`, `download_update`, `get_pending_update`, `install_pending_update` | Adapter (native update channel above) |
+| `miniapp_presentation` | Adapter (native NSH secondary windows via `miniapp.window.open`); `miniapp_ai_chat` takes `HostHandle` and runs natively |
+| `desktop_card_*` (8 commands: `list`, `get`, `delete`, `refresh`, `set_visible`, `set_always_on_top`, `set_bounds`, `set_checklist_item`) | Native (`desktop_cards/desktop_card_api.rs`, `Proxied`; native NSH card windows and inline cards) |
+| `show/hide/resize_agent_companion_desktop_pet`, `load_agent_companion_pet_spritesheet`, `load_agent_companion_pet_still` | Native (`native_commands/pet.rs` over shell channel ops `pet.show`/`pet.hide`/`pet.resize`; `api/companion_pet_api.rs`) |
+| `browser_webview_{create,navigate,reload,eval,set_bounds}`, `browser_get_url` | Adapter over the shell channel (embedded browser above) |
+| `browser_webview_capture_preview` | Adapter, `Proxied` (wave 22): `{label?, conversationId?}` picks the page (the conversation's newest, else the device's newest) and answers a script-free copy of its document made in the page through `browser.evaluate` (`status: "snapshot"`, or `noPage`, `tooLarge` over 1 MiB, `unsupported` when the window offers no browser). Phones, browsers and other desktops draw it as a read-only live view. NSH's web view (pinned at `0.11.1`) has no pixel snapshot API, so agent `Page.captureScreenshot` still fails with `CAPTURE_UNSUPPORTED_REASON` |
 | `browser_webview_report_page_load` (new, `ControllerLocal`) | Native: the NSH web views report `started`/`finished`/`failed` |
-| `confirm_frontend_update`, `frontend_update_candidate_{ready,failed}`, `get_frontend_update_status`, `rollback_frontend_update` | Retired (WebView frontend hot update; the native UI bundle ships inside the app bundle) |
-| `debug_{open,close}_devtools`, `debug_devtools_available`, `debug_element_picked` | Retired (WebView devtools and element inspector) |
-| `show/hide/resize_agent_companion_desktop_pet`, `load_agent_companion_pet_spritesheet`, `desktop_card_*` (7) | Retired (transparent always-on-top Tauri windows; Settings › General says so) |
-| `miniapp_market_capture_window`, `miniapp_market_submit_installed`, `miniapp_render_slide_page`, `market_image_load`, `local_file_download` | Retired (they captured, rendered or saved through the Tauri WebView) |
-| `resolve_browser_dropped_file_paths`, `set_file_drop_preview_target`, `set_macos_edit_menu_mode`, `set_main_window_transient_geometry`, `startup_window_control`, `webdriver_bridge_result` | Retired (the NSH shell owns drag and drop, menus and window geometry; the embedded WebDriver is gone) |
+| `confirm_frontend_update`, `frontend_update_candidate_{ready,failed}`, `get_frontend_update_status`, `rollback_frontend_update` | Removed (WebView frontend hot update; the native UI bundle ships inside the app bundle) |
+| `debug_{open,close}_devtools`, `debug_devtools_available`, `debug_element_picked` | Removed (WebView devtools and element inspector) |
+| `miniapp_market_capture_window`, `miniapp_market_submit_installed`, `miniapp_render_slide_page`, `market_image_load`, `local_file_download` | Removed (they captured, rendered or saved through the Tauri WebView) |
+| `resolve_browser_dropped_file_paths`, `set_file_drop_preview_target`, `set_macos_edit_menu_mode`, `set_main_window_transient_geometry`, `startup_window_control`, `webdriver_bridge_result` | Removed (the NSH shell owns drag and drop, menus and window geometry; the embedded WebDriver is gone) |
 
 Runners: `openbitfun-nsh` runs on macOS (`nsh-macos-app`), Windows (`nsh-windows-app`, WebView2) and Linux
 (`nsh-linux-app`, GTK 4 / WebKitGTK 6) with the same backend library and module; packaging is
 `pnpm run desktop-nsh:package:{mac,windows,linux}` and CI compiles the Windows and Linux runners
-(`desktop-nsh-runners` in `ci.yml`). The folder picker is AppKit-only so far; elsewhere the UI refuses
-"Open folder" with its explicit message.
+(`desktop-nsh-runners` in `ci.yml`). Native file and folder pickers (`src/apps/desktop-nsh/native/src/file_dialogs.rs`)
+run cross-platform on macOS, Windows, and Linux through `nsh_core::prelude::file_dialog`.
 
 ### Tauri sunset (wave 4)
 
 The desktop product builds, runs, packages and ships only as the native NSH app.
 
-- **Removed.** The Tauri desktop shell: `tauri`/`tauri-plugin-*`/`tauri-build` from `openbitfun-desktop`, the
-  `openbitfun-desktop` executable, `tauri*.conf.json`, `capabilities/`, window chrome, tray, menu bar, window
-  state, webview recovery, the frontend asset protocol and hot update (`frontend_workbench`), desktop cards and
-  the pet windows, the embedded WebDriver (only `openbitfun_webdriver::actuated` remains), the Tauri transport
-  adapter, the Tauri updater path (`tauri-plugin-updater`; the native updater remains), the `#[tauri::command]`
-  layer (now `// @backend-command` + `backend_commands!`), the React desktop UI (`src/web-ui`) and its audits,
-  and the WebDriver E2E suite (replaced by `tests/e2e/native/smoke.mjs` and the NSH UI suite). 33 commands that
-  only the Tauri shell could run are `retired(...)` registry rows: older clients get
-  `unsupported_in_native_host: <command> (retired: <reason>)`, peers get the stable retirement refusal.
-- **Still Tauri, on purpose.** The MiniApp window sidecar (`src/apps/miniapp-shell`, a separate executable the
-  native host launches for independent MiniApp windows), Data Tools (`src/apps/data-tools`) and the installer
-  (`OpenBitFun-Installer`). The root `[patch]` entries for tao/wry/tauri-runtime stay for them.
+- **Removed.** All Tauri apps and runtime infrastructure have been retired: the Tauri desktop shell
+  (`tauri`/`tauri-plugin-*`/`tauri-build` from `openbitfun-desktop`, the `openbitfun-desktop` executable,
+  `tauri*.conf.json`, `capabilities/`, window chrome, tray, menu bar, window state, webview recovery, the
+  frontend asset protocol and hot update `frontend_workbench`, the embedded WebDriver — only
+  `openbitfun_webdriver::actuated` remains — the Tauri transport adapter, `tauri-plugin-updater`, the
+  `#[tauri::command]` layer, the React desktop UI `src/web-ui` and its audits, and the WebDriver E2E suite,
+  replaced by `tests/e2e/native/smoke.mjs` and the NSH UI suite), plus the remaining standalone Tauri apps
+  (`src/apps/miniapp-shell`, `src/apps/data-tools`, `OpenBitFun-Installer`) and the root `[patch.crates-io]`
+  entries for `tao`/`wry`/`tauri-runtime` (only `screenshots` remains in `[patch.crates-io]`). Desktop cards
+  (8 `desktop_card_*` commands) and the companion pet (`pet.rs` / `companion_pet_api.rs`) were re-implemented
+  natively as NSH windows; standalone MiniApp windows run as native NSH secondary windows
+  (`miniAppWindows.tsx`). The retired Tauri-only command tombstones were subsequently pruned from
+  `remote_surface/table.rs` (only 14 `retired(id)` rows remain for subscription login and local remote-desktop
+  commands); unregistered commands answer `unsupported_in_native_host: <command>` (or unknown-command errors
+  over OBP).
 - **Packages (wave 5).** The three packaging scripts share `scripts/desktop-nsh-package-common.mjs` and bundle
   the DeepSeek Harness profile (`resources/dsh-profile`) at the paths the
   backend resolvers read. `--product-config` threads a product definition through packaging: bundle and window
   name, bundle identifier and NSH app id (projected into the bundle's `nsh/app.json`), the legacy executable name
   (`binaryName`: the macOS bridge link and the Windows runner, `openbitfun-desktop.exe`), declared icons, and the
-  backend's compile-time product id and data namespace in a product-scoped target dir. `OpenBitFun-Installer`
-  installs the native Windows package directory (runner, backend DLL, `nsh\`, resources) under the same
-  executable name, so shortcuts, the uninstall entry and Tauri-era installs keep working; obsolete Tauri files the
-  previous install owned are removed. Release builds use the `release` profile (thin LTO, stripped runner and
-  backend).
+  backend's compile-time product id and data namespace in a product-scoped target dir. On Windows, packaging
+  builds an Inno Setup 6 installer (`scripts/windows-installer.mjs`, `src/apps/desktop/installer/windows.iss`)
+  wrapping the native Windows package directory (runner, backend DLL, `nsh\`, resources) under the same
+  executable name, so shortcuts, the uninstall entry and Tauri-era installs keep working. Release builds use
+  the `release` profile (thin LTO, stripped runner and backend).
 - **Upgrade path.** User data is shared: `PathManager` resolves the same config, profile, session and log roots
   (`dirs::config_dir()/<namespace>`, `~/.<namespace>`) as before, and the native host is not a Tauri app-data
   consumer. On macOS installed Tauri builds update into the native app through the bridge manifest key above;
   the bundle identifier (`com.openbitfun.desktop`), the minisign key, and the legacy executable name (a link)
-  stay. An old launch-at-login item keeps working through that link. On Windows and Linux there is no native
-  in-place update yet: installed Tauri builds report that no package exists for their platform and users
-  install the native zip/tarball manually (on Windows the Installer can also install the native package; the
-  release does not publish it yet). The release notes (`scripts/release-notes/<version>.md`) say so. Not carried over: Tauri window geometry
-  (`.window-state.json`), UI-only preferences in the old WebView's local storage, desktop cards and the pet window.
+  stay. An old launch-at-login item keeps working through that link. Native NSH installs on Windows and Linux
+  support verified in-app updates via `windows-<arch>-nsh` (Inno Setup / portable ZIP) and `linux-<arch>-nsh`
+  (portable `.tar.gz`); installed 1.x Tauri builds on Windows and Linux carry no bridge key and upgrade via the
+  native Inno Setup installer or Linux tarball manually. The release notes (`scripts/release-notes/<version>.md`)
+  say so. Not carried over from 1.x Tauri: Tauri window geometry (`.window-state.json`) and UI-only preferences
+  in the old WebView's local storage. Desktop cards and companion pets are active natively in 2.0.
 
 ## What it replaces
 
@@ -758,11 +863,12 @@ workspace records, the account credential record (`relay_url` kept as the direct
 files written by 1.x still read. Frontends, remote control, peers and accounts do not interoperate with 1.x:
 `remote.openbitfun.com` and its relay serve the released 1.x clients only. Between 2.0 builds everything is
 negotiated: clients probe for OBP (`obp_v1` + `mesh_v1` on the device's mesh listener; `dispatch_target_v1` and
-`remote_command_v1` for dispatch and bots), the fleet entry advertises `fleet_v1` and answers `fleet` on the hello,
-a peer without `fleet_v1` is indexed by polling, and the cloud node is dialed only on devices advertising
-`cloud_agent_scope_v1`; an older 2.0 client that sends no `fleet` gets unchanged frames. The retired relay
-commands keep `retired(...)` rows so a caller gets the reason instead of an unknown-command error. Every change
-ships old-peer/new-peer round-trip tests in both directions.
+`remote_command_v1` for dispatch and bots), the fleet entry advertises `fleet_v1` and answers `fleet` on the hello
+(non-mesh / relay-only hosts are marked `update_required`), and the cloud node is dialed only on devices advertising
+`cloud_agent_scope_v1`; an older 2.0 client that sends no `fleet` gets unchanged frames. Retired 1.x relay/LAN/Tauri
+tombstones were pruned from `remote_surface/table.rs` (leaving 14 `retired(id)` rows for subscription login and
+local remote-desktop commands), and unknown commands return explicit `unknown_command` /
+`unsupported_in_native_host` refusals. Every change ships old-peer/new-peer round-trip tests in both directions.
 
 ## Display-only frontend: logic migration
 
@@ -814,16 +920,19 @@ gets an explicit "update the host" state in the NSH UI, never the deleted client
 
 Tool results on demand. The UI reads history with `tool_detail: "summary"`: settled turns then carry a preview of each tool result and `detailOmitted` on every call that lost content, so opening a long session does not ship, parse and hold megabytes of output nobody opened. Opening a card reads its one turn whole (`before_turn_index: turnIndex + 1, limit: 1`, no `tool_detail`; `src/nsh-ui/src/toolDetailStore.ts`). The field is additive in both directions: without it, and from a host that does not know it, results are whole. Generative UI, MCP, plan and running calls, and inputs (a diff's line counts) are never shortened.
 
-Running turn and live channel (wave 5). `get_session_transcript_view` also answers `runningTurn` (Routed row unchanged; additive field): the runtime journal's projection of the turn running now, as the same `agentic://*` events the live wire carries plus the delivery cursor they reached. A client that connects or reopens a session mid-turn replays them through its own live handlers and drops live events at or below that cursor, so no client-side snapshot of a running turn is needed. Decision on the typed live-delta stream (`transcript://delta`): not built. The `agentic://*` events stay the live channel because they are already the typed, journaled, cursor-carrying stream (the journal behind `load_session_event_backfill` and `runningTurn` is built from them), and the per-frame smoothness rests on them: the host coalesces text chunks, the client merges once per frame (`textChunkCoalescer.ts`, which now records the cursor span of every merged part) and reveals per round on its own signals. A second delta stream would duplicate that path, re-project every chunk into view items on the host, and double the bytes on the mesh for no change in what a client draws; the view keeps the durable record and the settle signal. Remaining: the backend-held peer scope belongs to the Peer Device Mode work; marketplace `installed` flags are still derived by the client.
+Running turn and live channel (wave 5). `get_session_transcript_view` also answers `runningTurn` (Routed row unchanged; additive field): the runtime journal's projection of the turn running now, as the same `agentic://*` events the live wire carries plus the delivery cursor they reached. A client that connects or reopens a session mid-turn replays them through its own live handlers and drops live events at or below that cursor, so no client-side snapshot of a running turn is needed. Decision on the typed live-delta stream (`transcript://delta`): not built. The `agentic://*` events stay the live channel because they are already the typed, journaled, cursor-carrying stream (the journal behind `load_session_event_backfill` and `runningTurn` is built from them), and the per-frame smoothness rests on them: the host coalesces text chunks, the client merges once per frame (`textChunkCoalescer.ts`, which now records the cursor span of every merged part) and reveals per round on its own signals. A second delta stream would duplicate that path, re-project every chunk into view items on the host, and double the bytes on the mesh for no change in what a client draws; the view keeps the durable record and the settle signal. Remaining:
+Skills marketplace `installed` flags are still derived by the client (`src/nsh-ui/src/skillsCatalogStore.ts`),
+whereas MiniApp/Spaces marketplace installed status is backend-owned (`miniapp_market_installed_origins` /
+`miniapp_market_installed_status` in `src/nsh-ui/src/miniAppMarketStore.ts`).
 
 ## Status
 
 | Area | Delivered | Remaining |
 |---|---|---|
-| Desktop | Native NSH host with the in-process `BackendService`, shell channel, native updater, MiniApp windows, macOS/Windows/Linux runners; Tauri shell and React UI retired | In-place update on Windows and Linux; non-macOS folder picker |
-| Protocol and transport | One OBP crate (`openbitfun-obp`) for desktop, CLI, phone and cloud node; loopback owner listener; OpenBitFun Link device network with join tokens; browser gateway with the end-to-end channel; domain-only server | Retiring `mobile-web` and the relay transport once no supported peer needs them |
-| Fleet | Symmetric fleet layer on desktop and CLI: owner partitions, `fleet_call` routing by owner, per-origin cursors, entry ranking and failover, Inbox (`fleet_attention`) | Retiring `peer_link_*` and legacy Peer Device Mode once no supported backend lacks `fleet_v1` |
-| Cloud superagent | Cloud node service, encrypted per-account slots, model relay, Detached Dispatch tools, frontend commands; the target side of peer branch import, publish and the worker-question mailbox (`workspace_peer_import_v1`, `workspace_publish_v1`, `user_question_mailbox_v1`, see [detached-task-dispatch.md](detached-task-dispatch.md)) | Live verification of the Windows detached runner on a real Windows host |
-| Browsers | The device's own web UI from the content-addressed pool | The browser does not yet load through `fleet_ui_bundle` holders |
-| Bots and dispatch | Bot turns and menu commands over OBP (`mesh_route`); Detached Dispatch over OBP with the relay for older targets | IM bots hosted by the CLI daemon still reach other devices through the relay only |
-| Display-only frontend | Logic batches 1-5 (table above) | Marketplace `installed` flags are still derived by the client |
+| Desktop | Native NSH host with the in-process `BackendService`, shell channel, verified in-app updater (macOS, Windows Inno Setup/ZIP, Linux tarball), native NSH MiniApp windows, desktop cards (8 commands), companion pet windows, cross-platform native file/folder pickers, and macOS/Windows/Linux runners; all Tauri apps (`miniapp-shell`, `data-tools`, `OpenBitFun-Installer`) and React UI retired | — |
+| Protocol and transport | One OBP crate (`openbitfun-obp`) for desktop, CLI, phone and cloud node; loopback/LAN HTTP owner WebUI listener (`OPENBITFUN_OBP_BIND_LAN`) on desktop and CLI daemon; OpenBitFun Link device network with join tokens; browser gateway with the end-to-end channel (`openbitfun_obp::server::e2e`); domain-only server; `mobile-web` and 1.x relay transport removed | — |
+| Fleet | Symmetric fleet layer on desktop and CLI: owner partitions, `fleet_call` routing by owner, per-origin cursors, entry ranking and failover, Inbox (`fleet_attention`), account replica & records, account-wide model catalog, account-level IM bots; `peer_link_*` commands and legacy Peer Device Mode retired | — |
+| Cloud superagent | Cloud node service, TTL-bounded working state with device-archived conversation history (`fleet::superagent_archive`), model relay, Detached Dispatch tools, frontend commands (UI entry currently gated off by default via `SUPER_AGENT_UI_DEFAULT = false`); the target side of peer branch import, publish and the worker-question mailbox (`workspace_peer_import_v1`, `workspace_publish_v1`, `user_question_mailbox_v1`, see [detached-task-dispatch.md](detached-task-dispatch.md)) | Live verification of the Windows detached runner on a real Windows host |
+| Browsers | The device's own web UI from the content-addressed pool, preferring `fleet_ui_bundle` holders (with `ui_bundle_manifest` fallback) | — |
+| Bots and dispatch | Desktop- and CLI-daemon-hosted IM bot turns and menu commands over OBP on Link (`mesh_route`, no relay fallback); Detached Dispatch over OBP on Link | — |
+| Display-only frontend | Logic batches 1-5 (table above); MiniApp/Spaces marketplace installed status backend-owned | Skills marketplace `installed` flags are still derived by the client (`skillsCatalogStore.ts`) |

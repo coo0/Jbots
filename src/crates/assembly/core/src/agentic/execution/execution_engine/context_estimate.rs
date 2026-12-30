@@ -108,16 +108,19 @@ impl ExecutionEngine {
             &model_config.format,
             supports_images,
         );
-        let context_window = request_budget_with_override(
+        let budget = request_budget_with_override(
             &model_config,
             pool_budget,
             session.config.context_window_override,
-        )
-        .context_window;
+        );
         let policy = registry
             .get_agent_tool_policy(&session.agent_type, workspace.workspace_id.as_deref())
             .await;
         vars.extend([
+            (
+                "max_context_tokens".into(),
+                budget.context_window.to_string(),
+            ),
             (
                 "enable_deferred_tool_loading".to_string(),
                 ai_config.enable_deferred_tool_loading.to_string(),
@@ -174,31 +177,36 @@ impl ExecutionEngine {
         )
         .await
         .ok_or_else(|| OpenBitFunError::service("Prompt context is unavailable"))?;
+        let persona = agent.id() == "Claw"
+            && (!workspace.is_remote() || prompt_context.remote_execution.is_some());
+        let prompt_context = prompt_context
+            .with_workspace_persona(persona)
+            .with_deep_research_session(agent.id() == "DeepResearch")
+            .with_remote_file_delivery_channel(
+                vars.get(TOOL_CONTEXT_REMOTE_FILE_DELIVERY_KEY)
+                    .is_some_and(|value| value == "true"),
+            );
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let system_identity = agent.system_prompt_cache_identity(Some(&model_config.model));
-        let system_prompt = match inputs
-            .prompt_cache
-            .system_prompt
-            .as_ref()
-            .filter(|cached| cached.is_usable(&system_identity, inputs.cache_ttl, now))
-        {
-            Some(cached) => cached.text.content.clone(),
-            None => agent.get_system_prompt(Some(&prompt_context)).await?,
+        let cache = &inputs.prompt_cache;
+        let fresh = |text: &&crate::agentic::session::CachedPromptText| {
+            !text.is_expired(inputs.cache_ttl, now)
         };
-        let mut user_identity = agent.user_context_cache_identity();
-        if let Some(remote) = &prompt_context.remote_execution {
-            user_identity.scope_key.push_str(&format!(
-                "|remote:{}",
-                remote.connection_display_name.replace('|', "/")
-            ));
-        }
-        let user_context = match inputs
-            .prompt_cache
-            .user_context
-            .as_ref()
-            .filter(|cached| cached.is_usable(&user_identity, inputs.cache_ttl, now))
-        {
-            Some(cached) => Some(cached.text.content.clone()),
+        let system_identity =
+            Self::system_prompt_identity(agent.as_ref(), Some(&prompt_context), None).await;
+        let system_prompt = match cache.find_system_prompt(&system_identity).filter(fresh) {
+            Some(cached) => cached.content.clone(),
+            None => {
+                Self::build_system_prompt_for_cache_miss(
+                    agent.as_ref(),
+                    Some(&prompt_context),
+                    None,
+                )
+                .await?
+            }
+        };
+        let user_identity = Self::user_context_identity(agent.as_ref(), &prompt_context).await;
+        let user_context = match cache.find_user_context(&user_identity).filter(fresh) {
+            Some(cached) => Some(cached.content.clone()),
             None => {
                 let (content, complete) = Self::build_user_context_for_cache_miss(
                     Some(&workspace),
@@ -215,24 +223,50 @@ impl ExecutionEngine {
                 content
             }
         };
+        let baseline_tracks_deferred_tools = inputs
+            .listing_baseline
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.tracks_deferred_tools());
         let baseline = inputs
             .listing_baseline
             .as_ref()
             .map(build_skill_agent_tool_listing_sections_from_snapshot);
         let (skill_listing, agent_listing) =
             skill_agent_listing_reminders(baseline.as_ref().or(Some(&current_sections)));
+        let runtime_identity =
+            Self::runtime_context_identity(agent.as_ref(), &prompt_context, &session.session_id);
+        let ptc_tool_calling_guide =
+            current_sections
+                .ptc_tool_calling_guide
+                .as_ref()
+                .map(|guide| {
+                    let identity = Self::ptc_guide_identity(agent.as_ref(), &prompt_context, &vars);
+                    cache
+                        .find_ptc_tool_calling_guide(&identity)
+                        .filter(fresh)
+                        .map(|cached| &cached.content)
+                        .unwrap_or(guide)
+                        .clone()
+                });
+        let runtime_context = match cache.find_runtime_context(&runtime_identity).filter(fresh) {
+            Some(cached) => Some(cached.content.clone()),
+            None => {
+                PromptBuilder::new(prompt_context)
+                    .build_runtime_context_reminder()
+                    .await
+            }
+        };
         let reminders = PrependedPromptReminders {
-            runtime_context: PromptBuilder::new(prompt_context)
-                .build_runtime_context_reminder()
-                .await,
+            runtime_context,
             user_context,
             skill_listing,
             agent_listing,
-            deferred_tool_listing: deferred_tool_listing_reminder(
+            deferred_tool_listing: deferred_tool_listing_reminder_for_baseline(
                 &current_sections,
                 baseline.as_ref(),
+                baseline_tracks_deferred_tools,
             ),
-            ptc_tool_calling_guide: current_sections.ptc_tool_calling_guide.clone(),
+            ptc_tool_calling_guide,
         };
         let mut messages = inputs.messages;
         messages.retain(|message| message.role != MessageRole::System);
@@ -244,7 +278,7 @@ impl ExecutionEngine {
             &messages,
             &reminders,
             tools,
-            context_window,
+            budget,
             &inputs.turn_id,
             supports_images,
             options.include_contents,
@@ -257,7 +291,7 @@ impl ExecutionEngine {
         messages: &[Message],
         reminders: &PrependedPromptReminders,
         tools: Option<&[ToolDefinition]>,
-        context_window: usize,
+        budget: CompressionTriggerBudget,
         turn_id: &str,
         supports_images: bool,
         include_contents: bool,
@@ -267,7 +301,7 @@ impl ExecutionEngine {
             messages,
             reminders,
             tools,
-            context_window,
+            budget,
             turn_id,
             supports_images,
         );
@@ -306,7 +340,7 @@ mod tests {
             &[system.clone(), old],
             &reminders,
             None,
-            128_000,
+            CompressionTriggerBudget::for_model(128_000, 32_000),
             "turn-1",
             false,
             true,
@@ -319,7 +353,7 @@ mod tests {
             &[system, summary],
             &reminders,
             None,
-            128_000,
+            CompressionTriggerBudget::for_model(128_000, 32_000),
             "turn-1",
             false,
             true,
@@ -342,7 +376,7 @@ mod tests {
             std::slice::from_ref(&rules),
             &reminders,
             None,
-            128_000,
+            CompressionTriggerBudget::for_model(128_000, 32_000),
             "turn-1",
             false,
             false,
@@ -354,7 +388,7 @@ mod tests {
             &[rules.clone()],
             &reminders,
             None,
-            128_000,
+            CompressionTriggerBudget::for_model(128_000, 32_000),
             "turn-1",
             false,
             true,

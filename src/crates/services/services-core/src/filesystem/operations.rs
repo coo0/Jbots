@@ -401,19 +401,39 @@ impl FileOperationService {
         Ok(bytes_copied)
     }
 
-    pub async fn move_file(&self, from: &str, to: &str) -> FileSystemResult<()> {
-        let from_trim = from.trim();
-        let to_trim = to.trim();
-        let from_path = Path::new(from_trim);
-        let to_path = Path::new(to_trim);
+    /// An explorer create must never overwrite a path, even when it appears
+    /// between directory listing and submission.
+    pub async fn create_empty_file(&self, path: &str) -> FileSystemResult<()> {
+        let path = Path::new(path);
+        self.validate_file_access(path, true).await?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|e| FileSystemError::service(e.to_string()))?;
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await
+            .map(|_| ())
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    FileSystemError::service("FILE_ALREADY_EXISTS")
+                } else {
+                    FileSystemError::service(e.to_string())
+                }
+            })
+    }
 
+    async fn prepare_move(&self, from_path: &Path, to_path: &Path) -> FileSystemResult<()> {
         self.validate_file_access(from_path, true).await?;
         self.validate_file_access(to_path, true).await?;
 
         if fs::symlink_metadata(from_path).await.is_err() {
             return Err(FileSystemError::service(format!(
                 "Source file does not exist: {}",
-                from_trim
+                from_path.display()
             )));
         }
 
@@ -423,6 +443,30 @@ impl FileOperationService {
             })?;
         }
 
+        Ok(())
+    }
+
+    #[cfg(feature = "workspace-runtime")]
+    pub async fn rename_new(&self, from: &str, to: &str) -> FileSystemResult<()> {
+        use openbitfun_runtime_ports::WorkspaceFileSystem;
+        self.prepare_move(Path::new(from), Path::new(to)).await?;
+        if let Err(error) = crate::workspace::LocalWorkspaceFs
+            .rename_new(from, to)
+            .await
+        {
+            // Check only to label a failed operation. The OS enforces exclusivity.
+            if fs::symlink_metadata(to).await.is_ok() {
+                return Err(FileSystemError::service("FILE_ALREADY_EXISTS"));
+            }
+            return Err(FileSystemError::service(error.to_string()));
+        }
+        Ok(())
+    }
+
+    pub async fn move_file(&self, from: &str, to: &str) -> FileSystemResult<()> {
+        let from_path = Path::new(from.trim());
+        let to_path = Path::new(to.trim());
+        self.prepare_move(from_path, to_path).await?;
         fs::rename(from_path, to_path)
             .await
             .map_err(|e| FileSystemError::service(format!("Failed to move file: {}", e)))?;
@@ -525,9 +569,21 @@ impl FileOperationService {
 
         self.validate_file_access(path, true).await?;
 
-        fs::create_dir_all(path)
-            .await
-            .map_err(|e| FileSystemError::service(format!("Failed to create directory: {}", e)))?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).await.map_err(|e| {
+                FileSystemError::service(format!("Failed to create directory: {}", e))
+            })?;
+        }
+        fs::create_dir(path).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                FileSystemError::service("FILE_ALREADY_EXISTS")
+            } else {
+                FileSystemError::service(format!("Failed to create directory: {}", e))
+            }
+        })?;
 
         Ok(())
     }

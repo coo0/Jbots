@@ -1,0 +1,329 @@
+diff --git a/src/app.rs b/src/app.rs
+index b0331d4..380c513 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1713,6 +1713,10 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+     nsh_core::restart::run_at_exit();
+     if RESTART.take() {
+         if dev_host {
++            if std::env::var_os("OPENBITFUN_NSH_DEV_SERVER").is_some() {
++                // The desktop:dev launcher owns the dev server and relaunches the runner.
++                return std::process::ExitCode::from(75);
++            }
+             // `nsh run` ends with its host and stops the dev server: a host
+             // started again would be cut off from both, so it only quits.
+             log::warn!("a development host quits on restart; restarting runs in a packaged app");
+diff --git a/src/mount.rs b/src/mount.rs
+index 50d67df..d59bfaa 100644
+--- a/src/mount.rs
++++ b/src/mount.rs
+@@ -847,6 +847,9 @@ impl Mounter {
+                 if old.transform != style.transform {
+                     self.selection_dirty.set(true);
+                 }
++                if old.overflow_hidden != style.overflow_hidden {
++                    view.scroll_geometry_changed();
++                }
+                 crate::input::style_changed(surface, view, old);
+                 crate::transition::style_changed(surface, view, old);
+                 view.moved();
+diff --git a/src/scroll.rs b/src/scroll.rs
+index 7e9516c..60ac2e5 100644
+--- a/src/scroll.rs
++++ b/src/scroll.rs
+@@ -1559,7 +1559,7 @@ fn shown_at_with(surface: &Rc<Surface>, view: &NshView, to: Offset, wake: bool)
+         apply_offset(surface, view);
+         pin_sticky(surface, view);
+         update_overlays_with(view, visible);
+-        update_nested_bars(view);
++        update_nested_bars(surface, view);
+         update_fade(view);
+     });
+     crate::input::content_moved(surface, Some(view));
+@@ -2347,16 +2347,25 @@ fn thumb(s: &ScrollState, w: f32, h: f32, visible: Bounds<Points>) -> Option<(CG
+     Some((frame, dim - before - after - 2.0 * INDICATOR_MARGIN - len))
+ }
+
++/// A resize or move can affect the scroll view itself as well as its
++/// descendants, even when the content offset has not changed.
++pub(crate) fn update_bars(surface: &Surface, view: &NshView) {
++    if view.state().scroll.is_some() {
++        update_overlays(view);
++        pin_sticky(surface, view);
++    }
++    update_nested_bars(surface, view);
++}
++
+ /// Nested scroll views place their bars on the part their ancestors leave
+ /// in sight: a parent that scrolled or resized moves that part.
+ ///
+ /// Only branches that hold a scroll view are walked (`scroll_count`), as
+ /// inputs are tracked, so an editor's rows are not visited on each frame.
+-pub(crate) fn update_nested_bars(view: &NshView) {
++fn update_nested_bars(surface: &Surface, view: &NshView) {
+     if view.scroll_count() <= u32::from(view.state().scroll.is_some()) {
+         return;
+     }
+-    let surface = view.surface();
+     let layered_owner = view
+         .state()
+         .scroll
+@@ -2365,9 +2374,7 @@ pub(crate) fn update_nested_bars(view: &NshView) {
+         .then_some(view);
+     visit_nested_scrolls(view, &mut |child| {
+         update_overlays(child);
+-        if let Some(surface) = surface.as_ref() {
+-            pin_sticky_with(surface.as_ref(), child, layered_owner);
+-        }
++        pin_sticky_with(surface, child, layered_owner);
+     });
+ }
+
+diff --git a/src/surface.rs b/src/surface.rs
+index cebec85..c526ec2 100644
+--- a/src/surface.rs
++++ b/src/surface.rs
+@@ -517,6 +517,8 @@ pub(crate) struct Surface {
+     pub(crate) input_syncs: Cell<usize>,
+     /// Views resized since the last pass ([`Surface::draw_when_shown`]).
+     resized: RefCell<Vec<NshView>>,
++    /// Branches whose scroll bars depend on a changed frame, clip or transform.
++    pub(crate) moved_scroll_roots: RefCell<rustc_hash::FxHashSet<NodeId>>,
+     /// The background set under the root ([`crate::system`]).
+     pub(crate) background: Cell<Option<nsh_core::Color>>,
+     /// The surface fills the standalone runner's window ([`crate::run_app`]),
+@@ -660,6 +662,7 @@ impl Surface {
+             #[cfg(test)]
+             input_syncs: Cell::new(0),
+             resized: RefCell::default(),
++            moved_scroll_roots: RefCell::default(),
+             background: Cell::new(None),
+             standalone: Cell::new(false),
+             popups: Default::default(),
+@@ -2070,7 +2073,9 @@ impl Surface {
+     /// Whether something that can show a deferred view moved since the last
+     /// revisit pass, or a view was queued while a batch held the mounter.
+     pub(crate) fn needs_revisit(&self) -> bool {
+-        crate::sight::moves() != self.revisited.get() || !self.resized.borrow().is_empty()
++        crate::sight::moves() != self.revisited.get()
++            || !self.resized.borrow().is_empty()
++            || !self.moved_scroll_roots.borrow().is_empty()
+     }
+
+     /// Runs [`Self::revisit`] inside [`quiet`] only when
+@@ -2083,6 +2088,32 @@ impl Surface {
+         }
+     }
+
++    /// The same resize can move several ancestors of a list. Walk only
++    /// the outermost changed branches, with sticky cell lookup by id.
++    fn refresh_scroll_bars(&self, mounter: &Mounter) {
++        if self.moved_scroll_roots.borrow().is_empty() {
++            return;
++        }
++        let mut roots = self.moved_scroll_roots.take();
++        for id in &roots {
++            let Some(view) = mounter.views.get(id) else {
++                continue;
++            };
++            if roots.len() > 1
++                && std::iter::successors(view.parent_id(), |id| mounter.views.get(id)?.parent_id())
++                    .any(|id| roots.contains(&id))
++            {
++                continue;
++            }
++            crate::scroll::update_bars(self, view);
++        }
++        // Placing a sticky cell may itself move a nested scroll view.
++        if self.moved_scroll_roots.borrow().is_empty() {
++            roots.clear();
++            self.moved_scroll_roots.replace(roots);
++        }
++    }
++
+     /// Draws views whose drawing changed out of sight and that show now
+     /// ([`Mounter::draw_when_shown`]); after anything that moves views.
+     pub(crate) fn revisit(&self) {
+@@ -2090,6 +2121,7 @@ impl Surface {
+         let moves = crate::sight::moves();
+         if let Ok(mounter) = self.mounter.try_borrow() {
+             mounter.place_shown();
++            self.refresh_scroll_bars(&mounter);
+         }
+         if let Ok(mounter) = self.mounter.try_borrow()
+             && mounter.adopt_stale(&mut self.resized.borrow_mut())
+diff --git a/src/view.rs b/src/view.rs
+index 9c76f88..4f98afb 100644
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -4917,22 +4917,24 @@ impl NshView {
+             }
+             if old_size != rect.size {
+                 self.resize_content_layers();
+-                // A scroll view's indicator is sized and placed from its
+-                // frame: follow every frame a layout animation writes,
+-                // not only scroll ticks and content changes (#3188).
+-                if self.state().scroll.is_some() {
+-                    crate::scroll::update_overlays(self);
+-                }
+-                // Nested bars sit on the visible part of a taller view: a
+-                // clipping ancestor that changed size moves that part.
+-                if self.state().clips() {
+-                    crate::scroll::update_nested_bars(self);
+-                }
++            }
++            if current.origin != rect.origin || self.state().clips() {
++                self.scroll_geometry_changed();
+             }
+         }
+         self.set_layer_geometry();
+     }
+
++    /// A scroll view can move behind a clip without scrolling. Recompute
++    /// its visible edge once all frames and transforms have been placed.
++    pub(crate) fn scroll_geometry_changed(&self) {
++        if self.scroll_count() != 0
++            && let Some(surface) = self.0.root_surface(ViewObj::content_surface)
++        {
++            surface.moved_scroll_roots.borrow_mut().insert(self.id());
++        }
++    }
++
+     /// Shows its shift (a sticky cell's) by its layer's position alone,
+     /// leaving its `NSView` frame as it was: [`NshView::place`] writes that
+     /// later, when its scroll view commits its offset to its bounds
+@@ -5097,6 +5099,7 @@ impl NshView {
+         let rescaled = scale_changed(&before, &t);
+         if before != t {
+             layer.setTransform(t);
++            self.scroll_geometry_changed();
+         }
+         let opacity = opacity.clamp(0.0, 1.0);
+         if layer.opacity() != opacity {
+@@ -5359,6 +5362,9 @@ impl NshView {
+         let inputs = self.state().input_count;
+         parent.track_inputs(inputs, true);
+         parent.track_scrolls(self.ivars().scrolls.get(), true);
++        if self.scroll_count() != 0 && self.placed_once() {
++            self.scroll_geometry_changed();
++        }
+         parent.adjust_waiting(self.ivars().waiting.get(), true);
+         self.place();
+         if inputs != 0 {
+diff --git a/tests/native/scrollbar_pinning.rs b/tests/native/scrollbar_pinning.rs
+index f5f5246..83ae466 100644
+--- a/tests/native/scrollbar_pinning.rs
++++ b/tests/native/scrollbar_pinning.rs
+@@ -475,10 +475,112 @@ fn check_inset() {
+     window.close();
+ }
+
++/// Scroll while the pane is partly clipped, then bring it into view,
++/// move its parent and resize the lists without another scroll event.
++static STEP: AtomicU32 = AtomicU32::new(0);
++
++#[component]
++fn SlidingPane() -> impl IntoElement {
++    let mut bars = theme();
++    let mut look = ScrollbarLook::default();
++    look.class = Some("absolute left-0 right-0 bottom-0 h-[10px]".into());
++    look.thumb_class = Some("h-full".into());
++    look.accessibility_label = Some("Bottom".into());
++    bars.horizontal = Some(look);
++    set_scrollbar_theme(Some(bars));
++    let slide = animated_value(120.0);
++    let margin = signal(0.0);
++    let size = signal(200.0);
++    let list = element_ref();
++    let row = element_ref();
++    set_interval(Duration::from_millis(5), move || {
++        match STEP.swap(0, Ordering::SeqCst) {
++            1 => {
++                list.scroll_to(Point::new(px(0.0), px(24.0)), false);
++                row.scroll_to(Point::new(px(24.0), px(0.0)), false);
++            }
++            2 => {
++                slide.timing(0.0, 160.0, Easing::Linear);
++            }
++            3 => margin.set(60.0),
++            4 => size.set(110.0),
++            _ => {}
++        }
++    });
++    view()
++        .test_id("clip")
++        .w(px(200.0))
++        .h(px(200.0))
++        .overflow_hidden()
++        .child(
++            view()
++                .ml(move || px(margin.get()))
++                .mt(move || px(margin.get()))
++                .bind_translate_x(&slide)
++                .bind_translate_y(&slide)
++                .children([
++                    scroll()
++                        .test_id("list")
++                        .element_ref(&list)
++                        .on_scroll(report)
++                        .w(move || px(size.get()))
++                        .h(move || px(size.get()))
++                        .child(view().w_full().h(px(2000.0)))
++                        .into_element(),
++                    scroll()
++                        .horizontal()
++                        .absolute()
++                        .element_ref(&row)
++                        .w(move || px(size.get()))
++                        .h(move || px(size.get()))
++                        .child(view().h_full().w(px(2000.0)))
++                        .into_element(),
++                ]),
++        )
++}
++
++fn check_slide() {
++    OFFSET_Y.store(0, Ordering::SeqCst);
++    let (app, window, surface) = open(platform::Root::of::<SlidingPane>, "NSH scrollbar geometry");
++    let root = surface.view();
++    let clip = find(&root, "clip").unwrap();
++    let list = find(&root, "list").unwrap();
++    let bar = find_label(&root, "Bar").unwrap();
++    let bottom = find_label(&root, "Bottom").unwrap();
++    for (step, target, size) in [
++        (1, 120.0, 200.0),
++        (2, 0.0, 200.0),
++        (3, 60.0, 200.0),
++        (4, 60.0, 110.0),
++    ] {
++        STEP.store(step, Ordering::SeqCst);
++        let deadline = Instant::now() + Duration::from_secs(3);
++        loop {
++            pump(&app, 8);
++            let origin = bar_at(&clip, &list);
++            let width = list.frame().size.width;
++            let x = bar_at(&clip, &bar).x;
++            let y = bar_at(&clip, &bottom).y;
++            let edge = (origin.x + width).min(clip.frame().size.width) - 10.0;
++            assert!(
++                (x - edge).abs() < 0.5 && (y - edge).abs() < 0.5,
++                "step {step}: bars at ({x}, {y}), expected {edge} with origin {origin:?}, size {width}"
++            );
++            if (offset() - 24.0).abs() < 0.01 && (origin.x - target).abs() < 0.01 && width == size {
++                break;
++            }
++            assert!(Instant::now() < deadline, "step {step} did not settle");
++        }
++    }
++    surface.stop();
++    window.close();
++}
++
+ pub(super) fn run() {
+     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+     app.finishLaunching();
+     check_bounce();
+     check_inset();
++    check_slide();
+ }

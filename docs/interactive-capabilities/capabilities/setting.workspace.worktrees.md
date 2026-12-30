@@ -65,14 +65,14 @@ Configure local accelerated workspace search, AI Git commit co-author attributio
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“编程与开发 → 工作区与 Git”
-   Open Settings (⌘, / Ctrl+,) and go to Programming & Development → Workspace & Git
+1. 打开设置（⌘, / Ctrl+,），进入「设备 → 工作区与 Git」
+   Open Settings (⌘, / Ctrl+,) and go to Device → Workspaces and Git
 2. 按需切换“加速工作区搜索”与“Git 提交署名”开关（这两项立即生效）
    Toggle Accelerated Workspace Search or Git Commit Attribution at the top (both save immediately)
 3. 在“Worktrees”默认参数区修改根目录、分支前缀或清理上限后点击该区域底部的“保存”（右上角可“恢复默认值”），并在下方管理列表巡检或清理受管 Worktree
    Edit root path, branch prefix, or cleanup limit under Worktrees and click Save in the action bar at the bottom of the defaults section (Reset to defaults sits in the section header), or manage existing checkouts below
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 编程与开发 → 工作区与 Git / Settings (⌘, / Ctrl+,) → Programming & Development → Workspace & Git (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 工作区与 Git / Settings (⌘, / Ctrl+,) → Device → Workspaces and Git (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

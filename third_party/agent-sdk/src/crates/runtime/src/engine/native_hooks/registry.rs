@@ -396,6 +396,7 @@ impl RuntimeHookRegistry {
         if !matches!(
             source,
             RuntimeHookSource::UserCommand
+                | RuntimeHookSource::ImportedUserCommand
                 | RuntimeHookSource::ProjectCommand
                 | RuntimeHookSource::ImportedCommand
         ) {

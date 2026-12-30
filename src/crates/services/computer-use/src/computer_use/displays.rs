@@ -8,6 +8,7 @@ pub(super) use linux::{DisplayInfo, Screen};
 
 #[cfg(target_os = "linux")]
 mod linux {
+    #[cfg(not(target_env = "ohos"))]
     use x11rb::{
         connection::Connection,
         protocol::{
@@ -29,6 +30,47 @@ mod linux {
         pub display_info: DisplayInfo,
     }
     impl Screen {
+        #[cfg(target_env = "ohos")]
+        pub(in crate::computer_use) fn all() -> Result<Vec<Self>, String> {
+            use std::ffi::c_void;
+            type Visit = extern "C" fn(*mut c_void, u32, i32, i32, i32, i32, bool);
+            unsafe extern "C" {
+                fn obf_displays(context: *mut c_void, visit: Visit) -> i32;
+            }
+            extern "C" fn visit(
+                context: *mut c_void,
+                id: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                is_primary: bool,
+            ) {
+                // SAFETY: obf_displays borrows this Vec for synchronous callbacks only.
+                let screens = unsafe { &mut *context.cast::<Vec<Screen>>() };
+                screens.push(Screen {
+                    display_info: DisplayInfo {
+                        id,
+                        x,
+                        y,
+                        width: width as u32,
+                        height: height as u32,
+                        scale_factor: 1.,
+                        is_primary,
+                    },
+                });
+            }
+            let mut screens = Vec::new();
+            let status = unsafe { obf_displays(std::ptr::from_mut(&mut screens).cast(), visit) };
+            if status != 0 || screens.is_empty() {
+                return Err(format!(
+                    "[DISPLAY_UNAVAILABLE] HarmonyOS cannot list active displays ({status})"
+                ));
+            }
+            Ok(screens)
+        }
+
+        #[cfg(not(target_env = "ohos"))]
         pub(in crate::computer_use) fn all() -> Result<Vec<Self>, String> {
             super::super::linux_control::require_legacy_x11()?;
             let (connection, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
@@ -71,10 +113,16 @@ mod linux {
                         && i64::from(y) < i64::from(d.y) + i64::from(d.height)
                 })
                 .ok_or_else(|| {
-                    "[DISPLAY_UNAVAILABLE] Point is outside the available X11 monitors".into()
+                    if cfg!(target_env = "ohos") {
+                        "[DISPLAY_UNAVAILABLE] Point is outside the available HarmonyOS displays"
+                            .into()
+                    } else {
+                        "[DISPLAY_UNAVAILABLE] Point is outside the available X11 monitors".into()
+                    }
                 })
         }
     }
+    #[cfg(not(target_env = "ohos"))]
     fn scale_from_resources(resources: &[u8]) -> f32 {
         std::str::from_utf8(resources)
             .ok()
@@ -91,6 +139,7 @@ mod linux {
             .unwrap_or(1.0)
     }
 
+    #[cfg(not(target_env = "ohos"))]
     fn display_from_monitor(monitor: &MonitorInfo, scale: f32) -> Result<DisplayInfo, String> {
         Ok(DisplayInfo {
             id: monitor
@@ -107,7 +156,7 @@ mod linux {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_env = "ohos")))]
     mod tests {
         #[test]
         fn x11_dpi_keeps_negative_origin_and_logical_geometry() {

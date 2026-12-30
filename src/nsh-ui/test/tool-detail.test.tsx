@@ -429,6 +429,41 @@ function turn(output: string, omitted: boolean) {
   };
 }
 
+test("recorded edit uses measured counts and fetches just its operation patch on expansion", async () => {
+  const backend = createBackend({
+    sessions: [
+      { sessionId: "session-detail", sessionName: "Measured", lastUpdated: 1763100000000, messageCount: 2, turnCount: 1, agentType: "Standard" } as never,
+    ],
+  });
+  const base = backend.handlers["openbitfun.invoke"];
+  const requests: Record<string, unknown>[] = [];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const args = data as { action?: string; request?: Record<string, unknown> };
+    if (args.action === "get_operation_diff") {
+      requests.push(args.request ?? {});
+      return { ok: true, value: { filePath: "/repo/src/main.rs",
+        patch: "--- before\n+++ after\n@@ -1,3 +1,3 @@\n-a\n-a\n-a\n+measured\n+measured\n+measured\n" } };
+    }
+    if (args.action !== "get_session_transcript_view" || args.request?.session_id !== "session-detail") return base(data);
+    const row = turn("complete", true);
+    const edit = row.items[1];
+    if (edit.tool) Object.assign(edit.tool, {
+      name: "Edit", input: { file_path: "main.rs", old_string: "a", new_string: "preview", replace_all: true },
+      snapshotPath: "/repo/src/main.rs", diffStats: { added: 3, removed: 3 },
+    });
+    return { ok: true, value: { sessionId: "session-detail", mode: "full", turns: [row], cursor: null, hasEarlier: false } };
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "Measured");
+  await app.press("label:explore-group-explore:tool:call-1");
+  await app.waitFor("+3");
+  expect(requests.length).toBe(0);
+  await app.press("label:tool-card-Edit");
+  await app.waitFor("measured");
+  expect(requests[0]).toMatchObject({ sessionId: "session-detail", filePath: "/repo/src/main.rs",
+    operationId: "call-2", firstOperationId: "call-2" });
+});
+
 test("an opened card reads its turn whole once, and a failed read is said and retried", async () => {
   const backend = createBackend({
     sessions: [

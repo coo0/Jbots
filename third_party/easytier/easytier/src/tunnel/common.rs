@@ -67,6 +67,8 @@ impl Bindable for UdpSocket {
     const PROTOCOL: Option<socket2::Protocol> = Some(socket2::Protocol::UDP);
 
     fn finalize(socket: socket2::Socket) -> Result<Self, TunnelError> {
+        // OpenBitFun: default kernel buffers drop video bursts.
+        crate::openbitfun::enlarge_socket_buffers(&socket);
         Ok(UdpSocket::from_std(socket.into())?)
     }
 }
@@ -577,7 +579,7 @@ pub(crate) mod tests {
         .context("send timed out")?
         .context("send failed")?;
 
-        let ret = tokio::time::timeout(tokio::time::Duration::from_secs(1), recv.next())
+        let ret = tokio::time::timeout(timeout, recv.next())
             .await
             .context("echo timed out")?
             .context("tunnel closed before echo")?

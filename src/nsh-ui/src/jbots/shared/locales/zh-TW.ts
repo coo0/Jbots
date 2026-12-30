@@ -1,6 +1,14 @@
+import { editorMessages } from "../../desktop/usage/editor.zh-TW";
+import { capsuleMessages } from "../../desktop/usage/capsule.zh-TW";
+import { subscriptionMessages } from "../usage/subscriptions.zh-TW";
 import type { jbotsMessages as english } from "./en-US";
 
 export const jbotsMessages: Record<keyof typeof english, string> = {
+  ...editorMessages,
+  ...capsuleMessages,
+  ...subscriptionMessages,
+  "jbots.usage.unsupported": "目前電腦不支援訂閱查詢。",
+  "jbots.usage.unavailable": "無法讀取訂閱，請檢查連線與檢視權限。",
   "devices.phoneKind": "手機",
   "devices.tabletKind": "平板",
   "devices.mobileKind": "行動裝置",
@@ -60,4 +68,6 @@ export const jbotsMessages: Record<keyof typeof english, string> = {
   "controller.nasNoRoute": "在線 · 無可用路由",
   "controller.nasExpired": "授權已失效。請先登出，再重新綁定這支手機。",
   "controller.nasSwitch": "切換電腦",
+  "jbots.toolbar.handle": "拖曳工具列",
+  "jbots.toolbar.compactMenu": "工具選單",
 };

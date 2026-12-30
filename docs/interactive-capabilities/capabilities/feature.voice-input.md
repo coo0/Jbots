@@ -3,46 +3,44 @@
 id: feature.voice-input
 kind: feature
 category: application
-title_zh: "实时语音通话"
-title_en: "Realtime Voice Calls"
+title_zh: "语音能力说明（2.0 兼容性）"
+title_en: "Voice capabilities (2.0 compatibility note)"
 ---
 
-# 实时语音通话 / Realtime Voice Calls
+# 语音能力说明（2.0 兼容性） / Voice capabilities (2.0 compatibility note)
 
 > 功能 / Feature
 
-通过客户端级实时语音通话，让助手跨项目执行或停止任务并播报进展。
+说明 OpenBitFun 2.0 的语音能力边界：1.x 的本地 Sherpa 离线听写已移除，客户端实时语音通话界面（旧版 Hi 悬浮窗）目前未在 2.0 原生 NSH 客户端暴露；底层实时语音命令仅作兼容保留。
 
-Use client-wide realtime voice calls to run or stop project tasks and hear concise spoken progress.
+Clarifies voice status in OpenBitFun 2.0: 1.x local Sherpa offline dictation was removed and the legacy realtime voice dock is not exposed in the 2.0 NSH UI; underlying speech backend commands remain for compatibility only.
 
 ## 适用场景 / When to use it
 
-- 要给 AI 交代一大段业务背景、复现步骤或架构想法时，懒得敲几百字——点聊天框麦克风口述完再顺手补个 `@文件` 发送，省时省力
-  - Explain a long bug reproduction or architecture idea out loud with the composer mic, attach an `@file` reference, and send in half the time
-- 在首页翻看资料、画白板或站着走动思考时，点开右下角 `Hi` 打开悬浮对话窗（或切到悬浮窗模式），点顶部电话图标切换到实时语音，动嘴指挥助手去跑检查并听它汇报结论
-  - Step back from the keyboard—click `Hi` in the bottom-right corner on Home or Settings (or use Floating Window mode), tap the header phone icon to switch to realtime voice, and let the assistant run checks hands-free
-- 换了外接耳机或会议麦不确定收音正不正常，去「输入与交互 → 语音」点「开始测试」说句话，一秒验证麦克风与识别速度
-  - Switched headsets? Run a quick 3-second test in Input & Interaction → Voice to verify your mic and see local inference latency in milliseconds
+- 习惯口述长需求：直接按下系统听写快捷键在 OpenBitFun 输入框里语音录入，再配合 `@` 引用文件发送给智能体。
+  - Prefer dictating long prompts? Trigger your OS dictation shortcut right inside the OpenBitFun composer, then attach files with `@`.
+- 出门在外想用语音指挥任务：在手机上打开微信或飞书机器人发语音转文字指令，或使用手机系统键盘语音输入操控 2.0 手机应用。
+  - Steer tasks hands-free on the go using your mobile keyboard’s dictation in the 2.0 phone app or via WeChat/Feishu/Telegram chat bots.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 从右下角 Hi 悬浮窗或悬浮窗模式切换到实时语音通话，边聊边让助手跨项目执行或停止任务
-  - Switch to a client-wide realtime voice call from the Hi dock or Floating Window mode to run or stop project tasks
-  - 说明：在非会话页点右下角 Hi（或进入悬浮窗模式）再点顶部电话图标「切换到实时语音」，助手即可读懂当前客户端状态、为你启动任务并亲口播报结果。
-  - Why & how: Open the floating dock via bottom-right Hi on non-session views (or Floating Window mode) and click the header phone icon (Switch to realtime voice)—the assistant starts sessions, flags needed approvals, and speaks concise conclusions.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在「宠物与助手」页配置实时语音开关、火山引擎 API Key 与音色角色
-  - Configure the realtime voice assistant toggle, Volcengine API Key, and voice persona
-  - 说明：填入你自己的端到端实时语音密钥与音色（默认官方 Jupiter 女声），配置自动生效且密钥仅留存在当前本机控制端。
-  - Why & how: Set your controller-local Volcengine Realtime API Key and voice ID (defaults to Jupiter, autosaved) safely in Pet & assistant settings.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 实时语音通话后端兼容接口（2.0 NSH 界面未开放入口）
+  - Realtime voice call backend compatibility (not exposed in 2.0 NSH UI)
+  - 说明：OpenBitFun 2.0 原生 NSH 界面未暴露实时语音通话悬浮窗，此项仅保留底层后端命令的兼容审计映射。
+  - Why & how: The 2.0 NSH UI does not expose a realtime voice call dock; this entry documents backend command compatibility only.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 实时语音配置后端兼容接口（2.0 NSH 界面未展示配置项）
+  - Realtime voice config backend compatibility (not shown in 2.0 NSH UI)
+  - 说明：旧版语音通话配置字段在升级时会被宽容保留，但 2.0 的「设置 → 偏好设置 → 桌面形象」页面仅展示桌面伙伴与桌面小卡片。
+  - Why & how: Saved legacy voice-call config fields are preserved tolerantly on upgrade, while Settings → Preferences → Desktop avatar displays only desktop pet and desktop card controls.
 
 ## 怎么用 / How to use it
 
-1. 配置实时语音通话：打开「设置 → 应用与界面 → 宠物与助手 → 实时语音通话」，开启客户端语音助手并填写火山引擎实时语音 API Key 与音色 ID（默认 Jupiter，修改后自动生效）
-   Set up realtime voice calls: go to Settings → Application & Interface → Pet & assistant → Real-time voice calls, enable the client voice assistant, and enter your Volcengine Realtime API Key and voice ID (defaults to Jupiter; changes save automatically)
-2. 发起实时通话：在首页、设置等非会话页面点击右下角的 `Hi` 按钮打开悬浮对话窗（或从左下角齿轮菜单进入「悬浮窗模式」），再点击窗口顶部电话图标「切换到实时语音」即可开口指挥，随时可静音或切回文字聊天
-   Start talking: on non-session views like Home or Settings, click the bottom-right `Hi` button to open the floating dock (or enter Floating window mode from the bottom-left menu), then click the header phone icon (Switch to realtime voice) to talk, trigger or stop tasks, mute, or switch back to text chat
+1. 如果从 1.x 升级并在寻找麦克风听写或实时语音入口：OpenBitFun 2.0 原生界面已移除本地 Sherpa 听写，且未开放实时语音通话窗口
+   Upgrading from 1.x and looking for composer dictation or realtime calls? OpenBitFun 2.0 removed local Sherpa ASR and does not expose the legacy realtime voice dock in the NSH UI
+2. 日常建议使用系统自带语音输入法（如 macOS 听写 / Windows Win+H）向聊天输入框口述内容，或通过 2.0 手机应用与微信/飞书机器人随时语音转文字发消息
+   Use your OS dictation (macOS Dictation / Windows Win+H) directly in the composer, or dictate via the 2.0 phone app or WeChat/Feishu bots
 
-入口 / Entry: 设置 → 应用与界面 → 宠物与助手 → 实时语音通话 / Settings → Application & Interface → Pet & assistant → Realtime voice calls (`⌘, / Ctrl+,`)
+入口 / Entry: 当前 OpenBitFun 2.0 原生 NSH 界面未开放本地离线语音听写与实时语音通话入口（模型语音识别槽位见「设置 → 设备 → 模型」） / Local offline dictation and the 1.x realtime voice dock are not exposed in the OpenBitFun 2.0 NSH UI (speech-recognition model slot: Settings → Device → Models)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -58,17 +56,15 @@ Use client-wide realtime voice calls to run or stop project tasks and hear conci
 
 ## 可以直接对智能体说 / Try saying
 
-- “帮我打开宠物与助手设置，我想配一下实时语音通话”
-  - “Take me to Pet & assistant settings to configure realtime voice calls”
+- “OpenBitFun 2.0 还支持本地语音输入或实时语音通话吗？”
+  - “Does OpenBitFun 2.0 still include local dictation or realtime voice calls?”
 
 ## 实用贴士 / Good to know
 
-- 两个设置入口别走错：旧版的独立语音页已按场景归位——「语音转文字（输入框麦克风）」在「输入与交互 → 语音」，「实时语音通话（右下角 Hi 悬浮窗 → 顶部电话图标）」在「宠物与助手 → 实时语音通话」。
-  - Where each setting lives now: the old standalone Voice page split cleanly into Input & Interaction → Voice (for local composer dictation) and Pet & assistant → Real-time voice calls (launched via the bottom-right `Hi` dock or Floating Window mode → header phone icon).
-- 隐私与密钥边界清晰：本地听写全程离线不上传音频；实时语音通话仅在桌面端可用，且你的火山引擎 API Key 只保存在当前控制端本机，绝不会发往远程 SSH 主机或 Peer 设备。
-  - Clear privacy boundaries: local dictation never uploads audio; realtime voice calls are Desktop-only and keep your Volcengine API Key strictly on the local controller—never sent to SSH or Peer hosts.
-- 识别语言默认选「自动」即可：轻量模型 SenseVoice 覆盖自动及中、粤、英、日、韩，若需德、法、西、阿等 30+ 语种可下载本地 Qwen3-ASR 模型。
-  - SenseVoice vs Qwen3-ASR: SenseVoice Small handles Auto plus Chinese, Cantonese, English, Japanese, and Korean; download Qwen3-ASR 0.6B locally whenever you need full 30+ language dictation.
+- 旧版文档中提到的本地离线听写模型与右下角语音悬浮窗已在 2.0 架构迁移中下线；如看到配置中的旧字段，OpenBitFun 会宽容保留而不破坏现有配置。
+  - Legacy local dictation models and the floating voice dock were retired in the 2.0 NSH transition; any saved legacy config fields are preserved tolerantly on upgrade.
+- 如需调整聊天输入框的消息发送策略（立即发送 vs 排队）或划词操作栏，请前往「设置 → 偏好设置 → 输入」。
+  - For mid-turn message sending (immediate steer vs. queue) or the selection toolbar, visit Settings → Preferences → Input.
 
 关联条目 / Related: `setting.application.input`, `setting.application.pet`, `feature.desktop-pet`, `feature.ai-assistant`
 

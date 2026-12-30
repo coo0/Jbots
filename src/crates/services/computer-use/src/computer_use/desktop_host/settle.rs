@@ -74,7 +74,7 @@ impl NativeComputerUseHost {
         #[cfg(target_os = "linux")]
         {
             let _ = app;
-            match crate::computer_use::linux_control::session().ok().flatten() {
+            match crate::computer_use::surface_control::session().ok().flatten() {
                 Some(session) => session
                     .wait_settled(policy)
                     .await

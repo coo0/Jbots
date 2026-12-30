@@ -11,8 +11,9 @@ import { planBuildKey } from "../planBuildStore";
 import { readPlanDocument } from "../planDocument";
 import type { TranscriptPlanArtifact } from "../planToolArtifact";
 import { basenameOfPath, dirnameOfPath, isWindowsPath, joinWorkspacePath } from "../shared/workspaceUtils";
+import { toolWorkspaceKey } from "../auxScope";
 import { openSessionFileLink } from "../fileOpenAction";
-import { activeWorkspaceKey, sessionIdOfKey } from "../state";
+import { sessionIdOfKey } from "../state";
 import { handleSessionLink, sessionLinkMenu, showSessionFileMenu, type SessionLinkContext } from "./sessionFileLinks";
 import { designControlColors, palette, space, textStyle } from "../theme";
 import { Icon } from "./icons";
@@ -44,7 +45,7 @@ function artifactPath(path: string, owner: PlanArtifactOwner) {
 }
 
 function sameWorkspace(workspace: WorkspaceKey) {
-  const active = activeWorkspaceKey();
+  const active = toolWorkspaceKey();
   return active?.deviceId === workspace.deviceId && active?.workspaceId === workspace.workspaceId;
 }
 
@@ -55,7 +56,12 @@ async function copyRuntimePlan(owner: PlanArtifactOwner, from: string, to: strin
     throw new Error(tr("plan.invalidMetadata"));
   }
   const route = workspace.deviceId ? { target: workspace.deviceId } : undefined;
-  await createWorkspaceDirectory(workspace.workspaceId, dirnameOfPath(to, owner.remote), route);
+  try {
+    await createWorkspaceDirectory(workspace.workspaceId, dirnameOfPath(to, owner.remote), route);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/FILE_ALREADY_EXISTS|already exists/i.test(message)) throw error;
+  }
   try {
     await invokeCommand("write_file_content", { workspaceId: workspace.workspaceId, filePath: to, content: text, expectedHash: "" }, route);
   } catch (error) {

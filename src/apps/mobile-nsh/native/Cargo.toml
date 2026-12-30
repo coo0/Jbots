@@ -30,9 +30,10 @@ jbots = ["openbitfun-services-core/jbots-updates", "dep:ndk-context", "dep:ring"
 [dependencies]
 ring = { version = "0.17", optional = true }
 spake2 = { version = "0.4", optional = true }
-nsh-core = { version = "=0.10.0", default-features = false }
+nsh-core = { version = "=0.11.1", default-features = false }
 # OpenBitFun Link (the EasyTier fork), joined as a controller node.
 openbitfun-link = { path = "../../../crates/services/link" }
+openbitfun-remote-desktop = { path = "../../../crates/services/remote-desktop" }
 # The OBP client (handshake, `hello`/`call`/`ack`, events), shared with the
 # desktop's Peer Device Mode: one copy of the wire.
 openbitfun-obp = { path = "../../../crates/adapters/obp", features = ["client"] }

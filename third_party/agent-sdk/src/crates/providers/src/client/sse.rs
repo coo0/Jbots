@@ -55,9 +55,13 @@ enum StreamSendOutcome {
 async fn send_stream_request(
     request: reqwest::RequestBuilder,
     request_body: &serde_json::Value,
+    raw_tool_args: Option<&crate::providers::shared::RawToolArgsIndex>,
     ttft_timeout: Option<Duration>,
 ) -> StreamSendOutcome {
-    let ordered_body = crate::providers::shared::OrderedRequestBody::new(request_body);
+    let ordered_body = crate::providers::shared::OrderedRequestBody::with_raw_tool_args(
+        request_body,
+        raw_tool_args,
+    );
     match ttft_timeout {
         Some(timeout) => {
             match tokio::time::timeout(timeout, request.json(&ordered_body).send()).await {
@@ -369,11 +373,54 @@ where
     ) -> HandlerFuture,
     HandlerFuture: Future<Output = ()> + Send + 'static,
 {
-    execute_sse_request_with_http_fallback(
+    execute_sse_request_with_raw_tool_args(
         account_client,
         label,
         url,
         request_body,
+        None,
+        max_tries,
+        ttft_timeout,
+        trace,
+        build_request,
+        build_handler,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_sse_request_with_raw_tool_args<
+    BuildRequest,
+    BuildHandler,
+    HandlerFuture,
+>(
+    account_client: Option<&crate::client::AIClient>,
+    label: &str,
+    url: &str,
+    request_body: &serde_json::Value,
+    raw_tool_args: Option<&crate::providers::shared::RawToolArgsIndex>,
+    max_tries: usize,
+    ttft_timeout: Option<Duration>,
+    trace: Option<ModelExchangeTraceConfig>,
+    build_request: BuildRequest,
+    build_handler: BuildHandler,
+) -> Result<StreamResponse>
+where
+    BuildRequest: Fn() -> reqwest::RequestBuilder,
+    BuildHandler: Fn(
+        reqwest::Response,
+        mpsc::UnboundedSender<Result<UnifiedResponse>>,
+        Option<mpsc::UnboundedSender<String>>,
+        Option<Duration>,
+    ) -> HandlerFuture,
+    HandlerFuture: Future<Output = ()> + Send + 'static,
+{
+    execute_sse_request_with_http_fallback_and_raw_tool_args(
+        account_client,
+        label,
+        url,
+        request_body,
+        raw_tool_args,
         max_tries,
         ttft_timeout,
         trace,
@@ -388,6 +435,7 @@ where
 /// a stream is exposed. It gets one extra send even when the runtime owns the
 /// retry budget (`max_tries == 1`); ordinary retries retain the adapted body.
 /// Every send still goes through admission, authorization and attempt tracing.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_sse_request_with_http_fallback<
     BuildRequest,
     BuildHandler,
@@ -398,6 +446,52 @@ pub(crate) async fn execute_sse_request_with_http_fallback<
     label: &str,
     url: &str,
     request_body: &serde_json::Value,
+    max_tries: usize,
+    ttft_timeout: Option<Duration>,
+    trace: Option<ModelExchangeTraceConfig>,
+    build_request: BuildRequest,
+    build_handler: BuildHandler,
+    http_fallback: HttpFallback,
+) -> Result<StreamResponse>
+where
+    BuildRequest: Fn() -> reqwest::RequestBuilder,
+    BuildHandler: Fn(
+        reqwest::Response,
+        mpsc::UnboundedSender<Result<UnifiedResponse>>,
+        Option<mpsc::UnboundedSender<String>>,
+        Option<Duration>,
+    ) -> HandlerFuture,
+    HandlerFuture: Future<Output = ()> + Send + 'static,
+    HttpFallback: Fn(StatusCode, &str, &serde_json::Value) -> Option<serde_json::Value>,
+{
+    execute_sse_request_with_http_fallback_and_raw_tool_args(
+        account_client,
+        label,
+        url,
+        request_body,
+        None,
+        max_tries,
+        ttft_timeout,
+        trace,
+        build_request,
+        build_handler,
+        http_fallback,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_sse_request_with_http_fallback_and_raw_tool_args<
+    BuildRequest,
+    BuildHandler,
+    HandlerFuture,
+    HttpFallback,
+>(
+    account_client: Option<&crate::client::AIClient>,
+    label: &str,
+    url: &str,
+    request_body: &serde_json::Value,
+    raw_tool_args: Option<&crate::providers::shared::RawToolArgsIndex>,
     mut max_tries: usize,
     ttft_timeout: Option<Duration>,
     trace: Option<ModelExchangeTraceConfig>,
@@ -458,7 +552,8 @@ where
             None
         };
         let request_start_time = std::time::Instant::now();
-        let send_outcome = send_stream_request(request, &request_body, ttft_timeout).await;
+        let send_outcome =
+            send_stream_request(request, &request_body, raw_tool_args, ttft_timeout).await;
 
         let response = match send_outcome {
             StreamSendOutcome::Response(resp) => {
@@ -838,6 +933,8 @@ mod tests {
             "partial",
             "late-error",
             "output-limit",
+            "content-filtered",
+            "failed",
             "unknown",
             "panic",
             "unconsumed",
@@ -854,15 +951,18 @@ mod tests {
                     ..Default::default()
                 })],
                 "late-error" => vec![normal_terminal(), Err(anyhow!("fixture stream timeout"))],
-                "output-limit" | "unknown" => vec![Ok(UnifiedResponse {
-                    finish_reason: Some(case.to_string()),
-                    tool_call_completion: Some(if case == "output-limit" {
-                        ToolCallCompletion::OutputLimit
-                    } else {
-                        ToolCallCompletion::Unknown
-                    }),
-                    ..Default::default()
-                })],
+                "output-limit" | "content-filtered" | "failed" | "unknown" => {
+                    vec![Ok(UnifiedResponse {
+                        finish_reason: Some(case.to_string()),
+                        tool_call_completion: Some(match case {
+                            "output-limit" => ToolCallCompletion::OutputLimit,
+                            "content-filtered" => ToolCallCompletion::ContentFiltered,
+                            "failed" => ToolCallCompletion::Failed,
+                            _ => ToolCallCompletion::Unknown,
+                        }),
+                        ..Default::default()
+                    })]
+                }
                 _ => vec![normal_terminal()],
             };
             let mut stream = response_fixture(&scope, chunks, case == "panic").await;
@@ -1272,6 +1372,7 @@ mod tests {
         let outcome = send_stream_request(
             client.post("https://transport-budget.invalid/v1/chat/completions"),
             &serde_json::json!({}),
+            None,
             Some(Duration::from_millis(100)),
         )
         .await;

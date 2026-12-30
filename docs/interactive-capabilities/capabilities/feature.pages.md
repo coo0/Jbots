@@ -57,14 +57,14 @@ Skip server setup and CI pipelines—publish AI-built webpages, interactive prot
 
 ## 怎么用 / How to use it
 
-1. 先点击左下角设备状态按钮 →「管理设备」（设备与连接），在「概览」或「我的设备」中登录 OpenBitFun 账号（支持 GitHub 或邮箱验证码；CLI 用户可执行 `/login`）
-   Click the bottom-left Device Menu → Manage devices (Devices & Connections) and sign in under Overview or My devices with GitHub or an email code (or `/login` in the CLI)
-2. 在对话中直接告诉智能体要发布或更新的页面内容与可见性（例如“把这个网页发布成公开 Page”），或按 ⌘K / Ctrl+K 搜索 `Pages` 打开可视化管理页
-   Ask the agent in chat to publish or update your page (e.g., "Publish this HTML prototype as a public Page"), or press ⌘K / Ctrl+K and search "Pages" to open the visual manager
-3. 在 Pages 管理页（或智能体返回结果中）获取可分享链接、浏览历史版本列表、修改页面标题与访问权限，或随时切换线上版本与下线
-   Copy shareable links, browse version history, change titles or public/private access, promote an earlier version, or unpublish anytime
+1. 先在「设置 → 账号 → 个人资料」登录 OpenBitFun 账号（支持 GitHub 或邮箱验证码；CLI 用户可执行 `/login`）
+   Sign in to your OpenBitFun account under Settings → Account → Profile (GitHub or email code; `/login` in CLI)
+2. 在桌面端或 CLI 会话中直接告诉智能体要发布或更新的网页内容、本地目录（仅本机工作区支持目录上传，远程工作区可传内联文件）与访问权限
+   Ask the agent in desktop or CLI chat to publish or update a webpage from inline files or a local workspace directory (remote workspaces use inline files)
+3. 让智能体列出已保存的 Pages 与历史版本、修改标题或切换 `private` / `relay` / `public` 权限，确认预览无误后一键部署上线、回滚旧版或下线删除
+   Ask the agent to list Pages and immutable versions, change titles or `private` / `relay` / `public` visibility, deploy a preview live, roll back, unpublish, or delete versions
 
-入口 / Entry: 按 ⌘K / Ctrl+K 打开全局搜索 → 输入「Pages」打开管理页，或直接在会话里让智能体帮你发布和管理 / Press ⌘K / Ctrl+K → Search "Pages" to open the Pages manager, or ask the agent directly in chat to publish and manage Pages (`⌘K / Ctrl+K`)
+入口 / Entry: 登录账号后，在桌面端或 CLI 会话中直接让智能体发布、更新、回滚与管理 Pages（通过 `PageManage` 工具） / After signing in, ask the agent in desktop or CLI chat to publish, update, roll back, and manage Pages (via `PageManage`) (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -91,8 +91,8 @@ Skip server setup and CI pipelines—publish AI-built webpages, interactive prot
 
 ## 实用贴士 / Good to know
 
-- 怎么打开 Pages 管理界面？当前版本默认隐藏了左侧边栏的固定图标，按 `⌘K`（Windows/Linux 按 `Ctrl+K`）输入 `Pages` 即可秒开，或者直接在聊天里吩咐 AI 管理更省事。
-  - Where is the Pages UI? The sidebar icon is hidden by default to keep navigation uncluttered—press ⌘K / Ctrl+K and type "Pages" to open the visual manager, or simply ask the agent in chat.
+- 2.0 管理方式说明：当前 2.0 原生 NSH 界面不设独立的 Pages 图形管理页，桌面端与 CLI 会话统一由智能体通过 `PageManage` 工具完成发布、版本回滚、权限切换与下线；按 `⌘K / Ctrl+K` 搜索 `Pages` 可快速查阅说明与示例指令。
+  - How Pages works in 2.0: the native NSH UI does not ship a standalone Pages management screen—instead, desktop and CLI agents manage publishing, versions, rollbacks, visibility, and unpublishing directly via `PageManage` (press `⌘K / Ctrl+K` and search `Pages` for quick reference).
 - 保存版本 ≠ 立即覆盖线上：AI 更新页面时默认可先保存为新版本而不立刻替换线上流量，只有你明确要求上线部署时才切换生产版本。
   - Safe staged updates: saving a new Page version does not overwrite live traffic until you explicitly deploy it, making updates stress-free.
 - 保持同一种登录方式：GitHub 登录与邮箱验证码登录各自独立拥有名下的 Pages，跨设备查看时请用同一方式登录。

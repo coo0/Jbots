@@ -1,6 +1,43 @@
 import { expect, open, test, type App } from "nsh/test";
 import { clearComposer, composerValue, openSession } from "./support";
 
+test("typing without clicking the editor follows the active pane and preserves the first key", async () => {
+  const app = await open("./fixtures/composerApp.tsx", { width: 1440, height: 900, platform: "macos" });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("Port the session list.");
+  await app.keyboard.press("shift+h");
+  await app.keyboard.press("i");
+  expect(composerValue(app)).toBe("Hi");
+  await app.press("id:session-split-toggle");
+  await app.waitFor("secondary-composer");
+  await app.keyboard.press("shift+/");
+  await app.keyboard.press("2");
+  expect(composerValue(app, "secondary-composer")).toBe("?2");
+  expect(composerValue(app)).toBe("Hi");
+
+  await app.press("primary-pane-focus");
+  await app.keyboard.press("shift+1");
+  expect(composerValue(app)).toBe("Hi!");
+  expect(composerValue(app, "secondary-composer")).toBe("?2");
+  await app.press("session-pane-close-1");
+  await app.keyboard.press("x");
+  expect(composerValue(app)).toBe("Hi!x");
+});
+
+test("typing from a focused control resumes at the draft selection without treating shortcuts as text", async () => {
+  // The headless driver delivers raw view key events on its Linux target.
+  const app = await open("./fixtures/composerApp.tsx", { width: 1440, height: 900, platform: "linux" });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "abc");
+  await app.keyboard.press("shift+left");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("mod+c");
+  expect(composerValue(app)).toBe("abc");
+  await app.keyboard.press("shift+1");
+  await app.keyboard.press("d");
+  expect(composerValue(app)).toBe("ab!d");
+});
+
 test("soft wrapping digits and punctuation keeps both composer lines visible", async () => {
   const app = await open("./fixtures/composerApp.tsx", { width: 1100, height: 800, platform: "macos" });
   await openSession(app, "NSH skeleton");

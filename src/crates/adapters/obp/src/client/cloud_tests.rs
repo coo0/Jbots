@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::Message as ServerMessage;
-use base64::Engine as _;
 use openbitfun_link::handshake::{self, Claims, Role};
 use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;

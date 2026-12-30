@@ -12,7 +12,7 @@
 
 import { Clipboard, signal, Text, View, type JSX } from "nsh";
 import { revealInExplorer, type WorkspaceRecord } from "../api";
-import { saveAssistantWorkspaceAvatar } from "../assistantStore";
+import { assistantCatalogDevice, discardPersonaDrafts, loadAssistants, saveAssistantWorkspaceAvatar } from "../assistantStore";
 import { fleetActive, invokeCommand, invokeRawCommand, listenEvent } from "../bridge";
 import { fleetDeviceById, refreshFleetNavigator } from "../fleetStore";
 import { formatBytes } from "../format";
@@ -33,6 +33,7 @@ import {
 import {
   closeWorkspace,
   deviceContext,
+  forgetWorkspaceView,
   loadWorkspaces,
   navigateScene,
   openInAuxPane,
@@ -57,7 +58,7 @@ import { sessionIsOnThisMachine } from "./sessionActions";
 import { ASSISTANT_AVATAR_PRESETS, AssistantAvatar, assistantAvatarPreset, DEFAULT_ASSISTANT_AVATAR } from "./studio";
 import { openWorkspaceSessionBatch, WorkspaceSessionBatchDialog } from "./workspaceSessionBatch";
 import { FloatingNotice, ModalDialog, pushToast, type DropdownMenuItem } from "./overlays";
-import { Button, focusRingStyle, IconButton, SkeletonBlock, TextField } from "./primitives";
+import { Button, focusRingStyle, IconButton, LoadingSpinner, TextField } from "./primitives";
 
 /** A workspace anywhere on the account. `deviceId` is `""` on a backend without the fleet layer. */
 export interface WorkspaceActionTarget {
@@ -177,6 +178,10 @@ async function executeAssistantAction(target: WorkspaceActionTarget & { action: 
   try {
     const command = target.action === "reset" ? "reset_assistant_workspace" : "delete_assistant_workspace";
     await invokeCommand<unknown>(command, { workspaceId: target.workspaceId }, routeOptions(target));
+    const device = fleetActive() ? target.deviceId : "";
+    discardPersonaDrafts(device, target.workspaceId);
+    if (target.action === "delete") forgetWorkspaceView(device, target.workspaceId);
+    if (device === deviceContext() && device === assistantCatalogDevice()) void loadAssistants();
     pushToast(
       target.action === "reset"
         ? tr("shell.ws.assistantReset", { name: target.name })
@@ -184,8 +189,7 @@ async function executeAssistantAction(target: WorkspaceActionTarget & { action: 
       "success",
     );
     assistantTarget.set(null);
-    if (fleetActive()) void refreshFleetNavigator();
-    else await loadWorkspaces();
+    await loadWorkspaces();
   } catch (error) {
     pushToast(errorText(error), "error");
   } finally {
@@ -355,6 +359,8 @@ export function workspaceMenuItems(target: WorkspaceActionTarget): DropdownMenuI
         icon: "trash",
         danger: true,
         confirmDelete: true,
+        confirmMessage: tr("assistants.deleteConfirmMessage", { name: target.name }),
+        confirmLabel: tr("assistants.deleteAssistant"),
         confirmAccessibilityLabel: "assistant-action-confirm",
         accessibilityLabel: `workspace-menu-delete-assistant-${key}`,
         onSelect: () => void executeAssistantAction({ ...target, action: "delete" }),
@@ -715,8 +721,6 @@ function GlyphTile(props: { glyph: string }) {
   );
 }
 
-const ICON_SKELETON_TILES = Array.from({ length: 12 }, (_, idx) => idx);
-
 function WorkspaceIconDialog(): JSX.Element {
   const assistant = () => isAssistant(iconTarget());
   const unsupported = () => iconView() !== null && (iconView()?.supportedGlyphs.length ?? 0) === 0;
@@ -771,19 +775,7 @@ function WorkspaceIconDialog(): JSX.Element {
           </View>
           <Text style={textStyle("caption", { color: palette().textMuted })}>{tr("workspaceIcon.hint")}</Text>
         </If>
-        <If when={loading()}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-            <Each of={ICON_SKELETON_TILES} key={idx => String(idx)}>
-              {() => (
-                <SkeletonBlock
-                  width={compactLayout() ? layout.touchTarget : space.x4l}
-                  height={compactLayout() ? layout.touchTarget : space.x4l}
-                  borderRadius={radii.md}
-                />
-              )}
-            </Each>
-          </View>
-        </If>
+        <If when={loading()}><LoadingSpinner /></If>
         <If when={unsupported()}>
           <Text style={textStyle("body", { color: palette().textSecondary })}>
             {deviceName() ? tr("workspaceIcon.updateDevice", { device: deviceName() }) : tr("workspaceIcon.updateHere")}

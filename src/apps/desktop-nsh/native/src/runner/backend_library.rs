@@ -31,6 +31,7 @@ fn library_file_name() -> String {
 /// Where the library is looked for: `OPENBITFUN_BACKEND_LIB`, next to the
 /// executable (development: `target/<profile>`), the macOS app bundle's
 /// `Frameworks`, and Linux's `../lib` FHS directory.
+#[cfg(not(target_env = "ohos"))]
 fn candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(path) = std::env::var_os("OPENBITFUN_BACKEND_LIB") {
@@ -57,11 +58,20 @@ pub(crate) struct BackendLibrary {
     events_after: EventsAfterFn,
     log: LogFn,
     shutdown: ShutdownFn,
+    #[cfg(target_env = "ohos")]
+    pub(crate) configure: crate::ohos::ConfigureFn,
+    #[cfg(target_env = "ohos")]
+    pub(crate) launch_shortcut: unsafe extern "C" fn(*const u8, usize),
 }
 
 impl BackendLibrary {
     pub(crate) fn load() -> Result<&'static Self, String> {
+        // The app linker namespace resolves libraries from the HAP by soname.
+        #[cfg(target_env = "ohos")]
+        let path = PathBuf::from(library_file_name());
+        #[cfg(not(target_env = "ohos"))]
         let tried = candidates();
+        #[cfg(not(target_env = "ohos"))]
         let path = tried.iter().find(|path| path.is_file()).ok_or_else(|| {
             format!(
                 "OpenBitFun backend library not found (build it with `cargo build -p openbitfun-desktop --lib`); tried: {}",
@@ -74,7 +84,7 @@ impl BackendLibrary {
         })?;
         // SAFETY: loading runs the library's initializers; the library is
         // OpenBitFun's own backend, found at a path this process controls.
-        let library = unsafe { libloading::Library::new(path) }
+        let library = unsafe { libloading::Library::new(path.as_path()) }
             .map_err(|error| format!("Failed to load {}: {error}", path.display()))?;
         let library: &'static libloading::Library = Box::leak(Box::new(library));
         // SAFETY: the symbol types match `backend_protocol::ffi` of the same
@@ -106,6 +116,10 @@ impl BackendLibrary {
                     .or_else(|_| bind::<InvokeFn>(library, b"obf_backend_invoke\0"))?,
                 events_after: bind::<EventsAfterFn>(library, b"obf_backend_events_after\0")?,
                 log: bind::<LogFn>(library, b"obf_backend_log\0")?,
+                #[cfg(target_env = "ohos")]
+                configure: bind(library, b"obf_backend_ohos_window\0")?,
+                #[cfg(target_env = "ohos")]
+                launch_shortcut: bind(library, b"obf_backend_ohos_shortcut\0")?,
                 shutdown: bind::<ShutdownFn>(library, b"obf_backend_shutdown\0")?,
             };
             Ok(Box::leak(Box::new(bound)))

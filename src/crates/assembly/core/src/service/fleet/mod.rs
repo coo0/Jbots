@@ -10,8 +10,12 @@
 #[cfg(feature = "agent-runtime")]
 pub mod agent_control;
 pub mod digest;
+#[cfg(feature = "agent-runtime")]
+mod file_pull;
 pub mod models;
 
 #[cfg(feature = "agent-runtime")]
 pub use agent_control::{execute_fleet_control, forward_product_control, FleetControlHost};
 pub use digest::*;
+#[cfg(feature = "agent-runtime")]
+pub use file_pull::{pull_peer_file, PeerFilePull};

@@ -10,15 +10,16 @@
 
 import { getConfig, revealInExplorer } from "./api";
 import { invokeCommand } from "./bridge";
-import { pdfPreviewSupported } from "./fileStore";
-import { fleetDeviceById } from "./fleetStore";
+import { downloadWorkspaceFile, fileDownloadMode, pdfPreviewSupported } from "./fileStore";
+import { fleetDeviceById, fleetWorkspaceByKey } from "./fleetStore";
 import { basename, formatBytes } from "./format";
 import { isCommandUnavailable } from "./hostCommands";
 import { localizeHostError, tr } from "./i18n";
 import { isDesktopLocalShell, isDeviceOnThisMachine } from "./shared/deviceScope";
 import { errorMessageOf } from "./shared/errorUtils";
+import { remoteWorkspaceAliasOf } from "./sshRemoteStore";
 import { activeWorkspaceKey, openInAuxPane, secondarySessionDevice, secondaryWorkspaceId } from "./state";
-import { pushToast } from "./ui/overlays";
+import { dismissToast, pushToast } from "./ui/overlays";
 
 export const FILE_LINK_OPEN_BEHAVIOR_CONFIG_PATH = "app.flow_chat.file_link_open_behavior";
 
@@ -319,5 +320,32 @@ export async function openSessionFileLink(options: OpenSessionFileLinkOptions): 
     return;
   }
 
-  pushUnsupportedToast(options.path, decision.reason, options.deviceId);
+  const mode = decision.action === "unsupported" && decision.canDownload === true ? fileDownloadMode() : null;
+  if (!mode) {
+    pushUnsupportedToast(options.path, decision.reason, options.deviceId);
+    return;
+  }
+
+  // Keep the link's owner even if the reader changes sessions before pressing
+  // Download. A link click alone never saves or launches the remote file.
+  const { path, workspaceId, deviceId } = options;
+  const source = options.isRemoteWorkspace || decision.isRemoteWorkspace
+    ? remoteWorkspaceAliasOf(deviceId && workspaceId ? fleetWorkspaceByKey({ deviceId, workspaceId }) : null)
+      ?? tr("files.remoteWorkspaceSource")
+    : deviceLabelOf(deviceId);
+  const size = decision.sizeBytes == null ? "" : formatBytes(decision.sizeBytes);
+  const share = mode === "share";
+  const title = [displayNameOf(path), size].filter(Boolean).join(" · ");
+  const message = tr(share ? "files.shareFromSource" : "files.downloadFromSource", { source });
+  const id = pushToast({
+    title,
+    message,
+    accessibilityLabel: `${title} · ${message}`,
+    icon: share ? "upload" : "download",
+    actionLabel: tr(share ? "files.share" : "files.download"),
+    onAction: () => {
+      dismissToast(id);
+      void downloadWorkspaceFile(path, { workspaceId, deviceId });
+    },
+  });
 }

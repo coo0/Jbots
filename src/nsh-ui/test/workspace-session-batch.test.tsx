@@ -85,6 +85,10 @@ test("batch management reads every page, selects and inverts, and archives only 
   expect(app.texts().indexOf("Close workspace")).toBe(app.texts().indexOf("Batch manage sessions") + 1);
   await app.press("workspace-menu-manage-sessions-workspace-1");
   await app.waitFor("session-batch-row-session-older");
+  const first = app.layout("session-batch-row-session-1")!;
+  const second = app.layout("session-batch-row-session-2")!;
+  expect(second.y - first.y).toBeGreaterThanOrEqual(first.height);
+  expect(second.y - first.y).toBeLessThanOrEqual(36);
   expect(queryReads).toHaveLength(2);
   expect(queryReads[0]).toMatchObject({ workspace_id: "workspace-1", query: { workspaceId: "workspace-1", source: "all" } });
   expect(queryReads[1]).toMatchObject({ cursor: "older" });
@@ -122,6 +126,7 @@ test("batch deletion needs confirmation and leaves failed sessions selected for 
   const idleDeleteStyle = app.viewStyle("session-batch-delete")!;
   await app.press("session-batch-delete");
   await app.waitFor("session-batch-delete-confirm");
+  expect(app.texts()).toContain("Delete selected (3)");
   expect(app.layout("session-batch-delete-inline-confirm")?.height).toBe(footerButtonHeight);
   expect(app.layout("session-batch-delete-confirm")?.height).toBe(footerButtonHeight);
   expect(app.layout("session-batch-delete-cancel")?.height).toBe(footerButtonHeight);
@@ -211,6 +216,7 @@ test("the phone can select and confirm cleanup in the shared workspace panel", a
   await workspaceMenu(app, "workspace-1", true);
   await app.press("workspace-menu-manage-sessions-workspace-1");
   await app.waitFor("session-batch-row-session-older");
+  expect(app.layout("session-batch-row-session-1")!.height).toBeGreaterThanOrEqual(44);
   await app.press("session-batch-select-all");
   await app.press("session-batch-delete");
   await app.waitFor("session-batch-delete-confirm");

@@ -689,28 +689,10 @@ pub(crate) async fn get_session_transcript_view(
                 )
                 .await
             {
-                if let Ok(by_turn) = manager
-                    .get_turn_file_change_summaries_for_turns(&session_id, &settled_turn_indices)
-                    .await
-                {
-                    for turn in &mut view.turns {
-                        if !turn.settled {
-                            continue;
-                        }
-                        if let Some(changes) = by_turn.get(&turn.turn_index) {
-                            turn.file_changes = changes
-                                .iter()
-                                .map(|entry| openbitfun_core::TranscriptTurnFileChange {
-                                    file_path: entry.file_path.clone(),
-                                    lines_added: entry.lines_added,
-                                    lines_removed: entry.lines_removed,
-                                    change_kind: entry.change_kind.clone(),
-                                    operation_id: Some(entry.operation_id.clone()),
-                                })
-                                .collect();
-                        }
-                    }
-                }
+                // Snapshot history is optional for legacy and imported sessions.
+                let _ = manager
+                    .attach_transcript_changes(&mut view, &settled_turn_indices)
+                    .await;
             }
         }
     }
@@ -1165,14 +1147,14 @@ pub(crate) async fn create_session(state: &PeerHostState, args: &Value) -> Resul
             .sessions_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    if let Some(id) = session.workspace_id {
-        response["workspaceId"] = Value::String(id);
+    if let Some(id) = session.workspace_id.as_ref() {
+        response["workspaceId"] = Value::String(id.clone());
     }
     if let Some(path) = session.workspace_path {
         response["workspacePath"] = Value::String(path);
     }
     if !session.reused {
-        crate::fleet_host::refresh_local_now().await;
+        crate::fleet_host::refresh_workspace_now(session.workspace_id.as_deref()).await;
     }
     Ok(response)
 }
@@ -1180,11 +1162,12 @@ pub(crate) async fn create_session(state: &PeerHostState, args: &Value) -> Resul
 pub(crate) async fn delete_session(state: &PeerHostState, args: &Value) -> Result<Value, String> {
     let request = request_value(args);
     let session_id = validated_session_id(request)?;
+    let workspace_id = optional_string(request, "workspaceId");
     let workspace_path = optional_string(request, "workspacePath").unwrap_or_default();
     state
         .agent_runtime
         .delete_session(AgentSessionDeleteRequest {
-            workspace_id: optional_string(request, "workspaceId"),
+            workspace_id: workspace_id.clone(),
             workspace_path,
             session_id: session_id.clone(),
             remote_connection_id: optional_string(request, "remoteConnectionId"),
@@ -1196,7 +1179,7 @@ pub(crate) async fn delete_session(state: &PeerHostState, args: &Value) -> Resul
         acp_service.forget_session_recovery(&session_id);
         acp_service.release_openbitfun_session(&session_id).await;
     }
-    crate::fleet_host::refresh_local_now().await;
+    crate::fleet_host::refresh_workspace_now(workspace_id.as_deref()).await;
     Ok(Value::Null)
 }
 
@@ -1236,6 +1219,24 @@ pub(crate) async fn update_session_title(
         .map_err(|error| peer_runtime_session_error("Failed to update session title", error))?;
     crate::fleet_host::refresh_local_now().await;
     Ok(json!(trimmed_title))
+}
+
+pub(crate) async fn render_session_html(
+    state: &PeerHostState,
+    args: &Value,
+) -> Result<Value, String> {
+    let request = request_value(args);
+    let session_id = validated_session_id(request)?;
+    ensure_session_workspace_runtime_ownership(state, request).await?;
+    let storage_path = resolved_session_storage_path(state, request).await?;
+    let operation = serde_json::from_value(request["operation"].clone())
+        .map_err(|e| format!("Invalid HTML export: {e}"))?;
+    let response = state
+        .compatibility
+        .render_persisted_session_html(&storage_path, &session_id, operation)
+        .await
+        .map_err(|error| peer_core_session_error("Failed to export session HTML", error))?;
+    serde_json::to_value(response).map_err(|e| e.to_string())
 }
 
 pub(crate) async fn render_session_markdown(
@@ -1418,6 +1419,19 @@ pub(crate) async fn unarchive_session(
         .map_err(|error| format!("Failed to save session metadata: {}", error.into_message()))?;
     crate::fleet_host::refresh_local_now().await;
     Ok(Value::Null)
+}
+
+pub(crate) async fn list_device_archived_sessions(
+    state: &PeerHostState,
+    args: &Value,
+) -> Result<Value, String> {
+    let request =
+        serde_json::from_value(request_value(args).clone()).map_err(|error| error.to_string())?;
+    let archive = state
+        .compatibility
+        .list_device_archived_sessions(&state.workspace_service, request)
+        .await?;
+    serde_json::to_value(archive).map_err(|error| error.to_string())
 }
 
 /// The workspace's archived sessions, like Desktop `list_archived_sessions`.
@@ -2651,7 +2665,8 @@ mod tests {
             .split_once("pub(crate) async fn delete_session(")
             .expect("CLI peer create_session boundary")
             .0;
-        assert!(create.contains("crate::fleet_host::refresh_local_now().await"));
+        assert!(create
+            .contains("crate::fleet_host::refresh_workspace_now(session.workspace_id.as_deref())"));
 
         let branch = source
             .split_once("async fn branch_session(")

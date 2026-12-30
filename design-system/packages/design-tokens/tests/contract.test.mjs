@@ -76,7 +76,7 @@ test("Icon geometry exposes every catalog size without product semantics", () =>
   assert.equal(tokens["control.icon.strokeWidthStrong"], 2);
 });
 
-test("TabGroup geometry preserves the capsule selected and outline contract", async () => {
+test("TabGroup geometry keeps selected tabs and outlines aligned with other controls", async () => {
   const systemDocument = await readSource("system.tokens.json");
 
   assert.equal(tokens["control.tabGroup.gap"], "8px");
@@ -89,8 +89,8 @@ test("TabGroup geometry preserves the capsule selected and outline contract", as
   assert.equal(tokens["control.tabGroup.itemPaddingInlineSm"], "12px");
   assert.equal(tokens["control.tabGroup.itemActionSize"], "20px");
   assert.equal(tokens["control.tabGroup.itemActionInset"], "4px");
-  assert.equal(systemDocument.control.tabGroup.itemRadius.$value, "{radius.pill}");
-  assert.equal(tokens["control.tabGroup.itemRadius"], "9999px");
+  assert.equal(systemDocument.control.tabGroup.itemRadius.$value, "{radius.md}");
+  assert.equal(tokens["control.tabGroup.itemRadius"], "8px");
 });
 
 test("SegmentedControl geometry preserves compact, filled, and filter compositions", async () => {
@@ -106,8 +106,10 @@ test("SegmentedControl geometry preserves compact, filled, and filter compositio
   assert.equal(tokens["control.segmentedControl.segmentGap"], "4px");
   assert.equal(tokens["control.segmentedControl.iconSize"], "12px");
   assert.equal(tokens["control.segmentedControl.iconSizeMd"], "14px");
-  assert.equal(systemDocument.control.segmentedControl.radius.$value, "{radius.pill}");
-  assert.equal(systemDocument.control.segmentedControl.segmentRadius.$value, "{radius.pill}");
+  assert.equal(systemDocument.control.segmentedControl.radius.$value, "{radius.md}");
+  assert.equal(tokens["control.segmentedControl.radius"], "8px");
+  assert.equal(systemDocument.control.segmentedControl.segmentRadius.$value, "{radius.sm}");
+  assert.equal(tokens["control.segmentedControl.segmentRadius"], "6px");
   assert.equal(systemDocument.control.segmentedControl.pillSegmentRadius.$value, "{radius.sm}");
 });
 
@@ -145,7 +147,8 @@ test("StatusPill geometry preserves compact semantic status anatomy", async () =
   assert.equal(tokens["control.statusPill.paddingBlock"], "2px");
   assert.equal(tokens["control.statusPill.paddingInline"], "6px");
   assert.equal(tokens["control.statusPill.iconSize"], "14px");
-  assert.equal(systemDocument.control.statusPill.radius.$value, "{radius.pill}");
+  assert.equal(systemDocument.control.statusPill.radius.$value, "{radius.sm}");
+  assert.equal(tokens["control.statusPill.radius"], "6px");
 });
 
 test("Select geometry preserves independent content and indicator regions", async () => {

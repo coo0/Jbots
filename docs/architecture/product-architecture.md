@@ -141,32 +141,32 @@ block-beta
 
   block:AppsLayer
     columns 5
-    AppsTitle["1 · Apps & Interfaces"] ProductApps["Product Apps"] WebUI["Web UI"] MobileUI["Mobile UI"] Interfaces["Interfaces"]
+    AppsTitle["1 · Apps & Interfaces"] ProductApps["Product Apps"] NshUI["NSH UI"] MobileNsh["Mobile NSH"] Interfaces["Interfaces"]
   end
 
   block:AssemblyLayer
-    columns 5
-    AssemblyTitle["2 · Assembly"] AgentContent["Built-in<br/>Agent Content"] CoreAssembly["Core<br/>Assembly"] ExternalSources["External<br/>Sources"] ProductCaps["Product<br/>Capabilities"]
+    columns 6
+    AssemblyTitle["2 · Assembly"] AgentContent["Built-in<br/>Agent Content"] CoreAssembly["Core<br/>Assembly"] AgentAssembly["Agent<br/>Assembly"] ExternalSources["External<br/>Sources"] ProductCaps["Product<br/>Capabilities"]
   end
 
   block:AdaptersLayer
-    columns 9
-    AdaptersTitle["3 · Adapters"] RuntimeIPC["Runtime<br/>IPC"] MiniAppIPC["MiniApp<br/>IPC"] AIAdapters["AI<br/>Adapters"] SourceAdapters["Source<br/>Adapters"] PluginHost["Plugin<br/>Host"] HookSupport["Hook<br/>Support"] Transport["Transport"] WebDriver["WebDriver"]
+    columns 10
+    AdaptersTitle["3 · Adapters"] RuntimeIPC["Runtime<br/>IPC"] MiniAppIPC["MiniApp<br/>IPC"] AIAdapters["AI<br/>Adapters"] SourceAdapters["Source<br/>Adapters"] PluginHost["Plugin<br/>Host"] HookSupport["Hook<br/>Support"] Transport["Transport"] OBP["OBP"] WebDriver["WebDriver"]
   end
 
   block:ServicesLayer
-    columns 8
-    ServicesTitle["4 · Services"] CoreServices["Core<br/>Services"] Integrations["Integrations"] ComputerUse["Computer<br/>Use"] LegacyMigration["Legacy<br/>Migration"] RelayService["Relay<br/>Service"] PageRuntime["Page<br/>Runtime"] Terminal["Terminal"]
+    columns 10
+    ServicesTitle["4 · Services"] CoreServices["Core<br/>Services"] Integrations["Integrations"] ComputerUse["Computer<br/>Use"] LegacyMigration["Legacy<br/>Migration"] RelayService["Relay<br/>Service"] PageRuntime["Page<br/>Runtime"] Terminal["Terminal"] Link["Link"] RemoteDesktop["Remote<br/>Desktop"]
   end
 
   block:ExecutionLayer
-    columns 10
-    ExecutionTitle["5 · Execution"] AgentRuntime["Agent<br/>Runtime"] AgentWorkflows["Agent<br/>Workflows"] AgentStream["Agent<br/>Stream"] PluginClient["Plugin<br/>Client"] RuntimeServices["Runtime<br/>Services"] ToolContracts["Tool<br/>Contracts"] ToolGroups["Tool<br/>Groups"] ToolExecution["Tool<br/>Execution"] OfficeDocuments["Office<br/>Documents"]
+    columns 11
+    ExecutionTitle["5 · Execution"] AgentRuntime["Agent<br/>Runtime"] AgentWorkflows["Agent<br/>Workflows"] AgentStream["Agent<br/>Stream"] PluginClient["Plugin<br/>Client"] RuntimeServices["Runtime<br/>Services"] ToolContracts["Tool<br/>Contracts"] ToolGroups["Tool<br/>Groups"] ToolExecution["Tool<br/>Execution"] OfficeDocuments["Office<br/>Documents"] NativeUI["Native<br/>UI"]
   end
 
   block:ContractsLayer
-    columns 6
-    ContractsTitle["6 · Contracts"] CoreTypes["Core Types"] ConfigContracts["Config<br/>Contracts"] Events["Events"] RuntimePorts["Runtime<br/>Ports"] ProductDomains["Product<br/>Domains"]
+    columns 7
+    ContractsTitle["6 · Contracts"] CoreTypes["Core Types"] ConfigContracts["Config<br/>Contracts"] Events["Events"] RuntimePorts["Runtime<br/>Ports"] ProductDomains["Product<br/>Domains"] PermissionContracts["Permission<br/>Contracts"]
   end
 
   AppsLayer --> AssemblyLayer
@@ -177,7 +177,7 @@ block-beta
 
   classDef module fill:#ffffff,stroke:#737373,stroke-width:1.3px,color:#171717
   classDef sectionTitle fill:transparent,stroke:transparent,color:#171717,font-size:12px,font-weight:600
-  class ProductApps,WebUI,MobileUI,Interfaces,AgentContent,CoreAssembly,ExternalSources,ProductCaps,RuntimeIPC,MiniAppIPC,AIAdapters,SourceAdapters,PluginHost,HookSupport,Transport,WebDriver,CoreServices,Integrations,ComputerUse,LegacyMigration,RelayService,PageRuntime,Terminal,AgentRuntime,AgentWorkflows,AgentStream,PluginClient,RuntimeServices,ToolContracts,ToolGroups,ToolExecution,OfficeDocuments,CoreTypes,ConfigContracts,Events,RuntimePorts,ProductDomains module
+  class ProductApps,NshUI,MobileNsh,Interfaces,AgentContent,CoreAssembly,AgentAssembly,ExternalSources,ProductCaps,RuntimeIPC,MiniAppIPC,AIAdapters,SourceAdapters,PluginHost,HookSupport,Transport,OBP,WebDriver,CoreServices,Integrations,ComputerUse,LegacyMigration,RelayService,PageRuntime,Terminal,Link,RemoteDesktop,AgentRuntime,AgentWorkflows,AgentStream,PluginClient,RuntimeServices,ToolContracts,ToolGroups,ToolExecution,OfficeDocuments,NativeUI,CoreTypes,ConfigContracts,Events,RuntimePorts,ProductDomains,PermissionContracts module
   class AppsTitle,AssemblyTitle,AdaptersTitle,ServicesTitle,ExecutionTitle,ContractsTitle sectionTitle
 
   style AppsLayer fill:#f8fafc,stroke:#334155,stroke-width:2px
@@ -188,23 +188,23 @@ block-beta
   style ContractsLayer fill:#f8fafc,stroke:#334155,stroke-width:2px
 ```
 
-箭头表示允许的依赖方向；实际 crate 可以直接依赖任意更低层。当前 Cargo metadata、pnpm workspace 与非 Rust 产品入口核验后的完整库存如下：
+箭头表示允许的依赖方向；实际 crate 可以直接依赖任意更低层。当前根 `Cargo.toml`、`pnpm-workspace.yaml` 与非 Rust 产品入口核验后的完整库存如下（旧版 1.x Tauri 独立应用 `src/apps/miniapp-shell`、`src/apps/data-tools`、`OpenBitFun-Installer` 与 `src/web-ui` / `src/mobile-web` 已在 2.0 退役）：
 
 | Development area | Repository scope | Current modules |
 |---|---|---|
-| Apps | `src/apps/*` | `desktop`、`cli`、`server`、`relay-server`、`sdk-host`、`miniapp-shell`、`data-tools`、`miniapp-market-server`、`extension-host`（Bun Plugin Host 进程） |
-| Web and delivery | product roots | `src/nsh-ui`（桌面 UI，原生 NSH 应用与 web target）、`src/apps/desktop-nsh`、`src/miniapp-market-web`、[OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)、`OpenBitFun-Installer`、`website`、`tests/e2e` |
-| SDK | `sdk/*` | `typescript` |
-| Shared frontend | `src/shared`、`packages/flow-chat-presentation` | `shared`、`flow-chat-presentation` |
-| Design system | `design-system/*` | `packages/design-tokens`、`packages/theme-openbitfun`、`packages/ui`、`tooling/package-contract`、`tooling/token-engine`、`apps/design-lab` |
+| Apps | `src/apps/*` | `desktop`、`cli`、`server`、`relay-server`、`relay-server/link-node`、`relay-server/link-gateway`、`relay-server/superagent`、`sdk-host`、`miniapp-market-server`、`extension-host`（Bun Plugin Host 进程） |
+| Web and delivery | product roots | `src/nsh-ui`（共享 NSH UI，覆盖原生桌面、原生移动与浏览器 Web 包）、`src/apps/desktop-nsh`（原生桌面 runner，含独立 Cargo workspace `native/`）、`src/apps/mobile-nsh`（原生移动 App，iOS/Android/HarmonyOS，含独立 Cargo workspace `native/`）、`src/miniapp-market-web`、`website`、`tests/e2e`（旧版 1.x Kotlin/HarmonyOS 手机应用保留在 [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)） |
+| SDK | `sdk/*` | `typescript`、`rust` |
+| Shared frontend | `src/shared`、`packages/*` | `shared`、`flow-chat-presentation`、`personal-whiteboard` |
+| Design system | `design-system/*` | `packages/design-tokens`、`packages/nsh-ui`、`packages/theme-openbitfun`、`packages/ui`、`tooling/package-contract`、`tooling/token-engine`、`tooling/vite`、`apps/design-lab` |
 | Interfaces | `src/crates/interfaces/*` | `acp`、`app-server`、`app-server-client`、`app-server-protocol`、`sdk-host` |
-| Assembly | `src/crates/assembly/*` | `agent-content`、`core`、`external-sources`、`product-capabilities` |
-| Adapters | `src/crates/adapters/*` | `agent-runtime-ipc`、`miniapp-ipc`、`ai-adapters`、`opencode-adapter`、`opencode-plugin-host`、`dsh-adapter`、`pi-adapter`、`claude-code-adapter`、`codex-adapter`、`cursor-adapter`、`zcode-adapter`、`static-hook-support`、`transport`、`webdriver` |
-| Services | `src/crates/services/*` | `services-core`、`services-integrations`、`computer-use`、`legacy-migration`、`legacy-migration-adapters`、`miniapp-market-service`、`relay-service`、`page-function-runtime`、`terminal` |
-| Execution | `src/crates/execution/*` | `agent-runtime`、`agent-workflows`、`agent-stream`、`plugin-runtime-client`、`runtime-services`、`tool-contracts`、`tool-provider-groups`、`tool-execution`、`office-documents` |
-| Contracts | `src/crates/contracts/*` | `core-types`、`config-contracts`、`events`、`runtime-ports`、`product-domains` |
+| Assembly | `src/crates/assembly/*` | `agent-content`、`core`、`agent`、`external-sources`、`product-capabilities` |
+| Adapters | `src/crates/adapters/*` | `agent-runtime-ipc`、`miniapp-ipc`、`ai-adapters`、`opencode-adapter`、`opencode-plugin-host`、`dsh-adapter`、`pi-adapter`、`claude-code-adapter`、`codex-adapter`、`cursor-adapter`、`zcode-adapter`、`static-hook-support`、`transport`、`obp`、`webdriver` |
+| Services | `src/crates/services/*` | `services-core`、`services-integrations`、`computer-use`、`legacy-migration`、`legacy-migration-adapters`、`miniapp-market-service`、`relay-service`、`page-function-runtime`、`terminal`、`link`、`remote-desktop` |
+| Execution | `src/crates/execution/*` | `agent-runtime`、`agent-workflows`、`agent-stream`、`plugin-runtime-client`、`runtime-services`、`tool-contracts`、`tool-provider-groups`、`tool-execution`、`office-documents`、`native-ui` |
+| Contracts | `src/crates/contracts/*` | `core-types`、`config-contracts`、`events`、`runtime-ports`、`product-domains`、`permission-contracts` |
 
-图中子项与上表的对应：Product Apps 对应 Apps 行，Source Adapters 对应各外部生态来源 adapter，Legacy Migration 对应 `legacy-migration` 与 `legacy-migration-adapters`。Installer、E2E 以及 MiniApp market server 和对应 service 在 Level 0 图中分别归入交付入口、测试范围或 Services 家族，不作为独立架构模块；SDK、Shared frontend 与 Design system 在图中不单列。未进入 Cargo workspace 或 pnpm workspace 的其余目录（如 `packages/dsh-acp`、`extensions/`、`products/`、`MiniApp/`、`third_party/`）不计入本表。
+图中子项与上表的对应：Product Apps 对应 Apps 行（含 `desktop-nsh` 原生桌面 runner），NSH UI 对应 `src/nsh-ui`，Mobile NSH 对应 `src/apps/mobile-nsh`，Source Adapters 对应各外部生态来源 adapter，Legacy Migration 对应 `legacy-migration` 与 `legacy-migration-adapters`。`tests/e2e` 以及 `miniapp-market-server` / `miniapp-market-service` 在 Level 0 图中分别归入测试范围、Product Apps 或 Services 家族，不作为独立架构模块；SDK、Shared frontend 与 Design system 在图中不单列。根 `Cargo.toml` 通过 `exclude` 保持独立 Cargo workspace 的目录（`src/apps/desktop-nsh/native`、`src/apps/mobile-nsh/native`、`third_party/agent-sdk`、`third_party/easytier`）以及未进入 Cargo/pnpm workspace 的其余目录（如 `packages/dsh-acp`、`extensions/`、`products/`、`MiniApp/`）按各自所属边界管理，不重复计入主 workspace crate 行。
 Logical 与 Development 的主要映射如下，映射是多对多关系：
 
 | Development area | Logical coverage |
@@ -245,7 +245,7 @@ Computer Use 的控制会话、系统共享提示、后台输入边界与 macOS 
 
 命名工作流的无 I/O 决策归 `agent-workflows`；具体 I/O 归 Services；`product-capabilities` 只选择工作流能力、Agent ID 和原子工具组。依赖方向固定为 `Assembly → agent-workflows → agent-runtime / contracts`，`agent-runtime` 禁止反向依赖 `agent-workflows`。当前 `agent-workflows` 的 DeepResearch 报告后处理不需要 Runtime 类型，因此直接依赖基础库；这不改变上述长期方向。
 
-原子逻辑模块应满足三个条件：一个明确 owner、一个可独立测试的输入输出契约、一个变化原因。`core.basic`、`core.agent`、`core.session`、`core.git`、`core.web`、`core.mcp`、`core.computer-use`、`core.review`、`core.miniapp`、`core.creation` 分别表达实际工具职责；其中 `core.creation` 只承载创造模式的产品创作入口，不吸收 MiniApp runtime/market owner。不得重新合成 `core.integration` 这类同时包含网络、Git、MCP、产品工具和平台能力的大组。
+原子逻辑模块应满足三个条件：一个明确 owner、一个可独立测试的输入输出契约、一个变化原因。`core.basic`、`core.agent`、`core.session`、`core.git`、`core.web`、`core.mcp`、`core.computer-use`、`core.review`、`core.miniapp`、`core.pages`、`core.creation` 分别表达实际工具职责；其中 `core.pages` 承载账号托管的 Pages 发布工具（`PageManage`），`core.creation` 只承载创造模式的产品创作入口，不吸收 MiniApp runtime/market owner。不得重新合成 `core.integration` 这类同时包含网络、Git、MCP、产品工具和平台能力的大组。
 
 桌面、CLI 和 SDK Host 通过 `assembly/core` 的 `ConversationCoordinator → Scheduler → ExecutionEngine → RoundExecutor → ToolPipeline` 进入同一生产链。模型尝试、工具结果回送和 Turn 的继续或结束由 `agent-runtime` 的 `model_round` 和 `turn_execution` 处理，工具批次的预检、执行与重试由 `tool-runtime` 处理。Core 仍持有会话协调、上下文压缩及模型与工具的产品适配。`assembly/core` 因此仍是过渡期兼容组装与实际 owner，不能被描述成只有 wiring。后续迁移必须逐条切换真实调用方、保留行为等价测试并删除旧写入方；移动 DTO、增加 feature 或 re-export 均不算 owner 迁移。当前仍位于 Runtime/Core 的 DeepReview 兼容逻辑只允许迁出和修复，不继续承接新的产品行为。
 
@@ -306,8 +306,7 @@ flowchart LR
 
 Physical View 展示当前生产环境中可执行单元到设备、主机和存储的映射。Desktop、CLI、ACP 和 SDK Host 使用 Embedded Runtime；
 Embedded 交互式 TUI 当前在同一 CLI 进程内通过 direct Runtime composition 使用 Runtime；交互式 TUI 也可以显式连接当前 Shared Runtime IPC。
-Desktop GUI 是原生 NSH 应用：runner 在同一进程内加载桌面后端库，经 `BackendService`（OBP dispatch + seq 事件流）访问 Runtime；Tauri 桌面外壳已退役（见 [unified-client-architecture.md](unified-client-architecture.md)）。当前 loopback Web Server 已承载 Embedded Runtime 和 WebSocket App Server；Relay Server
-不承载 Agent Runtime。
+Desktop GUI 是原生 NSH 应用：runner 在同一进程内加载桌面后端库，经 `BackendService`（OBP dispatch + seq 事件流）访问 Runtime；Tauri 桌面外壳已退役（见 [unified-client-architecture.md](unified-client-architecture.md)）。当前 loopback Web Server 已承载 Embedded Runtime 和 WebSocket App Server；OpenBitFun 2.0 的云端目录服务（`relay-server`，`RELAY_PROFILE=directory`）、OpenBitFun Link（`link-node`、`link-gateway`）以及云端控制平面节点（`openbitfun-superagent`）均不承载工作区 Agent Runtime，旧 1.x WebSocket Relay 转发通道已退役。
 
 ```mermaid
 flowchart LR
@@ -325,33 +324,42 @@ flowchart LR
 
   subgraph UserDevice["Client Device"]
     direction TB
-    WebClient["Web Client"]
-    MobileClient["Mobile Client"]
+    WebClient["Browser\n(NSH Web / Local Web)"]
+    MobileClient["Mobile App\n(mobile-nsh)"]
   end
 
-  WebServer["Web Server"]
+  WebServer["Web Server\n(loopback)"]
 
-  subgraph RelayHost["Relay Node"]
+  subgraph CloudPlane["OpenBitFun Cloud & Link Services (super.openbitfun.com)"]
     direction TB
-    RelayServer["Relay Server"]
-    RelayDB["Relay DB"]
+    AccountDirectory["Account Directory\n(relay-server: directory)"]
+    RelayDB["Directory DB"]
     AssetStore["Asset Store"]
+    LinkNode["OpenBitFun Link Node\n(link-node)"]
+    LinkGateway["Browser Gateway\n(link-gateway /app/)"]
+    SuperAgent["Cloud Superagent\n(openbitfun-superagent)"]
   end
 
   AIProviders["AI Providers"]
   RemoteHosts["Remote Hosts"]
 
-  WebClient -->|WebSocket| WebServer
-  MobileClient -->|HTTPS| RelayServer
-  DesktopApp <-->|WebSocket| RelayServer
-  CLIApp <-->|WebSocket| RelayServer
+  WebClient -->|HTTPS / E2E OBP| LinkGateway
+  WebClient -->|WebSocket loopback| WebServer
+  MobileClient -->|OBP over Link| LinkNode
+  DesktopApp <-->|OBP over Link| LinkNode
+  CLIApp <-->|OBP over Link| LinkNode
+  LinkGateway <-->|Link mesh| LinkNode
+  SuperAgent <-->|OBP over Link| LinkNode
+  DesktopApp -->|HTTPS directory| AccountDirectory
+  CLIApp -->|HTTPS directory| AccountDirectory
+  MobileClient -->|HTTPS directory| AccountDirectory
   CLIApp -.->|Local IPC| SharedRuntime
   WebServer --> WorkspaceData
   WebServer -->|spawn| ToolProcesses
   WebServer -->|optional spawn| PluginHosts
   WebServer -->|HTTPS| AIProviders
-  RelayServer --> RelayDB
-  RelayServer --> AssetStore
+  AccountDirectory --> RelayDB
+  AccountDirectory --> AssetStore
   EmbeddedNodes --> WorkspaceData
   SharedRuntime --> WorkspaceData
   EmbeddedNodes -->|spawn| ToolProcesses
@@ -360,29 +368,32 @@ flowchart LR
   SharedRuntime -->|optional spawn| PluginHosts
   EmbeddedNodes -->|HTTPS| AIProviders
   SharedRuntime -->|HTTPS| AIProviders
-  DesktopApp -->|SSH| RemoteHosts
+  DesktopApp -->|SSH / Docker| RemoteHosts
+  CLIApp -->|SSH / Docker| RemoteHosts
 
   classDef unit fill:#ffffff,stroke:#737373,stroke-width:1.3px,color:#171717;
-  class DesktopApp,CLIApp,ACPApp,SDKHost,SharedRuntime,WorkspaceData,ToolProcesses,PluginHosts,WebClient,MobileClient,WebServer,RelayServer,RelayDB,AssetStore,AIProviders,RemoteHosts unit;
+  class DesktopApp,CLIApp,ACPApp,SDKHost,SharedRuntime,WorkspaceData,ToolProcesses,PluginHosts,WebClient,MobileClient,WebServer,AccountDirectory,RelayDB,AssetStore,LinkNode,LinkGateway,SuperAgent,AIProviders,RemoteHosts unit;
   style LocalHost fill:#ffffff,stroke:#737373;
   style EmbeddedNodes fill:#ffffff,stroke:#a3a3a3;
   style UserDevice fill:#ffffff,stroke:#a3a3a3;
-  style RelayHost fill:#ffffff,stroke:#737373;
+  style CloudPlane fill:#ffffff,stroke:#737373;
 ```
 
-实线表示主要协议、存储访问或进程创建，虚线表示显式启用的 Shared TUI 本机连接。Relay DB 只在账户模式启用，Asset Store 的具体实现由部署配置选择。启用配置型 OpenCode package plugin 时，实际承载 Agent Runtime 的本地 Rust 进程会监督一个共享 Bun Plugin Host；Host 在进程内按 workspace execution root 建立代际隔离的逻辑实例，Remote execution domain 当前不回退到控制机执行。
+实线表示主要协议、存储访问或进程创建，虚线表示显式启用的 Shared TUI 本机连接。OpenBitFun 2.0 中 `relay-server` 以 `RELAY_PROFILE=directory` 运行在 `https://super.openbitfun.com/directory`，`RELAY_DB_PATH` 为必填项（不再支持 1.x 匿名公共中继模式），Asset Store 由部署配置选择；设备间与控制端流量通过 OpenBitFun Link（同网自动 P2P 直连，跨网经 `link-node` 中继，浏览器经 `link-gateway` 的 `/app/` 端到端加密通道 `obp-e2e-v1`）传输 OBP，不再使用 1.x WebSocket Relay 转发。启用配置型 OpenCode package plugin 时，实际承载 Agent Runtime 的本地 Rust 进程会监督一个共享 Bun Plugin Host；Host 在进程内按 workspace execution root 建立代际隔离的逻辑实例，Remote execution domain 当前不回退到控制机执行。
 
 | Deployment unit | Main contents |
 |---|---|
-| Desktop App | 原生 NSH 应用（`src/apps/desktop-nsh` runner + `src/nsh-ui`）、进程内桌面后端库（`src/apps/desktop`）、embedded Agent Runtime；产品请求经 `BackendService` 分发，浏览器/手机与同账号设备经 OBP 访问同一服务 |
-| CLI App | 交互式 TUI controller 直接依赖 `CliAgentRuntimeClient`，并直接调用对应 owner/service API；Headless、Peer 保留独立 adapter；可显式使用 Shared TUI |
+| Desktop App | 原生 NSH 应用（`src/apps/desktop-nsh` runner + `src/nsh-ui`）、进程内桌面后端库（`src/apps/desktop`）、embedded Agent Runtime；产品请求经 `BackendService` 分发，浏览器、手机（`mobile-nsh`）与同账号设备经 OpenBitFun Link 上的 OBP 访问同一服务 |
+| CLI App | 交互式 TUI controller 直接依赖 `CliAgentRuntimeClient`，并直接调用对应 owner/service API；Headless、Peer 保留独立 adapter，并可作为对等 fleet entry 经 OpenBitFun Link 提供 OBP；可显式使用 Shared TUI |
 | Shared Runtime | 私有本机 IPC；当前只有交互式 TUI consumer；是否迁入 Shared App Server transport 仍待评审与等价证据 |
 | ACP | Embedded Agent Runtime、ACP 协议生命周期 |
 | SDK Host | 私有跨进程 adapter；公开 SDK 产品尚未交付 |
 | Web Server | Embedded Agent Runtime、WebSocket App Server、Health/Info；当前只允许 loopback 单用户模式 |
-| Relay Server | WebSocket/HTTP bridge、账户与同步；不包含 Agent Runtime |
+| Account Directory (`relay-server`) | 以 `RELAY_PROFILE=directory` 部署在 `https://super.openbitfun.com/directory`，负责已认证账号的设备公钥目录、资产存储与 Pages 数据面（`RELAY_DB_PATH` 必填，无匿名模式）；不包含 Agent Runtime，也不承担 1.x WebSocket 远控桥接 |
+| OpenBitFun Link (`link-node` / `link-gateway`) | `link-node` 为账号设备网提供中继与组网服务；`link-gateway` 为浏览器提供 `/app/` HTTPS 网关与端到端加密 OBP 通道（`obp-e2e-v1`），加载在线设备下发的 NSH Web UI 包；两者均不包含 Agent Runtime |
+| Cloud Superagent (`openbitfun-superagent`) | 按账号运行的云端控制平面节点，无工作区 Agent Runtime，经 OpenBitFun Link 向账号内在线设备派发任务（UI 入口在 `src/nsh-ui/src/productGates.ts` 默认关闭，受设备侧 `superagent.acceptDispatch` 与 `superagent.allowAutoApproval` 控制） |
 | Plugin Host | 可选的受管 Bun 子进程；执行配置中显式声明的 OpenCode package plugin，由本地 Agent Runtime 进程监督，不按 Session 或插件各启一个进程 |
-| MiniApp Shell | 单独编译的轻量窗口程序，通过私有本机 IPC 复用 Desktop host 中的执行与状态 owner；不链接 Core/Agent Runtime，不复制 Desktop 主程序。macOS 导出包只有 Shell、图标与身份，Windows/Linux 使用随主产品安装的 Shell。旧 v1 启动记录与实例身份保持兼容。自定义窗口栏由 MiniApp 的可选 `chrome.titlebar` 元数据声明，Shell 与草稿预览共享轻量渲染器；macOS 保留原生红绿灯，Windows 复用主应用右侧窗口按钮，系统控件位置与形状不可由 MiniApp 覆盖；原生窗口操作仍归 Shell，应用内操作通过 SceneChrome 进入主顶部栏 |
+| MiniApp 独立窗口（原 `MiniApp Shell` 已退役） | 原独立编译的 Tauri 窗口程序 `src/apps/miniapp-shell` 已在 2.0 退役；独立 MiniApp（Space）窗口现由原生 NSH 桌面端以次级 OS 窗口承载（`src/nsh-ui/src/miniAppWindows.tsx` 通过 `Window.open` 打开），导出的系统启动器经 `openbitfun-nsh --miniapp-launch <path>` 通过本机 IPC 转发到主桌面实例，直接复用 Desktop host 中的执行、授权与状态 owner，旧启动记录保持兼容 |
 
 ### 2.5 Scenarios (+1) · Level 0
 
@@ -407,20 +418,20 @@ flowchart TB
 
   subgraph RemoteControl["Remote Turn"]
     direction LR
-    RemoteClient["Mobile Client"] --> RemoteRelay["Relay Server"] --> RemoteDesktop["Desktop Host"] --> RemoteAPI["Runtime API"] --> RemoteCore["Agent Core"]
+    RemoteClient["Mobile / Browser Client"] --> RemoteLink["OpenBitFun Link\n(P2P / link-node / link-gateway)"] --> RemoteHost["Runtime Host\n(Desktop / CLI OBP)"] --> RemoteAPI["Runtime API"] --> RemoteCore["Agent Core"]
   end
 
   InteractiveTurn ~~~ ToolExecution ~~~ SourceDiscovery ~~~ RemoteControl
 
   classDef step fill:#ffffff,stroke:#737373,stroke-width:1.3px,color:#171717;
-  class TurnUser,TurnHost,TurnCore,TurnProvider,TurnResponse,ToolCore,ToolRuntime,ToolPorts,PlatformResource,ToolResult,SourceRoots,SourceAdapters,ControlPlane,SourceHost,RemoteClient,RemoteRelay,RemoteDesktop,RemoteAPI,RemoteCore step;
+  class TurnUser,TurnHost,TurnCore,TurnProvider,TurnResponse,ToolCore,ToolRuntime,ToolPorts,PlatformResource,ToolResult,SourceRoots,SourceAdapters,ControlPlane,SourceHost,RemoteClient,RemoteLink,RemoteHost,RemoteAPI,RemoteCore step;
   style InteractiveTurn fill:#ffffff,stroke:#a3a3a3;
   style ToolExecution fill:#ffffff,stroke:#a3a3a3;
   style SourceDiscovery fill:#ffffff,stroke:#a3a3a3;
   style RemoteControl fill:#ffffff,stroke:#a3a3a3;
 ```
 
-四条路径分别覆盖核心对话、内置工具、运行时无关的外部来源发现，以及经 Relay 回到 Desktop owner 的远程控制。Source Scan 的 provider-neutral 调度、generation fencing 和故障隔离由 `ExternalSourceControlPlane` 持有；产品级控制事实、偏好与运行装配仍由 `WorkspaceExternalSourceService` 组合，adapter 不成为第二个业务 owner。完整 package plugin、公开 SDK 产品和 HarmonyOS 不在当前生产闭环中，因此不作为 Level 0 场景。
+四条路径分别覆盖核心对话、内置工具、运行时无关的外部来源发现，以及经 OpenBitFun Link（OBP）回到设备 Runtime Host（Desktop / CLI）owner 的远程控制。Source Scan 的 provider-neutral 调度、generation fencing 和故障隔离由 `ExternalSourceControlPlane` 持有；产品级控制事实、偏好与运行装配仍由 `WorkspaceExternalSourceService` 组合，adapter 不成为第二个业务 owner。完整 package plugin、公开 SDK 产品和 HarmonyOS PC 本地 CLI/TUI/GUI 不在当前生产闭环中，因此不作为 Level 0 场景。
 
 ## 3. 接口边界
 
@@ -430,7 +441,7 @@ OpenBitFun 只保留四个稳定业务接口边界；工具、事件和权限作
 “接口”描述可被调用或依赖的能力面；只有描述跨进程消息封装、结构化 schema、序列化对象或强兼容约束时才使用
 “契约”；只读状态视图表示从权威状态派生出的查询结果。
 
-Phase 5 已由 Embedded/Shared TUI 共用的 `CliAgentRuntimeClient` 收敛，Runtime 行为范围按 Shared IPC v17
+Phase 5 已由 Embedded/Shared TUI 共用的 `CliAgentRuntimeClient` 收敛，Runtime 行为范围按 Shared IPC（当前 `agent-runtime-ipc::protocol::PROTOCOL_VERSION = 20`，向后兼容 legacy v18）
 实际承载的 Session、Turn、Permission/UserInput、Workspace、lineage、usage/settlement、
 model/mode 更新、agent mode catalog 和事件订阅确定。Model/Skill/Subagent/MCP、Account、
 Settings Sync、Worktree、External Source 和 Hook 等管理面不组成统一的 TUI management 模块，
@@ -497,7 +508,7 @@ correlation 可以由 `adapters/transport` 统一持有。仅 private Runtime IP
 
 前后端契约按能力语义归属，不按命令名称归属。稳定的请求、响应、状态事实和类型化错误放在对应
 `contracts/*`、Agent Runtime API 或能力归属模块。当前 Desktop GUI（原生 NSH 应用）与浏览器/手机使用桌面后端的 OBP `BackendService`，loopback Web Server 使用 WebSocket
-App Server，Embedded/Shared TUI 由 `CliAgentRuntimeClient` 分别映射 direct Runtime 与 private Runtime IPC v17。目标是让
+App Server，Embedded/Shared TUI 由 `CliAgentRuntimeClient` 分别映射 direct Runtime 与 private Runtime IPC v20（兼容 legacy v18）。目标是让
 Embedded GUI/TUI 通过 Host-owned direct adapter 调用 Runtime typed API，需要连接边界的 Web/Shared Rich Client 使用 App Server；
 原生桌面宿主和各 Rich Client Host 负责 adapter、transport、平台能力及生命周期。ACP、Headless CLI、Peer Host 与公开 SDK 继续由各自
 adapter 映射到稳定 owner 接口，不因该目标复用 App Server wire。该规则降低框架耦合，但不要求把 controller-local Desktop DTO
@@ -568,7 +579,7 @@ flowchart LR
   Web["Web UI"] --> WebHost["loopback WebSocket App Server"]
   TUI["Interactive TUI"] --> RuntimeClient["CliAgentRuntimeClient"]
   RuntimeClient -->|"Embedded current"| Direct["Direct Runtime adapter"]
-  RuntimeClient -->|"--shared"| SharedIPC["private Runtime IPC v17"]
+  RuntimeClient -->|"--shared"| SharedIPC["private Runtime IPC v20"]
   TUI --> OwnerApis["existing owner/service APIs"]
   OwnerApis --> Owners["existing owners / services"]
   Other["Headless CLI · ACP · Server · Remote"] --> Adapter["独立入口适配器"]
@@ -582,7 +593,7 @@ flowchart LR
   API --> Runtime["共享 Runtime"]
 ```
 
-当前 Embedded TUI 核心路径经过 direct Runtime adapter，Shared TUI 通过 private Runtime IPC v17；Web UI 通过 loopback WebSocket App Server，
+当前 Embedded TUI 核心路径经过 direct Runtime adapter，Shared TUI 通过 private Runtime IPC v20（兼容 legacy v18）；Web UI 通过 loopback WebSocket App Server，
 Desktop GUI 通过进程内桌面后端（`BackendService`）。Headless CLI/CI、ACP、Peer Host 和 SDK Host 保留独立 adapter。所有路径最终消费同一 Runtime API 或 owner
 port，部署选择不能进入业务 owner。目标路径不在本图中展开。
 
@@ -623,8 +634,8 @@ flowchart LR
   Runtime --> Storage["Workspace / Session storage"]
 ```
 
-这是 Phase 6 的待评审提案，不是当前 Shared TUI 的必经链路，也不改变 Current 图中的 private Runtime IPC v17。只有完成鉴权、实例身份、
-controller/lease、事件恢复、取消、限制、性能和回滚门槛后，才可评审是否替换 v17；评审也可以决定长期保留 v17。Web UI 不经过 TUI
+这是 Phase 6 的待评审提案，不是当前 Shared TUI 的必经链路，也不改变 Current 图中的 private Runtime IPC v20（兼容 legacy v18）。只有完成鉴权、实例身份、
+controller/lease、事件恢复、取消、限制、性能和回滚门槛后，才可评审是否替换当前 private Runtime IPC（v20）；评审也可以决定长期保留现有 IPC。Web UI 不经过 TUI
 composition，而是继续通过自己的 loopback WebSocket App Server 入口。
 
 ### 4.4 插件调用
@@ -854,13 +865,13 @@ flowchart LR
 
 | 当前入口 | 已有能力 | 明确边界 |
 |---|---|---|
-| Desktop | 使用 `product-full`，包含 Creative Agent 与 `core.creation`；Settings 从现有来源目录和 integration policy 生成简短应用概览，具体审批与冲突仍进入 Tool、Agent、MCP 或 Hook owner | 可执行能力在事实所在 Host 运行；Safe Mode 只阻止新调用，不改来源、不取消正在运行的调用 |
-| CLI / TUI | 使用 `DeliveryProfile::Cli` 和显式 Core owner closure；Runtime 只注册 Code Agent 清单及 `basic / agent / session / git / web / mcp / computer-use` 七个原子工具组，外部来源、插件和 Remote/SSH 仍由各自 owner 按入口需要装配 | 不注册 DeepReview、DeepResearch、MiniApp、Creation 或 GenUI Agent / Tool；非交互不等待权限输入，远程能力未接入时不回退本机 |
-| ACP | 使用 `DeliveryProfile::Acp`、Runtime Parts、Code Agent 清单与同一组七个原子工具组，不选择 CLI 的 plugin runtime 和 Remote Connect owner | load 成功后才发布活动状态；完整历史和兼容配置仍由 Core/ACP 管理；未选择的产品工作流不得借 Cargo feature union 偶然注册 |
-| SDK Host（preview） | 使用 `DeliveryProfile::Sdk`、Runtime Parts、Code Agent 清单和七个原子工具组；TLS provider 由 Host 进程入口安装 | 不注册 DeepReview、DeepResearch、MiniApp、Creation 或 GenUI；当前协议也不暴露远程 workspace/SSH，未来远程 SDK 必须复用 Server/Remote 的认证和执行域 |
+| Desktop | 使用 `product-full`，编译包含 Creative Agent、`core.pages`、`core.miniapp` 与 `core.creation`（注：旧 `src/web-ui` 的 WebView `FrontendWorkbench` 动态覆盖宿主已随 Tauri/Web UI 退役，当前原生 NSH 桌面端不声明 `creationApiVersion`，运行期 `frontend_workbench_host_available()` 为 `false`，MiniApp 结构化 CRUD 仍经 Desktop ProductControl 正常提供）；Settings 从现有来源目录和 integration policy 生成简短应用概览，具体审批与冲突仍进入 Tool、Agent、MCP 或 Hook owner | 可执行能力在事实所在 Host 运行；Safe Mode 只阻止新调用，不改来源、不取消正在运行的调用 |
+| CLI / TUI | 使用 `DeliveryProfile::Cli` 和显式 Core owner closure；Runtime 注册 Code Agent 与 Pages 能力包，包含 `basic / agent / session / git / web / mcp / computer-use / pages` 八个原子工具组（区别于 ACP 与 SDK 仅注册 Code Agent 的七个原子工具组），外部来源、插件和 Remote/SSH 仍由各自 owner 按入口需要装配 | 不注册 DeepReview、DeepResearch、MiniApp、Creation 或 GenUI Agent / Tool；非交互不等待权限输入，远程能力未接入时不回退本机 |
+| ACP | 使用 `DeliveryProfile::Acp`、Runtime Parts、Code Agent 清单与七个原子工具组（不含 `pages`），不选择 CLI 的 plugin runtime 和 Remote Connect owner | load 成功后才发布活动状态；完整历史和兼容配置仍由 Core/ACP 管理；未选择的产品工作流不得借 Cargo feature union 偶然注册 |
+| SDK Host（preview） | 使用 `DeliveryProfile::Sdk`、Runtime Parts、Code Agent 清单和七个原子工具组（不含 `pages`）；TLS provider 由 Host 进程入口安装 | 不注册 DeepReview、DeepResearch、MiniApp、Creation 或 GenUI；当前协议也不暴露远程 workspace/SSH，未来远程 SDK 必须复用 Server/Remote 的认证和执行域 |
 | Peer / Server | Peer Host 执行真实工作区操作；通用 HTTP Server 未绑定可信 workspace owner 时明确返回不支持 | 控制端不替远端发现或执行；loopback 单用户边界不扩展到远程/多用户；SSH Remote 未接入时返回不支持 |
-| Web / Mobile Web | 依赖现有后端入口 | 不持有插件执行单元，也不能据空 profile 宣称独立能力 |
-| HarmonyOS 手机 Remote | phone-only ArkTS 远程入口 | 不等于 HarmonyOS PC 本地 Runtime、CLI/TUI 或 GUI |
+| Browser（NSH Web 包） | 经 `link-gateway`（`/app/`，端到端加密 OBP）加载在线设备下发的 NSH Web UI 包，或经 loopback Web Server 访问本地会话（旧 1.x `mobile-web` 已退役） | 不持有本地 Agent Runtime 或插件执行单元，也不能据空 profile 宣称独立能力 |
+| Mobile（`mobile-nsh`，iOS / Android / HarmonyOS） | 仓内原生 NSH 手机控制端（`src/apps/mobile-nsh`），经 OpenBitFun Link 与 OBP 操作账号内设备（旧 1.x Kotlin / ArkTS 远程应用保留在 [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)） | 不持有本地 Agent Runtime；HarmonyOS 手机控制端不等于 HarmonyOS PC 本地 Runtime、CLI/TUI 或 GUI |
 
 | 目标形态 | 当前状态 | 设计边界 |
 |---|---|---|
@@ -899,28 +910,24 @@ Shared Agent Runtime 是第一方多实例的目标部署，不是上表新增�
 - GUI/TUI 布局选择不复制主题 schema，不固化动态能力状态，也不携带可执行 UI 或任意构建脚本。
 - 新 profile 只有在真实入口消费组装结果、能力可用性和类型化降级后才算接入；仅有枚举、空计划、re-export
   或单测不构成产品支持。
-- assembly 不得依赖 app crate。relay 的 room/device 状态、account/sync 存储、asset store 与 HTTP/WebSocket router
-  归属 `services/relay-service`，Cargo metadata 实际解析图检查阻止同类依赖回流。Desktop embedded relay 的 TCP bind、
-  静态 fallback 和任务生命周期由 `src/apps/desktop` 通过窄 `EmbeddedRelayHost` 端口持有；assembly 只保留连接方式选择、
-  启停顺序和失败回滚。这项宿主接入不构成 CLI、Server、ACP 或 HarmonyOS 本地产品支持。
+- assembly 不得依赖 app crate。账号目录与同步存储、asset store 与 HTTP/WebSocket router
+  归属 `services/relay-service`，设备组网与 OBP 传输分别归属 `services/link` 与 `adapters/obp`，Cargo metadata 实际解析图检查阻止同类依赖回流。旧 1.x Desktop 嵌入式局域网 Relay（`http://<LAN-IP>:9700`）与 `EmbeddedRelayHost` 端口已在 OpenBitFun 2.0 退役（同网设备登录同一账号后经 OpenBitFun Link LAN P2P 自动直连）。
 - HarmonyOS PC 的完整目标同时包含本地 CLI/TUI 与 GUI，当前均不能标记可用；两种宿主分别验收，具体支持证据和禁止替代项以平台规约及各自专题为准。
 - 文档、边界脚本和 focused 测试能说明本次变更保护了哪个稳定接口边界，或删除/降级了哪个过宽接口。
 
 ## 独立数据迁移工具的依赖边界
 
-Data Tools 是独立发布的本地离线工具，不依赖 Core、Product Assembly、Desktop 或 Web UI。
-主应用不检测、启动或捆绑迁移器。两者在同一源码工作区复用稳定的数据格式与存储实现：
+独立的 Tauri 离线迁移应用 `data-tools`（原 `src/apps/data-tools`）已在 OpenBitFun 2.0 退役并从仓库移除；主应用继续不检测、启动或捆绑独立迁移器。此前为离线迁移抽离的稳定数据格式与存储实现 crate 仍保留在主 workspace 中，并保持以下依赖边界（不依赖 Core、Product Assembly、Desktop 或前端 UI）：
 
-- contracts/config-contracts：配置 DTO、默认值、版本校验及到共享模型 DTO 的纯转换；Core 原路径保留转发，ConfigProvider 仍在 Core。
-- services-core 的 workspace-persistence、coordination-store、session-event-format：工作区记录、注册表校验、SQLite 物理 schema 和会话日志格式。
-- services/legacy-migration-adapters：旧版读取、转换、引用修复；只调用共享存储 owner。
-- services/legacy-migration：快照、锁、暂存、备份、原子写入、日志恢复和无时效交接依赖的任务存储。
+- `contracts/config-contracts`：配置 DTO、默认值、版本校验及到共享模型 DTO 的纯转换；Core 原路径保留转发，ConfigProvider 仍在 Core。
+- `services-core` 的 `workspace-persistence`、`coordination-store`、`session-event-format`：工作区记录、注册表校验、SQLite 物理 schema 和会话日志格式。
+- `services/legacy-migration-adapters`：旧版读取、转换、引用修复；只调用共享存储 owner。
+- `services/legacy-migration`：快照、锁、暂存、备份、原子写入、日志恢复和无时效交接依赖的任务存储。
 
-本次只移动数据/存储 owner，不移动 WorkspaceManager、会话生命周期、权限、事件或远程执行。
+这些拆分只移动数据/存储 owner，不移动 WorkspaceManager、会话生命周期、权限、事件或远程执行。
 WorkspaceInfo/WorkspaceIdentity 的运行操作由 Core 的 runtime extension traits 保留，稳定记录无需导入这些能力。
-原 Core 存储入口保留错误映射；可选 legacy-migration facade 保留旧导入路径，但不再由 product-full 启用。
-远程四种场景不提供迁移工具的执行入口；仅转换本机保存的连接记录，不连接远端。
-使用与发行契约以 [独立数据工具说明](../../src/apps/data-tools/README.zh-CN.md) 为准。
+原 Core 存储入口保留错误映射；可选 `legacy-migration` facade 保留旧导入路径，但不再由 `product-full` 启用。
+远程四种场景不提供离线迁移的执行入口；相关 crate 仅处理本机保存的持久化记录，不连接远端。
 
 
 ## Agent 身份与产品概念

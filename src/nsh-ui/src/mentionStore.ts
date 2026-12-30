@@ -15,6 +15,7 @@ import { fleetActive, invokeCommand, invokeRawCommand } from "./bridge";
 import { localDeviceId } from "./devicePrefsStore";
 import { isRuntimeFleetDevice, isSidebarFleetDevice, remoteWorkspaceHost } from "./deviceTree";
 import { fleetDeviceById, fleetDevices } from "./fleetStore";
+import { isDesktopLocalShell, isViewerMachine, unnamedHostLabel } from "./shared/deviceScope";
 import { formatCount } from "./format";
 import { tr, type MessageKey } from "./i18n";
 import { fleetModelText, readChatModelsForDevice, readFleetModelsForDevice } from "./modelStore";
@@ -655,7 +656,6 @@ function searchMentions(query: string): void {
     if (all) {
       if (canSearchSessionReferences()) reads.push(collect("sessions", fetchSessionMentions(query)));
       for (const source of ["models", "acp", "skills", "mcp"] as const) {
-        if (source === "mcp" && owner.remoteWorkspace()) continue;
         reads.push(collect(source, readMentionCatalog(source).then(catalog => matchCatalog(catalog, query))));
       }
     }
@@ -928,7 +928,7 @@ function readDevicesMentionCatalog(scope: string): MentionCatalog {
         const name = device.name?.trim() || device.deviceId;
         const subtitle =
           [
-            device.isClientDevice ? tr("device.thisDevice") : "",
+            isViewerMachine(device.isClientDevice) ? tr("device.thisDevice") : "",
             device.hostKind && device.hostKind !== "unknown" ? device.hostKind : "",
             device.state && device.state !== "online" ? device.state : "",
             device.deviceId,
@@ -953,15 +953,15 @@ function readDevicesMentionCatalog(scope: string): MentionCatalog {
             name,
             device.hostKind,
             device.state,
-            ...(device.isClientDevice ? ["self", "local", tr("device.thisDevice")] : []),
+            ...(isViewerMachine(device.isClientDevice) ? ["self", "local", tr("device.thisDevice")] : []),
           ].filter(Boolean),
         };
       });
     return { entries };
   }
   const id = localDeviceId() || "self";
-  const name = tr("device.thisDevice");
-  const subtitle = localDeviceId() ? `${tr("common.local")} · ${localDeviceId()}` : tr("common.local");
+  const name = unnamedHostLabel();
+  const subtitle = [isDesktopLocalShell() ? tr("common.local") : "", localDeviceId()].filter(Boolean).join(" · ") || name;
   return {
     entries: [
       {
@@ -1138,9 +1138,7 @@ function readMentionCatalog(source: PromptSource): Promise<MentionCatalog> {
   const remote = owner.remoteWorkspace();
   let promise: Promise<MentionCatalog>;
   if (source === "mcp") {
-    promise = remote
-      ? Promise.resolve<MentionCatalog>({ entries: [], notice: "sessions.mentionMcpRemote" })
-      : readMcpMentionCatalog(scope, mode, workspaceId, route);
+    promise = readMcpMentionCatalog(scope, mode, workspaceId, route);
   } else if (source === "models") {
     promise = readModelsMentionCatalog(scope, deviceId);
   } else if (source === "acp") {

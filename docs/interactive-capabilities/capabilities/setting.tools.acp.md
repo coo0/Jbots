@@ -70,7 +70,7 @@ Connect external agents over ACP, manage their adapters and permissions, and sel
 4. 在会话的智能体菜单中选择已添加的智能体。
    Select the agent from the conversation’s agent menu.
 
-入口 / Entry: 设置 → 设备 → ACP 外部智能体 / Settings → Device → ACP external agents (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → ACP 外部智能体 / Settings (⌘, / Ctrl+,) → Device → ACP external agents (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -100,8 +100,8 @@ Connect external agents over ACP, manage their adapters and permissions, and sel
   - `Claude Code` and `Codex` connect via official `npx` ACP adapter packages rather than built-in native flags, so Node.js/`npx` is required—clicking Predownload ACP avoids first-session startup lag.
 - 在实际运行 Pi 的设备上打开 `pi` 并通过 `/login` 配置模型凭据。
   - On the device that runs Pi, open `pi` and use `/login` to configure model credentials.
-- 只是想把之前在 Codex 或 ZCode 里聊到一半的历史会话接过来用 OpenBitFun 继续聊，或者导入 Claude Code 的 Skills / MCP / Hooks？请去隔壁的“工具与集成 → 外部导入”。
-  - Want to continue past Codex/ZCode conversation histories or import Claude Code Skills, MCP servers, and Hooks instead? Head to Tools & Integrations → External import.
+- 想接续之前在 Codex、Claude Code、Cursor、Zcode 等工具里的历史会话，或导入外部 Skills / MCP / Hooks？请前往「设置 → 设备 → 从其他工具导入」。
+  - Want to continue past conversation histories or import Skills, MCP servers, and Hooks from Codex, Claude Code, Cursor, Zcode, and other tools? Head to Settings → Device → Import from other tools.
 
 关联条目 / Related: `feature.ecosystem-compatibility`, `setting.workspace.session`, `feature.remote-workspaces`, `setting.ai.permissions`
 

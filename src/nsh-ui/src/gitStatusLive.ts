@@ -25,6 +25,14 @@ import {
 
 export const GIT_STATUS_CHANGED_EVENT = "git://status-changed";
 
+// Workspace digests use forward slashes. The owning host can return a
+// native Windows path even when the client is running on another OS.
+// A backslash inside a POSIX repository name is a literal character.
+export function repositoryPathKey(path: string): string {
+  if (/^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("\\\\")) return path.replace(/\\/g, "/");
+  return path;
+}
+
 export interface GitStatusChange {
   deviceId: string;
   workspaceId: string;
@@ -71,10 +79,9 @@ function deliver(change: GitStatusChange): void {
 function matchesWatched(origin: string, workspaceId: unknown, repositoryPath: unknown): boolean {
   if (!watched) return false;
   if (fleetActive() && origin && watched.deviceId && origin !== watched.deviceId) return false;
-  if (typeof workspaceId === "string" && workspaceId) {
-    return workspaceId === watched.workspaceId;
-  }
-  return typeof repositoryPath === "string" && repositoryPath === watched.repositoryPath;
+  if (workspaceId && workspaceId !== watched.workspaceId) return false;
+  if (!repositoryPath) return workspaceId === watched.workspaceId;
+  return typeof repositoryPath === "string" && repositoryPathKey(repositoryPath) === repositoryPathKey(watched.repositoryPath);
 }
 
 function install(): void {
@@ -134,7 +141,6 @@ async function unwatchCurrent(): Promise<void> {
 }
 
 async function watchWorkspace(ws: WorkspaceRecord | null): Promise<void> {
-  const ticket = ++leaseTicket;
   const scopeKey = toolDeviceScopeKey();
   const deviceId = fleetActive() && scopeKey !== "local" ? scopeKey : "";
   if (
@@ -142,10 +148,11 @@ async function watchWorkspace(ws: WorkspaceRecord | null): Promise<void> {
     ws &&
     watched.scopeKey === scopeKey &&
     watched.workspaceId === ws.id &&
-    watched.repositoryPath === ws.rootPath
+    repositoryPathKey(watched.repositoryPath) === repositoryPathKey(ws.rootPath)
   ) {
     return;
   }
+  const ticket = ++leaseTicket;
   await unwatchCurrent();
   if (!ws || ticket !== leaseTicket) {
     if (!ws) gitLiveMode.set("idle");
@@ -176,6 +183,9 @@ async function watchWorkspace(ws: WorkspaceRecord | null): Promise<void> {
     return;
   }
   if (ticket !== leaseTicket) return;
+  if (snapshot?.repositoryPath && matchesWatched(deviceId, snapshot.workspaceId, snapshot.repositoryPath)) {
+    watched.repositoryPath = snapshot.repositoryPath;
+  }
   gitLiveMode.set("live");
   const revision = typeof snapshot?.revision === "number" ? snapshot.revision : 0;
   if (snapshot?.status && revision > lastRevision) {
@@ -183,7 +193,7 @@ async function watchWorkspace(ws: WorkspaceRecord | null): Promise<void> {
     deliver({
       deviceId: scopeKey,
       workspaceId: ws.id,
-      repositoryPath: ws.rootPath,
+      repositoryPath: watched.repositoryPath,
       revision,
       status: snapshot.status,
       cause: "snapshot",

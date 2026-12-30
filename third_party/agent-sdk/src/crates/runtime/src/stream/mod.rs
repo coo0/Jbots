@@ -320,6 +320,8 @@ pub struct StreamResult {
     /// Final provider finish_reason observed on the stream (e.g. "stop", "length",
     /// "max_tokens", "MAX_TOKENS", "tool_calls").
     pub finish_reason: Option<String>,
+    /// Provider adapter's normalized terminal completion classification.
+    pub tool_call_completion: Option<ToolCallCompletion>,
 }
 
 impl StreamResult {
@@ -438,6 +440,8 @@ struct StreamContext {
     partial_recovery_reason: Option<String>,
     /// Final non-empty provider finish_reason observed on the stream.
     finish_reason: Option<String>,
+    /// Provider adapter's normalized terminal completion classification.
+    tool_call_completion: Option<ToolCallCompletion>,
     /// Provider finish_reason indicating the response was cut by the model's
     /// output token limit (e.g. "length", "max_tokens", "MAX_TOKENS").
     token_limit_finish_reason: Option<String>,
@@ -488,6 +492,7 @@ impl StreamContext {
             has_effective_output: false,
             partial_recovery_reason: None,
             finish_reason: None,
+            tool_call_completion: None,
             token_limit_finish_reason: None,
             allow_normal_tool_json_repair: options.allow_normal_tool_json_repair,
             suppress_cancel_lifecycle_event: options.suppress_cancel_lifecycle_event,
@@ -526,6 +531,7 @@ impl StreamContext {
             first_visible_output_ms: self.first_visible_output_ms,
             partial_recovery_reason: self.partial_recovery_reason,
             finish_reason: self.finish_reason,
+            tool_call_completion: self.tool_call_completion,
         }
     }
 
@@ -867,12 +873,14 @@ impl StreamProcessor {
 
     /// Handle usage statistics
     fn handle_usage(&self, ctx: &mut StreamContext, response_usage: &UnifiedTokenUsage) {
-        ctx.usage = Some(response_usage.clone());
+        let current = ctx.usage.get_or_insert_default();
+        current.merge_from(response_usage);
         debug!(
-            "Received token usage stats: input={}, output={}, total={}",
-            response_usage.prompt_token_count,
-            response_usage.candidates_token_count,
-            response_usage.total_token_count
+            "Received token usage stats: input={}, output={}, cached={:?}, total={}",
+            current.prompt_token_count,
+            current.candidates_token_count,
+            current.cached_content_token_count,
+            current.total_token_count
         );
     }
 
@@ -1293,6 +1301,10 @@ impl StreamProcessor {
                             debug!("Stream ended normally (no more data)");
                             break;
                         }
+                        // Keep the rejection and its usage. A lost trailer cannot
+                        // make a refused request retryable or safe to continue.
+                        TimedStreamItem::Item(Err(_)) | TimedStreamItem::TimedOut
+                            if ctx.tool_call_completion.is_some_and(ToolCallCompletion::is_rejected) => break,
                         TimedStreamItem::Item(Err(e)) => {
                             let provider_error = e.downcast_ref::<AiProviderError>().cloned();
                             let error_msg = format!("Stream processing error: {}", e);
@@ -1367,7 +1379,8 @@ impl StreamProcessor {
                             .as_deref()
                             .is_some_and(|s| !s.is_empty())
                         || response.tool_call.is_some()
-                        || response.finish_reason.is_some();
+                        || response.finish_reason.is_some()
+                        || response.tool_call_completion.is_some();
 
                     let UnifiedResponse {
                         response_model,
@@ -1458,9 +1471,12 @@ impl StreamProcessor {
                         ctx.model_response_replay = Some(model_response_replay);
                     }
 
+                    if let Some(completion) = tool_call_completion {
+                        completion.observe(&mut ctx.tool_call_completion);
+                    }
                     if let Some(reason) = finish_reason {
                         self.finish_tool_params_run(&mut ctx).await;
-                        let completion = tool_call_completion.unwrap_or(ToolCallCompletion::Unknown);
+                        let completion = ctx.tool_call_completion.unwrap_or(ToolCallCompletion::Unknown);
                         let _ = ctx.finalize_all_pending_tool_calls(
                             ToolCallBoundary::FinishReason,
                             completion,
@@ -1495,6 +1511,9 @@ impl StreamProcessor {
         // Tool-call rounds are excluded: they already continue via the normal
         // round loop, and truncated tool arguments have their own repair path.
         if ctx.partial_recovery_reason.is_none()
+            && !ctx
+                .tool_call_completion
+                .is_some_and(ToolCallCompletion::is_rejected)
             && ctx.tool_calls.is_empty()
             && !ctx.full_text.trim().is_empty()
         {
@@ -2176,6 +2195,26 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn single_usage_chunk_without_total_counts_input_and_output() {
+        let response = UnifiedResponse {
+            text: Some("answer".into()),
+            usage: Some(UnifiedTokenUsage {
+                total_token_count: 0,
+                ..sample_usage(7)
+            }),
+            ..Default::default()
+        };
+        let result = process_params_stream(
+            &build_processor(),
+            iter([Ok(response)]),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.usage.unwrap().total_token_count, 7);
+    }
+
     fn memory_hidden_tag() -> HiddenTextTag {
         HiddenTextTag::new(
             "memory_citation",
@@ -2752,6 +2791,162 @@ mod tests {
         assert_eq!(
             result.tool_calls[0].arguments,
             json!({"path": "src/main.rs", "line_end": 4})
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_result_preserves_terminal_tool_call_completion() {
+        let processor = build_processor();
+        let stream = iter(vec![Ok(UnifiedResponse {
+            finish_reason: Some("stop".to_string()),
+            tool_call_completion: Some(ToolCallCompletion::ContentFiltered),
+            ..Default::default()
+        })])
+        .boxed();
+
+        let result = processor
+            .process_stream(
+                stream,
+                None,
+                None,
+                "session_1".to_string(),
+                "turn_1".to_string(),
+                "round_1".to_string(),
+                "round_1:attempt:1".to_string(),
+                1,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("stream result");
+
+        assert_eq!(
+            result.tool_call_completion,
+            Some(ToolCallCompletion::ContentFiltered)
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_preserves_filter_and_reported_usage() {
+        let stream = iter(vec![Ok(UnifiedResponse {
+            tool_call_completion: Some(ToolCallCompletion::ContentFiltered),
+            usage: Some(sample_usage(9)),
+            ..Default::default()
+        })])
+        .chain(futures::stream::pending())
+        .boxed();
+        let result = build_processor()
+            .process_stream(
+                stream,
+                Some(Duration::from_millis(30)),
+                None,
+                "s".into(),
+                "t".into(),
+                "r".into(),
+                "a".into(),
+                1,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("a stalled trailer must not trigger a retry");
+        assert_eq!(
+            result.tool_call_completion,
+            Some(ToolCallCompletion::ContentFiltered)
+        );
+        assert_eq!(result.usage.unwrap().total_token_count, 9);
+        assert!(result.partial_recovery_reason.is_none());
+    }
+
+    #[tokio::test]
+    async fn trailing_normal_completion_does_not_erase_terminal_non_normal_completion() {
+        let processor = build_processor();
+        let stream = iter(vec![
+            Ok(UnifiedResponse {
+                text: Some("partial".into()),
+                finish_reason: Some("length".into()),
+                tool_call_completion: Some(ToolCallCompletion::OutputLimit),
+                ..Default::default()
+            }),
+            Ok(UnifiedResponse {
+                finish_reason: Some("stop".to_string()),
+                tool_call_completion: Some(ToolCallCompletion::Failed),
+                ..Default::default()
+            }),
+            Ok(UnifiedResponse {
+                tool_call_completion: Some(ToolCallCompletion::NormalNoToolUse),
+                ..Default::default()
+            }),
+            Err(anyhow::anyhow!("fixture trailer failure")),
+        ])
+        .boxed();
+
+        let result = processor
+            .process_stream(
+                stream,
+                None,
+                None,
+                "session_1".to_string(),
+                "turn_1".to_string(),
+                "round_1".to_string(),
+                "round_1:attempt:1".to_string(),
+                1,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("stream result");
+
+        assert!(result.partial_recovery_reason.is_none());
+        assert_eq!(
+            result.tool_call_completion,
+            Some(ToolCallCompletion::Failed)
+        );
+    }
+
+    #[tokio::test]
+    async fn finalizes_pending_tool_calls_with_the_merged_completion() {
+        let processor = build_processor();
+        let stream = iter(vec![
+            Ok(UnifiedResponse {
+                tool_call: Some(UnifiedToolCall {
+                    tool_call_index: None,
+                    id: Some("call_1".to_string()),
+                    name: Some("Read".to_string()),
+                    arguments: Some(r#"{"path":"src/main.rs" "line_end":4}"#.to_string()),
+                    arguments_is_snapshot: false,
+                }),
+                tool_call_completion: Some(ToolCallCompletion::NormalToolUse),
+                ..Default::default()
+            }),
+            Ok(UnifiedResponse {
+                finish_reason: Some("tool_calls".to_string()),
+                ..Default::default()
+            }),
+        ])
+        .boxed();
+
+        let result = processor
+            .process_stream_with_options(
+                stream,
+                None,
+                None,
+                "session_1".to_string(),
+                "turn_1".to_string(),
+                "round_1".to_string(),
+                "round_1:attempt:1".to_string(),
+                1,
+                &CancellationToken::new(),
+                StreamProcessOptions {
+                    allow_normal_tool_json_repair: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("stream result");
+
+        assert_eq!(result.tool_calls.len(), 1);
+        assert!(!result.tool_calls[0].is_error);
+        assert_eq!(
+            result.tool_calls[0].repair_kind,
+            ToolArgumentRepairKind::PermissiveNormalToolJsonRepair
         );
     }
 

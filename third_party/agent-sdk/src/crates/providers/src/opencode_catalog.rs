@@ -1,5 +1,6 @@
 //! Public OpenCode Zen/Go model catalog and API-key routes. No account or OAuth IO.
 use anyhow::{anyhow, Context, Result};
+use obf_agent_core::types::ai::opencode::{Endpoint, SUPPORTED_FORMATS};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -15,58 +16,40 @@ struct CatalogModel {
 struct CatalogOffering {
     plan: OpenCodePlan,
     format: String,
-    base_url: String,
-    suggested_model: String,
     models: Vec<CatalogModel>,
 }
-const ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
-const ZEN_REQUEST_URL: &str = "https://opencode.ai/zen/v1/chat/completions";
-const ZEN_RESPONSES_URL: &str = "https://opencode.ai/zen/v1/responses";
-const ZEN_MESSAGES_URL: &str = "https://opencode.ai/zen/v1/messages";
-const GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
-const GO_REQUEST_URL: &str = "https://opencode.ai/zen/go/v1/chat/completions";
-const GO_RESPONSES_URL: &str = "https://opencode.ai/zen/go/v1/responses";
-const GO_MESSAGES_URL: &str = "https://opencode.ai/zen/go/v1/messages";
-const SUPPORTED_FORMATS: [&str; 3] = ["openai", "responses", "anthropic"];
 const BASE_CATALOG_URL: &str = "https://models.opencode.ai/api.json";
 const BASE_CATALOG_TTL: Duration = Duration::from_secs(3600);
 
-/// Match only official API product roots, never arbitrary lookalike URLs.
-pub(crate) fn api_key_plan(base_url: &str) -> Option<OpenCodePlan> {
-    match base_url.trim_end_matches('/') {
-        ZEN_BASE_URL => Some(OpenCodePlan::Zen),
-        GO_BASE_URL => Some(OpenCodePlan::Go),
-        _ => None,
-    }
-}
-
 pub(crate) async fn api_key_models(
     client: &reqwest::Client,
-    plan: OpenCodePlan,
+    endpoint: Endpoint,
 ) -> Result<Vec<obf_agent_core::types::RemoteModelInfo>> {
     let catalog = load_base_catalog(client).await?;
-    api_key_models_from_catalog(catalog, plan)
+    api_key_models_from_catalog(catalog, endpoint)
 }
 
 fn api_key_models_from_catalog(
     catalog: RemoteConfig,
-    plan: OpenCodePlan,
+    endpoint: Endpoint,
 ) -> Result<Vec<obf_agent_core::types::RemoteModelInfo>> {
+    let plan = match endpoint {
+        Endpoint::Zen | Endpoint::Console => OpenCodePlan::Zen,
+        Endpoint::Go | Endpoint::LegacyGo => OpenCodePlan::Go,
+    };
     let mut result = Vec::new();
     for offering in offerings_from_remote_config(catalog)
         .into_iter()
         .filter(|item| item.plan == plan)
     {
-        let route = route_for(plan, &offering.format)?;
+        let route = endpoint
+            .route(&offering.format)
+            .ok_or_else(|| anyhow!("Unsupported OpenCode format '{}'", offering.format))?;
         for model in offering.models {
             result.push(obf_agent_core::types::RemoteModelInfo {
                 id: model.id,
                 display_name: model.display_name,
-                routing: Some(obf_agent_core::types::RemoteModelRouting {
-                    format: route.format.to_string(),
-                    base_url: route.base_url.to_string(),
-                    request_url: route.request_url.to_string(),
-                }),
+                routing: Some(route.clone()),
             });
         }
     }
@@ -152,70 +135,10 @@ struct RemoteModelProvider {
     api: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct OpenCodeRoute {
-    base_url: &'static str,
-    request_url: &'static str,
-    format: &'static str,
-}
-
-fn plan_base_url(plan: OpenCodePlan) -> &'static str {
-    match plan {
-        OpenCodePlan::Zen => ZEN_BASE_URL,
-        OpenCodePlan::Go => GO_BASE_URL,
-    }
-}
-
-fn route_for(plan: OpenCodePlan, format: &str) -> Result<OpenCodeRoute> {
-    let normalized = format.trim().to_ascii_lowercase();
-    let route = match (plan, normalized.as_str()) {
-        (OpenCodePlan::Zen, "openai") => OpenCodeRoute {
-            base_url: ZEN_BASE_URL,
-            request_url: ZEN_REQUEST_URL,
-            format: "openai",
-        },
-        (OpenCodePlan::Zen, "response" | "responses") => OpenCodeRoute {
-            base_url: ZEN_BASE_URL,
-            request_url: ZEN_RESPONSES_URL,
-            format: "responses",
-        },
-        (OpenCodePlan::Zen, "anthropic") => OpenCodeRoute {
-            base_url: ZEN_BASE_URL,
-            request_url: ZEN_MESSAGES_URL,
-            format: "anthropic",
-        },
-        (OpenCodePlan::Go, "openai") => OpenCodeRoute {
-            base_url: GO_BASE_URL,
-            request_url: GO_REQUEST_URL,
-            format: "openai",
-        },
-        (OpenCodePlan::Go, "response" | "responses") => OpenCodeRoute {
-            base_url: GO_BASE_URL,
-            request_url: GO_RESPONSES_URL,
-            format: "responses",
-        },
-        (OpenCodePlan::Go, "anthropic") => OpenCodeRoute {
-            base_url: GO_BASE_URL,
-            request_url: GO_MESSAGES_URL,
-            format: "anthropic",
-        },
-        _ => {
-            return Err(anyhow!(
-                "OpenCode {:?} does not support OpenBitFun request format '{}'",
-                plan,
-                format.trim()
-            ));
-        }
-    };
-    Ok(route)
-}
-
 fn empty_offering(plan: OpenCodePlan, format: &str) -> CatalogOffering {
     CatalogOffering {
         plan,
         format: format.to_string(),
-        base_url: plan_base_url(plan).to_string(),
-        suggested_model: String::new(),
         models: Vec::new(),
     }
 }
@@ -245,7 +168,6 @@ fn canonicalize_offerings(
             _ => continue,
         };
         offering.format = normalized_format.to_string();
-        offering.base_url = plan_base_url(offering.plan).to_string();
 
         let mut seen = HashSet::new();
         offering.models.retain(|model| {
@@ -266,12 +188,6 @@ fn canonicalize_offerings(
                 )
                 .then_with(|| left.id.cmp(&right.id))
         });
-        offering.suggested_model = offering
-            .models
-            .first()
-            .map(|model| model.id.clone())
-            .unwrap_or_default();
-
         if let Some(slot) = result.iter_mut().find(|candidate| {
             candidate.plan == offering.plan && candidate.format == offering.format
         }) {
@@ -440,12 +356,12 @@ mod tests {
             }}
         }))
         .unwrap();
-        let models = super::api_key_models_from_catalog(catalog, super::OpenCodePlan::Go).unwrap();
+        let models = super::api_key_models_from_catalog(catalog, super::Endpoint::Go).unwrap();
         assert_eq!(models.len(), 3);
-        for (id, format, suffix) in [
-            ("chat", "openai", "chat/completions"),
-            ("responses", "responses", "responses"),
-            ("messages", "anthropic", "messages"),
+        for (id, format, path) in [
+            ("chat", "openai", "openai/v1/chat/completions"),
+            ("responses", "responses", "openai/v1/responses"),
+            ("messages", "anthropic", "anthropic/v1/messages"),
         ] {
             let route = models
                 .iter()
@@ -457,14 +373,24 @@ mod tests {
             assert_eq!(route.format, format);
             assert_eq!(
                 route.request_url,
-                format!("https://opencode.ai/zen/go/v1/{suffix}")
+                format!("https://opencode.ai/inference/go/{path}")
+            );
+            // Saved models derive their request URL from the base and format,
+            // and discovery must still recognize that base afterwards.
+            assert_eq!(
+                crate::types::resolve_request_url(&route.base_url, format, id),
+                route.request_url
+            );
+            assert_eq!(
+                super::Endpoint::from_base(&route.base_url),
+                Some(super::Endpoint::Go)
             );
         }
         assert_eq!(
-            super::api_key_plan(super::GO_BASE_URL),
-            Some(super::OpenCodePlan::Go)
+            super::Endpoint::from_base("https://opencode.ai/zen/go/v1/"),
+            Some(super::Endpoint::LegacyGo)
         );
-        assert!(super::api_key_plan("https://opencode.ai.evil.invalid/zen/go/v1").is_none());
-        assert!(super::api_key_plan("http://opencode.ai/zen/go/v1").is_none());
+        assert!(super::Endpoint::from_base("https://opencode.ai.evil.invalid/zen/go/v1").is_none());
+        assert!(super::Endpoint::from_base("http://opencode.ai/zen/go/v1").is_none());
     }
 }

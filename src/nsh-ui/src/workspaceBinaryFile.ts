@@ -1,8 +1,10 @@
 import { readFileContent } from "./api";
-import { invokeCommand } from "./bridge";
+import { invokeCommand, type InvokeCommandOptions } from "./bridge";
 import type { WorkspaceKey } from "./fleetTypes";
 import { localizeHostError, tr } from "./i18n";
 import { errorMessageOf } from "./shared/errorUtils";
+import { HostCommandUnavailableError } from "./hostCommands";
+import type { WindowShell } from "./windowShell";
 
 // Each base64 slice represents 768 KiB, below the host's 3 MiB chunk limit.
 const CHUNK_BASE64 = 1024 * 1024;
@@ -27,6 +29,113 @@ export function isWorkspaceFileMissing(error: unknown): boolean {
 
 function bytesInBase64(base64: string) {
   return base64.length / 4 * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+}
+
+type FileChunk = {
+  targetSizeVerified?: boolean;
+  offset: number; totalSize: number; chunkSize: number; revision: string; contentBase64: string; eof: boolean;
+};
+
+/** Adapt owner reads to a browser/phone save destination. Probe the first range
+ * before opening the destination so an old owner cannot leave a partial file. */
+export async function exportWorkspaceBinary(
+  source: { filePath: string; workspaceId?: string; remoteConnectionId?: string },
+  route: InvokeCommandOptions | undefined,
+  file: { title: string; fileName: string; mimeType: string },
+  stream: WindowShell["streamFileExport"],
+  progress: (done: number, total: number) => void,
+  signal?: AbortSignal,
+) {
+  const incomplete = () => new Error(tr("files.downloadIncomplete"));
+  // A stalled OBP reply must not hold the local share file open after Stop.
+  // The outstanding call is read-only, so any late reply can be discarded.
+  async function readOwner<T>(command: string, request: Record<string, unknown>): Promise<T> {
+    if (!signal) return invokeCommand<T>(command, request, route);
+    if (signal.aborted) throw new Error("Transfer cancelled");
+    let stop!: () => void;
+    const abort = new Promise<never>((_, reject) => {
+      stop = () => reject(new Error("Transfer cancelled"));
+    });
+    signal.addEventListener("abort", stop);
+    try {
+      return await Promise.race([invokeCommand<T>(command, request, route), abort]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+  // Older shell workspaces could report the link length as the file size
+  // and return an apparently complete prefix. Do not publish such a reply.
+  async function legacySize() {
+    const { filePath: path, ...scope } = source;
+    const meta = await readOwner<{
+      size: number; isDir?: boolean; isDirectory?: boolean; isFile?: boolean; isSymlink?: boolean;
+    }>("get_file_metadata", { path, ...scope });
+    if (meta?.isSymlink && !meta.isFile) throw new Error(tr("files.updateDownloadSource"));
+    if (!meta || meta.isDir || meta.isDirectory || meta.isFile === false) {
+      throw new Error(tr("files.downloadUnavailable"));
+    }
+    return meta.size;
+  }
+  const limit = 1024 * 1024;
+  const range = (offset: number, expectedRevision?: string) => readOwner<FileChunk>(
+    "read_file_chunk", { ...source, offset, limit, expectedRevision },
+  );
+  if (stream) {
+    let first: FileChunk | undefined;
+    try {
+      first = await range(0);
+      if (!first) throw incomplete();
+    } catch (error) {
+      if (!(error instanceof HostCommandUnavailableError && error.command === "read_file_chunk")) throw error;
+    }
+    if (first) {
+      const { totalSize: size, revision } = first;
+      if (!Number.isSafeInteger(size) || size < 0 || typeof revision !== "string" || !revision) throw incomplete();
+      const checked = (chunk: FileChunk, offset: number) => {
+        const count = chunk?.chunkSize;
+        const next = offset + count;
+        if (chunk?.offset !== offset || chunk.totalSize !== size || chunk.revision !== revision ||
+            !Number.isSafeInteger(count) || count < 0 || count > limit || (count === 0 && size !== 0) ||
+            next > size || chunk.eof !== (next === size) || typeof chunk.contentBase64 !== "string" ||
+            bytesInBase64(chunk.contentBase64) !== count) throw incomplete();
+        return { next, base64: chunk.contentBase64 };
+      };
+      const start = checked(first, 0);
+      if (first.targetSizeVerified !== true && await legacySize() !== size) throw incomplete();
+      progress(0, size);
+      return stream({
+        ...file, size, signal,
+        async read(offset) {
+          const chunk = offset === 0 ? start : checked(await range(offset, revision), offset);
+          progress(chunk.next, size);
+          return chunk;
+        },
+      });
+    }
+  }
+  // Compatibility only: keep the whole base64 response below old OBP frame limits.
+  const size = await legacySize();
+  if (!Number.isSafeInteger(size) || size < 0 || size > 10 * 1024 * 1024) {
+    throw new Error(tr(stream ? "files.updateDownloadSource" : "files.updateDownloadClient"));
+  }
+  progress(0, size);
+  const base64 = await readOwner<string>("read_file_content", { ...source, encoding: "base64" });
+  if (typeof base64 !== "string" || bytesInBase64(base64) !== size) throw incomplete();
+  if (stream) {
+    // A legacy reply can still exceed a phone's single-write limit.
+    return stream({
+      ...file, size, signal,
+      async read(offset) {
+        const index = offset / 3 * 4;
+        const part = base64.slice(index, index + CHUNK_BASE64);
+        const next = offset + bytesInBase64(part);
+        progress(next, size);
+        return { next, base64: part };
+      },
+    });
+  }
+  progress(size, size);
+  return { base64 };
 }
 
 function hex(bytes: Uint8Array): string {

@@ -181,10 +181,10 @@ function McpServerItem(props: { row: McpServerRow; compact: boolean; first: bool
         style={{
           gridColumn: props.compact ? "1 / -1" : undefined, flexDirection: "row", alignItems: "center",
           gap: space.sm, minWidth: 0, minHeight: controlHeight.md, borderRadius: radii.md,
-          cursor: "pointer", userSelect: "none",
+          borderCurve: "continuous", cursor: "pointer", userSelect: "none",
         }}>
         <View style={{
-          width: space.xl, height: space.xl, flexShrink: 0, borderRadius: radii.sm,
+          width: space.xl, height: space.xl, flexShrink: 0, borderRadius: radii.sm, borderCurve: "continuous",
           alignItems: "center", justifyContent: "center", backgroundColor: palette().canvasSubtle,
         }}>
           <Icon name={remote() ? "globe" : row().transport.toLowerCase() === "stdio" ? "terminal" : "plug"}

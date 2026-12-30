@@ -18,6 +18,8 @@ test("path label: one short line per mesh route", () => {
   // Latency is a short suffix on the same line.
   expect(label({ route: "direct_lan", latencyMs: 0.3 })).toBe("Direct · same network · 1 ms");
   expect(label({ route: "direct_ipv4", latencyMs: 12.4 })).toBe("Direct · 12 ms");
+  // Not measured yet: the path alone, never an invented 1 ms.
+  expect(label({ route: "direct_ipv4", latencyMs: 0 })).toBe("Direct");
   // Nothing to say: no route, unknown route, or a device the mesh cannot reach.
   expect(label({})).toBe("");
   expect(label({ route: "satellite" })).toBe("");

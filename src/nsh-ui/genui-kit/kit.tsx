@@ -340,6 +340,7 @@ export default function kit() {
         <Input
           value={props.value}
           placeholder={props.placeholder}
+          autoCorrect={false}
           onChange={(event: { value: string }) => props.onChange?.(event.value)}
           onSubmit={() => props.onSubmit?.(props.value)}
           style={{
@@ -444,7 +445,8 @@ export default function kit() {
           minHeight: 20,
           maxWidth: "100%",
           justifyContent: "center",
-          borderRadius: 999,
+          borderRadius: 6,
+          borderCurve: "continuous",
           backgroundColor: toneColor(props.tone).bg,
         }}
       >

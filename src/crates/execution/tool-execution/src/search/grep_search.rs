@@ -1327,7 +1327,7 @@ fn reduce_grep_results_with_totals(
                     result_text: format!(
                         "Total {} matches in {} files:\n{}",
                         total_matches,
-                        count_list.len(),
+                        file_count,
                         count_lines.join("\n")
                     )
                     .trim_end_matches('\n')
@@ -2389,15 +2389,17 @@ pub fn grep_search_virtual_files(
                 .map(|(file, count)| format!("{file}:{count}"))
                 .collect::<Vec<_>>();
             (
-                if lines.is_empty() {
+                if file_count == 0 {
                     format!("No matches found for pattern '{}'", options.pattern)
                 } else {
                     format!(
                         "Total {} matches in {} files:\n{}",
                         total_matches,
-                        counts.len(),
+                        file_count,
                         lines.join("\n")
                     )
+                    .trim_end_matches('\n')
+                    .to_string()
                 },
                 applied_limit,
                 applied_offset,
@@ -2821,6 +2823,37 @@ mod tests {
         assert!(!result.result_text.contains("outside-alias.txt"));
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn count_pages_keep_search_totals() {
+        let root = make_temp_dir("count-pages");
+        let files = [
+            (
+                "a.txt".to_string(),
+                std::sync::Arc::<str>::from("needle\nneedle\n"),
+            ),
+            ("b.txt".to_string(), std::sync::Arc::<str>::from("needle\n")),
+        ];
+        for (path, text) in &files {
+            fs::write(root.join(path), text.as_bytes()).unwrap();
+        }
+        let options = GrepOptions::new("needle", root.to_string_lossy())
+            .display_base(root.to_string_lossy())
+            .output_mode(OutputMode::Count)
+            .head_limit(1);
+        for (offset, expected) in [
+            (0, "Total 3 matches in 2 files:\na.txt:2"),
+            (1, "Total 3 matches in 2 files:\nb.txt:1"),
+            (2, "Total 3 matches in 2 files:"),
+        ] {
+            let page = options.clone().offset(offset);
+            let native = grep_search(page.clone(), None, None).unwrap();
+            let virtual_files = grep_search_virtual_files(page, &files).unwrap();
+            assert_eq!(native.result_text, expected);
+            assert_eq!(virtual_files.result_text, expected);
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

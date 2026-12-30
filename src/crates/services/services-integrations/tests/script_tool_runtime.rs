@@ -423,7 +423,18 @@ export default {
   description: "Floods invalid protocol output",
   args: {},
   execute() {
-    process.getBuiltinModule("fs").writeSync(1, "invalid\n".repeat(1_100_000));
+    const fs = process.getBuiltinModule("fs");
+    const chunk = Buffer.from("invalid\n".repeat(4_096));
+    let written = 0;
+    while (written < 2 * 1024 * 1024) {
+      try {
+        const n = fs.writeSync(1, chunk, 0, chunk.length);
+        if (n > 0) written += n;
+      } catch (error) {
+        if (error && error.code === "EAGAIN") continue;
+        throw error;
+      }
+    }
     return "unreachable";
   },
 };

@@ -2566,10 +2566,10 @@ impl DialogScheduler {
                         session_id_owned.clone(),
                         TurnOutcome::Completed {
                             turn_id: turn_id_for_task.clone(),
-                            final_response: result.text.clone(),
+                            final_response: result.response_text().to_owned(),
                         },
                     ));
-                    result_tx.send(Ok(result));
+                    result_tx.send(result.into_task_result());
                 }
                 Err(OpenBitFunError::Cancelled(error_text)) => {
                     let _ = outcome_tx.send((

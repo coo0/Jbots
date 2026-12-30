@@ -103,6 +103,7 @@ async fn capture(control: &ControlSnapshot) -> Result<SharedObservation, String>
     }
     #[cfg(target_os = "linux")]
     {
+        #[cfg(not(target_env = "ohos"))]
         if control
             .target
             .as_deref()
@@ -254,6 +255,7 @@ async fn portal_input(input: AppInputAction) -> OpenBitFunResult<()> {
             modifier_keys,
             ..
         } => {
+            #[cfg(not(target_env = "ohos"))]
             if !modifier_keys.is_empty() {
                 return Err(OpenBitFunError::tool(
                     "[PREVIEW_UNSUPPORTED] Portal modified clicks are unavailable",
@@ -261,6 +263,18 @@ async fn portal_input(input: AppInputAction) -> OpenBitFunResult<()> {
             }
             let (x, y) = point(target)?;
             host().mouse_move_global_f64(x, y).await?;
+            #[cfg(target_env = "ohos")]
+            if !modifier_keys.is_empty() {
+                crate::computer_use::ohos::session()
+                    .map_err(OpenBitFunError::tool)?
+                    .ok_or_else(|| {
+                        OpenBitFunError::tool("[CONTROL_REQUIRED] Share a display first")
+                    })?
+                    .modified_click(&modifier_keys, &mouse_button, click_count)
+                    .map_err(OpenBitFunError::tool)?;
+                host().computer_use_after_click();
+                return Ok(());
+            }
             for _ in 0..click_count {
                 host().mouse_click_authoritative(&mouse_button).await?;
             }
@@ -269,6 +283,16 @@ async fn portal_input(input: AppInputAction) -> OpenBitFunResult<()> {
         AppInputAction::Hover { target } => {
             let (x, y) = point(target)?;
             host().mouse_move_global_f64(x, y).await
+        }
+        #[cfg(target_env = "ohos")]
+        AppInputAction::TypeText {
+            text,
+            focus: Some(target),
+        } => {
+            let (x, y) = point(target)?;
+            host().mouse_move_global_f64(x, y).await?;
+            host().mouse_click_authoritative("left").await?;
+            host().type_text(&text).await
         }
         AppInputAction::TypeText { text, focus: None } => host().type_text(&text).await,
         AppInputAction::KeyChord { keys, .. } => host().key_chord(keys).await,

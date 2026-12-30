@@ -117,7 +117,33 @@ function newestNshBundle() {
   return candidates[0] ?? null;
 }
 
-/** Resolves the runner to launch and the NSH_APP_DIR it needs (null for packaged layouts). */
+/**
+ * Where a release build's runner reads its UI bundle, as in a package: NSH's
+ * release runners take no other (`NSH_APP_DIR` is for debug assertions only).
+ */
+const releaseBundleDir = runner =>
+  process.platform === 'darwin'
+    ? path.join(path.dirname(path.dirname(runner)), 'Resources/nsh')
+    : path.join(path.dirname(runner), 'nsh');
+
+/** Links the UI bundle to where `launch`'s release runner reads it, until this process exits. */
+function linkReleaseBundle({ nshAppDir, linkAt }) {
+  const existing = fs.lstatSync(linkAt, { throwIfNoEntry: false });
+  if (existing && !existing.isSymbolicLink()) {
+    throw new Error(`${linkAt} is in the way of the NSH UI bundle for this run; remove it first`);
+  }
+  // A link an interrupted run left.
+  if (existing) fs.unlinkSync(linkAt);
+  fs.mkdirSync(path.dirname(linkAt), { recursive: true });
+  // A junction needs no privilege on Windows; elsewhere the type is ignored.
+  fs.symlinkSync(real(nshAppDir), linkAt, 'junction');
+  process.on('exit', () => fs.rmSync(linkAt, { force: true }));
+}
+
+/**
+ * Resolves the runner to launch and how it gets its UI bundle: its package's
+ * (no `nshAppDir`), `NSH_APP_DIR`, or for a release profile a link (`linkAt`).
+ */
 function resolveLaunch(options) {
   const fail = message => {
     throw new Error(message);
@@ -126,8 +152,8 @@ function resolveLaunch(options) {
     let runner = path.resolve(options.app);
     if (runner.endsWith('.app')) runner = path.join(runner, 'Contents/MacOS/OpenBitFun');
     if (!fs.existsSync(runner)) fail(`App not found: ${runner}`);
-    const nshAppDir = options.nshAppDir ? path.resolve(options.nshAppDir) : null;
-    return { runner, nshAppDir, packaged: true, label: `app ${runner}` };
+    if (options.nshAppDir) fail('--nsh-app-dir is for profile builds: an app runs the bundle in its package');
+    return { runner, nshAppDir: null, packaged: true, label: `app ${runner}` };
   }
   if (options.packaged) {
     const { runner, build } = packagedRunner();
@@ -153,7 +179,8 @@ function resolveLaunch(options) {
   return {
     runner,
     nshAppDir,
-    label: `${options.profile} ${path.relative(ROOT, runner)}, NSH_APP_DIR=${path.relative(ROOT, nshAppDir) || nshAppDir}`,
+    linkAt: options.profile.startsWith('release') ? releaseBundleDir(runner) : null,
+    label: `${options.profile} ${path.relative(ROOT, runner)}, NSH UI ${path.relative(ROOT, nshAppDir) || nshAppDir}`,
   };
 }
 
@@ -502,7 +529,8 @@ async function main() {
       LOCALAPPDATA: path.join(dirs.osHome, 'AppData/Local'),
     });
   }
-  if (launch.nshAppDir) env.NSH_APP_DIR = launch.nshAppDir;
+  if (launch.linkAt) linkReleaseBundle(launch);
+  else if (launch.nshAppDir) env.NSH_APP_DIR = launch.nshAppDir;
 
   const child = spawn(launch.runner, [], { env, cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let exitInfo = null;
@@ -595,6 +623,25 @@ async function main() {
       assert(typeof info?.platform === 'string' && info.platform, 'platform is set');
       assert(typeof info?.arch === 'string' && info.arch, 'arch is set');
       return `${info.platform}/${info.arch}`;
+    });
+
+    await step('remote desktop helper, viewer and local controls are available without starting capture', async () => {
+      const caps = await session.call('remote_desktop_capabilities', { request: { includeDisplays: false } });
+      assert(caps?.engine === 'rustdesk', `the RustDesk sidecar is the engine (got ${summarize(caps)})`);
+      // A profile build finds the sidecar only where `remote-desktop:install` put one; a package ships it.
+      if (caps.supported || options.packaged) {
+        assert(caps.supported && caps.rustdeskInstalled && caps.supportsRustdeskLink, `the sidecar answers (got ${summarize(caps)})`);
+        assert(caps.supportsHostViewer && caps.supportsFileTransfer && caps.supportsClipboard, 'controller capabilities');
+        assert(Array.isArray(caps.codecs) && caps.codecs.length > 0, 'codec negotiation');
+      } else {
+        assert(typeof caps.permissionReason === 'string' && caps.permissionReason, 'a missing sidecar is reported with its reason');
+      }
+      const before = await session.call('remote_desktop_host_status');
+      assert(before?.activeSessions?.length === 0 && caps.activeSessions === 0, 'probing does not start a session');
+      assert(before.remoteControlAllowed === caps.remoteControlAllowed, 'preflight respects device policy');
+      const closed = await session.call('remote_desktop_local_viewer_close', { request: { viewerId: 'missing-viewer' } });
+      assert(closed?.closed === false, 'closing an unknown viewer does not claim success');
+      return `${caps.engine} / ${caps.supported ? caps.codecs.join(', ') : caps.permissionReason}`;
     });
 
     await step('call get_config (full config read)', async () => {

@@ -486,6 +486,10 @@ impl AppState {
 fn resolve_worker_host_path() -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
 
+    #[cfg(target_env = "ohos")]
+    if let Some(dirs) = openbitfun_services_core::ohos::DIRECTORIES.get() {
+        candidates.push(dirs.resources.join("resources/worker_host.js"));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             candidates.push(exe_dir.join("resources").join("worker_host.js"));

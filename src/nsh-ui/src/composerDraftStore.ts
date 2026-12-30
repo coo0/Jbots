@@ -65,6 +65,11 @@ function evictExcessDrafts(store: ConnectionDraftStore, keepKey: string | symbol
   }
 }
 
+/** Includes inactive sessions and drafts created before assigning a session. */
+export function hasComposerDrafts(): boolean {
+  return storeFor(backendConnection()).entries.size > 0;
+}
+
 /** Only the controller can protect text and attachments it has not submitted yet. */
 export function sessionsWithDrafts(deviceId: string): string[] {
   const prefix = `${deviceId}/`;

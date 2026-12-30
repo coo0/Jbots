@@ -8,19 +8,32 @@
 外部来源的产品提示、风险分级和用户选择见
 [`external-ai-work-sources-design.md`](external-ai-work-sources-design.md)。
 
-固定接口以 `v1.18.4` 稳定提交的 [`packages/plugin/src/index.ts`](https://github.com/anomalyco/opencode/blob/49c69c5ed3ccf706b61b3febb43c8aaff7f8325e/packages/plugin/src/index.ts)、
-[`packages/plugin/src/tool.ts`](https://github.com/anomalyco/opencode/blob/49c69c5ed3ccf706b61b3febb43c8aaff7f8325e/packages/plugin/src/tool.ts)
-和实际插件 loader/npm 服务为准；[插件文档](https://opencode.ai/docs/plugins/)用于行为说明。
+参考基线目标对齐 `v1.18.9` 稳定提交（`4da7bb44c84e013fa53e9c5d02ac753d1435c81a`）的 [`packages/plugin/src/index.ts`](https://github.com/anomalyco/opencode/blob/4da7bb44c84e013fa53e9c5d02ac753d1435c81a/packages/plugin/src/index.ts)、
+[`packages/plugin/src/tool.ts`](https://github.com/anomalyco/opencode/blob/4da7bb44c84e013fa53e9c5d02ac753d1435c81a/packages/plugin/src/tool.ts)
+和实际插件 loader/npm 服务，与 [`opencode-extension-compatibility.md`](opencode-extension-compatibility.md) 一致；[插件文档](https://opencode.ai/docs/plugins/)用于行为说明。
+当前已落地的受管 Bun Plugin Host（`src/apps/extension-host`）实际将 `@opencode-ai/plugin` 与 `@opencode-ai/sdk` 固定在 `1.17.18`
+（`OPENCODE_COMPATIBILITY_VERSION = "1.17.18"` / `OPENCODE_VERSION = "1.17.18"`），待完成差异核对后再升级至 `v1.18.9`。
 
-本文同时区分当前端到端能力与完整目标。当前实现已支持用户/项目 standalone `.js` Tool 的静态发现、非阻塞审批、
-Node worker `load/invoke/cancel/dispose`、现有 Tool Runtime 注册、同名冲突选择与更新/删除撤下；`.ts` 和依赖型 JS
-只显示不支持。完整 Zod/TypeScript、package plugin、OpenCode 兼容 Client 和稳定 Hook 仍是目标设计，
-不能把当前 standalone Tool 的 Node 子集写成完整运行时兼容。
+本文同时区分当前生产能力与完整目标。当前已落地两条独立可执行边界，以及一条 legacy 静态预览边界：
+
+1. **受管 Bun Plugin Host（`HookFunctionRuntime` + `openbitfun-opencode-plugin-host` + `src/apps/extension-host` + `core/src/plugin_host.rs`）**：
+   已在 Desktop、CLI 与 app-server 生产路径中运行配置显式声明的 OpenCode package plugin，支持 TypeScript/Zod（`zod@4.1.8`）模块加载、
+   `config` Hook、插件 `tool` 注册与执行/取消、`dispose`、`tool.execute.before`/`tool.execute.after`、反向 `metadata`/`ask`、
+   插件内 `client` 与每实例回环 HTTP/SSE `serverUrl` gateway（37 个 `OpenCodeClientRoute` 路由），以及 `$`。
+2. **Standalone `.js` Tool（`ScriptToolRuntime` / `NodeScriptToolRuntime`）**：
+   已支持用户/项目单文件 `.js` Tool 的静态发现、非阻塞审批、Node worker `load/invoke/cancel/dispose`、现有 Tool Runtime 注册、
+   同名冲突选择与更新/删除撤下；standalone `.ts` 与含模块依赖的 `.js` 仍显示不支持。
+3. **Legacy `openbitfun.plugin.json`（`PluginRuntimeClient` + `core/src/plugin_runtime.rs`）**：
+   仅继续服务旧托管包静态预览路径，不承载受管 package plugin 执行数据面。
+
+自动插件目录发现、其余稳定 Hook（`event`/`auth`/`provider`/`chat.*`/`permission.ask`/`command.execute.before`/`shell.env`/`tool.definition`）、
+standalone `.ts`/依赖型工具、安全启用门禁与 OS/容器沙箱、正常更新时的物理 Host 代际替换、签名 Bun sidecar 与 TUI 插件仍是后续目标，
+不能把上述已交付切片宣称为完整 OpenCode 运行时兼容。
 
 2026-07 的前瞻检查显示 OpenCode `v2` 仍以 Bun 作为 package manager、开发和默认编译路径，同时提供 Node 26 SEA
-并行构建与 Node 启动器。该分支尚未形成稳定运行时承诺，因此 OpenBitFun 保持 `ScriptToolRuntime`/worker protocol
-运行时中立：当前 `.js` 子集使用系统 Node；只有固定的 TypeScript、Zod、`$` 或 package plugin 样例证明需要时，
-才增加 Node 转译或 Bun-compatible 脚本执行后端，不把任一物理运行时固化进插件内部 ABI。
+并行构建与 Node 启动器。OpenBitFun 保持内部 Rust 端口（`ScriptToolRuntime`、`HookFunctionRuntime`）运行时中立：
+standalone `.js` 子集使用系统 Node（`NodeScriptToolRuntime`），配置显式声明的 package plugin 使用受管 Bun Plugin Host
+（`src/apps/extension-host`，当前需要系统 `bun` 或 `OPENBITFUN_BUN_COMMAND`），不把任一物理运行时固化进插件内部 ABI。
 
 ## 1. 核心决策
 
@@ -28,15 +41,19 @@ OpenBitFun 自行实现 OpenCode 插件兼容链路，不启动完整 OpenCode R
 
 - package plugin 的第三方 JS/TS 在 Plugin Host 子进程中运行；兼容进程级事实相同的插件默认共享 Host，详细
   复用、拆分、更新和恢复规则统一由[插件运行时设计](plugin-runtime-design.md)定义。
-- 物理执行后端由 `ScriptToolRuntime` 所在的 services 实现选择。当前 standalone `.js` 子集使用经实际 `--version` 探测的系统 Node；
-  TypeScript、模块解析、Zod refinement 和 `$` 必须按固定样例选择 Node 转译或 Bun-compatible adapter，不能互相猜测语义。
-  若随产品交付运行时，发布前必须完成对应平台的许可证、签名、更新和体积验证。
-- 依赖准备不使用 `bun install` 猜测 OpenCode 行为。`v1.18.4` 兼容模块使用 npm 配置、`@npmcli/arborist`、
-  `package-lock.json` 和 `ignoreScripts: true`；后续 OpenCode 版本改变实现时随兼容版本更新。
+- 物理执行后端按运行边界分别选择：standalone `.js` 子集通过 `ScriptToolRuntime` / `NodeScriptToolRuntime` 使用经实际 `--version`
+  探测的系统 Node；配置显式声明的 package plugin 通过 `HookFunctionRuntime` + `openbitfun-opencode-plugin-host` 运行在受管 Bun
+  Plugin Host（`src/apps/extension-host`）中。若未来随产品交付内嵌运行时 sidecar，发布前必须完成对应平台的许可证、签名、更新和体积验证。
+- 依赖准备当前实现与目标设计须如实区分：已落地的受管 Bun Plugin Host（`src/apps/extension-host/src/bun-loader.ts`）目前通过
+  `bun add --ignore-scripts --exact` 在独立缓存目录安装 npm 软件包（明确禁用生命周期安装脚本并精确锁定版本）；
+  与上游 npm 配置、`@npmcli/arborist` 及 `package-lock.json` 语义对齐属于后续目标设计，后续按兼容版本和真实样例评估迁移。
 - 执行进程提供 OpenCode 兼容上下文和插件接口；插件无需感知 OpenBitFun Rust 内部类型。
-- OpenCode Adapter 把插件调用、钩子变换和工具结果转换成类型化进程消息。
-- Rust 主应用内的 `PluginRuntimeClient` 当前负责调用路由、期限、同一插件实例串行化、`idempotency_key` 结果、响应校验、
-  故障诊断；队列上限、取消后的结果失效和旧连接结果拒绝，是端口具备相应身份后的目标能力。它不是 Host。
+- OpenCode 适配器边界明确分离：`opencode-adapter` 负责声明式来源解析、Config contributor 归属与类型化投影；
+  `opencode-plugin-host` 负责受管 Bun Plugin Host 进程监督、JSON-RPC 协议、连接代际 fencing 与回环 HTTP/SSE 路由适配。
+- 三条 Rust 运行边界各司其职：
+  - `HookFunctionRuntime` + `openbitfun-opencode-plugin-host` + `core/src/plugin_host.rs`：受管 package plugin 的实际数据面，负责启动注册快照、连接代际 fencing（`GENERATION_FENCING_V1` / `PluginGenerationLease`）、期限/取消、健康探测、故障诊断，以及通过 `openbitfun_services_core::process_tree::ProcessTreeChild` 回收进程树；
+  - `ScriptToolRuntime` / `NodeScriptToolRuntime`：standalone `.js` Tool 的窄脚本执行端口与 services 实现；
+  - `PluginRuntimeClient`（`openbitfun-plugin-runtime-client` / `core/src/plugin_runtime.rs`）：仅继续服务 legacy `openbitfun.plugin.json` 静态预览路径，不再作为受管 package plugin Host 的数据面。
 - Tool、Session、Message、Config、Provider、Permission、Event 等归属模块校验并提交最终结果。
 - 可执行来源首次按来源、插件身份和执行域确认；激活后的默认本地运行策略以兼容性为先，不把严格沙箱作为插件可用的
   前置条件，用户、产品和组织可以按需收紧。
@@ -56,56 +73,67 @@ Rust 能力转发和状态恢复；并不表示重写 JavaScript 引擎，也不
 
 ```mermaid
 flowchart LR
-  Sources["OpenCode 配置、插件和工具来源"]
-  SourceControl["ExternalSourceControlPlane"]
-  Client["PluginRuntimeClient"]
-  Adapter["OpenCode adapter"]
-  Service["Process service"]
-  Host["Plugin Host 子进程"]
+  Owners["Tool / Hook / Config / Permission / Agent / Skill 归属模块"]
+  Lifecycle["Core plugin_host lifecycle"]
+  HookRt["HookFunctionRuntime"]
+  HostAdapter["opencode-plugin-host"]
+  ProcTree["services-core process_tree"]
+  Host["Managed Bun Plugin Host"]
   Api["OpenCode 插件兼容接口"]
-  Plugin["OpenCode 插件 / Tool"]
-  Owners["Tool / Session / Config / Provider / Event 归属模块"]
+  Plugin["OpenCode package plugin"]
+  Sources["OpenCode 配置与目录来源"]
+  SourceControl["ExternalSourceControlPlane"]
+  ConfigAdapter["opencode-adapter"]
+  ScriptRt["ScriptToolRuntime / NodeScriptToolRuntime"]
+  Legacy["legacy openbitfun.plugin.json"]
+  LegacyClient["PluginRuntimeClient"]
 
-  Sources --> SourceControl
-  SourceControl --> Adapter
-  Owners <--> Client
-  Client <--> Adapter
-  Adapter <--> Service
-  Service <--> Host
+  Sources --> SourceControl --> ConfigAdapter
+  ConfigAdapter --> Lifecycle
+  Owners <--> Lifecycle
+  Lifecycle <--> HookRt
+  HookRt <--> HostAdapter
+  HostAdapter <--> ProcTree
+  ProcTree <--> Host
   Host --> Api
   Api <--> Plugin
+  Owners <--> ScriptRt
+  Legacy <--> LegacyClient
 ```
 
-启动和调用分开：
+启动和调用分开（以受管 package plugin 路径为主；standalone `.js` Tool 走 `ScriptToolRuntime`）：
 
 ```text
-发现来源 -> 解析入口、依赖声明与 import 前摘要 -> 判断是否允许执行
-         -> [首次启用或运行条件扩大：pending-preparation]
-         -> 生成执行版本记录 -> [有旧 Host：停止并确认] -> 启动新进程 -> import 插件
-         -> 收集真实贡献 -> 归属模块校验并注册 -> 开放调用
+发现/合并本地配置 -> 解析插件入口、摘要与依赖准备 -> ensure workspace 逻辑实例
+                  -> 启动/复用共享 Bun Plugin Host -> import 插件并执行 Config Hook
+                  -> 收集完整注册快照（Agent/权限/Tool/Skill/Hook） -> 归属模块校验并原子提交
 
-运行时事件/工具调用 -> PluginRuntimeClient -> Adapter -> Process service -> Plugin Host -> 插件
-                    -> 结果/变换 -> Process service -> Adapter -> Client 校验 -> 归属模块提交
+运行时 Hook/工具调用 -> Core plugin_host lifecycle -> HookFunctionRuntime -> opencode-plugin-host
+                    -> Managed Bun Plugin Host -> 插件 -> 结果/变换 -> 归属模块校验并提交
 ```
 
 插件执行进程是兼容载体，不是第二智能体内核。它不拥有 OpenBitFun 会话状态、最终工具结果、配置文件写入或
 权限存储。
-Product Assembly 只选择并构造已编译的 adapter/provider，再注入 `PluginRuntimeBinding`、`ScriptToolRuntime` 和产品
-能力/策略上限；它不发现来源或 import 插件。OpenCode 来源适配器把配置快照和生态顺序提供给现有
-`ExternalSourceControlPlane`；依赖准备逻辑与 services 执行实现准备已经批准的插件文件和依赖，后者唯一持有 Plugin Host 进程树并检查物理健康；
-`PluginRuntimeClient` 只管理调用可靠性、诊断与故障隔离，并使用既有来源和能力模块提供的插件启停事实。插件文件变化不能成为产品组装的隐式输入。
+Product Assembly 只选择并构造已编译的 adapter/provider，组装 `Core plugin_host lifecycle`（绑定 `HookFunctionRuntime`）、
+standalone Tool 的 `ScriptToolRuntime` 以及 legacy 静态预览的 `PluginRuntimeClient` / `PluginRuntimeBinding`；它不自行解析 OpenCode 格式。
+`opencode-adapter` 负责本地配置来源计划、声明式资产解析和 Config Hook 类型化投影；
+`opencode-plugin-host` 负责受管 Bun Plugin Host 的连接、JSON-RPC 协议、连接代际 fencing 与物理生命周期，并通过
+`openbitfun_services_core::process_tree::ProcessTreeChild` 管理进程树回收；`ScriptToolRuntime` / `NodeScriptToolRuntime`
+仅管理 standalone `.js` Tool worker；`PluginRuntimeClient` 仅管理 legacy `openbitfun.plugin.json` 静态预览的调用可靠性与诊断。
+插件文件变化不能成为产品组装的隐式输入。
 
 ### 2.1 开发视图
 
 | 开发部分 | 负责 | 不能承担 |
 |---|---|---|
-| OpenCode 来源适配器 + `ExternalSourceControlPlane` | 前者保留生态解析与顺序，后者维护来源身份、监听、候选快照和切换决定 | 写 OpenBitFun 配置、保存凭据、决定产品提示、管理 Plugin Host 或提交贡献 |
+| `opencode-adapter` + `ExternalSourceControlPlane` | 前者保留生态解析、本地来源顺序与 Config Hook 类型化投影，后者维护声明式来源身份、监听、候选快照和切换决定 | 写 OpenBitFun 配置、保存凭据、管理 Plugin Host 物理进程或提交业务状态 |
 | 外部来源目录与激活策略 | 展示来源、能力摘要和适用范围，保存用户加载偏好，并结合各归属模块与组织上限给出自动应用、待确认或限制结论 | 解释 OpenCode 加载顺序、import module、管理 Plugin Host 或代替调用时权限判断 |
-| 依赖准备服务 | 按兼容版本管理 npm 配置、Arborist、package-lock、缓存和安装锁 | 执行插件代码或擅自启用安装脚本 |
-| `ScriptToolRuntime` 与 services 实现 | 选择脚本执行后端，唯一持有 Plugin Host 进程树/句柄，负责物理健康探测和资源回收 | 把 Rust 侧实现命名为 Host、理解 OpenCode Hook 语义、把物理后端固化进插件 ABI 或提交 OpenBitFun 业务状态 |
-| Plugin Host 内的 OpenCode 适配库 | 加载真实模块，提供插件工厂上下文、`client`、`$` 和生态入口 API | 暴露 Rust 内部类型或自行修改 OpenBitFun 存储 |
-| 进程协议适配器 | 把工具、Hook、Client 和生命周期调用转换成类型化消息 | 使用任意 JSON 和字符串事件替代所有接口 |
-| `PluginRuntimeClient` | 当前负责期限、同一插件串行调用、重复请求结果、响应校验与故障诊断；目标再增加队列上限、取消后的结果失效、旧连接结果拒绝和进程失联处理 | 持有 OS 进程句柄/进程树、拥有插件生命周期，或决定 OpenCode 加载顺序、权限结果和工具结果 |
+| 依赖准备逻辑（`src/apps/extension-host/src/bun-loader.ts`） | 当前使用 `bun add --ignore-scripts --exact` 管理受管缓存目录、安装锁并禁用 lifecycle scripts；目标按兼容版本评估对齐 npm 配置、`@npmcli/arborist` 与 `package-lock.json` | 执行插件代码或擅自启用安装脚本 |
+| `Core plugin_host lifecycle` / `HookFunctionRuntime`（`core/src/plugin_host.rs`、`plugin_hook_bridge.rs`、`plugin_host_tool.rs`） | 管理受管 package plugin 的 workspace 逻辑实例、generation 原子提交、owner 对接、类型化 Hook/Tool 调用与回环路由分发 | 持有物理进程树、暴露 wire JSON 给业务 owner 或决定 OpenCode 加载顺序 |
+| `opencode-plugin-host` + `services-core::process_tree` | 唯一持有受管 Bun Plugin Host 连接与物理进程树（`ProcessTreeChild`），负责启动/健康探测、JSON-RPC 协议、连接代际 fencing、流桥接与进程树回收 | 成为第二个业务归属模块或跳过归属模块直接提交状态 |
+| `ScriptToolRuntime` / `NodeScriptToolRuntime` | 仅负责 standalone `.js` Tool 的系统 Node worker 进程树、生命周期与工具调用 | 拥有共享 package-plugin Host、理解 OpenCode Hook 语义或把 Node 固化进插件 ABI |
+| Plugin Host 内的 OpenCode 适配库（`src/apps/extension-host`） | 加载真实模块，提供插件工厂上下文、`client`、回环 `serverUrl` gateway、`$` 和生态入口 API | 暴露 Rust 内部类型或自行修改 OpenBitFun 存储 |
+| `PluginRuntimeClient`（legacy） | 仅负责 legacy `openbitfun.plugin.json` 静态预览路径的期限、串行调用、重复请求结果、响应校验与故障诊断 | 持有受管 Bun Plugin Host 生命周期或进程树、决定 OpenCode 加载顺序或提交业务状态 |
 | Tool / Config / Permission / Session / Provider / Event 归属模块 | 校验并提交最终状态 | 直接加载第三方 JS/TS 模块 |
 
 实现顺序以真实消费方为准：先建立工具调用和稳定 Hook 所需的窄接口，再补 Client 方法和 TUI 插件入口；不先设计
@@ -116,7 +144,9 @@ Product Assembly 只选择并构造已编译的 adapter/provider，再注入 `Pl
 
 ### 3.1 OpenCode 兼容策略（本地默认）
 
-- 使用与固定样例匹配的脚本执行后端加载 JS/TS；当前 `.js` 子集使用系统 Node，依赖按固定 OpenCode 版本的 npm/Arborist 语义准备。
+- 使用与固定样例匹配的脚本执行后端加载 JS/TS：当前 standalone `.js` 子集使用系统 Node（`NodeScriptToolRuntime`），
+  配置显式声明的 package plugin 使用受管 Bun Plugin Host（`src/apps/extension-host`），npm 依赖当前通过
+  `bun add --ignore-scripts --exact` 准备并禁用安装脚本（上游 npm/`@npmcli/arborist` 对齐作为后续目标）。
 - 自动发现项目/用户插件、standalone tools 和配置目录 `package.json`。
 - OpenCode 配置列出的插件和标准插件/工具目录自动进入来源清单，但首次不得直接 import。系统按“来源限定身份 +
   插件身份 + 执行位置 + 能力摘要”形成非阻塞待确认项；用户处理后，同一摘要下的依赖准备、Plugin Host 启动和贡献注册
@@ -256,7 +286,7 @@ OpenBitFun 原生 `openbitfun.plugin.json` 包继续使用现有来源校验；O
 - 软件包入口优先 `exports["./server"]`，其次只对 server 使用 `main`；存在 `exports` 但没有 server/main 时不回退包根。
 - 文件目录可以回退 `index.ts/tsx/js/mjs/cjs`；npm 插件还必须通过 `engines.opencode` 版本范围检查。
 - 只有未识别为 v1 模块时才枚举旧式函数导出作为兼容回退；“一个模块多个插件函数”不是 v1 主路径。
-- 外部插件顺序直接使用[完整配置来源图](opencode-config-assets-adapter-design.md#31-opencode-来源图)产生的
+- 外部插件顺序直接使用[完整配置来源顺序](opencode-config-assets-adapter-design.md#31-opencode-来源顺序)产生的
   `plugin_origins`：包括各配置来源以及 `ConfigPaths.directories` 中的全局配置目录、项目 `.opencode`、
   `~/.opencode` 和 `OPENCODE_CONFIG_DIR` 目录扫描结果；不能简化成四级 global/project 顺序。
 - Internal auth/provider 插件先于所有 external 插件；`--pure` / `OPENCODE_PURE` 只跳过 external 插件。
@@ -365,8 +395,11 @@ worker 可见，不能自动成为 OpenBitFun 面向外部用户的 OpenCode Ser
 ### 8.2 调用协议
 
 每条跨进程请求包含协议版本、request id、插件实例、调用类型、期限、取消 id、输入摘要和大小预算。每个 Host 使用独立 IPC
-连接，请求只在产生它的连接内结算。services 的 `process-lost` 绑定失效连接；`PluginRuntimeClient` 据此找到在途请求和受影响插件，
-不在协议中增加 Host 或插件版本编号。当前只读预览协议尚未交付该连接级行为，因此不能据现有 DTO 宣称安全重启已经交付。还必须具备：
+连接，请求只在产生它的连接内结算。在当前已落地的受管 package plugin 路径中，`opencode-plugin-host` 与 `core/src/plugin_host.rs`
+已实现连接代际 fencing（`GENERATION_FENCING_V1`）、`PluginGenerationLease`、健康监测、超时/取消与通过
+`services-core::process_tree::ProcessTreeChild` 的进程树回收，失联时使在途请求和受影响代际失效（正常更新/停用时的物理 Host 代际替换与
+sticky poisoned gate 仍按 [`opencode-extension-compatibility.md`](opencode-extension-compatibility.md#6-明确限制与延期决策) 跟踪）；
+而仅服务 legacy `openbitfun.plugin.json` 静态预览路径的 `PluginRuntimeClient` 不承载上述连接级安全重启契约。完整目标还必须具备：
 
 - 初始化、Hook、Tool、Client 和 dispose 各自可配置期限。
 - 取消传播和进程失联检测。
@@ -431,30 +464,41 @@ OpenCode 特有规则：来源已经允许执行时可直接准备，动态贡�
 
 ## 11. 当前实现与后续迁移
 
-当前 standalone Tool 端到端能力位于正确分层：通用契约位于 product domains/runtime ports，OpenCode 路径与
-格式位于独立 adapter，来源版本位于 `ExternalSourceControlPlane`，审批/冲突/工作区路由位于 Core，物理 Node
-进程位于 `NodeScriptToolRuntime`，Desktop/CLI/TUI 只消费快照和操作。后续 adapter 不依赖 OpenCode 私有类型。
+当前生产实现清晰划分为三条独立运行边界，所有边界均遵循平台无关分层：
 
-当前仍需保留并逐步迁移的边界：
+1. **受管 Bun Plugin Host（配置显式声明的 package plugin）**：
+   - 通用运行端口 `HookFunctionRuntime` 位于 `contracts/runtime-ports`，配置解析与 Config Hook 投影位于 `adapters/opencode-adapter`，
+     Bun Host 进程监督、JSON-RPC 协议、连接代际 fencing（`GENERATION_FENCING_V1`）与回环 HTTP/SSE 路由匹配位于 `adapters/opencode-plugin-host`，
+     进程树回收复用 `services-core::process_tree::ProcessTreeChild`，workspace 逻辑实例与 owner 对接位于 `assembly/core/src/plugin_host.rs` /
+     `plugin_hook_bridge.rs` / `plugin_host_tool.rs` / `plugin_host_http_routes.rs`，Bun 端运行宿位于 `src/apps/extension-host`（当前固定
+     `@opencode-ai/plugin` 与 `@opencode-ai/sdk` `1.17.18`，npm 包使用 `bun add --ignore-scripts --exact` 安装）。
+   - 已交付能力包括：`config` Hook（按本地来源计划合并配置并投影 Agent、权限、Tool、workspace Skill）、插件 `tool` 注册/执行/取消、
+     `dispose`、`tool.execute.before`/`tool.execute.after`（先于 native `PreToolUse`/`PostToolUse`）、反向 `metadata`/`ask`、
+     插件内 `client` 与每实例回环 HTTP/SSE `serverUrl` gateway（37 个 `OpenCodeClientRoute` 路由），以及 `$`。
+   - **当前信任边界**：配置中显式声明的插件当前等同受信任本地可执行扩展直接激活，不设 import 前审批门禁；此前未进入执行门禁的
+     activation review/approve 接口已删除，避免给调用方造成虚假安全预期（详见 [`opencode-extension-compatibility.md`](opencode-extension-compatibility.md#21-当前受管-package-plugin-运行切片)）。
+2. **Standalone `.js` Tool**：
+   - 来源发现位于 `opencode-adapter` 与 `ExternalSourceControlPlane`，审批、同名冲突与工作区路由位于 Core，物理系统 Node worker
+     位于 `ScriptToolRuntime` / `NodeScriptToolRuntime`（复用 `services-core::process_tree`）；Desktop/CLI/TUI 只消费快照和操作。
+3. **Legacy `openbitfun.plugin.json` 静态预览**：
+   - `PluginRuntimeClient`（`core/src/plugin_runtime.rs`）仅继续服务旧托管包静态预览路径，不再承载受管 package plugin 调用。
 
-- `openbitfun.plugin.json` 不是所有 OpenCode 插件的强制作者格式。
-- 静态候选不是完整工具真实定义；当前 standalone Tool 路径在 load 时核对预期 export，不匹配就拒绝加载；完整 Plugin Host 后续比较动态贡献差异。
-- 无 custom tool 的插件仍可因 Hook、auth 或 provider 被启用。
-- `client/server` 不再一律拒绝；由 OpenCode adapter 的插件兼容接口映射到现有归属模块。
-- 可写 Hook 不再一律拒绝；改为依次变换、结构校验和归属模块提交。
-- 不再把所有插件能力统一视为必须逐次批准的“高风险候选”；只在首次来源与插件启用、能力/权限扩大或执行域
-  变化时确认，同一摘要下的内部生命周期不重复询问。
-- 现有通用插件调用与效果 DTO 不继续扩张承载所有调用；分别使用 source lifecycle、
-  worker invoke 和类型明确的 Hook 变换等窄路径。
-- 当前原位本地文件路径没有内容摘要匹配的完整旧版本副本，更新 load 失败会撤下对应插件；只有未来保存摘要匹配的精确字节后，
-  才能实现“健康旧进程继续服务”而不从新源码伪造旧版本。
+后续迁移与加固重点（详细延期清单见 [`opencode-extension-compatibility.md`](opencode-extension-compatibility.md#6-明确限制与延期决策)）：
+
+- **安全加固（不满足第 7 节完成判定前不得宣称恶意插件隔离）**：补齐 import 前不可变内容快照与 TOCTOU 校验、来源签名与
+  provenance/安装完整性、真正进入执行门禁的首次启用与扩权确认/可撤销激活状态、凭据隔离与环境变量最小化、以及真实 OS/容器沙箱与资源额度。
+- **能力补齐**：补齐其余稳定 Hook（`event`、`auth`、`provider`、`chat.*`、`permission.ask`、`command.execute.before`、`shell.env`、`tool.definition`）、
+  自动插件目录发现、standalone `.ts` 与依赖型工具、Plugin Tool 附件消费、Plugin Config Skill 在 `/skill` 目录的展示，以及 TUI 插件。
+- **生命周期与边界收敛**：补齐正常更新/停用时的物理 Host generation 替换、不可变旧版本副本恢复（消除原位文件变更后 `load_failed` 无法回退的限制）、
+  强杀失败后的 sticky poisoned gate、instance-scoped backend RPC drain、将 `core/src/plugin_host_http_routes.rs` 中遗留的 wire JSON 投影迁回
+  `opencode-plugin-host`、签名 Bun sidecar、`@opencode-ai/plugin`/`@opencode-ai/sdk` 向 `v1.18.9` 的升级核对，以及按需评估 `@npmcli/arborist` 依赖语义对齐。
 
 ## 12. 验证要求
 
 至少使用固定 OpenCode 版本的真实 fixture 验证：
 
 1. v1 default server 入口、旧式多函数回退、standalone tools、配置目录依赖和动态 import。
-2. npm/Arborist、npm 配置、package-lock、`ignoreScripts: true`、入口回退与 `engines.opencode`。
+2. 依赖准备（当前 `bun add --ignore-scripts --exact` 及目标 npm/`@npmcli/arborist`、npm 配置、`package-lock`、`ignoreScripts: true`）、入口回退与 `engines.opencode`。
 3. 插件加载顺序、Hook 顺序、同名工具覆盖和确定性重启。
 4. Zod/JSON Schema 双表示、refinement、AbortSignal、metadata、ask 和 `tool.definition`。
 5. 所有稳定 Hook 的输入、合法变换、错误、超时和多插件链式行为。

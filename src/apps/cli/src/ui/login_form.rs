@@ -106,6 +106,10 @@ impl LoginFormState {
         self.visible
     }
 
+    pub(crate) fn github_link_visible(&self) -> bool {
+        self.visible && self.mode == PanelMode::GitHub && self.authorization.is_some()
+    }
+
     pub(crate) fn show(&mut self) {
         self.visible = true;
         self.mode = PanelMode::Email;

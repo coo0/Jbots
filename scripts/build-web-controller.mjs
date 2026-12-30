@@ -11,6 +11,7 @@
 //   node scripts/build-web-controller.mjs [--domain super.openbitfun.com] [--out target/web-controller/app]
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -137,7 +138,13 @@ fs.mkdirSync(staging, { recursive: true });
 try {
   const hostFile = path.join(launcherDir, '.nsh/host.js');
   fs.mkdirSync(path.dirname(hostFile), { recursive: true });
+  // NSH copies host.js verbatim. Share its storage code without runtime imports.
+  const deviceHost = fs.readFileSync(path.join(webDir, '../host.js'), 'utf8');
+  const storage = deviceHost.match(/\/\/ BEGIN shared controller key storage\r?\n([\s\S]*?)\/\/ END shared controller key reader([\s\S]*?)\/\/ END shared controller key storage/);
+  if (!storage) throw new Error('Missing browser controller key storage in host.js');
   fs.writeFileSync(hostFile, [
+    storage[1],
+    storage[2],
     fs.readFileSync(path.join(webDir, 'launcher.js'), 'utf8'),
     fs.readFileSync(path.join(launcherDir, 'host.js'), 'utf8'),
   ].join('\n'));
@@ -174,7 +181,20 @@ try {
   ].join('\n'));
   writeCompressed(path.join(site, 'index.html'), html);
 
-  for (const name of ['ui-loader.js', 'ui-boot.html', 'favicon.svg']) {
+  const compat = [
+    '(() => {',
+    storage[1],
+    fs.readFileSync(path.join(webDir, 'controller-compat.js'), 'utf8'),
+    '})();',
+  ].join('\n');
+  const compatHash = createHash('sha256').update(compat).digest();
+  const compatName = `controller-compat.${compatHash.toString('hex').slice(0, 10)}.js`;
+  writeCompressed(path.join(site, compatName), compat);
+  const loader = fs.readFileSync(path.join(webDir, 'ui-loader.js'), 'utf8')
+    .replace('__CONTROLLER_COMPAT_FILE__', compatName)
+    .replace('__CONTROLLER_COMPAT_INTEGRITY__', 'sha256-' + compatHash.toString('base64'));
+  writeCompressed(path.join(site, 'ui-loader.js'), loader);
+  for (const name of ['ui-boot.html', 'favicon.svg']) {
     const bytes = fs.readFileSync(path.join(webDir, name));
     writeCompressed(path.join(site, name), bytes);
   }

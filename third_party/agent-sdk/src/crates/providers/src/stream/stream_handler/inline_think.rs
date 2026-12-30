@@ -25,8 +25,11 @@ impl DeferredResponseMeta {
     }
 
     fn merge(&mut self, other: Self) {
-        if other.usage.is_some() {
-            self.usage = other.usage;
+        if let Some(next_usage) = other.usage {
+            match self.usage.as_mut() {
+                Some(existing) => existing.merge_from(&next_usage),
+                None => self.usage = Some(next_usage),
+            }
         }
         if other.tool_call_completion.is_some() {
             self.tool_call_completion = other.tool_call_completion;
@@ -134,15 +137,18 @@ impl InlineThinkParser {
         // `reasoning_content` and corrupting signed thinking blocks (e.g. Anthropic).
         if response.reasoning_content.is_some() || response.thinking_signature.is_some() {
             self.activation = InlineThinkActivation::Disabled;
+            self.prepend_deferred_meta(&mut response);
             return vec![response];
         }
 
         let Some(text) = response.text.take() else {
+            self.prepend_deferred_meta(&mut response);
             return vec![response];
         };
 
         if response.tool_call.is_some() {
             response.text = Some(text);
+            self.prepend_deferred_meta(&mut response);
             return vec![response];
         }
 
@@ -153,7 +159,7 @@ impl InlineThinkParser {
             InlineThinkActivation::Disabled => vec![InlineThinkSegment::Text(text)],
         };
 
-        self.attach_meta_to_segments(segments, current_meta)
+        self.attach_meta_to_segments(segments, current_meta, false)
     }
 
     pub(crate) fn flush(&mut self) -> Vec<UnifiedResponse> {
@@ -183,7 +189,7 @@ impl InlineThinkParser {
             InlineThinkActivation::Disabled => Vec::new(),
         };
 
-        self.attach_meta_to_segments(segments, DeferredResponseMeta::default())
+        self.attach_meta_to_segments(segments, DeferredResponseMeta::default(), true)
     }
 
     fn consume_unknown_text(&mut self, text: String) -> Vec<InlineThinkSegment> {
@@ -254,10 +260,21 @@ impl InlineThinkParser {
         }
     }
 
+    fn prepend_deferred_meta(&mut self, response: &mut UnifiedResponse) {
+        let mut earlier = mem::take(&mut self.deferred_meta);
+        if earlier.is_empty() {
+            return;
+        }
+        let current = DeferredResponseMeta::from_response(response);
+        earlier.merge(current);
+        earlier.apply_to(response);
+    }
+
     fn attach_meta_to_segments(
         &mut self,
         segments: Vec<InlineThinkSegment>,
         current_meta: DeferredResponseMeta,
+        force_emit_meta: bool,
     ) -> Vec<UnifiedResponse> {
         let mut merged_meta = mem::take(&mut self.deferred_meta);
         merged_meta.merge(current_meta);
@@ -279,7 +296,13 @@ impl InlineThinkParser {
         if let Some(last_response) = responses.last_mut() {
             merged_meta.apply_to(last_response);
         } else if !merged_meta.is_empty() {
-            self.deferred_meta = merged_meta;
+            if force_emit_meta {
+                let mut meta_only = UnifiedResponse::default();
+                merged_meta.apply_to(&mut meta_only);
+                responses.push(meta_only);
+            } else {
+                self.deferred_meta = merged_meta;
+            }
         }
 
         responses
@@ -449,6 +472,64 @@ mod tests {
         assert_eq!(
             responses[0].reasoning_content.as_deref(),
             Some("native reasoning")
+        );
+    }
+
+    #[test]
+    fn inline_think_flush_preserves_usage_when_buffer_had_no_text() {
+        use obf_agent_core::stream::UnifiedTokenUsage;
+
+        let mut parser = InlineThinkParser::new(true);
+        let held = parser.normalize_response(UnifiedResponse {
+            text: Some("<thi".to_string()),
+            usage: Some(UnifiedTokenUsage {
+                prompt_token_count: 1500,
+                candidates_token_count: 20,
+                total_token_count: 1520,
+                reasoning_token_count: None,
+                cached_content_token_count: Some(1200),
+                cache_creation_token_count: None,
+            }),
+            finish_reason: Some("stop".to_string()),
+            ..Default::default()
+        });
+        assert!(held.is_empty());
+
+        let flushed = parser.flush();
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].text.as_deref(), Some("<thi"));
+        assert_eq!(
+            flushed[0]
+                .usage
+                .as_ref()
+                .and_then(|u| u.cached_content_token_count),
+            Some(1200)
+        );
+        assert_eq!(flushed[0].finish_reason.as_deref(), Some("stop"));
+
+        // Also test flushing pure deferred metadata with an empty text buffer.
+        let mut parser2 = InlineThinkParser::new(true);
+        let first = parser2.normalize_response(UnifiedResponse {
+            text: Some("<think>".to_string()),
+            usage: Some(UnifiedTokenUsage {
+                prompt_token_count: 800,
+                candidates_token_count: 5,
+                total_token_count: 805,
+                reasoning_token_count: None,
+                cached_content_token_count: Some(600),
+                cache_creation_token_count: None,
+            }),
+            ..Default::default()
+        });
+        assert!(first.is_empty());
+        let flushed2 = parser2.flush();
+        assert_eq!(flushed2.len(), 1);
+        assert_eq!(
+            flushed2[0]
+                .usage
+                .as_ref()
+                .and_then(|u| u.cached_content_token_count),
+            Some(600)
         );
     }
 }

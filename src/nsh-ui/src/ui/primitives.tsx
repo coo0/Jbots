@@ -5,7 +5,9 @@ import { SplitHandle as LibrarySplitHandle, type SplitHandleProps as LibrarySpli
 import {
   Text,
   View,
+  cleanup,
   context,
+  signal,
   type JSX,
   type StyleProp,
   type ViewRef,
@@ -15,7 +17,7 @@ import type { InputProps } from "nsh/base";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { Button as LibraryButton, IconButton as LibraryIconButton } from "../../../../design-system/packages/nsh-ui/src/controls";
 import { Alert, Empty } from "../../../../design-system/packages/nsh-ui/src/feedback";
-import { Card as LibraryCard, CardHeader as LibraryCardHeader, SkeletonBlock as LibrarySkeletonBlock } from "../../../../design-system/packages/nsh-ui/src/content";
+import { Card as LibraryCard, CardHeader as LibraryCardHeader } from "../../../../design-system/packages/nsh-ui/src/content";
 import { FieldRow, FormSection, FormSectionHeader, FieldControlRail, fieldInlineRowStyle, fieldRowInset,
   type FieldRowProps, type FormSectionProps } from "../../../../design-system/packages/nsh-ui/src/formLayout";
 import { FieldInput as LibraryFieldInput } from "../../../../design-system/packages/nsh-ui/src/fieldSurface";
@@ -65,7 +67,7 @@ import {
 import { BotCharacter, Icon, type IconName } from "./icons";
 import {
   MOTION_DURATION,
-  MOTION_LINEAR,
+  MOTION_EASE_OUT,
   Spinner,
   isHeadlessMotionSync,
   motionReduced,
@@ -560,8 +562,8 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
       trackStyle={paintTransition(MOTION_DURATION.fast)}
       thumbStyle={{
         transitionProperty: motionReduced() ? "none" : "transform",
-        transitionDuration: motionReduced() ? 0 : MOTION_DURATION.base,
-        transitionTimingFunction: MOTION_LINEAR,
+        transitionDuration: motionReduced() ? 0 : MOTION_DURATION.slow,
+        transitionTimingFunction: MOTION_EASE_OUT,
       }}
       labelStyle={textStyle("label")}
       focusVisibleStyle={focusRingStyle()}
@@ -805,17 +807,31 @@ export function InlineBanner(props: InlineBannerProps) {
   </UiTheme.Provider>;
 }
 
-export interface SkeletonBlockProps {
-  width?: ViewStyle["width"];
-  height?: number;
-  borderRadius?: number;
+/** Keep the slot still and skip the spinner entirely for quick reads. */
+export function LoadingSpinner(props: {
+  /** Set only when the caller already waited before mounting this indicator. */
+  immediate?: boolean;
+  accessibilityLabel?: string;
+  accessibilityDescription?: string;
+  testID?: string;
   style?: StyleProp<ViewStyle>;
-}
-
-/** Static calm loading placeholder (visual spec §2.6: no infinite shimmer/pulse). */
-export function SkeletonBlock(props: SkeletonBlockProps) {
-  return <LibrarySkeletonBlock {...props} height={props.height ?? 14} color={palette().skeletonBg}
-    borderRadius={props.borderRadius ?? radii.xs} />;
+}) {
+  const visible = signal(Boolean(props.immediate));
+  if (!props.immediate) {
+    const timer = setTimeout(() => visible.set(true), MOTION_DURATION.slow);
+    cleanup(() => clearTimeout(timer));
+  }
+  return (
+    <View style={[{ minHeight: controlHeight.sm, alignItems: "center", justifyContent: "center", pointerEvents: "none" }, props.style]}>
+      <If when={visible()}>
+        <View role="progressbar" testID={props.testID} accessibilityState={{ busy: true }}
+          accessibilityLabel={props.accessibilityLabel ?? tr("common.loading")}
+          accessibilityDescription={props.accessibilityDescription}>
+          <Spinner size={space.lg} color={palette().textSecondary} />
+        </View>
+      </If>
+    </View>
+  );
 }
 
 export type DeviceKind =

@@ -6,9 +6,12 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 import { findMatchingNsh } from '../../scripts/ci/install-nsh.mjs';
 
 import {
+  DEFAULT_DIRECTORY_GROUPS,
+  deriveFallbackEntryPath,
   normalizePlaybookCatalog,
   resolveAdjacentCapabilities,
   resolveRelatedCapabilities,
@@ -59,6 +62,44 @@ test('home and every guide share one content-addressed NSH bundle and retain can
     assert.ok(html.includes('<base href="' + base + '">'), guide.id);
     assert.deepEqual(jsonScript(html, 'page-data'), { kind: 'capability', capabilityId: guide.id, digest: catalog.digest });
     assert.equal(jsonScript(html, 'nsh-app').code, manifest.code, guide.id);
+  }
+});
+
+test('Playbook links to the official docs and exposes bilingual scenarios and prompts before NSH starts', async () => {
+  const { DOMParser } = new JSDOM('', { url: catalog.origin }).window;
+  const parser = new DOMParser();
+  const home = catalog.origin + '/';
+  const guides = catalog.capabilities.map(entry => entry.docsUrl).sort();
+  const xml = parser.parseFromString(sitemap, 'application/xml');
+  assert.deepEqual(Array.from(xml.querySelectorAll('url > loc'), link => link.textContent).sort(), [home, ...guides]);
+
+  function parse(source, entry) {
+    const document = parser.parseFromString(source, 'text/html');
+    const url = entry?.docsUrl ?? home;
+    assert.equal(document.querySelector('link[rel="describedby"]').href, 'https://docs.openbitfun.com/llms.txt', url);
+    const main = document.querySelector('#status ~ main#playbook-reader');
+    assert.equal(main.querySelector('h1').textContent, entry ? entry.titleZh + ' / ' + entry.titleEn : 'OpenBitFun Playbook', url);
+    for (const root of ['/', '/zh/']) {
+      const docs = 'https://docs.openbitfun.com' + root + (entry ? 'reference/' + entry.id + '/' : '');
+      assert.ok(main.querySelector('a[href="' + docs + '"]'), url);
+      assert.ok(document.querySelector('link[type="text/markdown"][href="' + docs + 'index.md"]'), url);
+    }
+    return main;
+  }
+
+  const directory = parse(builtIndex);
+  assert.deepEqual(Array.from(directory.querySelectorAll('li a'), link => link.href).sort(), guides);
+  for (const guide of catalog.capabilities) {
+    const source = await readFile(path.join(output, 'capabilities', guide.id, 'index.html'), 'utf8');
+    const main = parse(source, guide);
+    for (const [lang, key] of [['en', 'En'], ['zh-CN', 'Zh']]) {
+      const section = main.querySelector('section[lang="' + lang + '"]');
+      const plain = text => text.replaceAll('`', '');
+      assert.equal(plain(section.querySelector('p').textContent), plain(guide['summary' + key]), guide.id);
+      const examples = [...guide['scenarios' + key], ...guide['agentExamples' + key]];
+      assert.deepEqual(Array.from(section.querySelectorAll('li'), li => plain(li.textContent)), examples.map(plain), guide.id);
+    }
+    for (const link of main.querySelectorAll('li a')) assert.ok(guides.includes(link.href), link.href);
   }
 });
 
@@ -239,4 +280,53 @@ test('playbook normalizer provides human fallbacks and honors additive schema en
   const adjacent = resolveAdjacentCapabilities(enriched, enriched.capabilities[1].id);
   assert.equal(adjacent.previous?.id, enriched.capabilities[0].id);
   assert.equal(adjacent.next?.id, enriched.capabilities[2].id);
+});
+
+test('playbook fallback defaults stay aligned with the 2.0 capability roster and language-neutral shortcuts', () => {
+  assert.equal(DEFAULT_DIRECTORY_GROUPS.length, 11);
+  assert.deepEqual(
+    DEFAULT_DIRECTORY_GROUPS.map(({ id }) => id),
+    [
+      'start-workspace',
+      'ai-collaboration',
+      'coding-workbench',
+      'remote-devices',
+      'skills-automation',
+      'creative-companion',
+      'settings-ai',
+      'settings-tools',
+      'settings-dev',
+      'settings-app',
+      'settings-data',
+    ],
+  );
+
+  const stripped = normalizePlaybookCatalog({
+    ...catalog,
+    playbook: undefined,
+    capabilities: catalog.capabilities.map(({
+      directoryGroupId: _directoryGroupId,
+      order: _order,
+      entryPathZh: _entryPathZh,
+      entryPathEn: _entryPathEn,
+      shortcut: _shortcut,
+      relatedIds: _relatedIds,
+      ...rest
+    }) => rest),
+  });
+
+  assert.equal(stripped.playbook.hero.quickQueriesZh.length, 6);
+  assert.equal(stripped.playbook.hero.quickQueriesEn.length, 6);
+  assert.equal(stripped.playbook.gettingStarted.length, 5);
+  assert.equal(stripped.playbook.scenarios.length, 6);
+  assert.equal(stripped.playbook.directoryGroups.length, 11);
+  assert.equal(stripped.capabilities.length, catalog.capabilities.length);
+
+  for (const capability of stripped.capabilities) {
+    assert.notEqual(capability.entryPathZh, deriveFallbackEntryPath(capability, 'zh'), `${capability.id} fell back to generic ZH path`);
+    assert.notEqual(capability.entryPathEn, deriveFallbackEntryPath(capability, 'en'), `${capability.id} fell back to generic EN path`);
+    assert.equal(/[\u4e00-\u9fff]/u.test(capability.shortcut), false, `${capability.id} fallback shortcut must stay language-neutral`);
+    assert.equal(capability.relatedIds.includes('feature.desktop-cards'), false, `${capability.id} references retired feature.desktop-cards`);
+    assert.ok(resolveRelatedCapabilities(stripped, capability).length >= 2, `${capability.id} needs >= 2 related guides`);
+  }
 });

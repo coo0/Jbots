@@ -934,7 +934,7 @@ mod tests {
             }
         );
         assert_eq!(
-            pinned_model_holder(&[desk.clone()], &pick("desk", "gone")),
+            pinned_model_holder(std::slice::from_ref(&desk), &pick("desk", "gone")),
             HolderChoice::NoHolder {
                 reason: model_reason::PINNED_MODEL_MISSING.to_string()
             }

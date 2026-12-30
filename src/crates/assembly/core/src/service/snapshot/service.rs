@@ -368,7 +368,7 @@ impl SnapshotService {
         session_id: &str,
         operation_id: &str,
         execution_time_ms: u64,
-    ) -> SnapshotResult<()> {
+    ) -> SnapshotResult<super::types::DiffSummary> {
         self.ensure_writable().await?;
 
         let completed_op = {
@@ -414,7 +414,7 @@ impl SnapshotService {
         )
         .await;
 
-        Ok(())
+        Ok(completed_op.diff_summary)
     }
 
     pub async fn rollback_session(&self, session_id: &str) -> SnapshotResult<Vec<PathBuf>> {

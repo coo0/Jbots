@@ -31,6 +31,12 @@ impl MCPServerManager {
             .await
             .get(server_id)
             .cloned();
+        let session_scope = self
+            .ephemeral_session_scopes
+            .read()
+            .await
+            .get(server_id)
+            .cloned();
 
         adapter
             .load_tools_from_server(
@@ -38,6 +44,7 @@ impl MCPServerManager {
                 server_name,
                 connection,
                 external_workspace_scope,
+                session_scope,
                 Arc::clone(&self.tool_context_policy),
             )
             .await

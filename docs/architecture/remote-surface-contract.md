@@ -48,16 +48,16 @@ contracts 层模块，不执行任何操作，也不依赖运行时 crate。
 - 新命令使用 `Unaudited` 立场；
 - CLI peer host 对注册表标为 `Handled` 的命令没有处理分支，或对未声明 `SoftEmpty`
   的命令返回空成功；
-- 宿主发布注册表之外的 `peer_mode_ping` 能力键，或发布 `false`；
+- 宿主在 OBP `hello` 中发布注册表之外的 `host_capabilities` 能力键；
 - Remote/Peer/Detached 场景在目标能力不可用时静默回退到控制端本机。
 
 ## 3. 定义模型
 
 | 字段 | 取值 | 含义 |
 |---|---|---|
-| `surface` | `TauriCommand` / `HostInvokeOnly` / `CloudNode` | 是否为 Desktop 注册的 Tauri command；`HostInvokeOnly` 是 CLI peer host 为旧控制端保留的别名或 dispatch target verb；`CloudNode`: a command only the account's cloud node serves (`superagent_*`, see §9) |
+| `surface` | `TauriCommand` / `HostInvokeOnly` / `CloudNode` / `Retired` | 是否为 Desktop 注册的后端命令（历史 wire 名仍保留 `tauri_command`）；`HostInvokeOnly` 是 CLI peer host 为旧控制端保留的别名、fleet 宿主 verb 或 dispatch target verb；`CloudNode`: a command only the account's cloud node serves (`superagent_*`, see §9)；`Retired` 是已从命令注册中移除的操作清单记录，不参与线上查找 |
 | `remote_workspace` | `Routed` / `Unsupported` / `LocalOnly` / `Agnostic` / `Unaudited` | 活动工作区是远程 SSH/Docker 工作区时的行为。序列化名保持历史策略名（`RemoteRouted` 等） |
-| `peer` | `Proxied` / `ControllerLocal` / `OperatorOnly` / `HostControlPlane` / `FleetEntry` / `Retired` | Peer Device Mode 立场 |
+| `peer` | `Proxied` / `ControllerLocal` / `OperatorOnly` / `HostControlPlane` / `FleetEntry` | Peer Device Mode 立场（5 个变体，无独立 `Retired` 变体） |
 | `cli_peer` | `Handled` / `Unsupported{reason}` / `SoftEmpty{reason}` | CLI peer host 的支持情况；Desktop 支持由 `surface` 推导 |
 | `cloud_peer` | `Handled` / `Unsupported{reason}` | Support on the account's cloud node (`PeerHostKind::Cloud`). `Handled` only on `cloud_node(...)` rows; every other row is `CLOUD_NOT_SERVED`. Exported only where handled, so the artifact of every other row is unchanged |
 
@@ -68,21 +68,17 @@ Peer 立场语义：
   peer 宿主拒绝。
 - `OperatorOnly`：peer 宿主拒绝，且控制端也不得本机执行；控制端仍转发以获得显式拒绝
   （`git_trust_repository`：授信必须在拥有仓库的机器上决定，控制端展示 `manualCommand`）。
-- `HostControlPlane`：宿主在 deny 检查之前应答（`peer_control_attach/detach`、
-  `peer_mode_ping`、`dispatch_target_*`）。
-- `FleetEntry`: a `fleet_*` verb answered by the fleet layer of the runtime host the client is connected through (the entry), for the `owner`, `account-device` and `cloud-agent` scopes; never forwarded to another device, refused for paired clients and over the relay HostInvoke bridge (cell `FLEET_LAYER_ONLY`).
-- `Retired`：运行时 owner 已移除后的协议墓碑；`lsp_` 前缀由 `RETIRED_COMMAND_PREFIXES` 覆盖。
+- `HostControlPlane`：宿主在普通产品命令路由之前应答的控制面 verb（`dispatch_target_*` 与模型中继 `fleet_model_start` / `fleet_model_poll` / `fleet_model_cancel`；历史 `peer_control_attach/detach` 与 `peer_mode_ping` 已在 2.0 OBP 迁移中退役并被 OBP 拒绝）。
+- `FleetEntry`: a `fleet_*` verb answered by the fleet layer of the runtime host the client is connected through (the entry), for the `owner` and `account-device` scopes only; never forwarded to another device, and explicitly refused for `cloud-agent` (so the cloud superagent cannot execute locally or pivot via `fleet_call` to bypass `superagent.acceptDispatch` and `superagent.allowAutoApproval`) as well as paired clients (cell `FLEET_LAYER_ONLY`).
 
-宿主裁决 `peer_host_verdict(command, host)` 的顺序固定为：空 → retired → control plane →
-controller-owned → 宿主不支持 → 执行 → 未知命令。所有线上错误文案只由
-`PeerRefusal::message` 产生：
+宿主裁决 `peer_host_verdict(command, host)` 的顺序固定为：空 → 查表 `operation(command)`（自动过滤 `OperationSurface::Retired`，未命中即 `UnknownToHost`）→ `HostControlPlane` → `ControllerLocal | OperatorOnly`（`ControllerLocal` 拒绝）→ `FleetEntry`（拒绝，应由 OBP fleet 层先截获）→ `Proxied`（`Handled`/`SoftEmpty` 执行，`Unsupported` 拒绝）。所有线上错误文案只由 `PeerRefusal::message` 产生（已无 `PeerRefusal::Retired` 与 `RETIRED_COMMAND_PREFIXES`）：
 
 | 拒绝 | 文案（保持兼容） |
 |---|---|
+| EmptyCommand | `HostInvoke command is empty` |
 | ControllerLocal / OperatorOnly | `command '<c>' is local-only and cannot run on peer` |
-| Retired | `command '<c>' is unsupported because <reason>` |
-| HostUnsupported | `command '<c>' is not supported on <CLI|desktop> peer host: <reason>` |
-| UnknownToHost | `command '<c>' is unknown to this OpenBitFun <host> peer host version; …` |
+| HostUnsupported | `command '<c>' is not supported on <CLI\|desktop\|cloud> peer host: <reason>` |
+| UnknownToHost（含 `OperationSurface::Retired` 与未知命令） | `command '<c>' is unknown to this OpenBitFun <host> peer host version; …` |
 
 前端 `LOCAL_ONLY` 集合 = `{ControllerLocal, HostControlPlane} ∩ TauriCommand`，由生成物
 `src/nsh-ui/src/generated/peerSurface.ts`（`PEER_CONTROLLER_LOCAL_COMMANDS`，由 `src/nsh-ui/src/peerRouting.ts`
@@ -91,13 +87,13 @@ controller-owned → 宿主不支持 → 执行 → 未知命令。所有线上�
 
 ## 4. 能力协商
 
-`PeerHostCapability` 是类型化的能力 id 列表；`advertised_by(host)` 给出每种宿主发布的
-子集（Desktop 全部、CLI 无 MiniApp/host-native/presentation 三项）。两个宿主的
-`peer_mode_ping` 都从 `capability_map(host)` 生成，只发布 `true` 键：缺失键表示"旧宿主"，
-由控制端按 `host_type` 解析。生成物携带 `PEER_HOST_CAPABILITY_IDS` 与
-`PEER_HOST_ADVERTISED_CAPABILITIES`，控制端不可能探测一个没有宿主会发布的键。
-`peer_mode_ping` 额外附带 `surface_registry_digest`（加法字段），用于发现宿主与控制端
-的注册表版本不一致。
+`PeerHostCapability` 是类型化的能力 id 列表（`PeerHostCapability::ALL`，当前共 63 项）；`advertised_by(host)` 给出每种宿主发布的子集：
+
+- **Desktop**（62 项）：发布除 `terminal_cursor_replay_v1` 之外的全部能力（Desktop 推送 `terminal_event`，而 `terminal_cursor_replay_v1` 仅标识 CLI 的游标拉取路径）；
+- **CLI**（53 项）：发布 `terminal_cursor_replay_v1` 与全部共享运行时能力，省略 Desktop 专属能力（MiniApp 相关能力 `miniapp_agent_context_files_v1` / `miniapp_agent_images_v1` / `miniapp_market_listing_id_v1` / `miniapp_market_summaries_v1`、宿主原生与展示控制 `product_control_native_v1` / `product_control_presentation_v1`、`computer_use_sharing_v1`、PR 审查发起/修复/覆盖重试 `pull_request_review_launch_v1` / `review_remediation_v1` / `review_coverage_retry_v1`）；
+- **Cloud**：返回空集（云节点在自身 OBP `hello` 中独立声明 `superagent_v1`）。
+
+Desktop 与 CLI 都在 OBP `hello` 握手响应中发布 `host_capabilities`（直接来自 `advertised_by(host)`）、`host_kind` 以及 `registry_digest`（来自 `remote_surface::digest()`），不再使用已退役的 `peer_mode_ping`、`capability_map` 或 `surface_registry_digest`。完整能力矩阵导出在 `src/crates/contracts/product-domains/src/generated/remote-surface-registry.json`（`capabilities.{ids,desktop,cli}` 与 `digest`）；NSH 前端生成物 `src/nsh-ui/src/generated/peerSurface.ts` 导出 `REMOTE_SURFACE_REGISTRY_DIGEST`、`PEER_CONTROLLER_LOCAL_COMMANDS`、`PEER_OWNER_ONLY_EVENT_PREFIXES`、`FLEET_ENTRY_COMMANDS`、`FleetOwnerEntity` 与 `FLEET_OWNER_KEYS`（已移除原 Web UI 的 `PEER_HOST_CAPABILITY_IDS`、`PEER_HOST_ADVERTISED_CAPABILITIES` 与 `PeerHostCapabilityId`）。
 
 ## 5. 防腐门禁
 
@@ -114,8 +110,10 @@ CI 必须结构性证明以下闭包，而不是依赖人工维护的计数：
    `remoteWorkspacePolicy`）digest 与编译期注册表一致：`pnpm run capabilities:check`。
 6. 已迁移的三个 surface 不得再出现手写 `LOCAL_ONLY_COMMANDS`：`pnpm run check:core-boundaries`
    （`scripts/core-boundaries/peer-command-policy.mjs`）。
-7. `cargo test -p openbitfun-product-domains --no-default-features remote_surface` 在每个 CI
-   矩阵目标上运行（`scripts/check-github-config.mjs` 固定该步骤）。
+7. 每个 Rust CI 矩阵目标都运行 `openbitfun-product-domains` 和 `openbitfun-config-contracts` 的
+   `--no-default-features --lib` 全量测试。领域库已包含 `remote_surface` 和 `product_control`，
+   同一步还运行 `product_domain_contracts` 权限集成测试和独立的交付配置发现契约。
+   `scripts/check-github-config.mjs` 校验该步骤。
 
 ## 6. 新增或修改一个命令
 
@@ -126,13 +124,13 @@ CI 必须结构性证明以下闭包，而不是依赖人工维护的计数：
    `cli_peer` 设为 `HANDLED`；若 CLI 明确不支持：给出 reason 常量；若必须返回空成功：
    声明 `SoftEmpty{reason}` 并加入 `SOFT_EMPTY_BASELINE`（需评审）。
 4. 运行 `pnpm run capabilities:generate` 更新生成物；前端 `LOCAL_ONLY` 自动派生。
-5. 若新增 peer 能力：在 `capabilities.rs` 加枚举变体并更新 `advertised_by`；控制端读
-   生成的 `PeerHostCapabilityId`。
+5. 若新增 peer 能力：在 `capabilities.rs` 加枚举变体并更新 `ALL`、`key()` 与 `advertised_by(host)`（OBP `hello` 会自动通过 `host_capabilities` 广播），然后运行 `pnpm run capabilities:generate` 更新 `remote-surface-registry.json`。
 
-删除一个命令：从 `backend_commands!` 移除，并把它的行改为 `retired(id, reason)`
-（`HostInvokeOnly` + `PeerStance::Retired`），旧客户端与 peer 由此得到稳定的退役原因，
-而不是未知命令错误。Tauri 桌面外壳退役时的窗口、WebView、devtools、桌面宠物窗口、
-桌面卡片与前端热更新命令都按此保留。
+删除一个命令：从 `backend_commands!` 移除，并把它的行改为单参数的 `retired(id)`
+（`OperationSurface::Retired`，`peer: Proxied`，作为清单历史保留）。`operation(id)`
+在查找时会过滤 `OperationSurface::Retired`，因此已退役命令在 peer 宿主裁决中返回
+`UnknownToHost`。Tauri 桌面外壳退役时的窗口、WebView、devtools、桌面宠物窗口、
+桌面卡片、前端热更新以及 2.0 移除的订阅账号命令均按 `retired(id)` 保留在清单中。
 
 审计一个 `Unaudited` 命令：读 handler → 修正远程行为（能路由则接入既有远程 service，
 不能则显式 `Unsupported` 错误）→ 把行改为真实立场 → 从 `UNAUDITED_BASELINE` 删除。
@@ -150,8 +148,8 @@ provider 不可用时返回类型化错误，绝不获取本地 provider。
 
 | 阶段 | 内容 | 入口 |
 |---|---|---|
-| P2 执行域类型化 | `ExecutionDomain` 作为唯一"是否远程"判定，替换 18 个 Rust 谓词与 5 个 TS 谓词；`WorkspacePath`（POSIX）newtype；`path_target.rs` / `terminal_api.rs` 表驱动；CLI ad-hoc 守卫改查表 | `assembly/core/src/agentic/workspace.rs`、`services-core/src/workspace_identity.rs`、`web-ui/src/shared/utils/remoteSessionScope.ts` |
-| P3 Remote Control 契约 | `RemoteCommand`/`RemoteResponse` schema 导出与 codegen，全变体 fixtures 由 HarmonyOS/Kotlin 测试消费（mobile-web 已在 2.0 移除）；协议版本与能力字段；`InteractionKind` 注册表，远程客户端在握手声明可答种类；mobile-web `confirm_tool`/`reject_tool`；bot 对权限请求显式不支持而不是挂起 | `services-integrations/src/remote_connect.rs`、`src/shared/relay-protocol-contract-fixtures/` |
+| P2 执行域类型化 | `ExecutionDomain` 作为唯一"是否远程"判定，替换既有 Rust/TS 零散谓词；`WorkspacePath`（POSIX）newtype；`path_target.rs` / `terminal_api.rs` 表驱动；CLI ad-hoc 守卫改查表 | `assembly/core/src/agentic/workspace.rs`、`third_party/agent-sdk/src/crates/runtime/src/local/workspace_identity.rs`（由 `services-core` re-export）、`src/nsh-ui/src/peerRouting.ts` |
+| P3 Remote Control 契约 | `RemoteCommand`/`RemoteResponse` schema 导出与 codegen，全变体 fixtures 由 HarmonyOS/Kotlin 测试消费（1.x `mobile-web` 已在 2.0 移除）；协议版本与能力字段；`InteractionKind` 注册表，远程客户端在握手声明可答种类；bot 对权限请求显式不支持而不是挂起 | `services-integrations/src/remote_connect.rs`、`src/shared/relay-protocol-contract-fixtures/` |
 | P4 投影合同推广 | Remote Connect poll 改为 `(streamId, cursor)` 位置化增量，复用 `SessionEventJournal`；bot 消费 journal 而非 broadcast | `docs/architecture/session-projection.md` |
 | P5 Dispatch | device dispatch 解绑 `ssh-remote` feature；capability 校验器下沉 | `assembly/core/src/service/dispatch/` |
 
@@ -162,15 +160,23 @@ command, args}` and runs on the device that owns it
 ([unified-client-architecture.md](unified-client-architecture.md#fleet-every-runtime-of-the-account-in-one-surface)).
 The registry carries what the fleet needs:
 
-- **`PeerStance::FleetEntry` rows**: `fleet_call`, `fleet_navigator`,
-  `fleet_prompts`, `fleet_attention`, `fleet_attention_mark_read`, `fleet_models`,
-  `fleet_subscribe`, `fleet_events`, `fleet_ui_bundle`. The owner verbs
-  `fleet_digest` and `fleet_replay` are `HostInvokeOnly` + `OperatorOnly` rows
-  admitted on the mesh listener as same-account host verbs (`fleet_v1`). The
-  model relay `fleet_model_start` / `_poll` / `_cancel` are `HostInvokeOnly` +
-  `HostControlPlane` rows, admitted by the OBP scope for the `cloud-agent` and
-  `account-device` connections (a session on another device running this
-  device's model), never a paired client. `fleet_models` is a `FleetEntry` row.
+- **`PeerStance::FleetEntry` rows** (canonical source: `remote_surface/table.rs`, 18 verbs):
+  `fleet_attention`, `fleet_attention_mark_read`, `fleet_bot_deliver`,
+  `fleet_bot_force_unbind`, `fleet_bot_migrate`, `fleet_bot_set_verbose`,
+  `fleet_bots`, `fleet_call`, `fleet_check_peer_update`, `fleet_device_detail`,
+  `fleet_events`, `fleet_models`, `fleet_navigator`, `fleet_prompts`,
+  `fleet_recent_sessions`, `fleet_subscribe`, `fleet_ui_bundle`,
+  `fleet_update_peer`.
+  The same-account owner verbs (`HostInvokeOnly` + `OperatorOnly`, 10 verbs:
+  `fleet_apply_update`, `fleet_blob_get`, `fleet_blob_holders`,
+  `fleet_check_update`, `fleet_digest`, `fleet_replay`, `fleet_replica_digest`,
+  `fleet_replica_list`, `fleet_replica_pull`, `fleet_replica_push`) are
+  admitted on the mesh listener as same-account host verbs (`fleet_v1` /
+  `account_replica_v1`). The model relay `fleet_model_start` / `_poll` / `_cancel`
+  are `HostInvokeOnly` + `HostControlPlane` rows, admitted by the OBP scope for
+  the `cloud-agent` and `account-device` connections (a session on another device
+  running this device's model), never a paired client. `fleet_models` is a
+  `FleetEntry` row.
 - **The fleet routing side table** (`remote_surface/fleet_routing.rs`, exported as
   `fleetRouting` in the registry JSON): one row per registered backend command
   and per cloud-node command, sorted by id. `ByOwner {entity: Session |
@@ -180,8 +186,10 @@ The registry carries what the fleet needs:
   device-scoped command that takes the UI's device context (`reason` explains a
   row whose args carry an id that is not an owner key). `EntryLocal` covers the
   `ControllerLocal` and `HostControlPlane` rows, which run on the client's own
-  backend. The `fleet_*` verbs have no row: wrapping one in `fleet_call` is
-  refused (`fleet_nested_call`).
+  backend. The `fleet_*` verbs have no row. The entry rejects them and the local
+  device settings (`permission_guide`, `remote_desktop_local_setup`,
+  `remote_desktop_unlock_status`, `remote_desktop_set_unlock`) inside
+  `fleet_call` with `fleet_nested_call` before any peer receives the request.
 - **Gates.** `pnpm run desktop-nsh:check-dispatch` proves every `ByOwner` path
   against the handler's parameters and rejects a forwarded command whose request
   carries a session or workspace id without a `ByOwner` row (or a `ByTarget`
@@ -190,10 +198,11 @@ The registry carries what the fleet needs:
   `bridge.ts` reads to address `fleet_call`.
 - **The cloud node surface.** `cloud_node(id)` rows (`OperationSurface::CloudNode`,
   `Agnostic`, `Proxied`, CLI `Unsupported`, `cloud_peer: Handled`, fleet route
-  `ByTarget`) are the `superagent_*` commands: `superagent_status`, `_enable`,
-  `_disable`, `_list_conversations`, `_get_conversation`,
-  `_rename_conversation`, `_delete_conversation`, `_send`, `_cancel_turn`,
-  `_job_action`, `_delete_data`. A desktop or CLI host answers them
+  `ByTarget`, canonical source: `remote_surface/table.rs`) are the 12
+  `superagent_*` commands: `superagent_status`, `_enable`, `_disable`,
+  `_list_conversations`, `_get_conversation`, `_rename_conversation`,
+  `_delete_conversation`, `_send`, `_cancel_turn`, `_job_action`, `_set_model`,
+  `_delete_data`. A desktop or CLI host answers them
   `unsupported_in_native_host: ... (CLOUD_NODE_ONLY_REASON)`, never forbidden,
   so a frontend that addressed the wrong device learns where the command lives.
   The device-side switches are an ordinary row (`set_superagent_settings`,

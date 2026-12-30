@@ -1,6 +1,6 @@
 use super::*;
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn workspace(id: &str) -> FleetWorkspace {
     FleetWorkspace {
@@ -615,7 +615,7 @@ async fn immediate_refresh_skips_redundant_coalesced_scan() {
     assert_eq!(source.reads.load(Ordering::SeqCst), reads_before + 1);
     assert_eq!(emitter.events.lock().unwrap().len(), 1);
 
-    // After the coalesce window elapses, the worker sees `dirty == false` and
+    // After the coalesce window elapses, the worker sees no pending changes and
     // skips a redundant disk scan.
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(source.reads.load(Ordering::SeqCst), reads_before + 1);
@@ -708,4 +708,184 @@ async fn concurrent_refreshes_do_not_regress_to_older_snapshot() {
         .map(|s| s.session_id.as_str())
         .collect();
     assert_eq!(ids, vec!["s1", "s2"]);
+}
+
+fn record(id: &str) -> WorkspaceInfo {
+    serde_json::from_value(json!({
+        "id": id, "name": id, "rootPath": format!("/w/{id}"), "workspaceType": "Other",
+        "workspaceKind": WorkspaceKind::Normal, "status": "Inactive", "languages": [],
+        "openedAt": "2026-01-01T00:00:00Z", "lastAccessed": "2026-01-01T00:00:00Z",
+        "tags": [], "metadata": {}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn workspace_refresh_keeps_shared_project_pages_together_and_checks_membership() {
+    let mut tree = record("tree");
+    tree.worktree = Some(
+        serde_json::from_value(json!({
+            "mainWorkspaceId": "main", "path": "/w/tree", "mainRepoPath": "/w/main", "isMain": false
+        }))
+        .unwrap(),
+    );
+    let original = vec![record("main"), record("other"), tree];
+    let mut journal = FleetDigestJournal::new("d".into(), "i".into());
+    journal.absorb(FleetDigestSnapshot {
+        workspaces: original.iter().map(|row| workspace(&row.id)).collect(),
+        sessions: vec![session("other", "kept", 1), session("main", "stale", 2)],
+        ..Default::default()
+    });
+    for owner in ["tree", "main"] {
+        let mut rows = original.clone();
+        let mut next = FleetDigestSnapshot::default();
+        reuse_workspace_pages(
+            &mut rows,
+            &BTreeSet::from([owner.into()]),
+            &journal,
+            &mut next,
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["main", "tree"]
+        );
+        assert_eq!(next.workspaces.len(), 1);
+        assert_eq!(next.sessions.len(), 1);
+        assert_eq!(next.sessions[0].session_id, "kept");
+    }
+    for owner in ["unknown", "main"] {
+        let mut rows = original.clone();
+        if owner == "main" {
+            rows[1] = record("new");
+        }
+        let mut next = FleetDigestSnapshot::default();
+        reuse_workspace_pages(
+            &mut rows,
+            &BTreeSet::from([owner.into()]),
+            &journal,
+            &mut next,
+        );
+        assert_eq!(rows.len(), 3);
+        assert!(next.workspaces.is_empty() && next.sessions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn scoped_mutations_publish_immediately_and_merge_concurrent_invalidations() {
+    #[derive(Default)]
+    struct Pages {
+        reads: Mutex<Vec<Vec<String>>>,
+        created: std::sync::atomic::AtomicBool,
+    }
+    impl FleetDigestSource for Pages {
+        fn snapshot(&self) -> FleetDigestFuture<'_, Result<FleetDigestSnapshot, String>> {
+            self.read(
+                vec![record("a"), record("b")],
+                FleetDigestSnapshot::default(),
+            )
+        }
+
+        fn snapshot_for_workspaces<'a>(
+            &'a self,
+            ids: &'a BTreeSet<String>,
+            _catalog_changed: bool,
+            previous: &'a FleetDigestJournal,
+        ) -> FleetDigestFuture<'a, Result<FleetDigestSnapshot, String>> {
+            let mut rows = vec![record("a"), record("b")];
+            let mut next = FleetDigestSnapshot::default();
+            reuse_workspace_pages(&mut rows, ids, previous, &mut next);
+            self.read(rows, next)
+        }
+    }
+    impl Pages {
+        fn read(
+            &self,
+            rows: Vec<WorkspaceInfo>,
+            mut next: FleetDigestSnapshot,
+        ) -> FleetDigestFuture<'_, Result<FleetDigestSnapshot, String>> {
+            self.reads
+                .lock()
+                .unwrap()
+                .push(rows.iter().map(|row| row.id.clone()).collect());
+            for row in rows {
+                let id = &row.id;
+                let mut ws = workspace(id);
+                if id == "b" {
+                    next.sessions.push(session("b", "stable", 1));
+                } else if self.created.load(Ordering::SeqCst) {
+                    next.sessions.push(session("a", "new", 2));
+                    ws.session_total = 1;
+                }
+                next.workspaces.push(ws);
+            }
+            Box::pin(async move { Ok(next) })
+        }
+    }
+
+    let source = Arc::new(Pages::default());
+    let emitter = Arc::new(RecordingEmitter::default());
+    let producer = FleetDigestProducer::new(
+        "d".into(),
+        "inst-1".into(),
+        source.clone(),
+        Some(emitter.clone()),
+    );
+    let first = producer.digest(Default::default()).await.unwrap();
+    source.created.store(true, Ordering::SeqCst);
+    producer.notify_event("agentic://session-created", &json!({"workspaceId": "a"}));
+    let created = producer
+        .refresh_workspace_and_announce(Some("a"))
+        .await
+        .unwrap()
+        .unwrap();
+    let delta = producer.digest(since(first.revision)).await.unwrap();
+    assert_eq!(delta.sessions.len(), 1);
+    assert_eq!(delta.sessions[0].session_id, "new");
+    assert_eq!(delta.workspaces[0].session_total, 1);
+    assert!(delta.removed.session_ids.is_empty());
+    source.created.store(false, Ordering::SeqCst);
+    producer.notify_event("agentic://session-deleted", &json!({"sessionId": "new"}));
+    producer
+        .refresh_workspace_and_announce(Some("a"))
+        .await
+        .unwrap();
+    let delta = producer.digest(since(created)).await.unwrap();
+    assert_eq!(delta.removed.session_ids, ["new"]);
+    assert_eq!(delta.workspaces[0].session_total, 0);
+    assert_eq!(emitter.events.lock().unwrap().len(), 2);
+    // The OBP event subscriber can deliver the deletion after its immediate refresh.
+    producer.notify_event("agentic://session-deleted", &json!({"sessionId": "new"}));
+    assert_eq!(producer.refresh_if_dirty().await.unwrap(), None);
+    assert_eq!(
+        *source.reads.lock().unwrap(),
+        [vec!["a", "b"], vec!["a"], vec!["a"]]
+    );
+
+    producer.notify_event("workspace-catalog-changed", &json!({"revision": 7}));
+    assert_eq!(producer.refresh_if_dirty().await.unwrap(), None);
+    assert!(source.reads.lock().unwrap()[3].is_empty());
+
+    // Never discard another workspace, a global invalidation or a full peer pull.
+    producer.notify_event("agentic://session-created", &json!({"workspaceId": "b"}));
+    producer
+        .refresh_workspace_and_announce(Some("a"))
+        .await
+        .unwrap();
+    producer.notify_changed();
+    producer
+        .refresh_workspace_and_announce(Some("a"))
+        .await
+        .unwrap();
+    producer.refresh_workspace_and_announce(None).await.unwrap();
+    let full = producer.digest(Default::default()).await.unwrap();
+    assert_eq!(full.sessions[0].session_id, "stable");
+    assert_eq!(
+        &source.reads.lock().unwrap()[4..],
+        &[
+            vec!["a", "b"],
+            vec!["a", "b"],
+            vec!["a", "b"],
+            vec!["a", "b"]
+        ]
+    );
 }

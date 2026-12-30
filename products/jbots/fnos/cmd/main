@@ -182,28 +182,24 @@ spawn_process() {
 
 # Check socket ownership so an unrelated port occupant cannot appear ready.
 owns_listener() {
-    local pid address status inode fd
+    local pid address status inode
     local hex_port bind=${4:-0100007F}
     printf -v hex_port '%04X' "$2"
     running "$1" && [[ /proc/$pid/exe -ef $3 ]] || return 1
     while read -r _ address _ status _ _ _ _ _ inode _; do
         [[ $address == "$bind:$hex_port" && $status == 0A && $inode != 0 ]] || continue
-        for fd in /proc/"$pid"/fd/*; do
-            [[ $(readlink -- "$fd" 2>/dev/null) == "socket:[$inode]" ]] && return 0
-        done
+        readlink -- /proc/"$pid"/fd/* 2>/dev/null | grep -Fx "socket:[$inode]" >/dev/null && return 0
     done < /proc/net/tcp
     return 1
 }
 
 owns_nas_socket() {
-    local pid flags type status inode path fd
+    local pid flags type status inode path
     [[ -S $nas_socket && ! -L $nas_socket ]] && running "$relay_pidfile" && [[ /proc/$pid/exe -ef $relay ]] || return 1
     while read -r _ _ _ flags type status inode path; do
         [[ $flags == 00010000 && $type == 0001 && $status == 01 && $inode != 0 ]] || continue
         [[ $path == "$nas_socket" || $path -ef $nas_socket ]] || continue
-        for fd in /proc/"$pid"/fd/*; do
-            [[ $(readlink -- "$fd" 2>/dev/null) == "socket:[$inode]" ]] && return 0
-        done
+        readlink -- /proc/"$pid"/fd/* 2>/dev/null | grep -Fx "socket:[$inode]" >/dev/null && return 0
     done < /proc/net/unix
     return 1
 }
@@ -214,6 +210,37 @@ service_listening() {
     owns_listener "$link_pidfile" "$link_port" "$link" &&
         owns_listener "$relay_pidfile" "$relay_port" "$relay" "$nas_bind" &&
         owns_nas_socket
+}
+
+# A monitor belongs to one specific pair, not to the installation. Recheck
+# both records under the lifecycle lock before touching a surviving process.
+watch_pair() {
+    local relay_record link_record started=$SECONDS
+    trap '' HUP
+    unset TRIM_TEMP_LOGFILE
+    while sleep 4; do
+        [[ -f $relay_pidfile && -f $link_pidfile ]] || return
+        read -r relay_record < "$relay_pidfile" || return
+        read -r link_record < "$link_pidfile" || return
+        [[ $relay_record == "$1" && $link_record == "$2" ]] || return
+        service_listening && continue
+        sleep 1
+        exec 9< "$state" || return
+        flock -x 9 || return
+        [[ $state -ef /proc/self/fd/9 ]] || return
+        [[ $(<"$relay_pidfile") == "$1" && $(<"$link_pidfile") == "$2" ]] || return
+        if service_listening; then
+            exec 9<&-
+            continue
+        fi
+        stop_service || fail 'JBots pair cleanup failed.'
+        if [[ $3 == retry ]] && (( SECONDS - started < 60 )); then
+            fail 'JBots pair failed twice within 60 seconds; stopped.'
+        fi
+        printf '%(%FT%T%z)T JBots pair lost a listener; restarting.\n' -1 >&2
+        start_service retry
+        return
+    done
 }
 
 admin_http_ready() {
@@ -279,6 +306,8 @@ start_service() {
         elif ! https_ready "$state/relay-tls/cert.pem" "$relay_port" localhost /directory/health; then
             reason='中转 HTTPS 健康检查失败，请检查中转证书及系统时间。'
         elif service_listening; then
+            watch_pair "$(<"$relay_pidfile")" "$(<"$link_pidfile")" "${1:-initial}" \
+                9>&- </dev/null >/dev/null 2>>"$TRIM_PKGVAR/watch.log" &
             return 0
         fi
         sleep 0.2
@@ -512,7 +541,12 @@ fi
 [[ -d $state && ! -L $state && -O $state ]] || fail 'JBots 私有状态目录必须由包用户拥有且不能是链接。'
 # Lock the inode, not a file which uninstall could unlink and another call recreate.
 exec 9< "$state" || fail '无法打开 JBots 生命周期锁。'
-flock -w 45 9 || fail 'JBots 正在执行另一个操作，请稍后重试。'
+if [[ $1 == status ]]; then
+    # A concurrent lifecycle transition is not evidence that the app stopped.
+    flock -sn 9 || exit 1
+else
+    flock -w 45 9 || fail 'JBots 正在执行另一个操作，请稍后重试。'
+fi
 [[ -d $state && ! -L $state && -O $state && $state -ef /proc/$$/fd/9 ]] ||
     fail 'JBots 私有状态目录已变更，请从应用中心重试。'
 
@@ -563,6 +597,10 @@ case $1 in
     status)
         [[ -f $settings ]] || exit 3
         load_settings
-        service_listening || exit 3
+        service_listening && exit 0
+        # Do not report stopped while a package process is still draining or recovering.
+        if { running "$relay_pidfile" && [[ /proc/$pid/exe -ef $relay ]]; } ||
+           { running "$link_pidfile" && [[ /proc/$pid/exe -ef $link ]]; }; then exit 1; fi
+        exit 3
         ;;
 esac

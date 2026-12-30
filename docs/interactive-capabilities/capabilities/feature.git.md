@@ -11,9 +11,9 @@ title_en: "Git version control & isolated Worktrees"
 
 > 功能 / Feature
 
-在会话与终端中顺畅完成状态检查、暂存提交、分支管理与 Cherry-pick，并借助 Git Worktree 在同一仓库同时并行推进多个互不干扰的 AI 会话。
+在多仓库 Git 工作台或会话中顺畅完成变更审阅、暂存提交（含 Amend 与 AI 提交说明）、分支与提交图谱管理及 Cherry-pick，并借助 Git Worktree 在同一仓库同时并行推进多个互不干扰的 AI 会话。
 
-Inspect changes, stage, commit, manage branches, and cherry-pick through AI sessions and terminals — and use Git worktrees to run multiple parallel sessions on the same repository without branch collisions.
+Inspect diffs, stage, commit (with Amend and AI commit messages), browse branch/commit graphs, and cherry-pick from the multi-repo Git workbench or chat—and use Git worktrees to run parallel sessions without branch collisions.
 
 ## 适用场景 / When to use it
 
@@ -40,8 +40,8 @@ Inspect changes, stage, commit, manage branches, and cherry-pick through AI sess
   - Why & how: Split mixed edits into clean atomic commits by staging selectively; destructive reset flags remain gated by permission checks.
 - **由专用智能体工具控制 / Delegated Agent tool** · `ExecCommand` · 结合真实改动自动拟定规范提交说明并创建 Git Commit
   - Generate clear commit messages from actual diffs and create commits after your review
-  - 说明：智能体会先比对暂存内容与仓库近期提交规范生成标题和正文，并可在「设置 → 工作区与 Git」中配置是否附带协作署名。
-  - Why & how: Drafts accurate commit titles and bodies grounded in your staged diff and recent commit conventions, respecting your Git attribution settings.
+  - 说明：智能体会先比对暂存内容与仓库近期提交规范生成标题和正文，并可在「设置 → 设备 → 工作区与 Git」中配置是否附带协作署名。
+  - Why & how: Drafts accurate commit titles and bodies grounded in your staged diff and recent commit conventions, respecting your Git attribution settings in Settings → Device → Workspaces and Git.
 - **由专用智能体工具控制 / Delegated Agent tool** · `ExecCommand` · 查看本地与远端跟踪分支，新建特性分支、切换分支或清理已合并分支
   - List local and tracking branches, create feature branches, switch branches, or clean up merged ones
   - 说明：开启新功能前让智能体先基于最新主干切好规范命名的分支，省去手敲命令或切错基准分支的烦恼。
@@ -65,16 +65,16 @@ Inspect changes, stage, commit, manage branches, and cherry-pick through AI sess
 
 ## 怎么用 / How to use it
 
-1. 在项目会话中直接告诉智能体你的 Git 诉求（如「看看当前改了哪些文件」「基于 main 切一个修复分支」），或在内置终端 / CLI 中输入 `/diff` 查看变更
-   Tell the Agent in chat what you want to do in Git ("Show unstaged changes", "Create a fix branch off main"), or run `/diff` in the CLI
-2. 想同时跑两个互不干扰的任务时，为新会话启用 Worktree 隔离（可在侧边栏会话筛选器中按「主工作区 / 工作树会话」分类查看）
-   When running parallel tasks on one repo, create a Worktree-isolated session (and filter Main vs. Worktree sessions anytime in the sidebar view menu)
-3. 开发完成后，点击会话改动条逐文件审阅 Diff，再让智能体按仓库风格拟定提交信息并完成本地 Commit
-   Review per-file diffs in the session’s modified-files bar, then ask the Agent to draft a commit message and create the commit
-4. 确认无误后再明确指令智能体执行 `git push` 或使用 `commit-push-pr` 技能一气呵成发起 PR
-   Once satisfied, explicitly ask the Agent to push or invoke the built-in `commit-push-pr` Skill to open a pull request
+1. 在工作区辅助面板切换到「Git」标签页打开多仓库工作台（多仓库项目可在顶部下拉菜单切换或重新扫描仓库），或在会话中直接告诉智能体你的 Git 诉求
+   Switch to the Git tab in the workspace side pane to open the multi-repo workbench (switch or rescan repositories at the top), or ask your agent directly in chat
+2. 在工作台逐文件查看 Diff、勾选暂存并点击生成 AI 提交说明（支持勾选 Amend），或直接让智能体按仓库风格整理本地 Commit
+   Review per-file diffs, stage hunks/files, generate an AI commit message (or amend the last commit), or ask the agent to craft commits matching repo style
+3. 想同时跑两个互不干扰的任务时，为新会话启用 Worktree 隔离，或在 Git 工作台的 Worktrees 标签页新建、切换与清理工作树
+   For parallel tasks, bind a session to an isolated Git worktree or manage worktrees directly from the Git workbench
+4. 确认无误后再执行 Push，或使用内置 `commit-push-pr` 技能一气呵成提交推送并创建 PR
+   Push once reviewed, or use the built-in `commit-push-pr` Skill to commit, push, and open a PR in one flow
 
-入口 / Entry: 在 AI 会话中直接用自然语言操作 Git、查看底部文件 Diff 栏，或在新建会话 / 「设置 → 编程与开发 → 工作区与 Git → Worktrees」管理隔离工作树 / Ask in any AI session, inspect the modified-files diff bar, use `/diff` in CLI, or manage isolated worktrees in Settings → Programming & Development → Workspace & Git → Worktrees (`会话指令 · CLI /diff`)
+入口 / Entry: 打开工作区侧栏「Git」多仓库工作台、在 AI 会话中直接下达 Git 指令、CLI 输入 `/diff`，或在「设置 → 设备 → 工作区与 Git」管理 Worktrees / Open the multi-repo Git workbench in the side pane, ask your agent in chat, run `/diff` in CLI, or configure Worktrees in Settings → Device → Workspaces and Git
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -101,8 +101,8 @@ Inspect changes, stage, commit, manage branches, and cherry-pick through AI sess
 
 - 默认情况下智能体绝不会未经允许自动 `git push` 或使用 `--force` 改写远端历史，你可以放心让它在本地整理分支与提交。
   - Agents never push to remotes or run destructive `--force` / `--hard` commands unless you explicitly ask and approve.
-- 想定制新 Worktree 根目录、分支前缀、保留上限、「默认复制本地改动」（把未提交改动与暂存状态一并带入新工作树）或「Git 提交署名（Co-authored-by）」，可前往「设置 → 编程与开发 → 工作区与 Git」；编码或提交后的快捷动作则在「设置 → 工具与集成 → 自动化」中管理。
-  - Configure your Worktree root path, branch prefix, retention limit, Copy local changes by default (carries uncommitted workspace changes and staged state into new worktrees), and Git Co-authored-by attribution in Settings → Programming & Development → Workspace & Git; post-coding and commit Quick Actions live under Settings → Tools & Integrations → Automation.
+- 想定制新 Worktree 根目录、分支前缀、保留上限、「默认复制本地改动」或「Git 提交署名（Co-authored-by）」，请前往「设置 → 设备 → 工作区与 Git」；编码或提交后的快捷动作位于「设置 → 设备 → 执行」。
+  - Configure your Worktree root path, branch prefix, retention limit, Copy local changes by default, and Git Co-authored-by attribution in Settings → Device → Workspaces and Git; post-coding Quick Actions live under Settings → Device → Execution.
 - 在 Peer 对端设备模式下，「信任仓库（`git_trust_repository`）」属于本机操作员级别的安全决定，必须由目标机器本机确认。
   - Repository trust (`git_trust_repository`) is an operator-local safety gate on the host machine and is never silently bypassed by remote controllers.
 

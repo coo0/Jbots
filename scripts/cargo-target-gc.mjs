@@ -295,14 +295,14 @@ function sleepMs(ms) {
   if (process.platform === 'win32') {
     // ping waits about 1s per iteration with -n 2; good enough for retry backoff.
     try {
-      execFileSync('ping', ['127.0.0.1', '-n', '2'], { stdio: 'ignore' });
+      execFileSync('ping', ['127.0.0.1', '-n', '2'], { stdio: 'ignore', windowsHide: true });
     } catch {
       // ignore
     }
     return;
   }
   try {
-    execFileSync('sleep', [String(Math.max(0.1, ms / 1000))], { stdio: 'ignore' });
+    execFileSync('sleep', [String(Math.max(0.1, ms / 1000))], { stdio: 'ignore', windowsHide: true });
   } catch {
     // ignore
   }
@@ -314,6 +314,7 @@ export function isCompilerBusy({ exec = execFileSync, platform = process.platfor
       for (const imageName of ['cargo.exe', 'rustc.exe']) {
         const out = exec('tasklist', ['/FI', `IMAGENAME eq ${imageName}`, '/NH'], {
           encoding: 'utf8',
+          windowsHide: true,
         });
         if (out.toLowerCase().includes(imageName)) {
           return true;
@@ -321,7 +322,7 @@ export function isCompilerBusy({ exec = execFileSync, platform = process.platfor
       }
       return false;
     }
-    const cargo = exec('pgrep', ['-x', 'cargo'], { encoding: 'utf8' }).trim();
+    const cargo = exec('pgrep', ['-x', 'cargo'], { encoding: 'utf8', windowsHide: true }).trim();
     if (cargo) {
       return true;
     }
@@ -330,7 +331,7 @@ export function isCompilerBusy({ exec = execFileSync, platform = process.platfor
   }
   try {
     if (platform !== 'win32') {
-      const rustc = exec('pgrep', ['-x', 'rustc'], { encoding: 'utf8' }).trim();
+      const rustc = exec('pgrep', ['-x', 'rustc'], { encoding: 'utf8', windowsHide: true }).trim();
       return Boolean(rustc);
     }
   } catch {
@@ -353,7 +354,7 @@ export function isTargetProfileBusy({
 
     if (lockPaths.length > 0) {
       try {
-        const output = exec('lsof', ['-t', ...lockPaths], { encoding: 'utf8' });
+        const output = exec('lsof', ['-t', ...lockPaths], { encoding: 'utf8', windowsHide: true });
         return Boolean(String(output).trim());
       } catch (error) {
         // lsof exits 1 when none of the named files are open. That is a scoped,

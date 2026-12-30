@@ -336,14 +336,20 @@ async fn live_backend(
 }
 
 /// Resident memory (KiB) and CPU time of a process (live tests, unix).
+#[cfg(unix)]
 fn ps_sample(pid: u32) -> Option<(u64, String)> {
-    let output = std::process::Command::new("ps")
+    let output = openbitfun_services_core::process_manager::create_command("ps")
         .args(["-o", "rss=,time=", "-p", &pid.to_string()])
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let mut parts = text.split_whitespace();
     Some((parts.next()?.parse().ok()?, parts.next()?.to_string()))
+}
+
+#[cfg(not(unix))]
+fn ps_sample(_pid: u32) -> Option<(u64, String)> {
+    None
 }
 
 fn live_suffix() -> String {

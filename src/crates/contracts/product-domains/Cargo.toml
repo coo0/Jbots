@@ -59,7 +59,7 @@ ts-rs = { workspace = true, optional = true }
 [features]
 default = []
 plugin-source = ["hex", "sha2"]
-miniapp = ["dirs", "hex", "sha2", "which"]
+miniapp = ["dirs", "hex", "log", "sha2", "which"]
 function-agents = ["log"]
 external-sources = ["hex", "hmac", "sha2", "url"]
 legacy-migration = []

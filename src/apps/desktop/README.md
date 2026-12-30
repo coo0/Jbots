@@ -29,6 +29,15 @@ sudo apparmor_parser -r /etc/apparmor.d/openbitfun-nsh
 
 CSV and TSV open in the source editor. Choose **Preview** to read the saved UTF-8 file as a table. ZIP, TAR and TAR.GZ archives open as read-only lists of entry names.
 
+To copy a file from another device, right-click its link in a conversation
+and choose **Download**. If the file cannot open here, clicking the link
+also offers **Download**. The desktop saves the copy in this computer’s
+Downloads folder and adds a number if the name is taken. You can stop a
+transfer from its progress notice. Downloaded files never launch automatically.
+
+Large files transfer in chunks. If the source device runs an older version
+without chunked reads, update OpenBitFun on that device for files over 10 MiB.
+
 ## Hand a conversation to another external agent
 
 Start a workspace chat with **External agents → Claude Code**. When its answer
@@ -165,6 +174,95 @@ Signing out leaves OpenBitFun Link and clears the local device session.
 Account sign-in requires the online identity service (`auth.openbitfun.com`);
 there is no offline login flow. See the [Relay & connection FAQ](../relay-server/FAQ.md)
 for privacy, service availability, and self-hosting requirements.
+
+## Remote desktop
+
+On the computer you want to reach, sign in and open **Devices**. Turn on
+**Allow other devices to control this device** and **Allow remote desktop
+control**. In OpenBitFun Desktop or the [phone app](../mobile-nsh/README.md),
+sign in to the same account, select the computer and choose **Remote desktop**.
+The host needs an active graphical session. Selecting an SSH workspace does
+not select a screen. The browser client cannot open the native Link tunnel.
+
+OpenBitFun starts a separate RustDesk process on the host for each session
+over OpenBitFun Link. The desktop app opens the bundled RustDesk client.
+Phones and desktops without the native client use the host's RustDesk Web
+Viewer. No separate RustDesk account or pairing code is needed.
+
+Choose **View only** to see the screen without sending input, syncing the
+clipboard or transferring files. On the host, the session indicator shows
+who is connected and which sessions are view only. You can end individual
+sessions there.
+
+If macOS or iOS asks for local network access, allow it to reach nearby
+devices directly. You can review this choice in **Privacy & Security →
+Local Network**. A blocked LAN path may require a relay.
+
+- Use the viewer's display controls to switch monitors or adjust quality.
+  Automatic settings adapt to the network without changing the host's display mode.
+- Use the viewer shortcut menu for key combinations reserved by the local
+  system. For regular typing, choose the input method on the remote computer.
+- In a control session, use RustDesk's clipboard and file transfer controls.
+  On a phone, open **Controls & shortcuts** to toggle **Sync clipboard** or
+  choose **Transfer files**. Keep the session open until the transfer finishes.
+
+### Host permissions and the lock screen
+
+**Allow remote desktop control** is off by default and applies to both control
+and view-only sessions. On macOS and Linux, enter the current OS account's
+password on the host to turn it on. OpenBitFun checks the password once and
+never saves it. Turning off either remote control switch ends open sessions.
+
+On macOS a small window then opens beside **System Settings**. Drag the shown
+application into the **Accessibility** list and then into **Screen & System
+Audio Recording**, and turn its switch on. The window moves on by itself and
+closes when both are granted. If a permission is removed later, the same row
+names it and offers **Grant access**. Desktop control by agents uses the same
+window for its two permissions. macOS grants access to the program that started
+OpenBitFun, so a development build started from an editor or a terminal shows
+that program instead. The CLI daemon needs its own grant for the `openbitfun`
+executable: `openbitfun remote-control desktop on` opens the list and shows the
+file in Finder.
+
+When the host is locked, connect as usual and type its password on the lock
+screen in the picture. OpenBitFun never unlocks a computer by itself. Linux on
+Wayland cannot show its lock screen and refuses the connection until someone
+unlocks it.
+
+Windows disconnects your session when you close Remote Desktop or switch the
+user. The picture then shows the Windows sign-in screen. Sign in there with your
+account, and the picture reconnects to your session with its open programs. If
+another account is using the screen, the connection is refused.
+
+Linux X11 hosts work out of the box using the bundled `openbitfun-rustdesk`
+sidecar and its bundled runtime libraries (`lib/`). Wayland hosts need a
+running desktop screen-sharing portal (`xdg-desktop-portal`), and a local
+permission dialog may require someone at the host.
+
+For local source builds, run `pnpm run remote-desktop:install` to stage the
+prebuilt `openbitfun-rustdesk` sidecar and native desktop client into
+`~/.openbitfun/remote-desktop/rustdesk`. Desktop packages take remote desktop
+components only from this subdirectory. On macOS, executables go in
+`Contents/Helpers` and notices stay in `Contents/Resources/remote-desktop/rustdesk`.
+
+Windows hosts every session with a small system service. Turning the switch on
+asks for administrator approval instead of a password. Administrator windows,
+UAC prompts and the lock screen can then be controlled remotely. While the
+switch is on, other programs of the same Windows account can reach the service
+as well. Uninstalling for the current user withdraws that account at the
+service. Uninstalling for all users removes the service.
+
+If OpenBitFun offers a Windows service update, confirm it on the host.
+macOS and Linux run RustDesk as the signed-in user.
+
+An ordinary network interruption can reconnect within the same session.
+
+When a Windows or Linux host offers **Lock and disconnect**, finish any
+transfers, select the command in the viewer and confirm the computer name.
+Only an active control session can request the lock. Close other remote
+desktop sessions first. If the host cannot confirm the lock, check its
+screen before leaving it unattended. Closing a window or losing the network
+does not request a lock. This action is unavailable on macOS hosts.
 
 ## Writing a LaTeX paper
 
@@ -571,6 +669,9 @@ desktop ZIPs. Windows builds require Inno Setup 6 to create the installer.
 Open the DMG and drag `OpenBitFun.app` onto Applications to install.
 Pass `--updater-archive` to also create
 `OpenBitFun-Desktop-<version>-macos-<arch>.app.tar.gz` for the updater.
+DMG creation needs Python 3.11 or newer with pip. Packaging searches `python3`,
+versioned interpreters, Homebrew, python.org, pyenv, and uv; set
+`OPENBITFUN_DMG_PYTHON` only to force a specific executable.
 
 ## macOS application icon builds
 
@@ -819,15 +920,17 @@ certificate is still required to prove cloud signing and timestamp/trust validat
 
 ## Marketplace sources
 
-Open the **Skills** scene, choose **Skill Marketplace**, then **Marketplace sources**.
+Open **Library → Skills → Market → Marketplace sources** on the selected device.
 The default source is the enabled official `https://skills.sh` marketplace. You can
 edit, disable or remove it, add sources, and save an empty list to stop searching.
 Each source has its own name, API format (**skills.sh** or **SkillHub**), deployment
 root URL, optional Bearer API token and enabled state. Include any deployment
 subpath, but do not append `/api/search` or `/api/v1` to the root URL.
 
-All enabled sources are searched concurrently. Results are interleaved, labelled
-with their market name, and retain their installation identity. Errors from one
+All enabled sources are searched concurrently. You can add the same URL more
+than once with different accounts. Give each account a distinct name so you can
+identify its results. If two sources return the same Skill, both entries appear.
+SkillHub downloads use the credentials of the selected source. Errors from one
 source are shown without hiding successful sources. The original `SKILLS_API_URL`
 environment override applies to the default official skills.sh URL; an explicitly
 configured custom URL takes precedence. Disabling or deleting the official source
@@ -839,12 +942,17 @@ existing destination is preserved and reported as a conflict. skills.sh-compatib
 sources use the existing repository-based `npx skills` installer: a custom search
 API does not supply a custom ZIP download protocol.
 
-Tokens are stored in the serving host's application configuration; browser login
-sessions are not shared with OpenBitFun. The market is currently available in the
-local Desktop scene. Peer mode and older hosts show unsupported states. SSH/Docker
-project installation remains unsupported; choose user scope to install on the
-serving host. Mobile/bot controls, CLI peers and Detached Dispatch do not gain a
-marketplace configuration or installation entry point.
+The serving host stores tokens in its application configuration. The editor
+shows whether a token is saved. Leave the field blank to keep it, or choose
+**Clear token** to remove it. Changing the URL or API format requires clearing
+or replacing a saved token. Account sync shares source definitions across
+devices. Enter each private source's token separately on each device.
+
+The shared UI can edit sources on Desktop and CLI hosts that advertise
+`skill_market_settings_v1`. Older hosts can still serve their existing market
+and prompt for an update when you open the editor. For SSH and Docker workspaces,
+choose user scope to install on the serving host. Project installation on these
+workspaces is unsupported. Bots and Detached Dispatch have no source editor.
 
 ## Files sent through WeChat
 
@@ -932,7 +1040,10 @@ their enabled vision models when admitting new attachments, so fallback models
 can accept the same batch. Each model request keeps the newest image-bearing
 messages within that limit and includes an omission notice for pixels left out. The Agent can
 read omitted files again in smaller batches; the original conversation is retained.
-Plain text continuation also applies the limit, including to old tool-image history.
+After the model answers, later requests keep the tool results and available
+image paths so the Agent can reopen a screenshot when needed. Earlier user
+uploads can also become references when the context fills up, even with
+automatic compression off. These changes leave saved attachments intact.
 Each selected model or fallback channel uses its own limit at the executing host;
 older hosts must be upgraded to enforce this optional setting.
 

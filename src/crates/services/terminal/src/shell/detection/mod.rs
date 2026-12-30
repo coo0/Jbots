@@ -125,6 +125,10 @@ impl ShellDetector {
     }
 
     fn validate_candidate(candidate: ShellCandidate) -> Option<DetectedShell> {
+        #[cfg(target_env = "ohos")]
+        if !path::can_execute(&candidate.path) {
+            return None;
+        }
         let outcome =
             cache::probe_candidate(&candidate.shell_type, &candidate.path, || match &candidate
                 .shell_type

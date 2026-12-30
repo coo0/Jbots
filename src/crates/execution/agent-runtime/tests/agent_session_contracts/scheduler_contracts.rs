@@ -438,6 +438,29 @@ fn session_abort_flags_are_session_scoped() {
     assert!(!flags.contains("s1"));
 }
 
+#[tokio::test]
+async fn cancelled_turn_discards_claimed_compression_without_cancelling_next_turn() {
+    use openbitfun_agent_runtime::compression_prefetch::{CompressionPrefetch, PrefetchClaim};
+    use openbitfun_agent_runtime::turn_cancellation::DialogTurnCancellationTokenStore;
+
+    let turns = DialogTurnCancellationTokenStore::new();
+    let first = turns.get_or_insert_new("first");
+    let (publish, summary) = tokio::sync::oneshot::channel();
+    let work = CompressionPrefetch::spawn(&first, summary);
+    let PrefetchClaim::Waiting(work) = work.claim() else {
+        panic!("summary has not been published");
+    };
+
+    // On the current-thread runtime both branches are ready at the next poll.
+    publish.send("obsolete summary").unwrap();
+    assert!(turns.cancel("first"));
+    assert!(turns.remove("first"));
+    let next = turns.get_or_insert_new("next");
+    assert!(!turns.cancel("first"));
+    assert!(work.wait().await.is_err());
+    assert!(!next.is_cancelled());
+}
+
 #[test]
 fn agent_session_reply_action_forwards_completed_outcome_with_legacy_reminder_text() {
     let turn = agent_session_turn("source-session");

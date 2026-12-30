@@ -1,6 +1,5 @@
 //! NAS-specific operations on the shared account directory client.
 use super::{AccountClient, AccountSession, DeviceInfo, DirectoryView};
-use crate::remote_connect::relay_http::{directory_http_client, directory_nas};
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
 
@@ -18,13 +17,10 @@ impl AccountClient {
             revision: String,
             revoked_device_ids: Vec<String>,
         }
-        let Some(scope) = session.nas_scope.as_ref() else {
+        if session.nas_scope.is_none() {
             return Ok(None);
-        };
-        let (http, pinned) = directory_http_client(relay_url, Some(scope))?;
-        if pinned.is_none() {
-            return Err(anyhow!("NAS directory binding required"));
         }
+        let http = session.directory_client(relay_url)?;
         let mut url = Self::endpoint(relay_url, "/api/enrollment-revocations")?;
         if let Some(cursor) = revision {
             url.query_pairs_mut().append_pair("revision", cursor);
@@ -40,7 +36,7 @@ impl AccountClient {
             _ => return Err(Self::into_error(response).await),
         }
         let snapshot: Snapshot = response.json().await?;
-        directory_nas(relay_url, Some(scope))?;
+        session.directory_binding(relay_url)?;
         if snapshot.revision.is_empty() || snapshot.revision.len() > 128 {
             return Err(anyhow!("Invalid NAS enrollment revision"));
         }

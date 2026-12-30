@@ -11,40 +11,40 @@ title_en: "Keyboard shortcuts"
 
 > 设置 / Setting
 
-按作用域浏览和搜索全部快捷键，实时录制改键、标红排查冲突、合并改绑数字组键位，并支持单项恢复与全部重置。
+在独立的「快捷键」设置页浏览和重绑 10 项核心全局与视图快捷键，录制按键时实时拦截冲突与系统/浏览器保留热键，修改即时生效，并支持单项还原与全部重置。
 
-Browse and search every shortcut by scope, record custom bindings with live conflict checks, remap number-range groups at once, and revert single items or reset all.
+View and remap all 10 core shell and view shortcuts on the dedicated Shortcuts page, with live conflict and OS/browser reservation checks, instant saving, single-item undo, and Reset all.
 
 ## 适用场景 / When to use it
 
-- 刚从 VS Code、JetBrains 或 Vim 迁过来，想快速查清全局搜索（`⌘K / Ctrl+K`）、新建终端（``Ctrl/Cmd+Shift+` ``）或侧边栏折叠默认绑了什么键。
-  - Coming from VS Code or JetBrains and want a quick cheat sheet for Global Search (`⌘K / Ctrl+K`), New Terminal (``Ctrl/Cmd+Shift+` ``), or split-pane navigation.
-- 常用快捷键和本地输入法、截图工具撞车了，点开对应条目按下顺手的新组合键，看没有红色冲突提示后点“应用”即可生效。
-  - Rebind a shortcut that collides with your IME or screenshot tool — press your preferred combo, verify there is no red conflict badge, and click Apply.
-- 想把切标签页统一改成自己习惯的修饰键前缀，只需在“切换编辑器标签（1–9）”录制一次修饰键 + 任意数字，1 到 9 号标签键位会自动整组同步。
-  - Change the modifier prefix for all tab-switching keys at once by recording a single combo on the grouped Switch Editor Tab (`1–9`) row.
+- 刚上手 OpenBitFun 2.0，想一屏看清全局搜索（⌘K / Ctrl+K）、终端（⌃` / Ctrl+`）、侧边栏（⌘B / Ctrl+B）和侧面板（⌘J / Ctrl+J）的默认键位。
+  - New to OpenBitFun 2.0 and want one clear table for Search (⌘K / Ctrl+K), Terminal (⌃` / Ctrl+`), Sidebar (⌘B / Ctrl+B), and Side pane (⌘J / Ctrl+J).
+- 某个快捷键与本地输入法或截图软件撞车：点击「更改」按下顺手的新组合键，通过冲突校验后立刻生效。
+  - A shortcut collides with your IME or screenshot utility—click Change, press a new chord, and it saves immediately once conflict checks pass.
+- 在浏览器（super.openbitfun.com）远程操作电脑时，`⌘N` 和 `⌘W` 被浏览器占用，OpenBitFun 会自动切到 `Alt+N` 与 `Alt+W` 避免误关浏览器标签页。
+  - Controlling your machines from a browser (super.openbitfun.com)? Because browsers reserve `⌘N` and `⌘W`, OpenBitFun automatically uses `Alt+N` and `Alt+W` on web.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 搜索和查看全局、智能体会话、代码编辑器、终端与 Git 等全部快捷键
-  - Search and browse all shortcuts across Global, Agent Session, Code Editor, Terminal, and Git scopes
-  - 说明：按作用域清晰分组展示每一项命令的当前按键与默认按键，支持在分区搜索框按命令名称或键位关键词即时过滤。
-  - Why & how: Lists every known shortcut grouped by scope (Global, Agent Session, Editor Canvas, Code Editor, Terminal, File Tree, Git) with instant search filtering.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 录制新快捷键、实时检测冲突、恢复单项或重置全部键位并点击应用保存
-  - Record new shortcuts, detect conflicts live, revert single bindings or reset all, and click Apply to save
-  - 说明：点击键位进入录制模式并按下组合键（按 `Esc` 取消录制）；若与同作用域命令或系统保留键冲突会实时标红提示。确认无冲突后记得点击“应用”正式保存。
-  - Why & how: Click any binding to record a new key chord (`Esc` cancels recording); overlapping bindings or OS-reserved keys highlight in red immediately. Click Apply when done to persist your edits.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在「偏好设置 → 快捷键」查看全部 10 项核心快捷键及其当前覆盖状态
+  - View all 10 core shell and view shortcuts and your active overrides in Preferences → Shortcuts
+  - 说明：按当前操作系统与运行平台（桌面端或网页端）显示真实修饰键符号，并标注已被浏览器或系统保留的键位。
+  - Why & how: Shows platform-accurate modifier glyphs for desktop and web (including Alt+N / Alt+W web defaults) and highlights any system- or browser-reserved chords.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 录制新快捷键、实时拦截冲突与保留键，立即保存并支持单项还原或全部重置
+  - Record new shortcuts with live conflict and reservation checks, save instantly, or reset bindings
+  - 说明：点击「更改」直接按下物理组合键（按 Esc 取消），冲突或系统/浏览器保留热键会立即提示拦截，合法键位即时生效。
+  - Why & how: Click Change and press a key chord (Esc cancels); conflicting or OS/browser-reserved chords are rejected immediately, while valid chords persist at once.
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“应用与界面 → 输入与交互”并滚动到底部“快捷键”分区（或在设置左上角“搜索设置…”直接搜“快捷键”跳转）
-   Open Settings (⌘, / Ctrl+,), go to Application & Interface → Input & Interaction, and scroll to the Keyboard Shortcuts section at the bottom (or search “Shortcuts” in the top-left Search settings box)
-2. 用分区搜索框找到目标操作，点击右侧键位胶囊后按下新的组合键（按 Esc 可放弃本次录制）
-   Filter for an action, click its keycap badge, and press your desired key combination (`Esc` cancels recording)
-3. 确认列表没有红色冲突提示后，点击“应用”按钮使新键位正式生效
-   Verify no red conflict warnings remain, then click Apply so your new bindings take effect
+1. 打开设置（⌘, / Ctrl+,），在「偏好设置」下点击独立的「快捷键」页面
+   Open Settings (⌘, / Ctrl+,) and choose Shortcuts under Preferences
+2. 找到目标操作并点击右侧「更改」，直接按下新的组合键（按 Esc 放弃录制）
+   Click Change beside any action and press your desired key combination (press Esc to cancel)
+3. 若无冲突且非系统/浏览器保留热键，新快捷键会立即保存生效；需要恢复时点击该行还原图标或顶部「全部重置」
+   Valid non-conflicting bindings save and apply immediately; use the row undo icon or Reset all to restore defaults
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 应用与界面 → 输入与交互（底部“快捷键”分区） / Settings (⌘, / Ctrl+,) → Application & Interface → Input & Interaction (bottom Keyboard Shortcuts section) (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 偏好设置 → 快捷键 / Settings (⌘, / Ctrl+,) → Preferences → Shortcuts (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -67,12 +67,12 @@ Browse and search every shortcut by scope, record custom bindings with live conf
 
 ## 实用贴士 / Good to know
 
-- 改完键位千万别忘了点 **“应用（Apply）”** 按钮！录制过程会先进入待确认草稿区，这样即使不小心按出冲突也不会立刻搞乱当前操作。
-  - Remember to click **Apply** after recording! Recorded edits stage in draft state first so accidental key presses never break your active shortcuts mid-session.
-- 不同作用域之间（例如“终端”内部和“代码编辑器”内部）允许使用相同按键而互不冲突；只有全局快捷键或同一作用域内重名才会被标红拦截。
-  - Shortcuts in separate local scopes (like Terminal vs Code Editor) can safely share the same chord; red conflicts trigger only when Global or same-scope bindings overlap.
-- “切换场景（1–3）”和“切换编辑器标签（1–9）”都是合并组，录一次 `修饰键 + 1` 就会把整串数字键一并改好。
-  - Switch Scene (`1–3`) and Switch Editor Tab (`1–9`) are grouped bindings — record `Modifier + 1` once and the whole number range updates together.
+- 即时生效免保存：录制到合法且无冲突的组合键后会直接写入 `app.keybindings` 并立即生效，不需要再找「应用」按钮。
+  - Instant save: recording any valid, conflict-free keystroke writes immediately to `app.keybindings`—there is no separate Apply step.
+- 系统与浏览器保留键位（如 macOS 的 `⌘Q`/`⌘H`/`⌘M`，Windows/Linux 的 `Alt+F4`/`F11`，或浏览器的 `⌘T`/`⌘R`/`⌘W`）会被自动拦截并给出清晰提示。
+  - OS and browser reserved chords (such as `⌘Q`/`⌘H`/`⌘M` on macOS, `Alt+F4`/`F11` on Windows/Linux, or `⌘T`/`⌘R`/`⌘W` on web) are blocked with a clear notice.
+- 桌面原生菜单还提供打开文件夹（`⌘O / Ctrl+O`）和关闭窗口（`⌘⇧W / Ctrl+Shift+W`）快捷键。
+  - Native desktop menus also expose Open folder (`⌘O / Ctrl+O`) and Close window (`⌘⇧W / Ctrl+Shift+W`).
 
 关联条目 / Related: `setting.application.input`, `setting.application.development`, `feature.terminal`, `feature.files-editor`
 

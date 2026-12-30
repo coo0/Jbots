@@ -69,10 +69,39 @@ pub(super) fn status(
     app_id: &str,
     channel: super::ipc::HostChannel,
 ) -> Result<Vec<PathBuf>, String> {
+    #[cfg(target_env = "ohos")]
+    {
+        let entries = records(data_dir, app_id, channel)?;
+        let ids: Vec<_> = entries
+            .iter()
+            .map(|record| record.launch_id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let active = shortcuts("status", &ids)?;
+        return Ok(entries
+            .iter()
+            .filter(|r| active.contains(&r.launch_id))
+            .map(openbitfun_miniapp_ipc::launcher::launch_path)
+            .collect());
+    }
+    #[cfg(not(target_env = "ohos"))]
     installed_in(
         &applications_directory()?,
         &records(data_dir, app_id, channel)?,
     )
+}
+
+#[cfg(target_env = "ohos")]
+pub(super) fn shortcuts(action: &str, ids: &[&str]) -> Result<Vec<String>, String> {
+    let response = crate::host::ohos::call(
+        serde_json::json!({
+            "op":"miniappShortcut", "action":action, "ids":ids
+        })
+        .to_string(),
+    )?;
+    serde_json::from_str(&response).map_err(|e| e.to_string())
 }
 
 pub(super) fn uninstall(
@@ -80,6 +109,19 @@ pub(super) fn uninstall(
     app_id: &str,
     channel: super::ipc::HostChannel,
 ) -> Result<(), String> {
+    #[cfg(target_env = "ohos")]
+    {
+        let entries = records(data_dir, app_id, channel)?;
+        let ids: Vec<_> = entries
+            .iter()
+            .map(|record| record.launch_id.as_str())
+            .collect();
+        if !ids.is_empty() {
+            shortcuts("remove", &ids)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_env = "ohos"))]
     uninstall_in(
         &applications_directory()?,
         &records(data_dir, app_id, channel)?,

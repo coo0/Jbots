@@ -36,6 +36,14 @@ where
             .add_connector(url)
     }
 
+    /// OpenBitFun members call this before start, when only issuer relays
+    /// are configured. Other EasyTier instances retain their existing policy.
+    pub fn require_relay_token(&self, network: &str, hostname: &str) {
+        if let Some(manual) = &self.manual {
+            manual.require_relay_token(network, hostname);
+        }
+    }
+
     pub fn remove_connector(&self, url: &Url) -> bool {
         self.manual
             .as_ref()

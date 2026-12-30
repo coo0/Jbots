@@ -1,8 +1,9 @@
 import { cleanup, computed, createAnimatedValue, effect, Image, lifecycle, reduceMotion, Scroll, signal, Text, View,
   type AnimatedNode, type ImageProps, type JSX, type ScrollProps, type ScrollRef, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "nsh";
 import { ink, sizeToken, space, TextLabel, token, useAppearance, uiFontWeight } from "./appearance";
-import { desktopWheelLineHeight } from "./motion";
+import { desktopWheelLineHeight, MOTION_EASE_OUT_BEZIER } from "./motion";
 import { cardFrameStyle } from "./surfaces";
+import { resolveTooltipElement } from "./tooltipBubble";
 
 type SurfaceStyle = StyleProp<ViewStyle>;
 
@@ -155,7 +156,8 @@ export function AppearancePreviewCard(props: {
 
 export function NumberBadge(props: { value: number | string; label?: string; style?: SurfaceStyle }) {
   return <View accessibilityLabel={props.label} style={[{ alignSelf: "center", flexShrink: 0, minWidth: 18,
-    minHeight: 18, paddingHorizontal: 5, alignItems: "center", justifyContent: "center", borderRadius: sizeToken("radius.pill"),
+    minHeight: 18, paddingHorizontal: 5, alignItems: "center", justifyContent: "center",
+    borderRadius: sizeToken("radius.xs"), borderCurve: "continuous",
     backgroundColor: token("color.surface.tertiary") }, props.style]}>
     <TextLabel size={11} lineHeight={14} weight="500" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</TextLabel>
   </View>;
@@ -284,7 +286,7 @@ export function RollingText(props: { text: string; transitionKey?: string | numb
     if (reduceMotion()) return;
     offset.set(16);
     fade.set(0);
-    void offset.timing(0, { duration: 210, easing: "linear" });
+    void offset.timing(0, { duration: 210, easing: MOTION_EASE_OUT_BEZIER });
     void fade.timing(1, { duration: 210, easing: "linear" });
   });
   effect(() => {
@@ -324,7 +326,7 @@ export function OverflowText(props: { children: string; title?: string; lines?: 
   const fade = () => (props.lines ?? 1) === 1 && props.overflowStyle === "fade";
   const overflows = () => available() > 0 && natural() > available() + 1;
   const marquee = () => (props.behavior ?? "marquee") === "marquee" && (props.lines ?? 1) === 1;
-  return <View testID={props.testID} tooltip={(props.title ?? (hovered() && overflows() ? props.children : "")) || undefined}
+  return <View testID={props.testID} tooltip={resolveTooltipElement((props.title ?? (hovered() && overflows() ? props.children : "")) || undefined)}
     onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
     onLayout={event => available.set(event.bounds.size.width)}
     style={[{ minWidth: 0, flexShrink: 1, overflow: "hidden",

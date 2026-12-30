@@ -1,7 +1,7 @@
-import { computed, List, Text, View, type JSX, type ViewRef } from "nsh";
-import { compactLayout, layout, palette, radii, space, textStyle, uiFontWeight } from "../theme";
-import { pressTransition } from "./motion";
-import { focusRingStyle, resolveTooltip, SkeletonBlock } from "./primitives";
+import { computed, List, Text, untracked, View, type JSX, type ViewRef } from "nsh";
+import { compactLayout, layout, palette, space, textStyle, uiFontWeight } from "../theme";
+import { createGroupEntrance, pressTransition } from "./motion";
+import { focusRingStyle, resolveTooltip } from "./primitives";
 import { InsetDivider, InsetGroup } from "./studio";
 
 const leadingSize = space.x3l;
@@ -12,18 +12,24 @@ export function ResourceList<T>(props: {
   items: readonly T[];
   keyOf: (item: T) => string;
   accessibilityLabel?: string;
+  /** The scene's own entrance, when the list leaves and comes back while the scene stays: it plays once. */
+  enter?: ReturnType<typeof createGroupEntrance>;
   children: (item: () => T) => JSX.Element;
 }) {
+  const enter = untracked(() => props.enter) ?? createGroupEntrance();
   return (
     <InsetGroup accessibilityLabel={props.accessibilityLabel} style={{ width: "100%", minWidth: 0 }}>
       <List<T> viewport="parent" each={props.items} keyExtractor={props.keyOf}
         estimatedItemSize={layout.settingsRowMinHeight}>
-        {(item, index) => (
-          <View style={{ position: "relative", minWidth: 0 }}>
-            <If when={index() > 0}><InsetDivider inset={textInset} /></If>
-            {props.children(item)}
-          </View>
-        )}
+        {(item, index) => {
+          const motion = enter(untracked(index));
+          return (
+            <View style={[{ position: "relative", minWidth: 0 }, motion?.style]}>
+              <If when={index() > 0}><InsetDivider inset={textInset} /></If>
+              {props.children(item)}
+            </View>
+          );
+        }}
       </List>
     </InsetGroup>
   );
@@ -96,10 +102,4 @@ export function ResourceRow(props: {
       {props.actions}
     </View>
   );
-}
-
-export function ResourceSkeleton() {
-  return <View accessibilityLabel="gallery-skeleton" style={{ gap: space.md }}>
-    <Each of={[0, 1, 2, 3]}>{() => <SkeletonBlock height={layout.settingsRowMinHeight} borderRadius={radii.md} />}</Each>
-  </View>;
 }

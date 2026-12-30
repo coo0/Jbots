@@ -336,25 +336,42 @@ impl FfiBackend {
                 };
                 // A panicking handler fails its own task, not this one.
                 let started = Instant::now();
-                let outcome = if structured_errors && command == "fleet_call" {
-                    let called = command.clone();
-                    tokio::spawn(async move {
+                use crate::api::jbots_usage_api::{LIST_COMMAND, SETTINGS_COMMAND};
+
+                let local_provenance = if crate::jbots::enabled() {
+                    match command.as_str() {
+                        "download_update"
+                        | "install_pending_update"
+                        | "cancel_app_update_download"
+                        | SETTINGS_COMMAND
+                        | LIST_COMMAND => Some(command.clone()),
+                        // An inline list inherits the FFI scope; a forwarded
+                        // call runs in a separate OBP task on its owner.
+                        "fleet_call"
+                            if args.pointer("/request/command").and_then(Value::as_str)
+                                == Some(LIST_COMMAND) =>
+                        {
+                            Some(LIST_COMMAND.to_owned())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let called = command.clone();
+                let dispatch = async move {
+                    if structured_errors && called == "fleet_call" {
                         openbitfun_obp::server::dispatch_rpc(&service, called, args)
                             .await
                             .map_err(|error| error.into_native_error())
-                    })
-                } else if crate::jbots::enabled()
-                    && matches!(
-                        command.as_str(),
-                        "download_update" | "install_pending_update" | "cancel_app_update_download"
-                    )
-                {
-                    tokio::spawn(SHELL_COMMAND.scope(
-                        command.clone(),
-                        service.dispatch_owned(command.clone(), args),
-                    ))
+                    } else {
+                        service.dispatch_owned(called, args).await
+                    }
+                };
+                let outcome = if let Some(provenance) = local_provenance {
+                    tokio::spawn(SHELL_COMMAND.scope(provenance, dispatch))
                 } else {
-                    tokio::spawn(service.dispatch_owned(command.clone(), args))
+                    tokio::spawn(dispatch)
                 }
                 .await;
                 let elapsed = started.elapsed();

@@ -78,7 +78,7 @@ Open local folders or remote environments as workspaces, and use each project’
 4. 在「项目资源」顶部按需为该项目指定专属的主力模型、快速模型和默认模式，或添加关联目录与项目级权限规则
    In Project Resources, optionally set per-project Primary/Fast models and default mode, link related directories, or add project permission rules
 
-入口 / Entry: 左侧边栏「会话」标题右侧的「+」按钮；或悬停项目行点击「项目资源」图标与文件夹图标 / Click + beside Sessions in the left sidebar, or hover a project row for its Project Resources and Open directory icons (`⌘K → 打开项目 / 新建项目`)
+入口 / Entry: 左侧边栏工作区旁「+」（打开项目 / 新建项目），或悬停项目行打开「项目资源」与工作区文件（桌面菜单 ⌘O / Ctrl+O） / Click + in the left sidebar to open or create a project, hover a project row for Project Resources and files, or press ⌘O / Ctrl+O (`⌘O / Ctrl+O`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

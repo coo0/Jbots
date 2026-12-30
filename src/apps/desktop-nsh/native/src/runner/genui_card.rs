@@ -63,10 +63,11 @@ fn kit_factory() -> &'static str {
 
 /// Limits of a card's VM: smaller than an embedded app's, a card is a widget.
 fn card_limits() -> Limits {
-    let mut limits = Limits::default();
-    limits.memory_bytes = 64 << 20;
-    limits.max_nodes = 20_000;
-    limits
+    Limits {
+        memory_bytes: 64 << 20,
+        max_nodes: 20_000,
+        ..Limits::default()
+    }
 }
 
 /// Storage that lives as long as the card's engine.
@@ -133,12 +134,14 @@ impl Card {
             ..AppOptions::default()
         };
         let view = AppView::new(mtm, options);
-        // A card cannot nest cards (the runner registers this component on
-        // every view it makes, the card's included).
-        view.register_component(
-            COMPONENT,
-            Rc::new(|_| Box::new(Empty::new()) as Box<dyn NativeComponent>),
-        );
+        // A card cannot nest cards or offer files of this device (the runner
+        // registers its components on every view it makes, the card's included).
+        for name in [COMPONENT, crate::file_drag::COMPONENT] {
+            view.register_component(
+                name,
+                Rc::new(|_| Box::new(Empty::new()) as Box<dyn NativeComponent>),
+            );
+        }
         let host = view.host();
         for name in [
             "genui.ask",

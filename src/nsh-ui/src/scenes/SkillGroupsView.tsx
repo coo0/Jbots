@@ -180,7 +180,8 @@ export function SkillGroupsView(props: { search: string }) {
       },
       {
         id: "delete", label: tr("skills.groups.delete"), icon: "trash", danger: true, separator: true, confirmDelete: true,
-        accessibilityLabel: "skill-group-delete", confirmLabel: tr("common.delete"), confirmAccessibilityLabel: "skill-group-delete-confirm",
+        accessibilityLabel: "skill-group-delete", confirmLabel: tr("skills.groups.delete"),
+        confirmMessage: tr("skills.groups.deleteConfirm", { name: row.label }), confirmAccessibilityLabel: "skill-group-delete-confirm",
         onSelect: () => mutateFromRow(groups => deleteUserSkillGroup(groups, original)),
       },
     ];

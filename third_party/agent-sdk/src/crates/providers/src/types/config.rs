@@ -1,3 +1,4 @@
+use obf_agent_core::types::ai::opencode;
 pub use obf_agent_core::types::{
     AIConfig, ModelRequestContext, ProxyConfig, ReasoningPresetAction, ReasoningPresetDescriptor,
 };
@@ -54,6 +55,10 @@ pub fn resolve_request_url(base_url: &str, provider: &str, model_name: &str) -> 
 
     if let Some(stripped) = trimmed.strip_suffix('#') {
         return stripped.trim_end_matches('/').to_string();
+    }
+
+    if let Some(route) = opencode::resolve(&trimmed, provider) {
+        return route.request_url;
     }
 
     match provider.trim().to_ascii_lowercase().as_str() {

@@ -315,6 +315,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("get_session_usage_report", NativeCommandSupport::Native),
     ("get_settings_schema", NativeCommandSupport::Native),
     ("get_skill_configs", NativeCommandSupport::Native),
+    ("get_skill_market_settings", NativeCommandSupport::Native),
     ("get_snapshot_sessions", NativeCommandSupport::Native),
     ("get_snapshot_system_stats", NativeCommandSupport::Native),
     ("get_startup_native_trace", NativeCommandSupport::Native),
@@ -355,6 +356,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("git_get_status", NativeCommandSupport::Native),
     ("git_get_tracked_change_count", NativeCommandSupport::Native),
     ("git_is_repository", NativeCommandSupport::Native),
+    ("git_list_workspace_repositories", NativeCommandSupport::Native),
     ("git_list_worktrees", NativeCommandSupport::Native),
     ("git_pull", NativeCommandSupport::Native),
     ("git_push", NativeCommandSupport::Native),
@@ -393,6 +395,8 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("install_acp_client_cli", NativeCommandSupport::Native),
     ("install_pending_update", NativeCommandSupport::Adapter),
     ("interrupt_dialog_turn", NativeCommandSupport::Native),
+    ("jbots_usage_list", NativeCommandSupport::Native),
+    ("jbots_usage_settings", NativeCommandSupport::Native),
     ("launch_review", NativeCommandSupport::Native),
     ("launch_review_remediation", NativeCommandSupport::Native),
     ("list_agent_companion_pets", NativeCommandSupport::Native),
@@ -401,6 +405,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("list_archived_sessions", NativeCommandSupport::Native),
     ("list_background_command_activities", NativeCommandSupport::Native),
     ("list_cron_jobs", NativeCommandSupport::Native),
+    ("list_device_archived_sessions", NativeCommandSupport::Native),
     ("list_directory_files", NativeCommandSupport::Native),
     ("list_manageable_subagents", NativeCommandSupport::Native),
     ("list_mcp_prompts", NativeCommandSupport::Native),
@@ -495,6 +500,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("open_workspace", NativeCommandSupport::Native),
     ("paste_controller_files", NativeCommandSupport::Native),
     ("paste_files", NativeCommandSupport::Native),
+    ("permission_guide", NativeCommandSupport::Native),
     ("plan_external_hook_import_command", NativeCommandSupport::Native),
     ("plan_external_mcp_import_command", NativeCommandSupport::Native),
     ("predownload_acp_client_adapter", NativeCommandSupport::Native),
@@ -538,6 +544,16 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("remote_connect_weixin_qr_poll", NativeCommandSupport::Native),
     ("remote_connect_weixin_qr_start", NativeCommandSupport::Native),
     ("remote_create_dir", NativeCommandSupport::Native),
+    ("remote_desktop_capabilities", NativeCommandSupport::Native),
+    ("remote_desktop_close", NativeCommandSupport::Native),
+    ("remote_desktop_control", NativeCommandSupport::Native),
+    ("remote_desktop_host_status", NativeCommandSupport::Native),
+    ("remote_desktop_local_setup", NativeCommandSupport::Native),
+    ("remote_desktop_local_viewer_close", NativeCommandSupport::Native),
+    ("remote_desktop_local_viewer_open", NativeCommandSupport::Native),
+    ("remote_desktop_open", NativeCommandSupport::Native),
+    ("remote_desktop_set_unlock", NativeCommandSupport::Native),
+    ("remote_desktop_unlock_status", NativeCommandSupport::Native),
     ("remote_download_to_local_path", NativeCommandSupport::Native),
     ("remote_execute", NativeCommandSupport::Native),
     ("remote_exists", NativeCommandSupport::Native),
@@ -556,6 +572,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("remove_project_permission_grant", NativeCommandSupport::Native),
     ("remove_recent_workspace", NativeCommandSupport::Native),
     ("rename_file", NativeCommandSupport::Native),
+    ("render_session_html", NativeCommandSupport::Native),
     ("render_session_markdown", NativeCommandSupport::Native),
     ("reorder_opened_workspaces", NativeCommandSupport::Native),
     ("replace_mode_skill_selection", NativeCommandSupport::Native),
@@ -657,6 +674,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("set_primary_assistant_workspace", NativeCommandSupport::Native),
     ("set_session_memory_mode", NativeCommandSupport::Native),
     ("set_session_thread_goal_status", NativeCommandSupport::Native),
+    ("set_skill_market_sources", NativeCommandSupport::Native),
     ("set_subagent_timeout", NativeCommandSupport::Native),
     ("set_superagent_settings", NativeCommandSupport::Native),
     ("set_task_model", NativeCommandSupport::Native),
@@ -1068,6 +1086,7 @@ pub(super) fn dispatch<'a>(
         "get_session_usage_report" => command_get_session_usage_report(host, args),
         "get_settings_schema" => command_get_settings_schema(host, args),
         "get_skill_configs" => command_get_skill_configs(host, args),
+        "get_skill_market_settings" => command_get_skill_market_settings(host, args),
         "get_snapshot_sessions" => command_get_snapshot_sessions(host, args),
         "get_snapshot_system_stats" => command_get_snapshot_system_stats(host, args),
         "get_startup_native_trace" => command_get_startup_native_trace(host, args),
@@ -1108,6 +1127,7 @@ pub(super) fn dispatch<'a>(
         "git_get_status" => command_git_get_status(host, args),
         "git_get_tracked_change_count" => command_git_get_tracked_change_count(host, args),
         "git_is_repository" => command_git_is_repository(host, args),
+        "git_list_workspace_repositories" => command_git_list_workspace_repositories(host, args),
         "git_list_worktrees" => command_git_list_worktrees(host, args),
         "git_pull" => command_git_pull(host, args),
         "git_push" => command_git_push(host, args),
@@ -1146,6 +1166,8 @@ pub(super) fn dispatch<'a>(
         "install_acp_client_cli" => command_install_acp_client_cli(host, args),
         "install_pending_update" => super::native_commands::install_pending_update(host, args),
         "interrupt_dialog_turn" => command_interrupt_dialog_turn(host, args),
+        "jbots_usage_list" => command_jbots_usage_list(host, args),
+        "jbots_usage_settings" => command_jbots_usage_settings(host, args),
         "launch_review" => command_launch_review(host, args),
         "launch_review_remediation" => command_launch_review_remediation(host, args),
         "list_agent_companion_pets" => command_list_agent_companion_pets(host, args),
@@ -1154,6 +1176,7 @@ pub(super) fn dispatch<'a>(
         "list_archived_sessions" => command_list_archived_sessions(host, args),
         "list_background_command_activities" => command_list_background_command_activities(host, args),
         "list_cron_jobs" => command_list_cron_jobs(host, args),
+        "list_device_archived_sessions" => command_list_device_archived_sessions(host, args),
         "list_directory_files" => command_list_directory_files(host, args),
         "list_manageable_subagents" => command_list_manageable_subagents(host, args),
         "list_mcp_prompts" => command_list_mcp_prompts(host, args),
@@ -1248,6 +1271,7 @@ pub(super) fn dispatch<'a>(
         "open_workspace" => command_open_workspace(host, args),
         "paste_controller_files" => command_paste_controller_files(host, args),
         "paste_files" => command_paste_files(host, args),
+        "permission_guide" => command_permission_guide(host, args),
         "plan_external_hook_import_command" => command_plan_external_hook_import_command(host, args),
         "plan_external_mcp_import_command" => command_plan_external_mcp_import_command(host, args),
         "predownload_acp_client_adapter" => command_predownload_acp_client_adapter(host, args),
@@ -1291,6 +1315,16 @@ pub(super) fn dispatch<'a>(
         "remote_connect_weixin_qr_poll" => command_remote_connect_weixin_qr_poll(host, args),
         "remote_connect_weixin_qr_start" => command_remote_connect_weixin_qr_start(host, args),
         "remote_create_dir" => command_remote_create_dir(host, args),
+        "remote_desktop_capabilities" => command_remote_desktop_capabilities(host, args),
+        "remote_desktop_close" => command_remote_desktop_close(host, args),
+        "remote_desktop_control" => command_remote_desktop_control(host, args),
+        "remote_desktop_host_status" => command_remote_desktop_host_status(host, args),
+        "remote_desktop_local_setup" => command_remote_desktop_local_setup(host, args),
+        "remote_desktop_local_viewer_close" => command_remote_desktop_local_viewer_close(host, args),
+        "remote_desktop_local_viewer_open" => command_remote_desktop_local_viewer_open(host, args),
+        "remote_desktop_open" => command_remote_desktop_open(host, args),
+        "remote_desktop_set_unlock" => command_remote_desktop_set_unlock(host, args),
+        "remote_desktop_unlock_status" => command_remote_desktop_unlock_status(host, args),
         "remote_download_to_local_path" => command_remote_download_to_local_path(host, args),
         "remote_execute" => command_remote_execute(host, args),
         "remote_exists" => command_remote_exists(host, args),
@@ -1309,6 +1343,7 @@ pub(super) fn dispatch<'a>(
         "remove_project_permission_grant" => command_remove_project_permission_grant(host, args),
         "remove_recent_workspace" => command_remove_recent_workspace(host, args),
         "rename_file" => command_rename_file(host, args),
+        "render_session_html" => command_render_session_html(host, args),
         "render_session_markdown" => command_render_session_markdown(host, args),
         "reorder_opened_workspaces" => command_reorder_opened_workspaces(host, args),
         "replace_mode_skill_selection" => command_replace_mode_skill_selection(host, args),
@@ -1410,6 +1445,7 @@ pub(super) fn dispatch<'a>(
         "set_primary_assistant_workspace" => command_set_primary_assistant_workspace(host, args),
         "set_session_memory_mode" => command_set_session_memory_mode(host, args),
         "set_session_thread_goal_status" => command_set_session_thread_goal_status(host, args),
+        "set_skill_market_sources" => command_set_skill_market_sources(host, args),
         "set_subagent_timeout" => command_set_subagent_timeout(host, args),
         "set_superagent_settings" => command_set_superagent_settings(host, args),
         "set_task_model" => command_set_task_model(host, args),
@@ -4467,6 +4503,17 @@ fn command_get_skill_configs(host: &Arc<NativeHost>, args: Value) -> DispatchFut
 }
 
 #[inline(never)]
+fn command_get_skill_market_settings(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::get_skill_market_settings(
+            host.command_state("get_skill_market_settings")?,
+            arg(&args, "request", "get_skill_market_settings")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_get_snapshot_sessions(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::get_snapshot_sessions(
@@ -4825,6 +4872,7 @@ fn command_git_get_graph(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<
             host.command_state("git_get_graph")?,
             arg(&args, "repositoryPath", "git_get_graph")?,
             arg(&args, "workspaceId", "git_get_graph")?,
+            arg(&args, "repositoryId", "git_get_graph")?,
             arg(&args, "maxCount", "git_get_graph")?,
             arg(&args, "branchName", "git_get_graph")?,
         ).await;
@@ -4895,6 +4943,17 @@ fn command_git_is_repository(host: &Arc<NativeHost>, args: Value) -> DispatchFut
             host.command_state("git_is_repository")?,
             host.command_state("git_is_repository")?,
             arg(&args, "request", "git_is_repository")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_list_workspace_repositories(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_list_workspace_repositories(
+            host.command_state("git_list_workspace_repositories")?,
+            arg(&args, "request", "git_list_workspace_repositories")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -5268,6 +5327,29 @@ fn command_interrupt_dialog_turn(host: &Arc<NativeHost>, args: Value) -> Dispatc
 }
 
 #[inline(never)]
+fn command_jbots_usage_list(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::jbots_usage_api::jbots_usage_list(
+            host.command_state("jbots_usage_list")?,
+            arg(&args, "request", "jbots_usage_list")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_jbots_usage_settings(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::jbots_usage_api::jbots_usage_settings(
+            HostHandle::new(Arc::clone(host)),
+            host.command_state("jbots_usage_settings")?,
+            arg(&args, "request", "jbots_usage_settings")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_launch_review(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::api::review_launch_api::launch_review(
@@ -5353,6 +5435,18 @@ fn command_list_cron_jobs(host: &Arc<NativeHost>, args: Value) -> DispatchFuture
     Box::pin(async move {
         let result = crate::list_cron_jobs(
             arg(&args, "request", "list_cron_jobs")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_list_device_archived_sessions(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::list_device_archived_sessions(
+            arg(&args, "request", "list_device_archived_sessions")?,
+            host.command_state("list_device_archived_sessions")?,
+            host.command_state("list_device_archived_sessions")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -6329,7 +6423,18 @@ fn command_paste_controller_files(host: &Arc<NativeHost>, args: Value) -> Dispat
 fn command_paste_files(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::paste_files(
+            HostHandle::new(Arc::clone(host)),
             arg(&args, "request", "paste_files")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_permission_guide(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::permission_guide_api::permission_guide(
+            arg(&args, "request", "permission_guide")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -6766,6 +6871,102 @@ fn command_remote_create_dir(host: &Arc<NativeHost>, args: Value) -> DispatchFut
 }
 
 #[inline(never)]
+fn command_remote_desktop_capabilities(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_capabilities(
+            arg(&args, "request", "remote_desktop_capabilities")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_close(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_close(
+            arg(&args, "request", "remote_desktop_close")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_control(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_control(
+            arg(&args, "request", "remote_desktop_control")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_host_status(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_host_status().await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_local_setup(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_local_setup(
+            arg(&args, "request", "remote_desktop_local_setup")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_local_viewer_close(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_local_viewer_close(
+            arg(&args, "request", "remote_desktop_local_viewer_close")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_local_viewer_open(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_local_viewer_open(
+            arg(&args, "request", "remote_desktop_local_viewer_open")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_open(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_open(
+            arg(&args, "request", "remote_desktop_open")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_set_unlock(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_set_unlock(
+            arg(&args, "request", "remote_desktop_set_unlock")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_remote_desktop_unlock_status(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::remote_desktop_api::remote_desktop_unlock_status().await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_remote_download_to_local_path(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::api::ssh_api::remote_download_to_local_path(
@@ -6982,6 +7183,17 @@ fn command_rename_file(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_
         let result = crate::rename_file(
             host.command_state("rename_file")?,
             arg(&args, "request", "rename_file")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_render_session_html(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::render_session_html(
+            arg(&args, "request", "render_session_html")?,
+            host.command_state("render_session_html")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -8054,6 +8266,17 @@ fn command_set_session_thread_goal_status(host: &Arc<NativeHost>, args: Value) -
         let result = crate::api::agentic_api::set_session_thread_goal_status(
             host.command_state("set_session_thread_goal_status")?,
             arg(&args, "request", "set_session_thread_goal_status")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_set_skill_market_sources(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::set_skill_market_sources(
+            host.command_state("set_skill_market_sources")?,
+            arg(&args, "request", "set_skill_market_sources")?,
         ).await;
         CommandResponse(result).finish()
     })

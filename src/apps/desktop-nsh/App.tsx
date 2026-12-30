@@ -7,4 +7,5 @@
 import "./src/nativeTransport";
 import "./src/documentRenderers";
 import "./src/nativeCards";
+import "./src/fileDrag";
 import "../../nsh-ui/App";

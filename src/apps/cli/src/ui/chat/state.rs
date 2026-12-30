@@ -298,6 +298,7 @@ pub(crate) struct ChatView {
     pending_skill_action: Option<SkillSelectorAction>,
     /// Pending Agent entry action from mouse click (consumed by caller)
     pending_agent_action: Option<AgentSelectorAction>,
+    pending_session_switch: Option<String>,
     /// Pending subagent selector action from mouse click (consumed by caller)
     pending_subagent_action: Option<SubagentSelectorAction>,
 
@@ -398,6 +399,7 @@ impl ChatView {
             pending_mcp_toggle: None,
             pending_skill_action: None,
             pending_agent_action: None,
+            pending_session_switch: None,
             pending_subagent_action: None,
             pending_theme_preview: None,
             theme_preview_original: None,

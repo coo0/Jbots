@@ -321,7 +321,17 @@ impl FileSystemService {
         self.file_operation_service.copy_file(from, to).await
     }
 
-    /// Moves a file.
+    /// Creates only when no directory entry occupies the supplied path.
+    pub async fn create_empty_file(&self, path: &str) -> FileSystemResult<()> {
+        self.file_operation_service.create_empty_file(path).await
+    }
+
+    #[cfg(feature = "workspace-runtime")]
+    pub async fn rename_new(&self, from: &str, to: &str) -> FileSystemResult<()> {
+        self.file_operation_service.rename_new(from, to).await
+    }
+
+    /// Moves a file. For explorer renames use the exclusive rename operation.
     pub async fn move_file(&self, from: &str, to: &str) -> FileSystemResult<()> {
         self.file_operation_service.move_file(from, to).await
     }

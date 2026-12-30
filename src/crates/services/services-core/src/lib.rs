@@ -5,6 +5,43 @@
 
 #[path = "../../../../../third_party/agent-sdk/src/crates/runtime/src/local/bounded_fs.rs"]
 pub mod bounded_fs;
+/// Stage applications do not have a per-user Unix home or an executable
+/// directory containing the shipped assets.
+#[cfg(target_env = "ohos")]
+pub mod ohos {
+    use std::{path::PathBuf, sync::OnceLock};
+
+    pub struct Directories {
+        pub files: PathBuf,
+        pub resources: PathBuf,
+        pub temp: PathBuf,
+    }
+
+    pub static DIRECTORIES: OnceLock<Directories> = OnceLock::new();
+
+    /// Stage profiles and their credential vault must share one sandbox root.
+    pub fn user_config_root(namespace: &str) -> Option<PathBuf> {
+        DIRECTORIES
+            .get()
+            .map(|dirs| dirs.files.join(".config").join(namespace))
+    }
+
+    /// Only a Stage host can provide the system actions that require a UIAbility.
+    pub enum SystemAction<'a> {
+        OpenApp(&'a str),
+        OpenUrl(&'a str),
+        OpenFile {
+            path: &'a str,
+            directory: bool,
+            app: Option<&'a str>,
+        },
+        ClipboardRead,
+        ClipboardWrite(&'a str),
+    }
+
+    pub static SYSTEM_ACTION: OnceLock<fn(SystemAction<'_>) -> Result<String, String>> =
+        OnceLock::new();
+}
 #[cfg(feature = "coordination-store")]
 pub mod coordination_persistence;
 #[cfg(feature = "credential-vault")]

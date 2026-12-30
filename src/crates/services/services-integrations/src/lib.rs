@@ -5,6 +5,7 @@
 
 #[cfg(any(
     feature = "account-identity",
+    feature = "jbots-usage",
     feature = "browser-control",
     feature = "mcp",
     feature = "miniapp-market",
@@ -22,6 +23,7 @@ pub(crate) fn reqwest_client_builder() -> reqwest::ClientBuilder {
 
 #[cfg(any(
     feature = "account-identity",
+    feature = "jbots-usage",
     feature = "browser-control",
     feature = "mcp",
     feature = "miniapp-market",
@@ -72,6 +74,9 @@ pub(crate) fn reqwest_client() -> reqwest::Client {
     build_reqwest_client(|builder| builder)
         .expect("HTTP client initialization with bundled TLS roots failed")
 }
+
+#[cfg(feature = "jbots-usage")]
+pub mod jbots_usage;
 
 #[cfg(feature = "browser-control")]
 pub mod browser_control;

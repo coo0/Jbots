@@ -19,40 +19,15 @@ const CHANNELS = {
   },
 };
 
-export function isV2Beta(version) {
-  return /^2\.0\.0-beta\.[1-9]\d*$/.test(version);
+// Like the first Preview, this exact candidate follows GitHub Latest.
+export const PREVIEW_VERSION = '2.0.0-preview.2';
+
+export function isDesktopRecoveryTag(tag) {
+  return tag === `v${PREVIEW_VERSION}` || /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag);
 }
 
-export const PREVIEW_VERSION = '2.0.0-preview';
-
-export function supportsPortableDesktop(version) {
-  return isV2Beta(version) || version === PREVIEW_VERSION;
-}
-
-export function desktopReleaseBranch(tag) {
-  if (tag === `v${PREVIEW_VERSION}`) return 'release/2.0.0-preview';
-  return isV2Beta(tag.replace(/^v/, '')) ? '2.0.0-beta-prerelease' : 'main';
-}
-
-export function isDesktopReleaseRun(event, tag) {
-  return ['workflow_dispatch', 'release'].includes(event) ||
-    (event === 'push' && tag.startsWith('v') && isV2Beta(tag.slice(1)));
-}
-
-export function resolveReleaseChannel(value = 'stable', version = '') {
+export function resolveReleaseChannel(value = 'stable') {
   const channel = String(value || 'stable').trim().toLowerCase();
-  if (channel === 'beta' && isV2Beta(version)) {
-    // Publishing the bridge and checking for its successor use different tags.
-    const feed = version === '2.0.0-beta.6' ? 'preview' : 'beta';
-    return {
-      channel,
-      updaterTag: `channel-v2-${feed}`,
-      primaryUpdaterEndpoint:
-        `https://github.com/openBitFun/OpenBitFun/releases/download/channel-v2-${feed}/latest-v1.json`,
-      fallbackUpdaterEndpoint: `https://openbitfun.com/release/v2/${feed}/latest-v1.json`,
-      githubChannelTag: 'channel-v2-beta',
-    };
-  }
   const config = CHANNELS[channel];
   if (!config) {
     throw new Error(

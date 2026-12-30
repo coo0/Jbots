@@ -140,13 +140,14 @@ impl RuntimeContextNeeds {
 
     pub fn cache_key_suffix(self) -> String {
         format!(
-            "ws:{}|ec:{}|ex:{}|cu:{}|ch:{}|mb:{}",
+            "ws:{}|ec:{}|ex:{}|cu:{}|ch:{}|mb:{}|wb:{}",
             u8::from(self.workspace_tools),
             u8::from(self.exec_command),
             u8::from(self.exec_control),
             u8::from(self.computer_use),
             u8::from(self.control_hub),
             u8::from(self.miniapp_browser),
+            u8::from(self.whiteboard),
         )
     }
 }
@@ -198,7 +199,7 @@ pub fn render_runtime_context_reminder(facts: &RuntimeContextFacts) -> Option<St
                 remote.kernel_name.replace('"', "'")
             ));
             workspace_lines.push("- Path conventions for workspace operations: POSIX paths with forward slashes and Unix shell syntax. Do not use PowerShell, `cmd.exe`, or Windows-style paths for remote workspace operations.".to_string());
-            workspace_lines.push("- This session operates on the remote SSH host only. Local filesystem, local terminal, and local OS operations are not accessible. For tasks requiring local execution (e.g. editing the local Mac's ~/.ssh/config), provide the user with commands to run on their local machine.".to_string());
+            workspace_lines.push("- Direct file and shell tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `ExecCommand`) in this session run on the remote SSH host rather than the local client machine. For tasks targeting local workspaces or other account devices, use `ListWorkspaces` + `SessionControl` or `OpenBitFunControl` (`feature.fleet`) when available; otherwise provide the user with commands to run locally.".to_string());
         } else {
             workspace_lines.push(
                 "- Workspace file and shell tools operate on the local filesystem.".to_string(),

@@ -26,17 +26,21 @@ use log::{debug, warn};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use openbitfun_events::EventEmitter;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
 use super::types::GitStatus;
-use crate::file_watch::{get_global_file_watch_service, FileWatchEvent};
+use crate::file_watch::{get_global_file_watch_service, FileWatchEvent, FileWatchEventKind};
 
 /// Event carrying [`GitStatusChanged`].
 pub const GIT_STATUS_CHANGED_EVENT: &str = "git://status-changed";
+
+/// Content can change without changing porcelain status (M -> M). Keep that
+/// notification small and separate so old clients never receive a partial status.
+const GIT_DIFF_INVALIDATED_EVENT: &str = "git://diff-invalidated";
 
 /// Quiet period after the last change before the status is re-read.
 const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -68,7 +72,7 @@ pub struct GitStatusWatchTarget {
 pub struct GitStatusChanged {
     pub workspace_id: String,
     pub repository_path: String,
-    /// Increases by one per published change of this repository's status.
+    /// Monotonic across both status and diff notifications for this repository.
     pub revision: u64,
     pub status: GitStatus,
     /// `watch`, `poll` or `operation`.
@@ -246,10 +250,64 @@ impl GitStatusMonitor {
     }
 }
 
-/// Whether a working-tree path change can affect `git status` of `root`.
-fn affects_worktree(root: &Path, path: &str) -> bool {
-    let path = Path::new(path);
-    path.starts_with(root)
+/// Collect repository-relative paths across the whole debounce window. A
+/// checkout, missed batches or a poll may require invalidating any selection.
+/// Never walk the worktree or read blobs to compute a content fingerprint.
+#[derive(Default)]
+struct DiffImpact {
+    paths: BTreeSet<String>,
+    all: bool,
+}
+
+impl DiffImpact {
+    fn record(&mut self, root: &Path, events: &[FileWatchEvent]) -> bool {
+        let mut matched = false;
+        let mut add = |path: &str| {
+            let Ok(relative) = Path::new(path).strip_prefix(root) else {
+                return;
+            };
+            matched = true;
+            if self.all {
+                return;
+            }
+            if relative.as_os_str().is_empty() || self.paths.len() >= 128 {
+                self.all = true;
+                return;
+            }
+            let path = relative.to_string_lossy();
+            #[cfg(windows)]
+            let path = path.replace('\\', "/");
+            self.paths.insert(path.to_string());
+        };
+        for event in events {
+            add(&event.path);
+            if let FileWatchEventKind::Rename { from, to } = &event.kind {
+                add(from);
+                add(to);
+            }
+        }
+        matched
+    }
+
+    /// Forward only names already visible in Git status. In particular,
+    /// ignored files and edits in another nested checkout stay private.
+    fn affected(&self, status: &GitStatus) -> Vec<&str> {
+        let mut result = Vec::new();
+        if !self.all && !self.paths.is_empty() {
+            for path in status
+                .unstaged
+                .iter()
+                .map(|file| &file.path)
+                .chain(&status.untracked)
+                .chain(&status.conflicts)
+            {
+                if let Some(name) = self.paths.get(path) {
+                    result.push(name.as_str());
+                }
+            }
+        }
+        result
+    }
 }
 
 /// Whether a change under the Git directory can affect `git status`.
@@ -296,7 +354,8 @@ fn watch_git_metadata(
         std::fs::canonicalize(repo.commondir()).unwrap_or_else(|_| repo.commondir().to_path_buf());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event {
-            if event.paths.iter().any(|path| affects_git_metadata(path)) {
+            if !event.kind.is_access() && event.paths.iter().any(|path| affects_git_metadata(path))
+            {
                 let _ = changes.send("watch");
             }
         }
@@ -327,6 +386,7 @@ async fn publish(
     state: &Arc<tokio::sync::Mutex<RepoState>>,
     emitter: &Emitter,
     cause: &'static str,
+    impact: DiffImpact,
 ) {
     let status = match reader.read_status().await {
         Ok(status) => status,
@@ -339,14 +399,22 @@ async fn publish(
         }
     };
     let fingerprint = Some(status.fingerprint_u64());
-    let revision = {
+    let paths = impact.affected(&status);
+    let invalidate = !paths.is_empty()
+        || (impact.all
+            && !(status.staged.is_empty()
+                && status.unstaged.is_empty()
+                && status.untracked.is_empty()
+                && status.conflicts.is_empty()));
+    let (revision, status_changed) = {
         let mut state = state.lock().await;
-        if state.last == fingerprint {
+        let changed = state.last != fingerprint;
+        if !changed && !invalidate {
             return;
         }
         state.last = fingerprint;
         state.revision += 1;
-        state.revision
+        (state.revision, changed)
     };
     let emitter = emitter
         .read()
@@ -355,6 +423,18 @@ async fn publish(
     let Some(emitter) = emitter else {
         return;
     };
+    if !status_changed {
+        let payload = serde_json::json!({
+            "workspaceId": target.workspace_id,
+            "repositoryPath": target.repository_path,
+            "revision": revision,
+            "paths": (!impact.all).then_some(paths),
+        });
+        if let Err(error) = emitter.emit(GIT_DIFF_INVALIDATED_EVENT, payload).await {
+            warn!("Failed to emit {GIT_DIFF_INVALIDATED_EVENT}: {error}");
+        }
+        return;
+    }
     let payload = GitStatusChanged {
         workspace_id: target.workspace_id.clone(),
         repository_path: target.repository_path.clone(),
@@ -393,63 +473,72 @@ async fn run_repo(
         None => None,
     };
     drop(metadata_sender);
-    if root.is_some() {
-        // Starting a native watch can take a moment; whatever changed while it
-        // started is published now instead of waiting for the next change.
-        publish(&target, &reader, &state, &emitter, "watch").await;
-    }
-    let mut file_batches: Option<broadcast::Receiver<Vec<FileWatchEvent>>> = root
+    let mut file_batches = root
         .as_ref()
         .map(|_| get_global_file_watch_service().subscribe());
+    if root.is_some() {
+        publish(
+            &target,
+            &reader,
+            &state,
+            &emitter,
+            "watch",
+            DiffImpact::default(),
+        )
+        .await;
+    }
 
     loop {
+        let mut impact = DiffImpact::default();
         let poll_interval = match &root {
             None => REMOTE_POLL_INTERVAL,
             Some(root) if root_is_watched(root).await => Duration::from_secs(3600),
             Some(_) => UNWATCHED_LOCAL_POLL_INTERVAL,
         };
-        let cause = tokio::select! {
-            trigger = triggers.recv() => match trigger {
-                Some(cause) => cause,
-                None => return,
-            },
-            Some(cause) = metadata.recv() => cause,
-            batch = async {
-                match file_batches.as_mut() {
-                    Some(receiver) => Some(receiver.recv().await),
-                    None => std::future::pending().await,
+        let mut cause = "watch";
+        // Unrelated changes elsewhere must not postpone this repo's poll.
+        let mut deadline = tokio::time::Instant::now() + poll_interval;
+        let mut max_deadline = None;
+        loop {
+            tokio::select! {
+                trigger = triggers.recv() => {
+                    let Some(next) = trigger else { return; };
+                    cause = next;
+                    impact.all = true;
                 }
-            } => match batch {
-                Some(Ok(events)) => {
-                    let Some(root) = root.as_ref() else { continue };
-                    if !events.iter().any(|event| affects_worktree(root, &event.path)) {
+                Some(_) = metadata.recv() => impact.all = true,
+                batch = async {
+                    match file_batches.as_mut() {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => match batch {
+                    Ok(events) => {
+                        if !root.as_deref().is_some_and(|root| impact.record(root, &events)) {
+                            continue;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => impact.all = true,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        file_batches = None;
                         continue;
                     }
-                    "watch"
+                },
+                _ = tokio::time::sleep_until(deadline) => {
+                    if max_deadline.is_none() {
+                        cause = "poll";
+                        impact.all = true;
+                    }
+                    break;
                 }
-                Some(Err(broadcast::error::RecvError::Lagged(_))) => "watch",
-                Some(Err(broadcast::error::RecvError::Closed)) | None => {
-                    file_batches = None;
-                    continue;
-                }
-            },
-            _ = tokio::time::sleep(poll_interval) => "poll",
-        };
-        // Coalesce a burst (a checkout touches many files) into one read.
-        let started = tokio::time::Instant::now();
-        let mut cause = cause;
-        loop {
-            let remaining = MAX_DEBOUNCE.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
+            }
+            let now = tokio::time::Instant::now();
+            deadline = (now + DEBOUNCE).min(*max_deadline.get_or_insert(now + MAX_DEBOUNCE));
+            if deadline <= now {
                 break;
             }
-            tokio::select! {
-                Some(next) = triggers.recv() => { if next == "operation" { cause = next; } }
-                Some(_) = metadata.recv() => {}
-                _ = tokio::time::sleep(DEBOUNCE.min(remaining)) => break,
-            }
         }
-        publish(&target, &reader, &state, &emitter, cause).await;
+        publish(&target, &reader, &state, &emitter, cause, impact).await;
     }
 }
 
@@ -461,6 +550,7 @@ mod tests {
     struct Counter {
         reads: AtomicUsize,
         branch: StdMutex<String>,
+        untracked: Vec<String>,
     }
 
     #[async_trait]
@@ -470,7 +560,7 @@ mod tests {
             Ok(GitStatus {
                 staged: Vec::new(),
                 unstaged: Vec::new(),
-                untracked: Vec::new(),
+                untracked: self.untracked.clone(),
                 conflicts: Vec::new(),
                 current_branch: lock(&self.branch).clone(),
                 ahead: 0,
@@ -484,7 +574,12 @@ mod tests {
     #[async_trait]
     impl EventEmitter for Recorder {
         async fn emit(&self, event: &str, payload: serde_json::Value) -> anyhow::Result<()> {
-            assert_eq!(event, GIT_STATUS_CHANGED_EVENT);
+            if payload.get("paths").is_some() {
+                assert_eq!(event, GIT_DIFF_INVALIDATED_EVENT);
+                assert!(payload.get("status").is_none());
+            } else {
+                assert_eq!(event, GIT_STATUS_CHANGED_EVENT);
+            }
             lock(&self.0).push(payload);
             Ok(())
         }
@@ -512,6 +607,53 @@ mod tests {
                 .await
                 .map_err(|error| error.to_string())
         }
+    }
+
+    #[tokio::test]
+    async fn unchanged_status_invalidates_only_affected_paths_or_a_polled_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        git2::Repository::init(&root).unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.txt"), "first").unwrap();
+        let reader: Arc<dyn GitStatusReader> = Arc::new(LocalReader(root.clone()));
+        let target = GitStatusWatchTarget {
+            workspace_id: "ws".into(),
+            repository_path: root.to_string_lossy().into_owned(),
+            local_root: Some(root.clone()),
+        };
+        let monitor = GitStatusMonitor::default();
+        let recorder = Arc::new(Recorder(StdMutex::new(Vec::new())));
+        monitor.set_emitter(recorder.clone());
+        let state = Arc::new(tokio::sync::Mutex::new(RepoState::default()));
+        let send = |impact| publish(&target, &reader, &state, &monitor.emitter, "watch", impact);
+        send(DiffImpact::default()).await;
+        let event = |name: &str| FileWatchEvent {
+            path: root.join(name).to_string_lossy().into_owned(),
+            kind: FileWatchEventKind::Modify,
+            timestamp: 1,
+        };
+        let mut ignored = DiffImpact::default();
+        assert!(ignored.record(&root, &[event("ignored.tmp")]));
+        send(ignored).await;
+        assert_eq!(lock(&recorder.0).len(), 1);
+        std::fs::write(root.join("src/a.txt"), "second").unwrap();
+        let mut impact = DiffImpact::default();
+        assert!(!impact.record(&dir.path().join("app-2"), &[event("src/a.txt")]));
+        assert!(impact.record(&root, &[event("src/a.txt"), event("ignored.tmp")]));
+        assert!(impact.record(&root, &[event("src/a.txt")]));
+        send(impact).await;
+        send(DiffImpact {
+            all: true,
+            ..Default::default()
+        })
+        .await;
+        let events = lock(&recorder.0);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["revision"], 2);
+        assert_eq!(events[1]["paths"], serde_json::json!(["src/a.txt"]));
+        assert_eq!(events[2]["paths"], serde_json::Value::Null);
+        assert_eq!(events[2]["revision"], 3);
     }
 
     #[tokio::test]
@@ -566,6 +708,41 @@ mod tests {
         monitor.unwatch("ws", &root.to_string_lossy(), "a");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn remote_clients_share_one_poll_and_release_the_last_lease() {
+        let monitor = GitStatusMonitor::default();
+        let recorder = Arc::new(Recorder(StdMutex::new(Vec::new())));
+        monitor.set_emitter(recorder.clone());
+        let reader = Arc::new(Counter {
+            reads: AtomicUsize::new(0),
+            branch: StdMutex::new("main".into()),
+            untracked: vec!["same.txt".into()],
+        });
+        let target = GitStatusWatchTarget {
+            workspace_id: "ws".into(),
+            repository_path: "/srv/repo".into(),
+            local_root: None,
+        };
+        for id in ["a", "b"] {
+            let lease = monitor.watch(target.clone(), id, reader.clone()).await;
+            assert_eq!(lease.mode, "poll");
+            assert_eq!(lease.poll_interval_ms, Some(30_000));
+        }
+        assert_eq!(monitor.watched_repository_count(), 1);
+        let initial = reader.reads.load(Ordering::SeqCst);
+        tokio::time::sleep(REMOTE_POLL_INTERVAL + DEBOUNCE).await;
+        assert_eq!(reader.reads.load(Ordering::SeqCst), initial + 1);
+        let events = lock(&recorder.0).clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["repositoryPath"], "/srv/repo");
+        assert_eq!(events[0].get("paths"), Some(&serde_json::Value::Null));
+        assert!(monitor.unwatch("ws", "/srv/repo", "a"));
+        assert_eq!(monitor.watched_repository_count(), 1);
+        assert!(monitor.unwatch("ws", "/srv/repo", "b"));
+        tokio::time::sleep(REMOTE_POLL_INTERVAL * 2).await;
+        assert_eq!(reader.reads.load(Ordering::SeqCst), initial + 1);
+    }
+
     #[tokio::test]
     async fn operation_poke_publishes_only_real_changes_with_a_revision() {
         let monitor = GitStatusMonitor::default();
@@ -574,6 +751,7 @@ mod tests {
         let reader = Arc::new(Counter {
             reads: AtomicUsize::new(0),
             branch: StdMutex::new("main".into()),
+            untracked: vec![],
         });
         let target = GitStatusWatchTarget {
             workspace_id: "ws".into(),

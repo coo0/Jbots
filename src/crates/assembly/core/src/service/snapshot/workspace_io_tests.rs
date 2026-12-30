@@ -857,6 +857,27 @@ async fn operation_diff_is_exact_visible_and_available_after_cold_reload_for_eit
             .await
             .unwrap();
         assert_eq!((before.as_str(), after.as_str()), ("first\n", "second\n"));
+        let patch = core
+            .recorded_patch_before(
+                Path::new(&path),
+                "session",
+                &first_operation,
+                &first_operation,
+                Some(1),
+            )
+            .await
+            .unwrap();
+        assert!(patch.contains("-original\n+first\n"));
+        assert!(core
+            .recorded_patch_before(
+                Path::new(&path),
+                "session",
+                &first_operation,
+                &second_operation,
+                None
+            )
+            .await
+            .is_err());
         assert_eq!(
             core.get_file_diff_before(Path::new(&path), "session", None)
                 .await

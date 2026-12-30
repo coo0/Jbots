@@ -4,19 +4,28 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
-let server, browser, url;
+let server, browser, url, lazyUrl;
 const channel = 'session-whiteboard';
 const mermaidScriptPath = new URL('../../../src/nsh-ui/assets/vendor/mermaid-11.17.2/mermaid.min.js', import.meta.url);
 const boardScriptPath = new URL('../../../src/nsh-ui/assets/vendor/session-whiteboard.js', import.meta.url);
+let mermaidScriptText = '';
 before(async () => {
   const mermaidScript = readFileSync(mermaidScriptPath);
+  mermaidScriptText = mermaidScript.toString('utf8');
   const script = readFileSync(boardScriptPath);
   const html = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; connect-src data: blob:">
     <style>html,body,#root{height:100%;margin:0}</style><div id="root"></div><script src="/mermaid.min.js"></script><script src="/board.js"></script>`;
+  const lazyHtml = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; connect-src data: blob:">
+    <style>html,body,#root{height:100%;margin:0}</style><div id="root"></div><script src="/board.js"></script>`;
   server = createServer((req, res) => {
     if (req.url === '/mermaid.min.js') {
       res.writeHead(200, {'content-type':'application/javascript'});
       res.end(mermaidScript);
+      return;
+    }
+    if (req.url === '/lazy') {
+      res.writeHead(200, {'content-type':'text/html; charset=utf-8'});
+      res.end(lazyHtml);
       return;
     }
     const js = req.url === '/board.js';
@@ -25,6 +34,7 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   url = 'http://127.0.0.1:' + server.address().port;
+  lazyUrl = url + '/lazy';
   const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   browser = await chromium.launch({executablePath:process.env.WHITEBOARD_CHROME || (existsSync(chrome) ? chrome : undefined)});
 });
@@ -40,7 +50,7 @@ async function next(page,type) {
   await page.evaluate(type => window.receipts.splice(window.receipts.findIndex(r => r.type === type), 1), type);
   return receipt;
 }
-async function board(t, scene, {width = 840, height = 700, deviceScaleFactor = 1, dark = false, libraryHost, fileExport = false, previewFormat} = {}) {
+async function board(t, scene, {width = 840, height = 700, deviceScaleFactor = 1, dark = false, libraryHost, fileExport = false, previewFormat, lazy = false, requestId} = {}) {
   const page = await browser.newPage({viewport:{width,height},deviceScaleFactor});
   const errors = [];
   page.on('pageerror',err => errors.push(err.message));
@@ -58,9 +68,9 @@ async function board(t, scene, {width = 840, height = 700, deviceScaleFactor = 1
       }
     }};
   });
-  await page.goto(url);
+  await page.goto(lazy ? lazyUrl : url);
   await next(page,'ready');
-  await send(page,'init',{scene,lang:'zh-CN',dark,libraryIO:!!libraryHost,fileExport,previewFormat,noteStyle:{paper:'wheat',border:'orange'}});
+  await send(page,'init',{requestId,scene,lang:'zh-CN',dark,libraryIO:!!libraryHost,fileExport,previewFormat,noteStyle:{paper:'wheat',border:'orange'}});
   await next(page,'mounted');
   await page.locator('canvas').first().waitFor();
   return page;
@@ -316,7 +326,7 @@ test('main conversation board accepts an empty working file, handwriting and a s
 });
 test('Mermaid becomes connected editable objects and survives a restored conversation', async t => {
   const page = await board(t,null);
-  await send(page,'mermaid',{id:'proposal',source:'flowchart LR\n  A[Research] --> B[Design]'});
+  await send(page,'mermaid',{id:'proposal',source:'flowchart LR\n  A[Research<br/>Notes] --> B[Design]'});
   assert.equal((await next(page,'inserted')).id,'proposal');
   await next(page,'change');
   await send(page,'attach',{scope:'board'});
@@ -324,12 +334,13 @@ test('Mermaid becomes connected editable objects and survives a restored convers
   const objects = JSON.parse(first.scene).elements;
   const arrow = objects.find(el => el.type === 'arrow');
   assert.ok(arrow?.startBinding?.elementId && arrow.endBinding?.elementId);
-  assert.ok(objects.some(el => el.text === 'Research'));
+  assert.ok(objects.some(el => el.text === 'Research\nNotes'));
   assert.match(first.png,/^data:image\/png;base64,iVBOR/);
   const restored = await board(t,first.scene);
   await send(restored,'attach',{scope:'board'});
   const copy = JSON.parse((await next(restored,'attachment')).scene);
   assert.deepEqual(copy.elements.map(el => el.id),objects.map(el => el.id));
+  assert.ok(copy.elements.some(el => el.originalText === 'Research\nNotes'));
   await send(restored,'attach',{scope:'selection'});
   await next(restored,'empty');
 });
@@ -373,6 +384,19 @@ test('Chinese diagrams preview with offline fonts and send SVG and PNG exports t
   }
 });
 
+test('an empty selection warning resolves on note creation and Enter edits the note', async t => {
+  const page = await board(t,null);
+  await send(page,'attach',{scope:'selection'});
+  await next(page,'empty');
+  await send(page,'note');
+  await next(page,'selection');
+  await page.getByText(/方向键创建流程图/).waitFor({timeout:3000});
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('QA-note');
+  const caption = page.locator('textarea.excalidraw-wysiwyg');
+  assert.equal(await caption.inputValue({timeout:3000}),'QA-note');
+});
+
 test('a sticky note keeps its editable bound text in a selection', async t => {
   const page = await board(t,null);
   await send(page,'note');
@@ -399,7 +423,7 @@ test('edits to existing elements preserve labels and reverse bindings, support u
   const module = label => original.find(el => el.originalText === label).containerId;
   const arrow = original.find(el => el.type === 'arrow');
   const review = {id:'review-one',revisions:original.map(el => [el.id,el.version,el.versionNonce]),proposal:{
-    summary:'Rename design and reconnect',drawingEdits:[{id:module('Design'),text:'Review',shape:'ellipse'},
+    summary:'Rename design and reconnect',drawingEdits:[{id:module('Design'),text:'Review<br/>Design',shape:'ellipse'},
       {id:arrow.id,from:module('Start'),to:module('Other')}] }};
   await page.evaluate(() => { window.receipts = []; });
   await send(page,'previewProposal',{review,label:'Preview on whiteboard'});
@@ -420,7 +444,9 @@ test('edits to existing elements preserve labels and reverse bindings, support u
   const applied = JSON.parse((await next(page,'applied')).scene);
   assert.deepEqual(applied.openbitfunAppliedProposals,['review-one']);
   assert.equal(applied.elements.find(el => el.id === module('Design')).type,'ellipse');
-  assert.equal(applied.elements.find(el => el.originalText === 'Review').containerId,module('Design'));
+  const revised = applied.elements.find(el => el.originalText === 'Review\nDesign');
+  assert.equal(revised.containerId,module('Design'));
+  assert.equal(revised.height, 2 * revised.fontSize * revised.lineHeight);
   assert.equal(applied.elements.find(el => el.id === arrow.id).endBinding.elementId,module('Other'));
   assert.ok(applied.elements.find(el => el.id === module('Other')).boundElements.some(ref => ref.id === arrow.id));
   assert.ok(!applied.elements.find(el => el.id === module('Design')).boundElements.some(ref => ref.id === arrow.id));
@@ -439,11 +465,12 @@ test('edits to existing elements preserve labels and reverse bindings, support u
 test('creates editable notes and bound arrows on an empty board in one proposal',async t => {
   const page = await board(t,null);
   await send(page,'applyProposal',{review:{id:'create',revisions:[],proposal:{summary:'Ideas',boardCreates:{
-    notes:[{ref:'a',text:'First'},{ref:'b',text:'Next'}],arrows:[{from:'a',to:'b',label:'then'}]}}}});
+    notes:[{ref:'a',text:'First<br>note'},{ref:'b',text:'Next'}],arrows:[{from:'a',to:'b',label:'go<br>to'}]}}}});
   const scene = JSON.parse((await next(page,'applied')).scene);
   assert.equal(scene.elements.filter(el => el.type === 'rectangle').length,2);
   const arrow = scene.elements.find(el => el.type === 'arrow');
-  const label = scene.elements.find(el => el.originalText === 'then');
+  assert.ok(scene.elements.some(el => el.text === 'First\nnote'));
+  const label = scene.elements.find(el => el.originalText === 'go\nto');
   assert.equal(label.containerId,arrow.id);
   assert.ok(scene.elements.find(el => el.id === arrow.startBinding.elementId).boundElements.some(ref => ref.id === arrow.id));
 });
@@ -566,6 +593,111 @@ test('generated text uses measured typography and remeasures a font-only edit', 
   assert.equal(resized.scene.elements[0].height, 50);
   const spaced = await run('edit_scene_content', {update:[{id:title.id,lineHeight:1.5}]}, resized.scene);
   assert.equal(spaced.scene.elements[0].height, 60);
+});
+
+test('diagram line breaks are measured before converting nodes and connectors to editable text', async t => {
+  const run = await sceneWorker(t);
+  const first = 'Rust 会话后端', second = '保存图形产物与会话引用';
+  const mermaid = 'flowchart TD\n A["' + first + '<br>' + second + '"] -->|加载<br/>或回放| B[结束]';
+  const empty = {elements:[],files:{}};
+  const generated = await run('create_mermaid_diagram', {mermaid,title:'白板<br/>数据流'}, empty);
+  const title = generated.scene.elements.find(el => el.originalText === '白板\n数据流');
+  assert.ok(title.y + title.height < generated.scene.elements.find(el => el.type === 'rectangle').y);
+  const source = await run('get_diagram', {diagramId:generated.data.diagramId}, generated.scene);
+  assert.equal(source.data.mermaid, mermaid);
+  const revised = await run('create_mermaid_diagram', {
+    replaceDiagramId:generated.data.diagramId, edits:[{find:'结束',replace:'完成'}],
+  }, generated.scene);
+  assert.equal(revised.data.bounds.y, generated.data.bounds.y);
+  const literal = await run('create_mermaid_diagram', {mermaid:'flowchart LR\n A["&lt;br&gt;"]'}, empty);
+  assert.ok(literal.scene.elements.some(el => el.text === '<br>'));
+  const structured = await run('create_diagram', {
+    nodes:[{id:'a',label:first+'\n'+second},{id:'b',label:'结束'}],
+    edges:[{from:'a',to:'b',label:'加载<br />或回放'}],
+  }, empty);
+  for (const {scene, data} of [generated, structured]) {
+    const arrow = scene.elements.find(el => el.type === 'arrow');
+    const top = scene.elements.find(el => el.id === arrow.startBinding.elementId);
+    const bottom = scene.elements.find(el => el.id === arrow.endBinding.elementId);
+    const label = scene.elements.find(el => el.containerId === top.id);
+    const edge = scene.elements.find(el => el.containerId === arrow.id);
+    assert.equal(label.originalText, first+'\n'+second);
+    assert.equal(label.text, label.originalText);
+    assert.equal(edge.text, '加载\n或回放');
+    for (const el of [label, edge]) assert.equal(el.height, 2 * el.fontSize * el.lineHeight);
+    assert.ok(label.width < top.width && label.height < top.height);
+    assert.ok(Math.abs(label.x + label.width / 2 - top.x - top.width / 2) < 1);
+    assert.ok(Math.abs(label.y + label.height / 2 - top.y - top.height / 2) < 1);
+    assert.ok(top.y + top.height < edge.y && edge.y + edge.height < bottom.y);
+    assert.deepEqual(data.layoutIssues, []);
+  }
+});
+
+test('editing line breaks resizes labels and their boxes before routing bound arrows', async t => {
+  const run = await sceneWorker(t);
+  const made = await run('edit_scene_content', {add:[
+    {type:'rectangle',tempId:'a',x:0,y:0,width:120,height:40,label:'开始'},
+    {type:'rectangle',tempId:'b',x:0,y:260,width:120,height:40},
+    {type:'arrow',x:0,y:0,startBinding:{elementId:'a'},endBinding:{elementId:'b'},label:'下一步'},
+    {type:'text',x:300,y:0,text:'备注<BR />详情'},
+  ]}, {elements:[],files:{}});
+  const note = made.scene.elements.find(el => el.type === 'text' && !el.containerId);
+  assert.equal(note.text, '备注\n详情');
+  assert.equal(note.height, note.fontSize * note.lineHeight * 2);
+  const id = made.scene.elements[0].id;
+  const resized = await run('edit_scene_content', {update:[{id,label:{text:'开始<br>执行<br/>完成'}}]}, made.scene);
+  const label = resized.scene.elements.find(el => el.containerId === id);
+  assert.equal(label.text, '开始\n执行\n完成');
+  const edited = await run('edit_scene_content', {update:[{id:label.id,text:'开始<br />执行\n检查<br>完成'}]}, resized.scene);
+  for (const [{scene, data}, lines] of [[resized, 3], [edited, 4]]) {
+    const box = scene.elements.find(el => el.id === id);
+    const text = scene.elements.find(el => el.id === label.id);
+    const arrow = scene.elements.find(el => el.type === 'arrow');
+    const edge = scene.elements.find(el => el.containerId === arrow.id);
+    assert.equal(text.originalText, text.text);
+    assert.equal(text.height, lines * text.fontSize * text.lineHeight);
+    assert.ok(box.height > text.height && box.width > text.width);
+    assert.equal(text.y + text.height / 2, box.y + box.height / 2);
+    assert.equal(arrow.y, box.y + box.height + arrow.startBinding.gap);
+    assert.equal(edge.y + edge.height / 2, arrow.y + arrow.height / 2);
+    assert.deepEqual(data.layoutIssues, []);
+  }
+});
+
+test('multiline text fits inside curved and slanted borders, including blank lines', async t => {
+  const run = await sceneWorker(t);
+  const {scene, data} = await run('edit_scene_content', {add:[
+    {type:'diamond',x:0,y:0,width:100,height:60,label:'第一行<br><br />第三行'},
+    {type:'ellipse',x:300,y:0,width:100,height:60,label:'第一行<br/><br>第三行'},
+    {type:'text',x:0,y:250,text:'<b>code</b>\\n<branch>'},
+  ]}, {elements:[],files:{}});
+  for (const shape of scene.elements.filter(el => el.type !== 'text')) {
+    const label = scene.elements.find(el => el.containerId === shape.id);
+    assert.equal(label.text, '第一行\n\n第三行');
+    assert.equal(label.height, 3 * label.fontSize * label.lineHeight);
+    const u = label.width / shape.width, v = label.height / shape.height;
+    assert.ok((shape.type === 'ellipse' ? Math.hypot(u, v) : u + v) < 1);
+  }
+  assert.ok(scene.elements.some(el => el.text === '<b>code</b>\\n<branch>'));
+  assert.deepEqual(data.layoutIssues, []);
+});
+
+test('the final handwritten line widths reach the box, connector and tool result', async t => {
+  const run = await sceneWorker(t);
+  const {scene, data} = await run('edit_scene_content', {add:[
+    {type:'rectangle',tempId:'a',x:0,y:0,width:100,height:40,
+      label:{text:'内置个人助理<br>native / 助理工作区 ID',fontSize:28,fontFamily:5}},
+    {type:'rectangle',tempId:'b',x:500,y:0,width:120,height:82},
+    {type:'arrow',x:0,y:0,startBinding:{elementId:'a'},endBinding:{elementId:'b'}},
+  ]}, {elements:[],files:{}});
+  const [box,,arrow] = scene.elements;
+  const text = scene.elements.find(el => el.containerId === box.id);
+  assert.ok(text.width < box.width);
+  assert.equal(text.x + text.width / 2, box.x + box.width / 2);
+  assert.equal(arrow.x, box.x + box.width + arrow.startBinding.gap);
+  assert.equal(data.added[0].width, box.width);
+  assert.equal(data.added[2].x, arrow.x);
+  assert.deepEqual(data.layoutIssues, []);
 });
 
 test('layout feedback catches rendered text collisions and arrows through unrelated labels', async t => {
@@ -733,4 +865,221 @@ test('local generator tools create, transform, inspect and remove real editable 
   await use('delete_slide',{frameId:copy.frameId});
   assert.equal((await use('compose_slides',{slides:[{title:'A',bullets:['one']},{title:'B',body:'two'}]})).slides.length,2);
   assert.ok(Array.isArray((await use('check_scene_layout',{frameId})).layoutIssues));
+});
+
+test('lazy Mermaid loads on demand under strict same-origin CSP, retries after failure, and reuses the runtime', async t => {
+  const page = await browser.newPage({ viewport: { width: 840, height: 700 } });
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  await page.addInitScript(() => {
+    window.receipts = [];
+    window.nsh = { postMessage: raw => window.receipts.push(JSON.parse(raw)) };
+  });
+  await page.goto(lazyUrl);
+  await next(page, 'ready');
+  assert.equal(await page.evaluate(() => typeof globalThis.mermaid), 'undefined');
+  await send(page, 'init', { requestId: 1, scene: null, lang: 'zh-CN', dark: false, noteStyle: { paper: 'wheat', border: 'orange' } });
+  const firstMount = await next(page, 'mounted');
+  assert.equal(firstMount.requestId, 1);
+  assert.equal(await page.evaluate(() => typeof globalThis.mermaid), 'undefined');
+
+  // First Mermaid insert fails cleanly when host reports unavailable; retry must work.
+  await send(page, 'mermaid', { id: 'fail-1', source: 'graph LR\n  A[One] --> B[Two]' });
+  const firstNeed = await next(page, 'needMermaid');
+  await send(page, 'mermaidReady', { id: firstNeed.id, error: 'temporary failure' });
+  const errReceipt = await next(page, 'error');
+  assert.equal(errReceipt.id, 'fail-1');
+
+  // Retry succeeds by loading same-origin /mermaid.min.js under strict CSP (script-src 'self').
+  await send(page, 'mermaid', { id: 'ok-1', source: 'graph LR\n  A[One] --> B[Two]' });
+  const retryNeed = await next(page, 'needMermaid');
+  await send(page, 'mermaidReady', { id: retryNeed.id, url: '/mermaid.min.js' });
+  const inserted1 = await next(page, 'inserted');
+  assert.equal(inserted1.id, 'ok-1');
+  assert.equal(await page.evaluate(() => typeof globalThis.mermaid), 'object');
+
+  // Second Mermaid insert reuses the already-loaded runtime without asking the host again.
+  await send(page, 'mermaid', { id: 'ok-2', source: 'graph TD\n  C[Three] --> D[Four]' });
+  const inserted2 = await next(page, 'inserted');
+  assert.equal(inserted2.id, 'ok-2');
+  const extraNeeds = await page.evaluate(() => window.receipts.filter(r => r.type === 'needMermaid').length);
+  assert.equal(extraNeeds, 0);
+});
+
+test('wrapped native Mermaid injection executes before signaling mermaidReady', async t => {
+  const page = await browser.newPage({ viewport: { width: 840, height: 700 } });
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; connect-src data: blob:">
+    <style>html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div></body></html>`);
+  await page.evaluate(() => {
+    window.receipts = [];
+    window.nsh = { postMessage: raw => window.receipts.push(JSON.parse(raw)) };
+  });
+  await page.addScriptTag({ content: readFileSync(boardScriptPath, 'utf8') });
+  await next(page, 'ready');
+  await send(page, 'init', { requestId: 7, scene: null, lang: 'en-US', dark: false, noteStyle: { paper: 'wheat', border: 'orange' } });
+  const mount = await next(page, 'mounted');
+  assert.equal(mount.requestId, 7);
+  await send(page, 'mermaid', { id: 'native-m-1', source: 'graph LR\n  Start --> Finish' });
+  const need = await next(page, 'needMermaid');
+  // Mirror SessionWhiteboard.wrapMermaidInjection verbatim: mermaidLoaded + mermaidReady run
+  // inside the same script execution turn right after mermaid.min.js finishes.
+  const ready = JSON.stringify(JSON.stringify({ channel, type: 'mermaidReady', id: need.id }));
+  const loaded = JSON.stringify(JSON.stringify({ channel, type: 'mermaidLoaded', id: need.id }));
+  const wrapped =
+    `try{\n${mermaidScriptText}\n;` +
+    `window.nsh?.postMessage(${loaded});` +
+    `window.postMessage(${ready},"*");` +
+    `}catch(e){` +
+    `window.nsh?.postMessage(JSON.stringify({channel:"${channel}",type:"mermaidLoadFailed",id:${JSON.stringify(need.id)}}));` +
+    `window.postMessage(JSON.stringify({channel:"${channel}",type:"mermaidReady",id:${JSON.stringify(need.id)},error:String(e)}),"*");` +
+    `}`;
+  await page.addScriptTag({ content: wrapped });
+  await next(page, 'mermaidLoaded');
+  const inserted = await next(page, 'inserted');
+  assert.equal(inserted.id, 'native-m-1');
+  await send(page, 'attach', { scope: 'board' });
+  const attached = JSON.parse((await next(page, 'attachment')).scene);
+  assert.ok(attached.elements.length >= 3);
+});
+
+test('park and reset isolate scene, selection, undo history, applied proposals, and theme across sessions', async t => {
+  const page = await board(t, null, { dark: false });
+  await send(page, 'note');
+  const afterNote = JSON.parse((await next(page, 'change')).scene);
+  assert.equal(afterNote.elements.length, 1);
+  const review = {
+    id: 'c'.repeat(64),
+    sessionId: 'session-a',
+    turnId: 'turn-1',
+    revisions: [],
+    proposal: { summary: 'Add note', boardCreates: { notes: [{ ref: 'n1', text: 'Session A note' }] } },
+  };
+  await send(page, 'applyProposal', { review });
+  const appliedA = JSON.parse((await next(page, 'applied')).scene);
+  assert.deepEqual(appliedA.openbitfunAppliedProposals, [review.id]);
+  assert.equal(await page.getByTestId('button-undo').isDisabled(), false);
+
+  // Park must unmount Excalidraw completely while keeping the WebView alive.
+  await page.evaluate(() => { window.receipts = []; });
+  await send(page, 'park');
+  await page.waitForFunction(() => document.querySelector('.excalidraw') === null, { timeout: 5000 });
+
+  // Reset for session B must mount cleanly with zero leaked state from session A.
+  await send(page, 'reset', {
+    requestId: 42,
+    scene: null,
+    lang: 'en-US',
+    dark: true,
+    noteStyle: { paper: '#333', border: '#888' },
+  });
+  const remount = await next(page, 'mounted');
+  assert.equal(remount.requestId, 42);
+  await page.locator('canvas').first().waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.whiteboardChrome), 'dark');
+  assert.equal(await page.getByTestId('button-undo').isDisabled(), true);
+
+  await send(page, 'attach', { scope: 'board' });
+  const sceneB = JSON.parse((await next(page, 'attachment')).scene);
+  assert.deepEqual(sceneB.elements, []);
+  assert.equal(sceneB.openbitfunAppliedProposals, undefined);
+
+  // Editing session B must not carry session A's applied proposal receipt.
+  await send(page, 'note');
+  const editedB = JSON.parse((await next(page, 'change')).scene);
+  assert.equal(editedB.elements.length, 1);
+  assert.equal(editedB.openbitfunAppliedProposals, undefined);
+});
+
+test('a delayed attachment and stale commands cannot reach the replacement session', async t => {
+  const page = await board(t, null, { requestId: 1 });
+  await send(page, 'note');
+  assert.equal((await next(page, 'change')).requestId, 1);
+  // Hold the last FileReader callback until after the next editor has mounted.
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function(blob) {
+      if (blob.type === 'image/png') {
+        FileReader.prototype.readAsDataURL = read;
+        const onload = this.onload;
+        this.onload = event => { window.finishA = () => onload.call(this, event); };
+      }
+      read.call(this, blob);
+    };
+  });
+  await send(page, 'attach', { scope: 'board', requestId: 1 });
+  await page.waitForFunction(() => !!window.finishA);
+  await send(page, 'park', { requestId: 1 });
+  await page.waitForFunction(() => !document.querySelector('.excalidraw'));
+  await send(page, 'reset', { requestId: 2, scene: null, lang: 'en-US' });
+  assert.equal((await next(page, 'mounted')).requestId, 2);
+  await page.evaluate(() => window.finishA());
+  await send(page, 'note', { requestId: 1 });
+  await send(page, 'attach', { scope: 'board', requestId: 2 });
+  const snapshot = await next(page, 'attachment');
+  assert.equal(snapshot.requestId, 2);
+  assert.deepEqual(JSON.parse(snapshot.scene).elements, []);
+  assert.deepEqual(await page.evaluate(() => window.receipts.filter(r => r.type === 'attachment' || r.type === 'change')), []);
+});
+
+test('first clipboard Mermaid paste loads the runtime and produces editable shapes', async t => {
+  const page = await board(t, null, { lazy: true });
+  await page.mouse.click(400, 320);
+  await page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'flowchart LR\n A[Start] --> B[End]');
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  });
+  const need = await next(page, 'needMermaid');
+  await send(page, 'mermaidReady', { id: need.id, url: '/mermaid.min.js' });
+  const { elements } = JSON.parse((await next(page, 'change')).scene);
+  assert.equal(elements.filter(e => e.type === 'rectangle').length, 2);
+  assert.equal(elements.filter(e => e.type === 'arrow').length, 1);
+});
+
+test('parking during library load releases the SDK queue for the next editor', async t => {
+  let unblock;
+  const blocked = new Promise(resolve => { unblock = resolve; });
+  let loads = 0;
+  const libraryHost = async ({ action }) => {
+    if (action === 'load' && ++loads === 1) await blocked;
+    return { content: null, revision: '' };
+  };
+  const page = await board(t, null, { libraryHost, requestId: 1 });
+  assert.equal((await next(page, 'library')).requestId, 1);
+  await send(page, 'park', { requestId: 1 });
+  await send(page, 'reset', { requestId: 2, scene: null, lang: 'en-US', libraryIO: true });
+  await next(page, 'mounted');
+  const load = await next(page, 'library');
+  assert.equal(load.requestId, 2);
+  assert.equal(load.action, 'load');
+  unblock();
+  await send(page, 'note');
+  await next(page, 'change');
+  await page.locator('.default-sidebar-trigger').click();
+  await page.locator('.library-unit__dragger.library-unit__pulse').click();
+  await page.waitForFunction(() => window.receipts.some(r => r.action === 'save' && r.requestId === 2));
+  assert.equal(await page.evaluate(() => window.receipts.some(r => r.type === 'libraryLoadFailed')), false);
+});
+
+test('an in-flight Mermaid runtime is shared without inserting the previous diagram', async t => {
+  const page = await board(t, null, { lazy: true, requestId: 1 });
+  await send(page, 'mermaid', { id: 'old', source: 'graph LR\n A[Old] --> B' });
+  const need = await next(page, 'needMermaid');
+  await send(page, 'park', { requestId: 1 });
+  await send(page, 'reset', { requestId: 2, scene: null, lang: 'en-US' });
+  await next(page, 'mounted');
+  await send(page, 'mermaid', { id: 'new', source: 'graph LR\n C[New] --> D' });
+  await send(page, 'mermaidReady', { id: need.id, url: '/mermaid.min.js' });
+  const inserted = await next(page, 'inserted');
+  assert.equal(inserted.requestId, 2);
+  assert.equal(inserted.id, 'new');
+  const { elements } = JSON.parse((await next(page, 'change')).scene);
+  assert.equal(elements.some(e => e.text === 'New'), true);
+  assert.equal(elements.some(e => e.text === 'Old'), false);
+  assert.equal(await page.evaluate(() => window.receipts.some(r => r.type === 'needMermaid')), false);
 });

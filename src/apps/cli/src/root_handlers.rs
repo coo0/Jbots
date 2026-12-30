@@ -912,12 +912,10 @@ async fn handle_external_config_action(action: ExternalConfigAction) -> Result<(
 /// (shared with the desktop app) and what the CLI host serving this device
 /// reports about OpenBitFun Link. Presentation only; the host owns the state
 /// (`obp_host`).
-pub(crate) fn handle_remote_control(action: crate::RemoteControlAction) -> Result<()> {
+pub(crate) fn handle_remote_control(allow: Option<bool>) -> Result<()> {
     use openbitfun_core::service::remote_connect::device;
-    match action {
-        crate::RemoteControlAction::On => device::set_remote_control_allowed(true)?,
-        crate::RemoteControlAction::Off => device::set_remote_control_allowed(false)?,
-        crate::RemoteControlAction::Status => {}
+    if let Some(allow) = allow {
+        device::set_remote_control_allowed(allow)?;
     }
     let allowed = device::remote_control_allowed()?;
     println!("Remote control: {}", if allowed { "on" } else { "off" });

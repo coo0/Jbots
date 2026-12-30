@@ -1687,6 +1687,9 @@ impl serde::Serialize for PeerConnNoiseMsg1Pb {
         if !self.features.is_empty() {
             len += 1;
         }
+        if self.client_static_pubkey.is_some() {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("peer_rpc.PeerConnNoiseMsg1Pb", len)?;
         if self.version != 0 {
             struct_ser.serialize_field("version", &self.version)?;
@@ -1705,6 +1708,11 @@ impl serde::Serialize for PeerConnNoiseMsg1Pb {
         }
         if !self.features.is_empty() {
             struct_ser.serialize_field("features", &self.features)?;
+        }
+        if let Some(v) = self.client_static_pubkey.as_ref() {
+            #[allow(clippy::needless_borrow)]
+            #[allow(clippy::needless_borrows_for_generic_args)]
+            struct_ser.serialize_field("client_static_pubkey", pbjson::private::base64::encode(&v).as_str())?;
         }
         struct_ser.end()
     }
@@ -1726,6 +1734,8 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg1Pb {
             "client_encryption_algorithm",
             "clientEncryptionAlgorithm",
             "features",
+            "client_static_pubkey",
+            "clientStaticPubkey",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -1736,6 +1746,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg1Pb {
             AConnId,
             ClientEncryptionAlgorithm,
             Features,
+            ClientStaticPubkey,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -1763,6 +1774,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg1Pb {
                             "aConnId" | "a_conn_id" => Ok(GeneratedField::AConnId),
                             "clientEncryptionAlgorithm" | "client_encryption_algorithm" => Ok(GeneratedField::ClientEncryptionAlgorithm),
                             "features" => Ok(GeneratedField::Features),
+                            "clientStaticPubkey" | "client_static_pubkey" => Ok(GeneratedField::ClientStaticPubkey),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -1788,6 +1800,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg1Pb {
                 let mut a_conn_id__ = None;
                 let mut client_encryption_algorithm__ = None;
                 let mut features__ = None;
+                let mut client_static_pubkey__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::Version => {
@@ -1830,6 +1843,14 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg1Pb {
                             }
                             features__ = Some(map_.next_value()?);
                         }
+                        GeneratedField::ClientStaticPubkey => {
+                            if client_static_pubkey__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("clientStaticPubkey"));
+                            }
+                            client_static_pubkey__ =
+                                map_.next_value::<::std::option::Option<::pbjson::private::BytesDeserialize<_>>>()?.map(|x| x.0)
+                            ;
+                        }
                     }
                 }
                 Ok(PeerConnNoiseMsg1Pb {
@@ -1839,6 +1860,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg1Pb {
                     a_conn_id: a_conn_id__,
                     client_encryption_algorithm: client_encryption_algorithm__.unwrap_or_default(),
                     features: features__.unwrap_or_default(),
+                    client_static_pubkey: client_static_pubkey__,
                 })
             }
         }
@@ -1886,6 +1908,9 @@ impl serde::Serialize for PeerConnNoiseMsg2Pb {
         if !self.features.is_empty() {
             len += 1;
         }
+        if self.encrypted_root_key.is_some() {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("peer_rpc.PeerConnNoiseMsg2Pb", len)?;
         if !self.b_network_name.is_empty() {
             struct_ser.serialize_field("b_network_name", &self.b_network_name)?;
@@ -1926,6 +1951,11 @@ impl serde::Serialize for PeerConnNoiseMsg2Pb {
         if !self.features.is_empty() {
             struct_ser.serialize_field("features", &self.features)?;
         }
+        if let Some(v) = self.encrypted_root_key.as_ref() {
+            #[allow(clippy::needless_borrow)]
+            #[allow(clippy::needless_borrows_for_generic_args)]
+            struct_ser.serialize_field("encrypted_root_key", pbjson::private::base64::encode(&v).as_str())?;
+        }
         struct_ser.end()
     }
 }
@@ -1956,6 +1986,8 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg2Pb {
             "server_encryption_algorithm",
             "serverEncryptionAlgorithm",
             "features",
+            "encrypted_root_key",
+            "encryptedRootKey",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -1971,6 +2003,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg2Pb {
             SecretProof32,
             ServerEncryptionAlgorithm,
             Features,
+            EncryptedRootKey,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -2003,6 +2036,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg2Pb {
                             "secretProof32" | "secret_proof_32" => Ok(GeneratedField::SecretProof32),
                             "serverEncryptionAlgorithm" | "server_encryption_algorithm" => Ok(GeneratedField::ServerEncryptionAlgorithm),
                             "features" => Ok(GeneratedField::Features),
+                            "encryptedRootKey" | "encrypted_root_key" => Ok(GeneratedField::EncryptedRootKey),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -2033,6 +2067,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg2Pb {
                 let mut secret_proof_32__ = None;
                 let mut server_encryption_algorithm__ = None;
                 let mut features__ = None;
+                let mut encrypted_root_key__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::BNetworkName => {
@@ -2111,6 +2146,14 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg2Pb {
                             }
                             features__ = Some(map_.next_value()?);
                         }
+                        GeneratedField::EncryptedRootKey => {
+                            if encrypted_root_key__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("encryptedRootKey"));
+                            }
+                            encrypted_root_key__ =
+                                map_.next_value::<::std::option::Option<::pbjson::private::BytesDeserialize<_>>>()?.map(|x| x.0)
+                            ;
+                        }
                     }
                 }
                 Ok(PeerConnNoiseMsg2Pb {
@@ -2125,6 +2168,7 @@ impl<'de> serde::Deserialize<'de> for PeerConnNoiseMsg2Pb {
                     secret_proof_32: secret_proof_32__,
                     server_encryption_algorithm: server_encryption_algorithm__.unwrap_or_default(),
                     features: features__.unwrap_or_default(),
+                    encrypted_root_key: encrypted_root_key__,
                 })
             }
         }
@@ -2775,6 +2819,9 @@ impl serde::Serialize for RelayNoiseMsg1Pb {
         if !self.client_encryption_algorithm.is_empty() {
             len += 1;
         }
+        if self.protected_session {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("peer_rpc.RelayNoiseMsg1Pb", len)?;
         if self.version != 0 {
             struct_ser.serialize_field("version", &self.version)?;
@@ -2787,6 +2834,9 @@ impl serde::Serialize for RelayNoiseMsg1Pb {
         }
         if !self.client_encryption_algorithm.is_empty() {
             struct_ser.serialize_field("client_encryption_algorithm", &self.client_encryption_algorithm)?;
+        }
+        if self.protected_session {
+            struct_ser.serialize_field("protected_session", &self.protected_session)?;
         }
         struct_ser.end()
     }
@@ -2805,6 +2855,8 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg1Pb {
             "aConnId",
             "client_encryption_algorithm",
             "clientEncryptionAlgorithm",
+            "protected_session",
+            "protectedSession",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -2813,6 +2865,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg1Pb {
             ASessionGeneration,
             AConnId,
             ClientEncryptionAlgorithm,
+            ProtectedSession,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -2838,6 +2891,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg1Pb {
                             "aSessionGeneration" | "a_session_generation" => Ok(GeneratedField::ASessionGeneration),
                             "aConnId" | "a_conn_id" => Ok(GeneratedField::AConnId),
                             "clientEncryptionAlgorithm" | "client_encryption_algorithm" => Ok(GeneratedField::ClientEncryptionAlgorithm),
+                            "protectedSession" | "protected_session" => Ok(GeneratedField::ProtectedSession),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -2861,6 +2915,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg1Pb {
                 let mut a_session_generation__ = None;
                 let mut a_conn_id__ = None;
                 let mut client_encryption_algorithm__ = None;
+                let mut protected_session__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::Version => {
@@ -2891,6 +2946,12 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg1Pb {
                             }
                             client_encryption_algorithm__ = Some(map_.next_value()?);
                         }
+                        GeneratedField::ProtectedSession => {
+                            if protected_session__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("protectedSession"));
+                            }
+                            protected_session__ = Some(map_.next_value()?);
+                        }
                     }
                 }
                 Ok(RelayNoiseMsg1Pb {
@@ -2898,6 +2959,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg1Pb {
                     a_session_generation: a_session_generation__,
                     a_conn_id: a_conn_id__,
                     client_encryption_algorithm: client_encryption_algorithm__.unwrap_or_default(),
+                    protected_session: protected_session__.unwrap_or_default(),
                 })
             }
         }
@@ -2933,6 +2995,9 @@ impl serde::Serialize for RelayNoiseMsg2Pb {
         if !self.server_encryption_algorithm.is_empty() {
             len += 1;
         }
+        if self.protected_session {
+            len += 1;
+        }
         let mut struct_ser = serializer.serialize_struct("peer_rpc.RelayNoiseMsg2Pb", len)?;
         if self.action != 0 {
             let v = PeerConnSessionActionPb::try_from(self.action)
@@ -2959,6 +3024,9 @@ impl serde::Serialize for RelayNoiseMsg2Pb {
         if !self.server_encryption_algorithm.is_empty() {
             struct_ser.serialize_field("server_encryption_algorithm", &self.server_encryption_algorithm)?;
         }
+        if self.protected_session {
+            struct_ser.serialize_field("protected_session", &self.protected_session)?;
+        }
         struct_ser.end()
     }
 }
@@ -2982,6 +3050,8 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg2Pb {
             "aConnIdEcho",
             "server_encryption_algorithm",
             "serverEncryptionAlgorithm",
+            "protected_session",
+            "protectedSession",
         ];
 
         #[allow(clippy::enum_variant_names)]
@@ -2993,6 +3063,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg2Pb {
             BConnId,
             AConnIdEcho,
             ServerEncryptionAlgorithm,
+            ProtectedSession,
         }
         impl<'de> serde::Deserialize<'de> for GeneratedField {
             fn deserialize<D>(deserializer: D) -> std::result::Result<GeneratedField, D::Error>
@@ -3021,6 +3092,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg2Pb {
                             "bConnId" | "b_conn_id" => Ok(GeneratedField::BConnId),
                             "aConnIdEcho" | "a_conn_id_echo" => Ok(GeneratedField::AConnIdEcho),
                             "serverEncryptionAlgorithm" | "server_encryption_algorithm" => Ok(GeneratedField::ServerEncryptionAlgorithm),
+                            "protectedSession" | "protected_session" => Ok(GeneratedField::ProtectedSession),
                             _ => Err(serde::de::Error::unknown_field(value, FIELDS)),
                         }
                     }
@@ -3047,6 +3119,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg2Pb {
                 let mut b_conn_id__ = None;
                 let mut a_conn_id_echo__ = None;
                 let mut server_encryption_algorithm__ = None;
+                let mut protected_session__ = None;
                 while let Some(k) = map_.next_key()? {
                     match k {
                         GeneratedField::Action => {
@@ -3097,6 +3170,12 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg2Pb {
                             }
                             server_encryption_algorithm__ = Some(map_.next_value()?);
                         }
+                        GeneratedField::ProtectedSession => {
+                            if protected_session__.is_some() {
+                                return Err(serde::de::Error::duplicate_field("protectedSession"));
+                            }
+                            protected_session__ = Some(map_.next_value()?);
+                        }
                     }
                 }
                 Ok(RelayNoiseMsg2Pb {
@@ -3107,6 +3186,7 @@ impl<'de> serde::Deserialize<'de> for RelayNoiseMsg2Pb {
                     b_conn_id: b_conn_id__,
                     a_conn_id_echo: a_conn_id_echo__,
                     server_encryption_algorithm: server_encryption_algorithm__.unwrap_or_default(),
+                    protected_session: protected_session__.unwrap_or_default(),
                 })
             }
         }

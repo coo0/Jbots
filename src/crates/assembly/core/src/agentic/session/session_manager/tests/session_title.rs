@@ -99,6 +99,49 @@ async fn manual_title_equal_to_default_blocks_delayed_generation_after_restore()
 }
 
 #[tokio::test]
+async fn unloaded_rename_survives_restore_and_the_next_turn() {
+    let workspace = TestWorkspace::new();
+    let persistence = Arc::new(PersistenceManager::new(workspace.path_manager()).unwrap());
+    let manager = test_manager(persistence.clone());
+    let session = manager
+        .create_session(
+            "Original".into(),
+            "Standard".into(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let id = &session.session_id;
+    let storage = manager.require_session_storage_path(id).await.unwrap();
+    assert!(manager.unload_session_from_memory(id).await.unwrap());
+    manager
+        .update_session_title_in_storage(Some(&storage), id, "  Manual  ")
+        .await
+        .unwrap();
+    assert!(manager.get_session(id).is_none());
+    let restored = manager.restore_session(workspace.path(), id).await.unwrap();
+    assert_eq!(restored.session_name, "Manual");
+    assert!(!manager
+        .update_session_title_if_current(id, "Manual", "Generated")
+        .await
+        .unwrap());
+    manager
+        .start_dialog_turn(id, "Standard".into(), "Hello".into(), None, None, None)
+        .await
+        .unwrap();
+    let saved = persistence
+        .load_session_metadata(&storage, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.session_name, "Manual");
+    assert_eq!(saved.turn_count, 1);
+}
+
+#[tokio::test]
 async fn failed_title_persistence_does_not_publish_the_new_name_in_memory() {
     let workspace = TestWorkspace::new();
     let persistence_manager =

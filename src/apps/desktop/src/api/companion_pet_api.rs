@@ -224,6 +224,10 @@ pub(crate) fn resolve_builtin_root() -> Option<PathBuf> {
     let mut candidates = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
         .join(BUILTIN_DIR)];
+    #[cfg(target_env = "ohos")]
+    if let Some(dirs) = openbitfun_services_core::ohos::DIRECTORIES.get() {
+        candidates.push(dirs.resources.join("resources").join(BUILTIN_DIR));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             candidates.push(exe_dir.join("resources").join(BUILTIN_DIR));

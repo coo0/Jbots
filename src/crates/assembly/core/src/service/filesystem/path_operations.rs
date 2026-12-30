@@ -100,6 +100,9 @@ pub struct ReadFileChunkResult {
     pub offset: u64,
     pub chunk_size: u64,
     pub total_size: u64,
+    /// Older shell-backed workspaces could report the link length as the file size.
+    #[serde(default)]
+    pub target_size_verified: bool,
     pub revision: String,
     pub content_base64: String,
     pub eof: bool,
@@ -191,13 +194,34 @@ pub async fn read_local_chunk(
         offset,
         chunk_size,
         total_size,
+        target_size_verified: true,
         revision,
         content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
         eof: offset.saturating_add(chunk_size) >= total_size,
     })
 }
 
-/// Reads a bounded byte range from an explicit remote SSH connection.
+fn remote_chunk_revision(
+    path: &str,
+    metadata: openbitfun_runtime_ports::WorkspaceMetadata,
+) -> Result<(u64, String), String> {
+    if metadata.kind == openbitfun_runtime_ports::WorkspacePathKind::Directory {
+        return Err(format!("Cannot read remote directory '{path}' as a file"));
+    }
+    // Missing SFTP attributes do not establish that a file is empty.
+    let size = metadata
+        .size
+        .ok_or_else(|| format!("Remote file size unavailable for '{path}'"))?;
+    let modified = metadata
+        .modified
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    Ok((size, format!("{size}:{modified}")))
+}
+
+/// Reads a bounded byte range from an explicit remote workspace. The metadata
+/// must describe the same target as the read, including for container links.
 pub async fn read_remote_chunk(
     fs: &RemoteFileService,
     connection_id: &str,
@@ -212,15 +236,11 @@ pub async fn read_remote_chunk(
         return Err("Chunk limit must be greater than zero".into());
     }
     let entry = fs
-        .stat(connection_id, path)
+        .workspace_metadata(connection_id, path, true)
         .await
         .map_err(|e| format!("Failed to stat remote file '{path}': {e}"))?
         .ok_or_else(|| format!("Remote file does not exist: {path}"))?;
-    if entry.is_dir {
-        return Err(format!("Cannot read remote directory '{path}' as a file"));
-    }
-    let total_size = entry.size.unwrap_or(0);
-    let revision = format!("{total_size}:{}", entry.modified.unwrap_or(0));
+    let (total_size, revision) = remote_chunk_revision(path, entry)?;
     if let Some(expected) = expected_revision.filter(|value| !value.trim().is_empty()) {
         if expected != revision {
             return Err(format!(
@@ -244,15 +264,11 @@ pub async fn read_remote_chunk(
         Vec::new()
     };
     let after = fs
-        .stat(connection_id, path)
+        .workspace_metadata(connection_id, path, true)
         .await
         .map_err(|e| format!("Failed to verify remote file '{path}' after read: {e}"))?
         .ok_or_else(|| format!("Remote file disappeared during transfer: {path}"))?;
-    let after_revision = format!(
-        "{}:{}",
-        after.size.unwrap_or(0),
-        after.modified.unwrap_or(0)
-    );
+    let (_, after_revision) = remote_chunk_revision(path, after)?;
     if after_revision != revision {
         return Err(format!(
             "FILE_CHANGED: Remote file '{path}' changed during transfer; retry"
@@ -270,6 +286,7 @@ pub async fn read_remote_chunk(
         offset,
         chunk_size,
         total_size,
+        target_size_verified: true,
         revision,
         content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
         eof: offset.saturating_add(chunk_size) >= total_size,
@@ -439,10 +456,14 @@ pub async fn rename(
     let source = remote(from, hint).await?;
     let destination = remote(to, hint).await?;
     match (source, destination) {
-        (Some((fs, id)), Some((_, target))) if id == target => {
-            fs.rename(&id, from, to).await.map_err(|e| e.to_string())
-        }
-        (None, None) => service.move_file(from, to).await.map_err(|e| e.to_string()),
+        (Some((fs, id)), Some((_, target))) if id == target => fs
+            .rename_new(&id, from, to)
+            .await
+            .map_err(|e| e.to_string()),
+        (None, None) => service
+            .rename_new(from, to)
+            .await
+            .map_err(|e| e.to_string()),
         _ => Err("Rename cannot cross filesystem connections".into()),
     }
 }
@@ -479,7 +500,7 @@ pub async fn create_directory(
 ) -> Result<(), String> {
     if let Some((fs, id)) = remote(path, hint).await? {
         return fs
-            .create_dir_all(&id, path)
+            .create_dir_with_parents(&id, path)
             .await
             .map_err(|e| e.to_string());
     }
@@ -500,8 +521,7 @@ pub async fn exists(
     Ok(service.exists(path).await)
 }
 
-/// Create an empty file, mirroring the desktop `create_file` semantics
-/// (truncating an existing path) on either side of a filesystem connection.
+/// Create an empty file without replacing an existing entry on either host.
 pub async fn create_empty_file(
     service: &FileSystemService,
     path: &str,
@@ -509,18 +529,13 @@ pub async fn create_empty_file(
 ) -> Result<(), String> {
     if let Some((fs, id)) = remote(path, hint).await? {
         return fs
-            .write_file(&id, path, b"")
+            .create_empty_file(&id, path)
             .await
             .map_err(|e| format!("Failed to create remote file: {e}"));
     }
     service
-        .write_file_with_options(
-            path,
-            "",
-            crate::infrastructure::FileOperationOptions::default(),
-        )
+        .create_empty_file(path)
         .await
-        .map(|_| ())
         .map_err(|e| format!("Failed to create file: {e}"))
 }
 
@@ -636,6 +651,44 @@ pub async fn editor_sync_hash(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_file_chunk_legacy_reply_does_not_claim_target_size_verification() {
+        let legacy = serde_json::json!({
+            "path": "/link",
+            "offset": 0,
+            "chunkSize": 2,
+            "totalSize": 2,
+            "revision": "2:42",
+            "contentBase64": "YWI=",
+            "eof": true,
+        });
+        let chunk: super::ReadFileChunkResult = serde_json::from_value(legacy).unwrap();
+        assert!(!chunk.target_size_verified);
+        let encoded = serde_json::to_value(&chunk).unwrap();
+        assert_eq!(encoded["targetSizeVerified"], false);
+        let decoded: super::ReadFileChunkResult = serde_json::from_value(encoded).unwrap();
+        assert!(!decoded.target_size_verified);
+    }
+
+    #[test]
+    fn remote_chunk_distinguishes_missing_size_from_empty_and_preserves_revision_units() {
+        use openbitfun_runtime_ports::{WorkspaceMetadata, WorkspacePathKind};
+        let revision = |size| {
+            super::remote_chunk_revision(
+                "/file",
+                WorkspaceMetadata {
+                    kind: WorkspacePathKind::File,
+                    size,
+                    modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(123)),
+                    permissions: None,
+                },
+            )
+        };
+        assert!(revision(None).is_err());
+        assert_eq!(revision(Some(0)).unwrap(), (0, "0:123000".into()));
+        assert_eq!(revision(Some(7)).unwrap(), (7, "7:123000".into()));
+    }
+
     #[tokio::test]
     async fn explicit_file_scope_retains_registered_provider_and_rejects_invalid_paths() {
         let manager = crate::service::remote_ssh::workspace_state::init_remote_workspace_manager();
@@ -675,8 +728,22 @@ mod tests {
             .join("created.txt")
             .to_string_lossy()
             .to_string();
-        std::fs::write(&path, "stale bytes").unwrap();
-        // Desktop `create_file` truncates an existing path.
+        let other = format!("{path}.other");
+        std::fs::write(&other, "target").unwrap();
+        let err = super::create_empty_file(&service, &other, Some(""))
+            .await
+            .unwrap_err();
+        assert!(err.contains("FILE_ALREADY_EXISTS"), "{err}");
+        std::fs::write(&path, "source").unwrap();
+        let err = super::rename(&service, &path, &other, Some(""))
+            .await
+            .unwrap_err();
+        assert!(err.contains("FILE_ALREADY_EXISTS"), "{err}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "target");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "source");
+        super::rename(&service, &path, &format!("{path}.moved"), Some(""))
+            .await
+            .unwrap();
         super::create_empty_file(&service, &path, Some(""))
             .await
             .unwrap();
@@ -830,6 +897,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_directory_creation_is_exclusive_and_creates_missing_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let service = FileSystemService::default();
+        let nested = root.path().join("parent/child");
+        create_directory(&service, nested.to_str().unwrap(), Some(""))
+            .await
+            .unwrap();
+        let exists = create_directory(&service, nested.to_str().unwrap(), Some(""))
+            .await
+            .unwrap_err();
+        assert!(exists.contains("FILE_ALREADY_EXISTS"), "{exists}");
+        let file = root.path().join("existing.txt");
+        std::fs::write(&file, "keep").unwrap();
+        let collision = create_directory(&service, file.to_str().unwrap(), Some(""))
+            .await
+            .unwrap_err();
+        assert!(collision.contains("FILE_ALREADY_EXISTS"), "{collision}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+    }
+
+    #[tokio::test]
     async fn local_file_management_round_trip_and_nonrecursive_delete() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("managed");
@@ -888,6 +976,7 @@ mod tests {
                 super::read_local_chunk(path_str, &file_path, offset, 3000, revision.as_deref())
                     .await
                     .unwrap();
+            assert!(chunk.target_size_verified);
             assert_eq!(chunk.total_size, payload.len() as u64);
             assert_eq!(chunk.offset, offset);
             let bytes = base64::engine::general_purpose::STANDARD

@@ -234,7 +234,7 @@ function kit() {
 		return __rt.component(View, { get "style"() { return ({ gap: 6 }); }, get "children"() { return [() => (props.label ? __rt.component(Text, { get "style"() { return ({
 			color: theme().textSecondary,
 			fontSize: size(12)
-		}); }, get "children"() { return () => (props.label); } }) : null), __rt.component(Input, { get "value"() { return (props.value); }, get "placeholder"() { return (props.placeholder); }, "onChange": ((event) => props.onChange?.(event.value)), "onSubmit": (() => props.onSubmit?.(props.value)), get "style"() { return ({
+		}); }, get "children"() { return () => (props.label); } }) : null), __rt.component(Input, { get "value"() { return (props.value); }, get "placeholder"() { return (props.placeholder); }, "autoCorrect": (false), "onChange": ((event) => props.onChange?.(event.value)), "onSubmit": (() => props.onSubmit?.(props.value)), get "style"() { return ({
 			minHeight: 34,
 			paddingHorizontal: 10,
 			borderRadius: 8,
@@ -295,7 +295,8 @@ function kit() {
 			minHeight: 20,
 			maxWidth: "100%",
 			justifyContent: "center",
-			borderRadius: 999,
+			borderRadius: 6,
+			borderCurve: "continuous",
 			backgroundColor: toneColor(props.tone).bg
 		}); }, get "children"() { return __rt.component(Text, { get "style"() { return ({
 			color: toneColor(props.tone).fg,

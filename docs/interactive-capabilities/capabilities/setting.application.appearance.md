@@ -11,9 +11,9 @@ title_en: "Appearance"
 
 > 设置 / Setting
 
-自由切换跟随系统与 9 套内置主题、导入动态视觉皮肤包，并定制全局字号、左侧导航栏、对话宽度与侧边面板布局。
+自由切换跟随系统与 9 套内置主题，并定制全局界面字号、左侧导航栏固定项、对话内容宽度与会话侧边面板布局。
 
-Switch between system mode and all 9 built-in themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.
+Switch between Follow System and all 9 built-in themes, and customize UI font size, pinned left sidebar entries, conversation content width, and Side by side / Overlay session panels.
 
 ## 适用场景 / When to use it
 
@@ -32,8 +32,8 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
   - Why & how: Includes Follow System plus all 9 crafted built-in themes — Dark, Light, high-contrast Black & White, Ink Charm, Ink Night, Midnight, Cyber, Slate, and Tokyo Night — applied instantaneously.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览
   - Adjust global UI font-size presets or set a custom 12–20 px size with live preview
-  - 说明：内置紧凑、小、默认、中等、大 5 个档位，并支持 12–20 px 精确自定义。这里控制的是界面与对话字号，代码字号可在“编程与开发 → 编辑器”中独立调节。
-  - Why & how: Offers Compact, Small, Default, Medium, and Large presets plus custom 12–20 px sizing with a live preview box. Controls UI and chat text independently from code editor font size.
+  - 说明：内置紧凑、小、默认、中等、大 5 个档位，并支持 12–20 px 精确自定义。这里控制的是界面与对话字号，代码字号可在「设备 → 编辑器」中独立调节。
+  - Why & how: Choose among 5 presets or set a custom 12–20 px size. This scales UI and chat text; adjust code font size separately under Device → Editor.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 固定、取消固定或调整左侧导航栏场景入口顺序
   - Pin, unpin, reorder, or reset left sidebar navigation entries
   - 说明：“个人总览”始终固定置顶，其余场景可按你的日常动线自由增减或上下移动顺序，改乱了也能一键重置回默认布局。
@@ -44,19 +44,19 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
   - Why & how: Fine-tune chat column width in 10 px steps here or drag the edge of the conversation stream directly in chat, with one-click reset to the default width.
 - **智能体可直接控制 / Direct Agent control** · 通过智能体直接切换简体中文、English 或繁體中文界面语言
   - Switch the interface language among Simplified Chinese, English, and Traditional Chinese
-  - 说明：支持 `zh-CN`（简体中文）、`en-US`（English）与 `zh-TW`（繁體中文）三种界面语言；在图形设置中，语言下拉框位于“应用与界面 → 通用”顶部。
-  - Why & how: Supports Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`); in the graphical Settings UI, the language dropdown is located at the top of Application & Interface → General.
+  - 说明：支持 `zh-CN`（简体中文）、`en-US`（English）与 `zh-TW`（繁體中文）三种界面语言；在图形设置中，语言下拉框位于「偏好设置 → 通用」顶部。
+  - Why & how: Supports Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`); in Settings, the language dropdown sits at the top of Preferences → General.
 
 ## 怎么用 / How to use it
 
-1. 打开设置（⌘, / Ctrl+,），进入“应用与界面 → 外观”
-   Open Settings (⌘, / Ctrl+,) and go to Application & Interface → Appearance
-2. 在顶部主题卡片中点选“跟随系统”或任意 9 套内置主题，或在“视觉皮肤”中导入自定义皮肤包
-   Click Follow System or any of the 9 built-in theme cards, or import a custom pack under Visual Skins
-3. 向下滚动调节全局界面字号、左侧导航栏顺序、对话内容宽度与会话侧边面板（并排 / 覆盖）模式
-   Scroll down to tune global UI font size, left sidebar pinned entries, chat content width, and Side by side vs Overlay session panel mode
+1. 打开设置（⌘, / Ctrl+,），进入「偏好设置 → 外观」
+   Open Settings (⌘, / Ctrl+,) and go to Preferences → Appearance
+2. 在顶部主题选择器中点选「跟随系统」或任意 9 套内置主题
+   Pick Follow System or any of the 9 built-in themes at the top
+3. 向下滚动调节全局界面字号、左侧导航栏固定入口、对话内容宽度与会话侧边面板（并排 / 覆盖）模式
+   Scroll down to tune UI font size, left sidebar pinned entries, conversation width, and Side by side / Overlay side-panel layout
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 应用与界面 → 外观 / Settings (⌘, / Ctrl+,) → Application & Interface → Appearance (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 偏好设置 → 外观 / Settings (⌘, / Ctrl+,) → Preferences → Appearance (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -69,7 +69,7 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
 | 选项 / Option | 可用值 / Values | 中文说明 | English description |
 | --- | --- | --- | --- |
 | 主题 / Theme | `system` / `openbitfun-light` / `openbitfun-monochrome` / `openbitfun-slate` / `openbitfun-dark` / `openbitfun-midnight` / `openbitfun-china-style` / `openbitfun-china-night` / `openbitfun-cyber` / `openbitfun-tokyo-night` | 选择跟随系统（system）或 9 套内置主题：暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜。 | Choose Follow System (`system`) or any of the 9 built-in themes: Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night. |
-| 界面语言 / Interface language | `zh-CN` / `en-US` / `zh-TW` | 在简体中文（zh-CN）、English（en-US）与繁體中文（zh-TW）之间切换界面语言（图形界面入口位于“应用与界面 → 通用”）。 | Switch UI language among Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`) (graphical selector lives in Application & Interface → General). |
+| 界面语言 / Interface language | `zh-CN` / `en-US` / `zh-TW` | 在简体中文（zh-CN）、English（en-US）与繁體中文（zh-TW）之间切换界面语言（图形入口位于「偏好设置 → 通用」）。 | Switch UI language among Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`) (graphical selector lives in Preferences → General). |
 
 ## 可以直接对智能体说 / Try saying
 
@@ -82,12 +82,12 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
 
 ## 实用贴士 / Good to know
 
-- 如果在外观页没找到“界面语言”下拉框：它现在搬到了隔壁“应用与界面 → 通用”页最上方，或者直接让智能体替你切换即可。
-  - Looking for the UI Language dropdown? In the graphical Settings UI it now lives at the top of Application & Interface → General, or you can ask the Agent to switch it directly.
-- 调整这里“界面字号”不会改变代码编辑区字体大小；想单独放大代码字号请前往“编程与开发 → 编辑器”。
-  - UI Font Size scales menus and chat without altering code text — tune code font size independently under Programming & Development → Editor.
-- 开启视觉皮肤包后会覆盖底层配色与背景，想纯粹对比内置主题效果时，先在“视觉皮肤”里点停用即可。
-  - An active Visual Skin overrides theme surfaces and backdrops; click Deactivate in Visual Skins anytime to return cleanly to your selected built-in theme.
+- 如果在外观页没找到「界面语言」下拉框：它位于「偏好设置 → 通用」最上方，也可以直接让智能体替你切换。
+  - Looking for the UI Language dropdown? It lives at the top of Preferences → General, or you can ask the Agent to switch it directly.
+- 调整这里的「界面字号」不会改变代码编辑区字体大小；想单独放大代码字号请前往「设置 → 设备 → 编辑器」。
+  - UI Font Size scales menus and chat without altering code buffers—tune code font size independently under Settings → Device → Editor.
+- OpenBitFun 2.0 原生 NSH 界面聚焦 9 套高精度内置主题与设计 Token，1.x 时代的视觉皮肤包已随旧版前端下线。
+  - OpenBitFun 2.0’s native NSH frontend uses 9 crisp token-driven built-in themes; 1.x Visual Skin Packs were retired along with the legacy web UI.
 
 关联条目 / Related: `setting.application.general`, `setting.application.development`, `feature.ai-assistant`
 

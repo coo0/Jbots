@@ -107,6 +107,9 @@ pub fn sanitize_message_for_persistence(message: &Message) -> Cow<'_, Message> {
         } => {
             redact_data_url_in_json(result);
             if let Some(images) = image_attachments.take() {
+                if !images.is_empty() {
+                    sanitized.metadata.had_tool_images = true;
+                }
                 if !sanitized.metadata.tool_image_references.is_empty() {
                     sanitized.metadata.tool_image_dimensions = images
                         .iter()

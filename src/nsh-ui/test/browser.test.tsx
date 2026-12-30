@@ -193,6 +193,7 @@ test("the Browser scene opens its page through the backend and the shell actuate
     { op: "browser.evaluate", args: { label, script: "(async () => document.title)()", timeoutMs: 5000 } },
   ]);
   expect(title).toEqual({ id: title.id, ok: true, value: { ok: true, value: "Fake example.org" } });
+  expect(wire.fake.filter(item => item.action === "evaluate").map(item => item.timeout)).toEqual([5000]);
   const [thrown] = await ask(app, wire, [{ op: "browser.evaluate", args: { label, script: "throw new Error('x')" } }]);
   expect(thrown.value).toEqual({ ok: false, code: "ERR_NSH_WEBVIEW_SCRIPT", message: "boom" });
   // The page is on screen, so the click is the user's own (trusted).
@@ -257,8 +258,15 @@ test("an agent's page lives hidden, takes DOM input instead of trusted input, an
   const [state] = await ask(app, wire, [{ op: "browser.state", args: { label: agent } }]);
   expect(state.value).toMatchObject({ presented: true });
 
-  // The backend closes the page: it leaves the layer.
+  // Closing a page must also settle requests held by a still-live native ref.
+  const pending = ask(app, wire, [
+    { op: "browser.evaluate", args: { label: agent, script: "pendingEvaluation()", timeoutMs: 30000 } },
+  ]);
+  await app.waitUntil(() => wire.fake.some(item =>
+    item.action === "evaluate" && item.label === agent && String(item.script).includes("pendingEvaluation")));
   await ask(app, wire, [{ op: "browser.close", args: { label: agent } }]);
+  const [aborted] = await pending;
+  expect(aborted.value).toMatchObject({ ok: false, code: "ERR_NSH_WEBVIEW_ABORTED" });
   await app.waitUntil(() => !app.shows(`browser-page-${agent}`));
   const [gone] = await ask(app, wire, [{ op: "browser.state", args: { label: agent } }]);
   expect(gone.value).toBeNull();

@@ -274,7 +274,6 @@ function BrowserPageView(props: { page: () => BrowserPage }) {
         onLoad={event => events.load(facts(event))}
         onError={event => events.error(event)}
         onNavigationStateChange={event => events.navigationState(facts(event))}
-        onMessage={event => events.message(event?.data ?? "")}
       />
     </View>
   );

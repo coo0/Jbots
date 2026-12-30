@@ -403,6 +403,11 @@ test("assistants scene supports modal creation, dropdown CRUD, persona studio ed
   await app.clear("persona-editor-input");
   await app.type("persona-editor-input", "# Muse Studio\n\nUpdated **identity** doc.");
   expect(app.value("persona-editor-input")).toBe("# Muse Studio\n\nUpdated **identity** doc.");
+  await app.press("persona-tab-SOUL.md");
+  await app.waitUntil(() => app.value("persona-editor-input") === "# Soul\n\nConcise and helpful.");
+  await app.press("persona-tab-IDENTITY.md");
+  await app.waitFor("Unsaved changes");
+  expect(app.value("persona-editor-input")).toBe("# Muse Studio\n\nUpdated **identity** doc.");
   await app.press("persona-copy-markdown");
   await app.waitUntil(() => app.clipboard() === "# Muse Studio\n\nUpdated **identity** doc.");
   expect(recorded.some(c => c.action === "write_file_content")).toBe(false);
@@ -478,8 +483,10 @@ test("assistants scene supports modal creation, dropdown CRUD, persona studio ed
   expect(app.enabled("assistant-delete-asst-1")).toBe(true);
   await app.press("assistant-delete-asst-1");
   await app.waitFor("assistant-delete-confirm-asst-1");
+  expect(app.texts().some(text => text.includes("Muse") && text.includes("managed files"))).toBe(true);
   await app.press("assistant-delete-confirm-asst-1");
   await app.waitFor("Deleted assistant workspace.");
+  expect(app.texts().filter(text => text === "Deleted assistant workspace.")).toHaveLength(1);
   expect(app.texts()).not.toContain("Muse");
 
   // Message remaining assistant ("Atlas") directly from Persona Studio quick bar.

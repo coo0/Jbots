@@ -91,6 +91,17 @@ fn remember_completed_poll(
     );
 }
 
+/// Bind ring to this standalone NAS listener only, never to the host process.
+pub fn nas_server_config(
+    certificate: rustls::pki_types::CertificateDer<'static>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+) -> Result<rustls::ServerConfig, rustls::Error> {
+    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+}
+
 pub(crate) fn https_client() -> anyhow::Result<reqwest::Client> {
     // Standalone relay does not link the workspace service facade. Select
     // ring for this client without installing a second process provider.

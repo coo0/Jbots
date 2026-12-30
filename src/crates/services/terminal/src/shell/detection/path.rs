@@ -64,7 +64,23 @@ pub(super) fn executable_names(executable: &str) -> Vec<String> {
     }
 }
 
+// A visible file in the application sandbox need not be executable.
+// Check access without starting any process during approval planning.
+#[cfg(target_env = "ohos")]
+pub(super) fn can_execute(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: name owns the NUL-terminated path for the duration of access.
+    unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
+}
+
 pub(super) fn is_regular_file(path: &Path) -> bool {
+    #[cfg(target_env = "ohos")]
+    if !can_execute(path) {
+        return false;
+    }
     path.metadata().is_ok_and(|metadata| metadata.is_file())
 }
 

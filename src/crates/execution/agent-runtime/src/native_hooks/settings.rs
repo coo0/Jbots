@@ -420,6 +420,7 @@ impl AgentHookSettings {
     pub fn registrations(&self) -> Vec<crate::native_hooks::RuntimeHookRegistration> {
         let mut registrations = Vec::new();
         for (event, rules) in &self.rules {
+            let mut sequence_order: u16 = 0;
             for (rule_index, rule) in rules.iter().enumerate() {
                 let source = match rule.scope {
                     AgentHookScope::User => crate::native_hooks::RuntimeHookSource::UserCommand,
@@ -434,13 +435,16 @@ impl AgentHookSettings {
                         rule_index,
                         handler_index
                     );
-                    registrations.push(crate::native_hooks::RuntimeHookRegistration::command(
+                    let mut registration = crate::native_hooks::RuntimeHookRegistration::command(
                         id,
                         crate::native_hooks::RuntimeHookKind::Lifecycle(*event),
                         source,
                         handler.clone(),
                         rule.matcher.clone(),
-                    ));
+                    );
+                    registration.plan = registration.plan.with_order(sequence_order);
+                    sequence_order = sequence_order.saturating_add(1);
+                    registrations.push(registration);
                 }
             }
         }

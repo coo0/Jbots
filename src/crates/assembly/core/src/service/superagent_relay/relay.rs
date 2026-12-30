@@ -686,10 +686,31 @@ impl Round {
             }
         }
         if let Some(usage) = response.usage {
+            let previous = self.usage.unwrap_or_default();
             self.usage = Some(RelayUsage {
-                input_tokens: usage.prompt_token_count,
-                output_tokens: usage.candidates_token_count,
-                cached_tokens: usage.cached_content_token_count,
+                input_tokens: if usage.prompt_token_count > 0 {
+                    usage.prompt_token_count
+                } else {
+                    previous.input_tokens
+                },
+                output_tokens: if usage.candidates_token_count > 0 {
+                    usage.candidates_token_count
+                } else {
+                    previous.output_tokens
+                },
+                cached_tokens: match (previous.cached_tokens, usage.cached_content_token_count) {
+                    (Some(prev), Some(0)) if prev > 0 => Some(prev),
+                    (_, Some(next)) => Some(next),
+                    (prev, None) => prev,
+                },
+                cache_write_tokens: match (
+                    previous.cache_write_tokens,
+                    usage.cache_creation_token_count,
+                ) {
+                    (Some(prev), Some(0)) if prev > 0 => Some(prev),
+                    (_, Some(next)) => Some(next),
+                    (prev, None) => prev,
+                },
             });
         }
         if let Some(reason) = response.finish_reason.filter(|reason| !reason.is_empty()) {

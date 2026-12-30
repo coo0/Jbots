@@ -1,0 +1,163 @@
+name: HarmonyOS PC Release
+run-name: HarmonyOS PC ${{ inputs.tag_name || github.sha }} · ${{ inputs.publish && 'publish' || 'sign only' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Existing version tag (e.g. v2.0.0-preview.2). Leave blank to sign the selected main commit."
+        type: string
+        required: false
+      publish:
+        description: "Attach the signed .app in a ZIP to an existing published GitHub Release (requires tag_name)."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmonyos-pc-release-${{ inputs.tag_name || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository != 'coo0/Jbots'
+    runs-on: ubuntu-24.04
+    outputs:
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Require the trusted release workflow and signing configuration
+        env:
+          SIGNING: ${{ vars.HARMONYOS_PC_SIGNING }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || "$SIGNING" != true ]]; then
+            echo "::error::Run from main with HARMONYOS_PC_SIGNING enabled."
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the source commit and check the release destination
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag_name }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          if [[ -n "$TAG" ]]; then
+            node --input-type=module -e '
+              import { isDesktopRecoveryTag } from "./scripts/release-channel.mjs";
+              if (!isDesktopRecoveryTag(process.env.TAG)) throw new Error("Invalid release tag");
+            '
+            sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+            if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA"; then
+              echo "::error::The release tag must point to main history."
+              exit 1
+            fi
+          elif [[ "$PUBLISH" == true ]]; then
+            echo "::error::Publishing requires an existing release tag."
+            exit 1
+          fi
+          git cat-file -e "$sha:scripts/package-desktop-nsh-harmonyos.mjs"
+          source_version=$(git show "$sha:package.json" | jq -er '.version')
+          version=$(node --input-type=module -e '
+            import { harmonyReleaseVersion } from "./scripts/ci/harmonyos-pc-package.mjs";
+            console.log(harmonyReleaseVersion(process.env.TAG, process.argv[1]));
+          ' "$source_version")
+          if [[ "$PUBLISH" == true ]]; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets |
+              jq -e --arg asset "OpenBitFun-PC-$version-arm64-signed.app" \
+                '(.isDraft == false) and all(.assets[]; .name != $asset and .name != ($asset + ".zip"))' >/dev/null || {
+                echo "::error::Expected an existing published release without a HarmonyOS PC installer."
+                exit 1
+              }
+          fi
+          echo "checkout_ref=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "HarmonyOS PC $version from [$sha]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    needs: prepare
+    uses: ./.github/workflows/harmonyos-pc-package.yml
+    with:
+      checkout_ref: ${{ needs.prepare.outputs.checkout_ref }}
+      version: ${{ needs.prepare.outputs.version }}
+
+  sign:
+    name: Sign HarmonyOS PC installer
+    needs: [prepare, package]
+    environment: harmonyos-pc-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Use the reviewed signing tools from the workflow commit.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install verified signing tools
+        run: bash scripts/ci/install-harmonyos-pc.sh
+      - uses: actions/download-artifact@v7
+        with:
+          name: harmonyos-pc-arm64-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - name: Sign and verify HAP and installer
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          HARMONYOS_PC_CERT_BASE64: ${{ secrets.HARMONYOS_PC_CERT_BASE64 }}
+          HARMONYOS_PC_PROFILE_BASE64: ${{ secrets.HARMONYOS_PC_PROFILE_BASE64 }}
+          HARMONYOS_PC_P12_BASE64: ${{ secrets.HARMONYOS_PC_P12_BASE64 }}
+          HARMONYOS_PC_PASSWORD: ${{ secrets.HARMONYOS_PC_PASSWORD }}
+        run: |
+          node scripts/ci/sign-harmonyos-pc.mjs "$RUNNER_TEMP/unsigned/entry-default-unsigned.hap" \
+            "$RELEASE_VERSION" "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: harmonyos-pc-arm64-signed
+          path: ${{ runner.temp }}/signed/*.app
+          if-no-files-found: error
+
+  publish:
+    name: Publish HarmonyOS PC installer
+    needs: [prepare, sign]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: harmonyos-pc-arm64-signed
+          path: signed
+      - name: Attach verified installer to the desktop release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag_name }}
+          CHECKOUT_REF: ${{ needs.prepare.outputs.checkout_ref }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$RELEASE_TAG" --jq .sha)
+          if [[ "$current" != "$CHECKOUT_REF" ]]; then
+            echo "::error::Release tag changed after the build."
+            exit 1
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft | jq -e '.isDraft == false'
+          # GitHub rejects raw .app assets. Preserve the signed bytes in a single-file ZIP.
+          installer="OpenBitFun-PC-$RELEASE_VERSION-arm64-signed.app"
+          zip -0 -j "$installer.zip" "signed/$installer"
+          unzip -p "$installer.zip" "$installer" | cmp - "signed/$installer"
+          gh release upload "$RELEASE_TAG" "$installer.zip" \
+            --repo "$GITHUB_REPOSITORY"

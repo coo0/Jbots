@@ -82,6 +82,18 @@ layout/checkpoint probe. Logs contain normal test output; never log credentials.
   install or download it into `~/.nsh` and link `node_modules/.bin/nsh`
   (skipping downloads in CI postinstall or when `OPENBITFUN_SKIP_NSH_INSTALL=1`);
   `pnpm run nsh:install` runs `--ensure`.
+- `install-remote-desktop.mjs` installs the standalone AGPL-3.0 `openbitfun-rustdesk`
+  sidecar binary and native RustDesk Flutter desktop client (plus `LICENCE` and `NOTICES.txt`)
+  from `bobleer/rustdesk` releases into `~/.openbitfun/remote-desktop/rustdesk` with pinned SHA-256 digests (supports
+  `--target <rust-triple>` for cross-target builds, or `OPENBITFUN_RUSTDESK_BIN` to
+  stage a locally built fork binary). `pnpm install` invokes it with `--postinstall`
+  (skipped in CI or when `OPENBITFUN_SKIP_REMOTE_DESKTOP_INSTALL=1`);
+  `pnpm run remote-desktop:install` runs `--ensure`. Desktop packaging
+  (`desktop-nsh-package-common.mjs` / `package-desktop-nsh-macos.mjs`) and the
+  Release/Nightly workflows bundle the sidecar and `openbitfun-rd` viewer under
+  `Contents/Helpers/` (macOS, with text-only AGPL notices in
+  `Contents/Resources/remote-desktop/rustdesk/`) or `remote-desktop/` (Windows
+  and Linux) when `OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL=1` is set.
 - `desktop-release-env.mjs` compiles the release channel's updater endpoints and
   the minisign release key into the native backend (`GITHUB_ENV`); publishing
   builds fail without both release keys.

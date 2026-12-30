@@ -107,6 +107,12 @@ export interface TranscriptScrollController {
   handleScroll(event: ScrollEvent): void;
   /** Notifies the controller that a live tail block grew by `deltaHeight` points. */
   handleTailResize(deltaHeight: number): void;
+  /**
+   * Observes `<List onContentSizeChange>` with the list's own height. Rows added
+   * at the tail are reported here before any scroll happens, which gives the
+   * follow spring its target.
+   */
+  handleContentSize(contentHeight: number, viewportHeight: number): void;
   /** Notifies the controller that transcript rows or content structurally changed. */
   notifyContentChanged(): void;
   /**
@@ -176,6 +182,8 @@ const FOLLOW_SPRING_STOP_DIST = 0.25;
 const FOLLOW_SPRING_STOP_VEL = 1.5;
 /** Initial step (seconds) so the very first animation frame moves without stalling. */
 const FOLLOW_SPRING_INITIAL_DT = 1 / 120;
+/** How long (ms) a structural change waits for its measured height before it lands on the end without a glide. */
+const FOLLOW_MEASURE_MS = 100;
 /** Clamp frame delta (seconds) so background pauses never blow up integration. */
 const FOLLOW_SPRING_MAX_DT = 0.05;
 
@@ -271,7 +279,11 @@ export function createTranscriptScrollController(
   let wasNearStartWhileDetached = false;
 
   let followRafId: number | null = null;
-  let followMode: "idle" | "snap" | "spring" = "idle";
+  /** `measure`: rows changed and their height is not known yet, so the spring has no target. */
+  let followMode: "idle" | "measure" | "snap" | "spring" = "idle";
+  let measureUntil = 0;
+  /** The whole transcript was seen to fit its viewport, so the offset is 0 although no scroll was ever reported. */
+  let restsShort = false;
   let springPos = 0;
   let springVel = 0;
   let springTarget = 0;
@@ -410,6 +422,8 @@ export function createTranscriptScrollController(
     }, JUMP_SETTLE_DELAY_MS);
   };
 
+  const offsetKnown = () => hasObservedScroll || restsShort;
+
   const isUnderfilled = () => lastViewportHeight > 0 && lastRawMax <= HIGH_WATER_DETACH_EPSILON;
 
   const isNearStart = () =>
@@ -503,6 +517,16 @@ export function createTranscriptScrollController(
       cancelFollowFrame();
       return;
     }
+    if (followMode === "measure") {
+      if (now() < measureUntil) {
+        const next = requestFrame(tickFollow);
+        if (next >= 0) {
+          followRafId = next;
+          return;
+        }
+      }
+      followMode = "snap";
+    }
     if (followMode === "snap") {
       followMode = "idle";
       springVel = 0;
@@ -589,7 +613,12 @@ export function createTranscriptScrollController(
     }
   };
 
-  const scheduleFollowEnd = (measuredEnd?: number) => {
+  /**
+   * Without `measuredEnd`, `awaitMeasure` leaves a few frames for `onScroll` to
+   * report the new height, so that a row added at the tail pushes the
+   * conversation up instead of moving it there in one frame.
+   */
+  const scheduleFollowEnd = (measuredEnd?: number, awaitMeasure = false) => {
     if (!following() || userDragging || !target) return;
     const syncHeadless = options.requestFrame === undefined && (isHeadlessMotionSync() || typeof requestAnimationFrame !== "function");
     if (syncHeadless) {
@@ -601,7 +630,7 @@ export function createTranscriptScrollController(
 
     const canSpring =
       measuredEnd !== undefined &&
-      hasObservedScroll &&
+      offsetKnown() &&
       lastViewportHeight > 0 &&
       (target.scrollToOffset !== undefined || target.scrollTo !== undefined);
 
@@ -629,7 +658,14 @@ export function createTranscriptScrollController(
         }
       }
     } else if (followMode !== "spring") {
-      followMode = "snap";
+      const canMeasure = awaitMeasure && followMode !== "snap" && offsetKnown() && !motionReduced() &&
+        lastRawMax - lastClampedY <= FOLLOW_SPRING_STOP_DIST;
+      if (!canMeasure) {
+        followMode = "snap";
+      } else if (followMode !== "measure") {
+        followMode = "measure";
+        measureUntil = now() + FOLLOW_MEASURE_MS;
+      }
     } else {
       // Structural update while spring is already gliding: let the spring keep running smoothly.
       return;
@@ -655,6 +691,7 @@ export function createTranscriptScrollController(
     clearIssuedOffsets();
     pendingRestoreOffset = null;
     hasObservedScroll = false;
+    restsShort = false;
     lastClampedY = 0;
     lastRawMax = 0;
     lastContentHeight = 0;
@@ -695,6 +732,7 @@ export function createTranscriptScrollController(
     cancelDeferredStart();
     clearIssuedOffsets();
     hasObservedScroll = false;
+    restsShort = false;
     lastClampedY = Math.max(0, Number.isFinite(state.offsetY) ? state.offsetY : 0);
     lastRawMax = 0;
     lastContentHeight = 0;
@@ -1112,10 +1150,41 @@ export function createTranscriptScrollController(
     scheduleFollowEnd(lastContentHeight + pendingTailGrowth - lastViewportHeight);
   };
 
+  const handleContentSize = (contentHeight: number, viewportHeight: number) => {
+    if (!(contentHeight > 0 && viewportHeight > 0)) return;
+    if (!hasObservedScroll && contentHeight <= viewportHeight) {
+      restsShort = true;
+      lastContentHeight = contentHeight;
+      lastViewportHeight = viewportHeight;
+      pendingTailGrowth = 0;
+      return;
+    }
+    if (!offsetKnown() || !following() || userDragging || !target) return;
+    // Only rows that arrived are followed. What the reader opens grows below the
+    // click, and the header under the pointer stays where it is.
+    if (followMode !== "measure" && followMode !== "spring") return;
+    // The post-prepend `onScroll` brings the new coordinates.
+    if (awaitingPrependSync || now() < prependAnchorUntil) return;
+    // A resize is pinned by `handleScroll`, without motion.
+    if (Math.abs(viewportHeight - lastViewportHeight) > 1) return;
+    // `last*` stay those of the last scroll event: `handleScroll` compares with
+    // them to tell a reflow from a reader who scrolled up.
+    const end = contentHeight - viewportHeight;
+    if (followMode === "spring" && end < springTarget) {
+      // A new row counts with its estimated height until it is measured. Slow
+      // down for the real end instead of running into it.
+      springTarget = Math.max(end, lastClampedY);
+      springPos = Math.min(springPos, springTarget);
+      if (lastIssuedOffset !== null) lastIssuedOffset = Math.min(lastIssuedOffset, springTarget);
+      return;
+    }
+    scheduleFollowEnd(end);
+  };
+
   const notifyContentChanged = () => {
     if (!following() || userDragging || !target) return;
     contentReflowGraceUntil = Math.max(contentReflowGraceUntil, now() + CONTENT_REFLOW_GRACE_MS);
-    scheduleFollowEnd();
+    scheduleFollowEnd(undefined, true);
   };
 
   const revealPoints = (deltaPoints: number) => {
@@ -1174,6 +1243,16 @@ export function createTranscriptScrollController(
     following.set(true);
     highWaterY = lastClampedY;
     if (!target) return;
+    const distance = lastRawMax - lastClampedY;
+    if (!jumpOptions?.animated && !isHeadlessMotionSync() && offsetKnown() &&
+        canAnimateTranscriptScroll(distance, lastViewportHeight)) {
+      // Sending from the tail, or from close to it: the message that is about to
+      // be added pushes the conversation up from where the reader left it.
+      if (distance > FOLLOW_SPRING_STOP_DIST) scheduleFollowEnd(lastRawMax);
+      else scheduleFollowEnd(undefined, true);
+      options.onAtBottom?.();
+      return;
+    }
     const animated = Boolean(jumpOptions?.animated) && !isHeadlessMotionSync() &&
       canAnimateTranscriptScroll(lastRawMax - lastClampedY, lastViewportHeight);
     target.scrollToEnd({ animated });
@@ -1282,6 +1361,7 @@ export function createTranscriptScrollController(
     handleMomentumEnd,
     handleScroll,
     handleTailResize,
+    handleContentSize,
     notifyContentChanged,
     revealPoints,
     notifyPrepended,

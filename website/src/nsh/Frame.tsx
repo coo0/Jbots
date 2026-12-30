@@ -1,10 +1,9 @@
 import { cleanup, computed, effect, host, keymap, signal, View, Image, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Button, cardFrameStyle, Field, Icon, KeyHint as LibraryKeyHint, Link, Modal, NavigationPanel, ScrollArea, StatusPill, TabGroup, TextLabel, token } from "@openbitfun/nsh-ui";
 import brandLogo from "./.nsh/playbook-logo.png";
+import { documentationUrl, main as homepageUrl, repository as projectUrl } from "../links.js";
 import { guideUrl, normal, openGuide, type Boot, type Kind, type Playbook, type Scheme } from "./model";
 
-const projectUrl = "https://github.com/openBitFun/OpenBitFun";
-const homepageUrl = "https://openbitfun.com";
 const widths = { mobile: 640, compactHeader: 820, drawer: 980, condensed: 1180, splitHero: 1360 };
 
 export const mobile = () => windowSize().width <= widths.mobile;
@@ -87,7 +86,10 @@ function Header(props: { ui: Playbook }) {
           <TabGroup<Scheme> items={themes()} value={ui.scheme()} onChange={ui.scheme.set}
             label={t("颜色主题", "Color theme")} variant="compact" iconOnly={compactActions()} style={{ alignSelf: "center" }} />
           <If when={!compactActions()}>
-            <Link href={homepageUrl} style={{ paddingHorizontal: 8 }}><TextLabel tone="secondary" size={13}>{t("官网", "Website")}</TextLabel></Link>
+            <Link href={homepageUrl + t("/zh", "/")} style={{ paddingHorizontal: 8 }}><TextLabel tone="secondary" size={13}>{t("官网", "Website")}</TextLabel></Link>
+            <If when={!drawer()}>
+              <Link href={documentationUrl(ui.language(), ui.current()?.id)} style={{ paddingHorizontal: 8 }}><TextLabel tone="secondary" size={13}>{t("文档", "Docs")}</TextLabel></Link>
+            </If>
             <Link href={projectUrl} style={{ paddingHorizontal: 8 }}><TextLabel tone="secondary" size={13}>GitHub</TextLabel></Link>
           </If>
           <Button testID="language-toggle" label={ui.language() === "zh" ? "EN" : "中文"} size="sm"
@@ -327,12 +329,13 @@ function Footer(props: { ui: Playbook }) {
       <View style={{ flexShrink: 1, minWidth: 0, gap: 4 }}>
         <TextLabel weight="800">OpenBitFun Playbook</TextLabel>
         <TextLabel tone="muted" size={13} style={{ maxWidth: 515 }}>
-          {t("本手册与 OpenBitFun 桌面端全局搜索（⌘K）及智能体控制能力实时同源更新——既能自己照着做，也能随时交给 AI 代劳。",
+          {t("本手册与 OpenBitFun 全局搜索（⌘K）及智能体控制能力实时同源更新——既能自己照着做，也能随时交给 AI 代劳。",
             "Built from the same live capability catalog as OpenBitFun Global Search (⌘K) and Agent Control—follow steps yourself or hand them straight to your agent.")}
         </TextLabel>
       </View>
-      <View style={{ flexDirection: "row", gap: 14, flexShrink: 0 }}>
-        <Link href={homepageUrl}><TextLabel tone="accent" size={13}>{t("下载 OpenBitFun", "Download OpenBitFun")}</TextLabel></Link>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14, flexShrink: 0 }}>
+        <Link href={homepageUrl + t("/zh/download", "/download")}><TextLabel tone="accent" size={13}>{t("下载 OpenBitFun", "Download OpenBitFun")}</TextLabel></Link>
+        <Link href={documentationUrl(props.ui.language(), props.ui.current()?.id)}><TextLabel tone="accent" size={13}>{t("文档", "Docs")}</TextLabel></Link>
         <Link href={projectUrl}><TextLabel tone="accent" size={13}>GitHub</TextLabel></Link>
       </View>
     </View>

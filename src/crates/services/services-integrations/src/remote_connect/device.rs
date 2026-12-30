@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{anyhow, Context, Result};
+#[cfg(not(target_env = "ohos"))]
 use sha2::{Digest, Sha256};
 
 /// Represents a device's identity used for pairing and account routing.
@@ -72,6 +73,7 @@ impl DeviceIdentity {
 /// Collect metadata on the executing host, without changing its persisted identity.
 /// Unsupported or failed probes are omitted, never sent as destructive nulls.
 pub async fn local_device_metadata() -> serde_json::Value {
+    #[cfg(not(target_env = "ohos"))]
     async fn probe(program: &str, args: &[&str]) -> Option<String> {
         let mut command = openbitfun_services_core::process_manager::create_tokio_command(program);
         command.args(args).kill_on_drop(true);
@@ -103,7 +105,12 @@ pub async fn local_device_metadata() -> serde_json::Value {
         probe("/usr/sbin/sysctl", &["-n", "hw.model"]).await,
         probe("/usr/bin/sw_vers", &["-productVersion"]).await,
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(target_env = "ohos")]
+    let (model, version) = (
+        device_info(OH_GetProductModel),
+        device_info(OH_GetOSFullName),
+    );
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     let (model, version) = (
         tokio::fs::read_to_string("/sys/class/dmi/id/product_name")
             .await
@@ -173,7 +180,7 @@ fn metadata_payload(os: &str, model: Option<String>, version: Option<String>) ->
     serde_json::Value::Object(metadata)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 fn linux_distribution_version(text: &str) -> Option<String> {
     // Match the system-info PRETTY_NAME convention without pulling its desktop
     // action feature into remote-connect or executing os-release as shell code.
@@ -196,15 +203,18 @@ fn compute_initial_identity() -> DeviceIdentity {
     let device_name = get_hostname();
     let mac_address = get_mac_address();
 
-    let mut hasher = Sha256::new();
-    hasher.update(device_name.as_bytes());
-    hasher.update(b":");
-    hasher.update(mac_address.as_bytes());
-    let hash = hasher.finalize();
-    let device_id = hash[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    // A sandboxed app has no hardware MAC. Identical PC models must not
+    // collide. As on other platforms only the initial id is generated here.
+    #[cfg(target_env = "ohos")]
+    let device_id = hex::encode(rand::random::<[u8; 16]>());
+    #[cfg(not(target_env = "ohos"))]
+    let device_id = {
+        let mut hasher = Sha256::new();
+        hasher.update(device_name.as_bytes());
+        hasher.update(b":");
+        hasher.update(mac_address.as_bytes());
+        hex::encode(&hasher.finalize()[..16])
+    };
 
     DeviceIdentity {
         device_id,
@@ -335,7 +345,30 @@ fn cache_identity(identity: DeviceIdentity) {
     }
 }
 
+#[cfg(target_env = "ohos")]
+#[link(name = "deviceinfo_ndk.z")]
+extern "C" {
+    fn OH_GetMarketName() -> *const std::ffi::c_char;
+    fn OH_GetProductModel() -> *const std::ffi::c_char;
+    fn OH_GetOSFullName() -> *const std::ffi::c_char;
+}
+
+#[cfg(target_env = "ohos")]
+fn device_info(read: unsafe extern "C" fn() -> *const std::ffi::c_char) -> Option<String> {
+    // SAFETY: the deviceinfo.h getters above return system-owned C strings.
+    let value = unsafe { read() };
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: copy the non-null NUL-terminated value while the system owns it.
+    metadata_value(unsafe { std::ffi::CStr::from_ptr(value) }.to_str().ok()?)
+}
+
 fn get_hostname() -> String {
+    #[cfg(target_env = "ohos")]
+    if let Some(name) = device_info(OH_GetMarketName) {
+        return name;
+    }
     hostname::get()
         .ok()
         .and_then(|h| h.into_string().ok())
@@ -343,11 +376,11 @@ fn get_hostname() -> String {
 }
 
 fn get_mac_address() -> String {
-    mac_address::get_mac_address()
-        .ok()
-        .flatten()
-        .map(|ma| ma.to_string())
-        .unwrap_or_else(|| "00:00:00:00:00:00".to_string())
+    #[cfg(not(target_env = "ohos"))]
+    if let Ok(Some(address)) = mac_address::get_mac_address() {
+        return address.to_string();
+    }
+    "00:00:00:00:00:00".to_string()
 }
 
 #[cfg(test)]

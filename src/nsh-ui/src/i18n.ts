@@ -853,6 +853,9 @@ function localizeHostErrorForLocale(locale: AppLocale, raw: unknown, source: Err
   if (/Failed to delete (?:persisted )?session: (?:session_in_use: )?Session is already open for writing:/i.test(text)) {
     return trForLocale(locale, "sessions.deleteWriterBusy");
   }
+  if (text.includes("OpenBitFun CLI dispatch runner is not installed on this device")) {
+    return trForLocale(locale, "devices.dispatchCliMissing");
+  }
   const acpError = localizeAcpError(locale, text);
   if (acpError !== null) return acpError;
   const fleetRefusal = localizeFleetRefusal(locale, text);

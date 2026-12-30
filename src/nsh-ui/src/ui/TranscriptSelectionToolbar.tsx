@@ -19,6 +19,7 @@ export function appendTranscriptQuote(draft: string, text: string): string {
 interface Excerpt {
   text: string;
   anchor: Bounds | ViewRef;
+  bounds?: Bounds | null;
   source: ViewRef;
   current: () => boolean;
 }
@@ -78,7 +79,7 @@ export function useTranscriptSelection(deviceId: () => string) {
       if (event.text.trim()) {
         clearTimeout(clearTimer);
         pressing = false;
-        excerpt.set({ source, text: event.text, anchor: event.pageBounds ?? source, current });
+        excerpt.set({ source, text: event.text, anchor: event.pageBounds ?? source, bounds: event.bounds, current });
       } else if (excerpt()?.source === source) {
         // Some hosts collapse the selection on pointer-down, before the button's press.
         clearTimeout(clearTimer);
@@ -86,6 +87,21 @@ export function useTranscriptSelection(deviceId: () => string) {
       }
     },
     dismiss,
+    // NSH reports a new local selection box on reflow. Moving the column
+    // alone leaves that box unchanged, but invalidates its page coordinates.
+    reposition() {
+      const selected = untracked(excerpt);
+      if (!selected?.bounds || !untracked(enabled)) return;
+      const { origin, size } = selected.bounds;
+      let cancelled = false;
+      void selected.source.measure().then(box => {
+        if (cancelled || excerpt() !== selected) return;
+        if (!box || !selected.current()) return dismiss();
+        const { x, y } = box.pagePosition;
+        excerpt.set({ ...selected, anchor: { origin: { x: x + origin.x, y: y + origin.y }, size } });
+      });
+      return () => { cancelled = true; };
+    },
     scrolled(y: number) {
       // Called once per scroll frame: touch the signal and timer only when there
       // is a toolbar to dismiss.

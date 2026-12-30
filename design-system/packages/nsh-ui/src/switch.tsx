@@ -1,6 +1,6 @@
 import { signal, Text, View, type TextStyle, type ViewProps, type ViewStyle } from "nsh";
 import { focusPaint, sizeToken, space, token, useAppearance } from "./appearance";
-import { MOTION_DURATION, motionReduced, paintTransition } from "./motion";
+import { MOTION_DURATION, MOTION_EASE_OUT, motionReduced, paintTransition } from "./motion";
 
 export interface SwitchProps {
   value?: boolean;
@@ -62,8 +62,8 @@ export function Switch(props: SwitchProps) {
           backgroundColor: props.thumbColor ?? token("color.control.switch.thumb"),
           transform: [{ translateX: checked() ? measure("thumbTravel") : 0 }],
           transitionProperty: motionReduced() ? "none" : "transform",
-          transitionDuration: motionReduced() ? 0 : MOTION_DURATION.base,
-          transitionTimingFunction: "linear",
+          transitionDuration: motionReduced() ? 0 : MOTION_DURATION.slow,
+          transitionTimingFunction: MOTION_EASE_OUT,
         }, props.thumbStyle]} />
       </View>
       <If when={props.label ?? ""}>

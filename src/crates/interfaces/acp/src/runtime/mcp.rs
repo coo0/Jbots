@@ -40,7 +40,10 @@ impl OpenBitFunAcpRuntime {
             // must participate in compensation as well as earlier servers.
             server_ids.push(server_id.clone());
 
-            if let Err(error) = manager.add_ephemeral_server(config).await {
+            if let Err(error) = manager
+                .add_ephemeral_server_for_session(config, Some(acp_session_id.to_string()))
+                .await
+            {
                 if let Err(cleanup_error) = self.release_mcp_servers(&server_ids).await {
                     log::warn!(
                         "Failed to clean up ACP MCP servers after provisioning error: session_id={}, error={}",

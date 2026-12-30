@@ -156,6 +156,26 @@ test('maps representative changes to the smallest predictive validation', () => 
       }),
     },
     ...[
+      'scripts/remote-desktop-package.mjs',
+      'scripts/ci/install-remote-desktop.mjs',
+    ].map((media) => ({
+      paths: [media],
+      result: expected({
+        rustRequired: true,
+        desktopPlatforms: allPlatforms,
+        linuxBinariesRequired: true,
+        reason: 'platform-package-input',
+      }),
+    })),
+    {
+      paths: ['scripts/cli/stage-remote-desktop.mjs'],
+      result: expected({
+        rustRequired: true,
+        linuxBinariesRequired: true,
+        reason: 'platform-package-input',
+      }),
+    },
+    ...[
       'scripts/package-desktop-nsh-linux.mjs',
       'scripts/desktop-nsh-package-common.mjs',
       'scripts/ci/install-nsh.mjs',

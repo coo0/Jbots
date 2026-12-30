@@ -2,6 +2,7 @@
 //!
 //! Provides unified management for all app storage paths, supporting user, project, and temporary levels
 
+use super::remote_migration::{migrate_legacy_remote_runtime_dir, MigrationFaultHook};
 use crate::util::errors::*;
 use log::{debug, error, warn};
 use openbitfun_services_core::product_identity::{data_namespace, hidden_data_directory};
@@ -15,15 +16,6 @@ use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-const LEGACY_REMOTE_RUNTIME_DIRECTORIES: &[&str] = &[
-    "sessions",
-    "request-traces",
-    "snapshots",
-    "locks",
-    "config",
-    "plans",
-];
 
 /// Storage level
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,6 +92,10 @@ impl PathManager {
             return Ok(path);
         }
 
+        #[cfg(target_env = "ohos")]
+        if let Some(root) = openbitfun_services_core::ohos::user_config_root(data_namespace()) {
+            return Ok(root);
+        }
         let config_dir = dirs::config_dir()
             .ok_or_else(|| OpenBitFunError::config("Failed to get config directory".to_string()))?;
 
@@ -110,6 +106,10 @@ impl PathManager {
     pub fn product_home_dir(&self) -> PathBuf {
         if let Some(path) = &self.product_home_override {
             return path.clone();
+        }
+        #[cfg(target_env = "ohos")]
+        if let Some(dirs) = openbitfun_services_core::ohos::DIRECTORIES.get() {
+            return dirs.files.join(hidden_data_directory());
         }
         dirs::home_dir()
             .unwrap_or_else(|| self.user_root.clone())
@@ -197,6 +197,14 @@ impl PathManager {
     /// - macOS: ~/Library/Application Support/openbitfun/skills/
     /// - Linux: ~/.local/share/openbitfun/skills/
     pub fn user_skills_dir(&self) -> PathBuf {
+        #[cfg(target_env = "ohos")]
+        if let Some(dirs) = super::ohos::DIRECTORIES.get() {
+            return dirs
+                .files
+                .join(".local/share")
+                .join(data_namespace())
+                .join("skills");
+        }
         if cfg!(target_os = "windows") {
             dirs::data_dir()
                 .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
@@ -465,6 +473,21 @@ impl PathManager {
         remote_root_norm: &str,
         runtime_root: &Path,
     ) -> PathBuf {
+        self.migrate_legacy_remote_runtime_with_hook(
+            ssh_host,
+            remote_root_norm,
+            runtime_root,
+            &mut MigrationFaultHook::default(),
+        )
+    }
+
+    fn migrate_legacy_remote_runtime_with_hook(
+        &self,
+        ssh_host: &str,
+        remote_root_norm: &str,
+        runtime_root: &Path,
+        fault_hook: &mut MigrationFaultHook,
+    ) -> PathBuf {
         static MIGRATION_LOCK: Mutex<()> = Mutex::new(());
         let _guard = MIGRATION_LOCK
             .lock()
@@ -474,66 +497,7 @@ impl PathManager {
             ssh_host,
             remote_root_norm,
         );
-        if legacy_root == runtime_root || !legacy_root.is_dir() {
-            return runtime_root.to_path_buf();
-        }
-
-        let directories: Vec<_> = LEGACY_REMOTE_RUNTIME_DIRECTORIES
-            .iter()
-            .map(|directory| (legacy_root.join(directory), runtime_root.join(directory)))
-            .filter(|(source, _)| source.is_dir())
-            .collect();
-        for (source, destination) in &directories {
-            if destination.exists() {
-                warn!(
-                    "Cannot migrate legacy remote workspace runtime into an existing directory: source={}, destination={}",
-                    source.display(),
-                    destination.display()
-                );
-                return legacy_root;
-            }
-        }
-
-        if let Err(error) = std::fs::create_dir_all(runtime_root) {
-            warn!(
-                "Failed to prepare new remote workspace runtime: runtime_root={}, error={}",
-                runtime_root.display(),
-                error
-            );
-            return legacy_root;
-        }
-
-        for (index, (source, destination)) in directories.iter().enumerate() {
-            if let Err(error) = std::fs::rename(source, destination) {
-                warn!(
-                    "Failed to migrate legacy remote workspace runtime directory: source={}, destination={}, error={}",
-                    source.display(),
-                    destination.display(),
-                    error
-                );
-                // Preserve the legacy-root fallback if a later directory fails.
-                for (moved_source, moved_destination) in directories[..index].iter().rev() {
-                    if let Err(error) = std::fs::rename(moved_destination, moved_source) {
-                        error!(
-                            "Failed to roll back remote runtime migration: source={}, destination={}, error={}",
-                            moved_destination.display(),
-                            moved_source.display(),
-                            error
-                        );
-                    }
-                }
-                return legacy_root;
-            }
-        }
-
-        // Keep nested legacy workspace runtimes in place.
-        if let Ok(mut entries) = std::fs::read_dir(&legacy_root) {
-            if entries.next().is_none() {
-                let _ = std::fs::remove_dir(&legacy_root);
-            }
-        }
-
-        runtime_root.to_path_buf()
+        migrate_legacy_remote_runtime_dir(&legacy_root, runtime_root, fault_hook)
     }
 
     /// Get project internal config directory: {project}/.openbitfun/config/
@@ -811,7 +775,8 @@ pub fn try_get_path_manager_arc() -> OpenBitFunResult<Arc<PathManager>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GlobalPathManagerState, PathManager, LEGACY_REMOTE_RUNTIME_DIRECTORIES};
+    use super::super::remote_migration::LEGACY_REMOTE_RUNTIME_DIRECTORIES;
+    use super::{GlobalPathManagerState, PathManager};
     use openbitfun_services_core::workspace_identity::{
         remote_workspace_runtime_key, remote_workspace_runtime_root,
     };

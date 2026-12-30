@@ -865,6 +865,7 @@ impl ChatMode {
             if self.poll_github_login_events(&mut chat_view, &mut chat_state, &rt_handle) {
                 needs_redraw = true;
             }
+            terminal.set_mouse_capture(!chat_view.github_link_visible())?;
 
             let mut did_render_this_loop = false;
             if needs_redraw && resize_redraw.can_render() {

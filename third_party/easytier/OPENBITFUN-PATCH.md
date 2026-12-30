@@ -1,13 +1,13 @@
 # EasyTier fork for OpenBitFun Link
 
-Source: EasyTier v2.7.1, <https://github.com/EasyTier/EasyTier>, commit
-`0d9c52b169dc2112687ddefcf571cd01d383193c` (tag `v2.7.1`). This copy keeps
+Source: EasyTier v2.7.2, <https://github.com/EasyTier/EasyTier>, commit
+`2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` (tag `v2.7.2`). This copy keeps
 the upstream LGPL-3.0 license (`LICENSE`). The modified source is published
 in this repository, so anyone can change it and relink the programs that use
 it (`THIRD_PARTY_NOTICES.md`).
 
 OpenBitFun Link is the device network every OpenBitFun end embeds (desktop
-backend, CLI host, relay node, and later the phone app and bots): the user
+backend, CLI host, phone controller, relay node and browser gateway): the user
 signs in with the OpenBitFun account and the host joins the account's
 network in-process. No EasyTier product (binary, app, GUI, web console) is
 used, and no network name or secret is ever shown or typed. The OpenBitFun
@@ -40,20 +40,22 @@ network namespaces).
 ## Build and feature trimming
 
 - Removed modules (management and console surface): `easytier/src/core.rs`
-  (the daemon), `service_manager`, `web_client`, `rpc_service`, and the
+  (the daemon), `derp_map`, `service_manager`, `web_client`, `rpc_service`, and the
   integration `tests` module. `easytier/src/lib.rs` drops the clap
   completion helpers.
 - Removed features and their dependencies: `tun`, `kcp`, `quic`,
   `wireguard`, `faketcp`, `magic-dns`, `management`, `management-rpc`,
   `web-client`, `cli`, `vpn-portal`, `jemalloc*`, `mimalloc`, `tracing`
   (console-subscriber), `macos-ne`, `openssl-crypto`, `system-certificates`,
-  `extended-services`, `hotpath*`; `easytier-proto/json-rpc`. Code gated on
+  `extended-services`, `hotpath*`, `derp`, `system-proxy`, and `easytier-proto/json-rpc`. Code gated on
   them stays compiled out; `[lints.rust] unexpected_cfgs` lists them. This
   also removes every git dependency except EasyTier's `tokio-websockets` fork
-  (pinned to the revision upstream v2.7.1 locks), and `tokio/full`.
+  (pinned to the revision upstream v2.7.2 locks), and `tokio/full`.
+  Keep the existing WebSocket relay and signed join token protocol for
+  mixed-version networks. The optional DERP runtime stays compiled out.
 - `easytier/build/main.rs`: no Windows thunk/DLL link setup (no TUN, no
   WinDivert), no `git log` call. `EASYTIER_VERSION` is the fixed string
-  `2.7.1-openbitfun` (the `git-version` macro would describe this
+  `2.7.2-openbitfun` (the `git-version` macro would describe this
   repository).
 - `common::ifcfg` (interface configuration, TUN only) is gated on `tun`;
   Tokio `process` is enabled only on macOS, where `networksetup` tells
@@ -66,6 +68,11 @@ network namespaces).
   `generated/`.
 - `easytier-core` builds as `rlib` only; a few items used only by the web
   client carry `allow(dead_code)` when it is compiled out.
+- Hickory 0.26.4 replaces 0.25.2 for RUSTSEC-2026-0505 and RUSTSEC-2026-0531.
+  `easytier-core` uses `hickory-proto` for DNS record parsing and encoding.
+  The fork preserves zone-relative names, strict field counts and TXT escapes.
+  Only the optional `dns-resolver` feature pulls in `hickory-resolver` and
+  `hickory-net` for network queries. OpenBitFun Link leaves it disabled.
 - Manifests: `publish = false`, `license = "LGPL-3.0-only"`.
 
 ## Behaviour changes (all marked `OpenBitFun` in the code)
@@ -74,17 +81,26 @@ network namespaces).
    `proto/peer_rpc.proto`, `peers/conn/peer_conn.rs`).
    `HandshakeRequest` gains `bytes obf_join_token = 1001` (upstream peers skip
    the unknown field). A process-wide registry holds the current token per
-   (network name, node hostname); every handshake a node starts for its own
-   network carries it. Secure-mode (Noise) handshakes carry none. Why:
+   (network name, node hostname) with its optional issuer deadline. Handshakes
+   omit expired tickets. Preserve the full Link device id (up to 64 characters)
+   in `config/toml.rs` so the lookup uses the same hostname as registration.
+   Secure-mode (Noise) handshakes carry no token. Why:
    upstream lets anyone create a network on a shared relay node; OpenBitFun
    admits only signed-in devices of the account.
 2. **Foreign-network admission gate** (`openbitfun.rs`,
-   `peers/peer_manager.rs::add_tunnel_as_server_with_origin`). After the
-   handshake of an accepted tunnel whose network is not the node's own, an
-   installed `ForeignNetworkAdmission` decides; a refusal closes the tunnel
-   before the peer is added (no relay bandwidth, no route exchange). Without
+   `peers/conn/peer_conn.rs`). An installed `ForeignNetworkAdmission` decides
+   before the plain handshake reply or after the Noise exchange, always
+   before peer registration. A refused plain handshake must not look like
+   a successful reconnect. The shared relay paces a bounded number of
+   rejected sockets to slow old clients that lack retry backoff. Without
    a gate nothing changes. The relay node installs one that verifies the
    issuer's Ed25519 token for that network (`relay-service::link_token`).
+   Upstream's `ReservedPeerId` guard releases the ID on rejection or cancellation.
+   **Relay reconnects** (`instance/management.rs`, `connectivity/manual/mod.rs`).
+   Account members require a live token for new dials to the initial issuer
+   peers. A later manual peer, LAN route or hole-punch path is independent.
+   Older relays may acknowledge a handshake and immediately drop the peer.
+   Keep failure backoff until the connection survives a reconnect interval.
 3. **Keepalive on WebSocket tunnels** (`peers/conn/peer_conn.rs`). Pings on
    `ws`/`wss` tunnels back off to at most 15 s (upstream: 32 s). The relay is
    reachable only through its domain over HTTPS, and the provider's front end
@@ -174,18 +190,19 @@ network namespaces).
     virtual IP and stalling OBP bind and outbound peer dials on startup.
 
 13. **LAN-first direct connect head start** (`connectivity/direct/mod.rs`).
-    `try_direct_connect_with_ip_list` partitions each scheme's candidates into
+    `try_direct_connect_with_ip_list` ranks each scheme’s candidates as
     same-LAN (private/link-local/loopback IPv4, same-`/24` non-private local
     IPv4, link-local/ULA/loopback IPv6, or same-`/64` IPv6; excluding RFC 2544
     `198.18.0.0/15` proxy fake-IPs) and WAN targets, giving LAN candidates a
-    200 ms Happy-Eyeballs head start and aborting remaining dials once a direct
-    connection succeeds. Why: upstream raced private LAN and public/hairpin
-    addresses together, letting NAT-hairpin or cross-network endpoints win
-    between two devices on the same network.
+    200 ms head start. Within each class the upstream interface preference
+    breaks ties. Duplicate and blacklisted candidates do not delay fallback.
+    Numeric TCP/UDP hosts can appear as domains in the URL parser. Recognize
+    them in both the initial race and the LAN upgrade pass. A successful dial
+    cancels outstanding attempts, including slow DNS lookups.
 
 14. **Bypass proxy fake-IP TUN (`198.18.0.0/15`) for STUN and P2P UDP while keeping fake-IP manual relays routable**
     (`easytier-core/src/socket/mod.rs`, `instance/config.rs`,
-    `connectivity/manual/mod.rs`, `connectivity/stun/client.rs`,
+    `connectivity/manual/mod.rs`, `connectivity/dial.rs`, `connectivity/stun/client.rs`,
     `easytier/src/common/network.rs`, `easytier/src/socket/udp.rs`,
     `easytier/src/tunnel/common.rs`).
     Excludes `198.18.0.0/15` (Clash/Mihomo fake-IP TUN) from local interface
@@ -195,7 +212,7 @@ network namespaces).
     `HolePunchCandidate`, and `DirectConnect` bind to the underlying physical
     default-route interface (macOS `sysctl` `NET_RT_DUMP`, Linux `/proc/net/route`,
     Windows `GetIpForwardTable`), with automatic fallback if binding fails. For
-    manual connectors (`collect_bind_addrs` and `connect_resolved`), when a
+    manual connectors (`collect_bind_addrs` and `ClientDial::connect`), when a
     relay hostname resolves to a local proxy fake-IP (`198.18.0.0/15`), skips
     physical interface binding and clears `bypass_proxy_tun` so the OS routes
     the fake-IP into the proxy TUN instead of black-holing it on physical NICs.
@@ -235,7 +252,36 @@ network namespaces).
     `socket_map_guard` under `tid_to_socket` inverted lock order with
     `sockets`).
 
-17. **Opt-in TLS for a pinned WSS relay** (`tunnel/websocket.rs`,
+17. **Connection writer bursts and heartbeats** (`tunnel/mpsc.rs`,
+    `peers/context.rs`, `peers/conn/peer_conn.rs`). The 2.7.2 upstream queues
+    replace the previous fork-only writer patch. Each connection has 32
+    reserved slots and can borrow up to 480 more from its network. Writers
+    yield at 32 and keep a separate eight-slot heartbeat queue. Peak capacity
+    is 512 for one busy connection, with a shared burst budget when several
+    connections compete. Link continues to pace large OBP writes on relayed
+    routes for older relays.
+
+18. **Low-latency WAN streaming buffers, immediate ACKs, and UDP session queue**
+    (`gateway/dataplane/stack.rs`, `gateway/smoltcp/tokio_smoltcp/socket_allocator.rs`,
+    `socket/udp/mod.rs`). Raises data-plane `smoltcp` TCP
+    RX/TX buffers from 128 KiB to 256 KiB, raises UDP RX/TX buffers from
+    128 KiB / 128 packets to 512 KiB / 512 packets for KCP video keyframe
+    bursts over `LinkUdpSocket`, disables `smoltcp`'s 10 ms delayed ACK
+    (`set_ack_delay(None)`), and sets `UDP_SESSION_QUEUE_CAPACITY` to 512
+    for video bursts and `udp-fec-v1` repair packets. Link enables negotiated
+    UDP FEC to reduce retransmission stalls on lossy WAN paths.
+
+19. **Larger kernel buffers on UDP sockets** (`openbitfun.rs`
+    `enlarge_udp_buffers`, `tunnel/common.rs` `Bindable for UdpSocket`).
+    Every UDP socket created through `bind` asks for 2 MiB send and receive
+    buffers, halving the request down to 256 KiB when the system rejects it
+    and never shrinking a buffer. Why: with the Windows (64 KiB) and Linux
+    (208 KiB) defaults a video keyframe plus its FEC repairs overflows the
+    kernel queue whenever the receiving task is scheduled late, and the loss
+    looks like network loss. Linux clamps to `net.core.rmem_max` /
+    `wmem_max`. No wire or peer version change.
+
+20. **Opt-in TLS for a pinned WSS relay** (`tunnel/websocket.rs`,
     `tunnel/protocol/adapters/websocket.rs`). `create_instance_with_pinned_wss`
     hands a caller-supplied Rustls config and an exact WSS endpoint to the
     instance's client adapter during synchronous construction. That adapter

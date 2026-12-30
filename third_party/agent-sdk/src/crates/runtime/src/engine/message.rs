@@ -88,6 +88,11 @@ pub struct MessageMetadata {
     /// Pixel dimensions in snapshot reference order after inline bytes are redacted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_image_dimensions: Vec<Option<(u32, u32)>>,
+    /// Preserves whether this tool result carried inline images before disk
+    /// sanitization stripped `image_attachments`, so reloading from disk emits
+    /// the exact same omission note even when `tool_image_references` is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had_tool_images: bool,
     /// Anthropic extended thinking signature (for passing back in multi-turn conversations)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_signature: Option<String>,

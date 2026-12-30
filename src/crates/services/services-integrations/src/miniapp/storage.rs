@@ -1475,6 +1475,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn app_list_order_is_stable_and_one_unreadable_app_hides_only_itself() {
+        let root = TestTempDir::new("openbitfun-miniapp-list-order");
+        let miniapps_dir = root.path().join("miniapps");
+        let storage = MiniAppStorage::new(miniapps_dir.clone());
+        for (id, updated_at) in [("same_b", 5), ("newest", 9), ("same_a", 5), ("broken", 7)] {
+            let mut app = sample_app(id);
+            app.updated_at = updated_at;
+            storage.save(&app).await.unwrap();
+        }
+        fs::write(miniapps_dir.join("broken").join("meta.json"), "{").unwrap();
+        fs::create_dir(miniapps_dir.join("not_an_app")).unwrap();
+
+        let listed =
+            openbitfun_product_domains::miniapp::runtime_facade::MiniAppRuntimeFacade::new(
+                &storage,
+            )
+            .list_metadata()
+            .await
+            .unwrap();
+        let ids: Vec<_> = listed.iter().map(|meta| meta.id.as_str()).collect();
+        assert_eq!(ids, ["newest", "same_a", "same_b"]);
+        assert!(
+            miniapps_dir.join("broken").join("meta.json").exists(),
+            "an unreadable app is kept on disk"
+        );
+    }
+
+    #[tokio::test]
     async fn storage_port_adapter_preserves_existing_file_lifecycle() {
         let root = TestTempDir::new("openbitfun-miniapp-storage-port");
         let miniapps_dir = root.path().join("miniapps");

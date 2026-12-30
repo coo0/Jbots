@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@excalidraw/excalidraw@0.18.1': 9366d2957704e75852102a31331477bf3f6c41b74fa234f63334d60b2be823fe
+  '@excalidraw/excalidraw@0.18.1': ecc12c78a9bf59b8a9d73c745c28236aa33db9be20a201cd3df76634e8f7e591
   '@xterm/xterm@6.1.0-beta.141': 8ab0d019d70c3dcedc9134feeaf1f6bf370e0ec7319f0e34acf19b183cbf0d23
 
 importers:
@@ -386,7 +386,7 @@ importers:
     dependencies:
       '@excalidraw/excalidraw':
         specifier: 0.18.1
-        version: 0.18.1(patch_hash=9366d2957704e75852102a31331477bf3f6c41b74fa234f63334d60b2be823fe)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 0.18.1(patch_hash=ecc12c78a9bf59b8a9d73c745c28236aa33db9be20a201cd3df76634e8f7e591)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@excalidraw/mermaid-to-excalidraw':
         specifier: 2.2.2
         version: 2.2.2
@@ -461,6 +461,10 @@ importers:
       '@openbitfun/theme-openbitfun':
         specifier: workspace:^
         version: link:../design-system/packages/theme-openbitfun
+    devDependencies:
+      marked:
+        specifier: 16.4.2
+        version: 16.4.2
 
 packages:
 
@@ -3244,7 +3248,7 @@ snapshots:
   '@esbuild/win32-x64@0.27.2':
     optional: true
 
-  '@excalidraw/excalidraw@0.18.1(patch_hash=9366d2957704e75852102a31331477bf3f6c41b74fa234f63334d60b2be823fe)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
+  '@excalidraw/excalidraw@0.18.1(patch_hash=ecc12c78a9bf59b8a9d73c745c28236aa33db9be20a201cd3df76634e8f7e591)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
       '@braintree/sanitize-url': 6.0.2
       '@excalidraw/laser-pointer': 1.3.1

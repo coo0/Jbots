@@ -13,10 +13,14 @@
 
 配置字段与来源以 [OpenCode 配置文档](https://opencode.ai/docs/config/)和稳定提交中的主/TUI 配置实现为准。
 
-本文同时记录当前可用切片与后续目标。OpenBitFun 已实现本地用户全局/项目 Prompt Command 的来源发现、
-JSON/JSONC/Markdown 解析、参数展开、运行时刷新和冲突选择，也已接入全局/项目 Subagent 声明的安全子集与
-本地 MCP 配置。三类 provider 复用 adapter 内部的路径候选与监听根基础设施，但各自保留与资产语义匹配的
-来源顺序；当前尚未实现本文定义的完整 OpenCode 配置来源序列、全部合并语义和其他资产映射。
+本文同时记录当前可用切片与后续目标。OpenBitFun 已在 `opencode-adapter` 中实现本地 Prompt Command（`command_source`）、
+Subagent/Agent 安全子集（`agent_source`）、local stdio 与 HTTPS remote MCP（`mcp_source`）、Rules/Instructions（`instruction_source`）、
+本地配置 Skill 根（`skill_source`）、Workspace References（`reference_source`）、standalone `.js` Tool（`tool_source`）、
+静态 Hook 目录（`hook_source`）、Config Hook 合并配置快照（`load_opencode_config_snapshot` / `plugin_config_projection`）以及
+只读 Session 历史（`session`）。所有本地配置 provider 已统一消费 adapter 内部的 `local_source_paths::local_source_plan`
+（涵盖 user global、`OPENCODE_CONFIG`、project、`.opencode`/`~/.opencode`/`OPENCODE_CONFIG_DIR` 与 `OPENCODE_CONFIG_CONTENT`）
+及 creation-safe 监听根基础设施；但远程（`.well-known`）、组织（`/api/config`）、系统管理员、macOS MDM、独立 `tui.json`、
+Formatters、Themes、Keybinds 以及完整配置 schema/变量替换仍属于后续目标设计。
 
 ## 1. 目标与边界
 
@@ -46,10 +50,12 @@ JSON/JSONC/Markdown 解析、参数展开、运行时刷新和冲突选择，也
 | 兼容来源 | 不写 OpenBitFun 配置，也不写回源文件 | OC-R1 的 L1 内容按用户偏好自动应用或先询问；L2/L3 内容只发现，首次启用、更新策略要求或能力扩大时确认 | 按当前项目或执行域抑制来源/资产，或分别停用 server/tui 入口；watcher 更新不得绕过该偏好重新应用 | 重新解析候选；低风险变化自动切换，能力/权限扩大等待确认，失败时保留仍合规的上一结果 |
 | 显式导入（目标） | 用户选择的 OpenBitFun 用户层、项目层或更窄工作区层 | 写入成功后由目标层正常生效；Plugin/Tool 不经导入执行 | 按字段撤销；冲突字段先预览，不自动覆盖后续修改 | 只提示重新导入，不双向写回，也不自动覆盖 OpenBitFun 值 |
 
-当前显式导入仅落地 MCP C0a 窄切片：复用现有来源解析，在 Desktop 与 `openbitfun mcp import` 中预览
-OpenCode / Claude Code 的等价安全声明；显式 apply 只向现有用户级 MCP 配置原子写入 disabled 条目。它不复制
-header、env、cwd 或凭据，不支持 Codex 投影、通用目标层选择、逐字段导入记录或 undo。下述通用导入与撤销语义
-仍是目标设计，不能由 MCP C0a 推导为已实现。
+当前显式导入已覆盖以下生产路径（完整跨生态范围见 [`external-ai-work-sources-design.md`](external-ai-work-sources-design.md)）：
+
+- **MCP（四生态）**：在 NSH Desktop 与 `openbitfun mcp import` 中预览 OpenCode、Claude Code、Codex 与 DeepSeek Harness（DSH）的等价安全声明；显式 apply 向用户级原生 MCP 配置原子写入默认 `disabled` 条目，并复制字面量 `env`、字面量 `headers`、`workingDirectory`（`cwd`）、`timeouts` 与 `oauthEnabled`（仍拒绝 `{env:...}` 动态凭据引用，也不复制外部凭据文件）；本地支持副本级导入与撤销（undo）。
+- **Skills / Hooks / Sessions**：本地 Desktop 已支持 Skill 副本导入与副本级撤销、Claude Code/Codex 同步 command Hook 的审阅导入（OpenCode 静态 Hook 目录保持只读），以及包括 OpenCode `opencode.db` 在内的只读 Session 历史发现与原生分支续聊。
+
+下述跨任意配置层的通用逐字段导入、任意目标层选择、逐字段冲突撤销以及 Peer/Remote 导入写入仍是目标设计，不能由当前副本级导入推导为已全部实现。
 
 “只读”只表示源文件不被 OpenBitFun 改写，不表示结果仅供预览。兼容来源不是 OpenBitFun 内部权威模型，但它是合法
 运行输入；达到对应阶段后，适配器把有效值映射到归属模块，归属模块仍负责最终持久化、运行时状态和错误语义。
@@ -104,22 +110,25 @@ OpenCode 当前版本的真实合并/去重语义，不用 OpenBitFun 常规配�
 
 所有来源合并后再应用 `OPENCODE_PERMISSION`、旧 `tools` 到 permission 的迁移，以及关闭自动压缩/裁剪的环境覆盖。这些属于固定版本的后处理，不是新的配置来源。
 
-当前 Prompt Command、Subagent 与 MCP 子集只实现上述本地来源的一部分，并复用 creation-safe 监听根与路径候选
-基础设施；来源顺序仍由各资产 provider 按当前生产配置 owner 的阶段定义，不能抽象成所有未来资产都必须复用的
-通用顺序。Subagent 先应用用户 JSON/JSONC、`OPENCODE_CONFIG` 与 project direct config（root-to-nearest），再进入
-目录阶段：用户 Agent Markdown、project `.opencode` config/Markdown（opened-to-root）、兼容 `~/.opencode`，最后是
-未与前述目录重合的 `OPENCODE_CONFIG_DIR`。物理 alias 保留首次出现的位置，只更新该位置的加载语义和来源标签，
-不移动到末尾。`OPENCODE_DISABLE_PROJECT_CONFIG` 会关闭项目配置、项目目录资产和对应监听根；显式目录不替换
-XDG 用户根，并在 OpenBitFun 来源标签中保持 `WorkspaceLocal`。
+当前本地生产路径中，`command_source`、`agent_source`、`mcp_source`、`reference_source`、`skill_source`、
+`instruction_source`、`tool_source` 以及 Config Hook 快照加载器均已统一消费 `local_source_paths::local_source_plan`
+（以及对应的 `local_source_watch_roots` creation-safe 监听根）。`local_source_plan` 按由低到高优先级依次生成：
+用户全局配置（`config.json`、`opencode.json`、`opencode.jsonc`）、`OPENCODE_CONFIG`、project direct config（启用项目配置时，
+root-to-nearest）、有序配置目录（`user_config_dir` 目录资产、project `.opencode` opened-to-root、兼容 `~/.opencode`、
+以及追加而非替换 XDG 用户根的 `OPENCODE_CONFIG_DIR`；目录物理 alias 在 `ordered_local_config_directories` 中保留首次出现的位置，
+只更新为显式目录的加载语义与 scope），以及末尾的 `OPENCODE_CONFIG_CONTENT` 内联配置（`scope: WorkspaceLocal`，使用脱敏虚拟来源标识）；
+随后按 `deduplicate_plan_keep_last` 对重复路径去重并保留最高优先级项。`OPENCODE_DISABLE_PROJECT_CONFIG` 会关闭项目配置、
+项目目录资产和对应监听根。`OPENCODE_CONFIG` 与 `OPENCODE_CONFIG_DIR` 的来源范围由 `explicit_source_scope` 按路径推导：
+落在打开的工作区或项目根内时标为 `WorkspaceLocal`，落在外部时标为 `UserGlobal`（不再无条件标为 `WorkspaceLocal`）。
 
-当前 References 切片按审计时 OpenCode Core V2 `e4bd9757` 的配置插件顺序独立组装：
-`OPENCODE_CONFIG_DIR` 存在时替换默认全局配置根，而不是追加更高优先级目录；随后依次应用 project direct config
-（root-to-nearest）和 project `.opencode` config（root-to-nearest）。该生产路径不读取 `OPENCODE_CONFIG`、旧用户目录
-或 `config.json`，也不复用 Command/Subagent 的目录资产顺序。相同 alias 由后出现的有效声明覆盖；不同 alias 即使指向
-同一路径也保留。若总量超过 1024，先完成全部覆盖，再保留最高优先级声明，不能让低优先级填满限额而屏蔽项目声明。
+`OpenCodeWorkspaceReferenceProvider`（`reference_source.rs`）同样直接消费统一的 `local_source_plan`（读取用户
+`config.json`/`opencode.json`/`opencode.jsonc`、`OPENCODE_CONFIG`、项目配置、`.opencode`/`~/.opencode`/`OPENCODE_CONFIG_DIR`
+及 `OPENCODE_CONFIG_CONTENT`，与 `opencode-extension-compatibility.md` 第 3.1 节一致），并保持其自身的资产合并与容量语义：
+相同 alias 由后出现的有效声明覆盖；不同 alias 即使指向同一路径也保留；若总量超过 1024，先完成全部覆盖，再保留最高优先级声明，
+不能让低优先级填满限额而屏蔽项目声明。
 
-`OPENCODE_CONFIG_CONTENT`、远程、组织、系统管理员与 MDM 来源尚未接入，不能因三类本地候选可运行就把目标来源
-序列标记为完整实现。
+`OPENCODE_CONFIG_CONTENT` 已经接入 `local_source_plan`，但远程（`.well-known`）、组织（`/api/config`）、系统管理员与
+macOS MDM 来源仍未接入，不能因本地来源计划可运行就把目标来源序列标记为完整实现。
 
 ### 3.2 TUI 独立来源顺序
 
@@ -147,7 +156,7 @@ OpenCode 来源顺序决定兼容输入如何合并；OpenBitFun 产品能力上
 ### 3.4 变化与切换
 
 完整配置目标中，每次解析生成不可变候选版本，包含有序来源事实、有效值、未知字段、诊断、内容摘要和风险摘要。
-当前本地 Command/Subagent/MCP 切片则继续发布各自既有 provider snapshot，不新增聚合配置对象。文件变化时：
+当前本地 Command/Subagent/MCP/Reference/Tool/Hook 等切片继续发布各自既有 provider snapshot，不新增聚合配置对象。文件变化时：
 
 1. 后台重新解析，不阻塞 TUI 或 Agent 主循环。
 2. L1 新结果完整校验后在同一次状态提交中替换；失败时保留仍合规的上一份有效结果并显示更新失败原因。
@@ -199,28 +208,30 @@ OpenCode 来源顺序决定兼容输入如何合并；OpenBitFun 产品能力上
 
 ## 5. 声明式资产映射
 
-下表的“默认行为”是对应交付阶段完成后的目标行为。当前已接入本地 Prompt Command（含静态文件与经审阅的 shell
-上下文）和 Subagent 安全子集。
+下表的“默认行为”是对应交付阶段完成后的目标行为。当前已接入并运行的本地能力包括：Prompt Command（含静态 `@file`、
+经审阅的 `!shell` 上下文与显式 Subagent 委派）、Subagent/Agent 安全子集（`primary/subagent/all`）、local stdio 与 HTTPS remote MCP、
+本地 Instructions / Skill 根 / Workspace References / 只读 Session 历史、standalone `.js` Tool（`ScriptToolRuntime` / `NodeScriptToolRuntime`），
+以及经受管 Bun Plugin Host（`HookFunctionRuntime` + `openbitfun-opencode-plugin-host` + `src/apps/extension-host`）执行的配置显式声明 package plugin。
 OpenCode adapter 在来源发现、解析和审批前不 import module、不读取来源凭据、不主动联网；用户确认模型、工具和
-执行位置后，Subagent 归属模块才通过现有 Task 执行链发起 fresh single-run 调用。激活后的模型、工具、权限与凭据
-使用仍由对应归属模块按用户已经确认的运行条件控制。除已完整流程的 standalone Tool 外，其余尚未完整流程的远程或可执行资产仍只
-解析、展示来源与诊断。
+执行位置后，Subagent 归属模块才通过现有 Task 执行链发起 fresh single-run 调用；激活后的模型、工具、权限与凭据
+使用仍由对应归属模块控制。除上述已打通的本地声明与执行路径外，其余尚未交付的远程或可执行资产（如 `.ts` / 依赖型 standalone tool、
+自动插件目录发现、其余稳定 Hook、Formatters、TUI 插件、远程配置、Git References、SSE/自定义 OAuth client MCP 等）仍只解析、展示来源与诊断或明确不支持。
 
 | 资产 | OpenCode 输入 | OpenBitFun 归属模块 / 适配方式 | 默认行为 | 降级条件 |
 |---|---|---|---|---|
-| Rules / Instructions | 项目/全局 `AGENTS.md`、Claude fallback、`instructions` glob、本地文件、远程 URL | 各生态 adapter 保留原生用户来源语义；Workspace Instructions owner 解析项目来源；Product Assembly 有序合成 | 当前支持 OpenCode 用户 `AGENTS.md`/Claude fallback、三份全局配置的最终本地 `instructions`，以及既有项目根与 `.opencode` 本地精确文件/glob；不获取远程 URL | 单个用户生态的无效配置、glob 或文件 I/O 失败会隔离该生态，保留其他用户生态与项目来源，并使本次构建不可缓存；项目配置继续按项目解析器的逐项降级语义处理。 |
+| Rules / Instructions | 项目/全局 `AGENTS.md`、Claude fallback、`instructions` glob、本地文件、远程 URL | 各生态 adapter 保留原生用户来源语义；Workspace Instructions owner 解析项目来源；Product Assembly 有序合成 | 当前支持 OpenCode 用户 `AGENTS.md`/Claude fallback，并沿统一 `local_source_plan` 合并本地 `instructions`（三份用户全局配置作为同一层由后者覆盖前者，后续 `OPENCODE_CONFIG`、项目配置、`.opencode`/`~/.opencode`/`OPENCODE_CONFIG_DIR` 与 `OPENCODE_CONFIG_CONTENT` 去重追加），以及既有项目根与 `.opencode` 本地精确文件/glob；不获取远程 URL | 单个用户生态的无效配置、glob 或文件 I/O 失败会隔离该生态，保留其他用户生态与项目来源，并使本次构建不可缓存；项目配置继续按项目解析器的逐项降级语义处理。 |
 | Agents / Modes | 当前生产 V1 `agent/prompt/disable/permission`、Core V2 `agents/system/disabled/permissions` 输入形状，以及 Markdown、description、mode、model、variant、temperature、top_p、steps、deprecated `maxSteps`、deprecated `tools`、options、hidden、color | Agent 归属模块创建兼容定义和使用范围视图；OpenCode adapter 只翻译来源语义 | 当前支持静态 Agent 安全子集、`primary/subagent/all` role 投影、Agent-local 权限约束和不透明 `variant` profile；V1 是生产兼容主路径，Core V2 字段只按已验证安全子集解析；variant 不映射为 reasoning 或请求 options，需显式绑定现有模型配置；首次按行为、来源、模型/profile、工具与权限范围确认，主 Turn 与 fresh Task 共用 generation lease | legacy mode、options、采样、steps、Task target 过滤与续接保持诊断或阻断；root ambient 权限和 V1 嵌套 resource map 尚不激活，不影响其他 Agent。 |
 | Skills | `.opencode/.claude/.agents` 项目与用户根、`SKILL.md`、`skills.paths/urls` | OpenCode adapter 只由 `openbitfun-core/external_sources` 组合并投影有序本地配置根；Skill 归属模块负责有界递归、解析、覆盖与按需加载 | 标准根及 V1 `skills.paths`/当前本地字符串数组可用；项目配置限项目根，用户配置限项目根或用户目录；配置根最多 64 个、每根 512 个 Skill、单文件 256 KiB、可选策略 64 KiB，实际加载再次执行有界非链接读取；配置根在同 scope 覆盖标准 OpenCode 根，但不重排更早的 OpenBitFun/Claude/Codex/Cursor 来源 | URL、下载/缓存、脚本与外部依赖不加载；无效根不影响标准 Skill。 |
 | References | `references` / 旧 `reference`，本地 path 或 Git repository/branch/description/hidden | OpenCode adapter 输出来源无关的 Reference provider snapshot；Product Assembly 生命周期协调器与 OpenBitFun 原生关联目录合成唯一有效引用目录；关联目录视图和既有目录选择器消费 | 当前支持本地声明路径、description/hidden、异步刷新和 `@alias` 展示；原生关联目录始终在 OpenCode 引用之前，外部引用只读、不自动进入 Prompt 且不改变权限 | Git 引用、Remote 发现和下载/缓存不实现；无效高优先级 entry 阻断同 alias 的旧值并给出诊断，不回退到更宽松来源。 |
 | Commands | JSON/JSONC、Markdown、`$ARGUMENTS`、位置参数、`@file`、`!shell`、agent/model/variant/subtask | Prompt Command 专属契约；adapter 提取静态文件引用与 shell 计划，Product Assembly 负责审批指纹和装配，Terminal owner 负责进程执行 | prompt 与静态 workspace 相对 UTF-8 `@file` 可发送；`!shell` 展示精确命令、工作目录与绝对 shell 路径，经重新校验后以不加载 profile 的隔离式 argv 执行，并仅把 stdout 按模板顺序加入 Prompt。为保持 OpenCode 语义，正常退出后的非零退出码仍使用 stdout。静态计划可记住，参数相关计划仅可单次运行；显式 agent 加缺省/true subtask 可走 approved fresh Subagent，其余 agent/model/variant/subtask 组合以及 shell 与委派的组合整体受限 | 任一文件读取、进程启动、超时或超限失败时不发送部分 Prompt；进程副作用不可回滚。最多 8 文件、单文件 64 KiB、文件总量 128 KiB；最多 8 条 shell 指令、单条 64 KiB、总计 128 KiB、每条 stdout 256 Ki 字符、30 秒；最终命令 1 MiB。安全模式禁用，Remote 不回退到本机。 |
-| MCP | local 的 command/environment/cwd/timeout，remote 的 URL/headers/oauth/timeout，Agent 选择 | MCP 归属模块创建兼容配置视图 | 当前支持 local stdio 和 HTTPS remote 的静态发现、首次/行为变化审批、冲突选择与 workspace 隔离的运行期接纳；显式 V1 `timeout` 作为毫秒值约束启动、目录读取和执行，并在 GUI/TUI 审阅详情中可见；快照导入保留可表达的 command/args、cwd、超时与动态 OAuth 开关，写入的原生副本默认 disabled；V1/V2 独立解析，V2 使用整条覆盖及分阶段 timeout | `{env:NAME}` 当前只允许用于运行期兼容来源的 environment/Header 值，不进入 C0a 快照；SSE、OpenCode OAuth client 配置、Agent 范围与 Remote 执行域保持明确不支持；凭据、超时或网络失败只影响单个 Server。 |
+| MCP | local 的 command/environment/cwd/timeout，remote 的 URL/headers/oauth/timeout，Agent 选择 | MCP 归属模块创建兼容配置视图 | 当前支持 local stdio 和 HTTPS remote 的静态发现、首次/行为变化审批、冲突选择与 workspace 隔离的运行期接纳；显式 V1 `timeout` 作为毫秒值约束启动、目录读取和执行，并在 GUI/TUI 审阅详情中可见；显式快照导入（覆盖 OpenCode/Claude Code/Codex/DSH）保留可表达的 command/args、字面量 env/headers、cwd、超时与动态 OAuth 开关，写入的原生副本默认 disabled 并支持副本级撤销；V1/V2 独立解析，V2 使用整条覆盖及分阶段 timeout | `{env:NAME}` 当前只允许用于运行期兼容来源的 environment/Header 值，不进入显式快照导入；SSE、OpenCode OAuth client 配置、Agent 范围与 Remote 执行域保持明确不支持；凭据、超时或网络失败只影响单个 Server。 |
 | LSP | command、extensions、env、initialization | **Runtime 已退役**：adapter 只保留来源位置与字段存在事实，不创建运行时 DTO | 固定显示 `unsupported`；永不导入、应用或执行 | 不启动本地或 Remote 进程，不安装 Server，不回退到控制端本机；该项不进入任何 OC-R 阶段。 |
 | Formatters | command、environment、extensions、`$FILE` | **基础能力缺失**：先补文件写入后的 Formatter 执行消费点，再做格式转换 | 首次确认命令后执行匹配 Formatter | 超时后标记未格式化，文件写入结果保留。 |
 | Themes | builtin/user/project/cwd JSON | **部分已有**：GUI Theme 已有；TUI 主题消费边界在终端阶段补齐 | 保留覆盖顺序和语义角色 | 颜色能力不支持时做可见降级。 |
 | Keybinds | `tui.json` 的 leader、组合键、禁用和命令标识 | **已有行为、边界未抽取**：从现有 TUI 输入/命令路径提取最小接口 | 保留用户和项目覆盖 | 平台冲突时显示最终绑定与原因。 |
 | Models / Providers | `model`、`small_model`、`default_agent`、provider options/variants，以及 `enabled_providers` / `disabled_providers` | Model/Provider 与 Agent 归属模块 | 静态选择按 L1 映射；新增 Provider 连接、网络、凭据或动态适配器按 L2/L3 确认 | 动态软件包适配器交给插件运行时，未知 Provider 只禁用对应选择。 |
 | Permissions / Policies | 工具、Skill、Agent 等 allow/deny/ask pattern | OpenCode adapter 生成来源无关约束；Permission 归属模块保持最终裁决 | 当前只接入外部 Subagent 的 Core V2 有序 `permissions` 安全子集与生产 V1 Agent-local 扁平 `permission`；约束参与行为审批并随 Agent 固定到执行链 | 约束只能收紧，不能覆盖 OpenBitFun 用户/项目/组织策略；root ambient、V1 嵌套 resource map 和其他资产权限保持明确不支持。 |
-| Plugins / Tools | config plugin 列表、`plugins/`、`tools/` | 只生成执行来源和顺序，交给 OpenCode adapter 与 `PluginRuntimeClient` | 自动发现；首次确认后才准备和 import 当前执行版本 | 不在配置解析线程加载代码。 |
+| Plugins / Tools | config plugin 列表、`plugins/`、`tools/` | 配置层只生成执行来源、顺序与静态清单，分别交给三条独立运行边界：standalone `.js` tool 交给 `ScriptToolRuntime` / `NodeScriptToolRuntime`；配置显式声明的受管 package plugin 交给 `HookFunctionRuntime` + `openbitfun-opencode-plugin-host`（受管 Bun Plugin Host）；`PluginRuntimeClient` 仅继续服务 legacy `openbitfun.plugin.json` 静态预览 | standalone `.js` tool 经静态发现与确认后进入 Node worker；配置显式声明的 package plugin 由受管 Bun Plugin Host 准备并加载；自动插件目录发现、`.ts` 工具与完整安全启用门禁仍为后续目标 | 不在配置解析线程加载代码。 |
 
 ### 5.1 Rules 与 Instructions
 
@@ -229,8 +240,10 @@ OpenCode adapter 在来源发现、解析和审批前不 import module、不读�
 
 当前 runtime-free 子集不建立通用配置来源图，也不进入 `ExternalSourceControlPlane`。OpenCode adapter 负责用户级原生
 来源语义：先选 `$XDG_CONFIG_HOME/opencode/AGENTS.md`（默认 `~/.config/opencode/AGENTS.md`），不存在时回退
-`~/.claude/CLAUDE.md`；再按 `config.json`、`opencode.json`、`opencode.jsonc` 顺序合并，后出现的 `instructions`
-数组覆盖前者。最终数组支持 workspace 相对、`~/`、绝对本地精确文件和有界 glob；HTTP/HTTPS 项直接拒绝，不下载、
+`~/.claude/CLAUDE.md`；再按统一 `local_source_plan` 遍历本地配置文档（受 `include_project_config` / `OPENCODE_DISABLE_PROJECT_CONFIG` 约束）：
+其中三份用户全局配置（`config.json`、`opencode.json`、`opencode.jsonc`）作为同一覆盖层，后出现的 `instructions`
+数组覆盖前者；随后的 `OPENCODE_CONFIG`、项目直属配置（启用时）、`.opencode`/`~/.opencode`/`OPENCODE_CONFIG_DIR`
+与 `OPENCODE_CONFIG_CONTENT` 中的 `instructions` 条目按出现顺序去重追加。最终数组支持 workspace 相对、`~/`、绝对本地精确文件和有界 glob；HTTP/HTTPS 项直接拒绝，不下载、
 缓存或探测网络。Product Assembly 依次合成 OpenCode、OpenBitFun 原生或 Codex、Claude Code 用户来源，再追加项目来源，并按 canonical path
 保留首项。OpenBitFun 从既有 product home（默认 `~/.openbitfun`，遵循 `OPENBITFUN_HOME`）读取 `AGENTS.md`：非空时跳过
 整个 Codex 用户指令来源，缺失或仅含空白时回退 Codex 原有的 override/base 选择。原生文件读取失败时隔离该来源、记录诊断并禁止缓存，
@@ -255,7 +268,7 @@ watcher；用户通过统一的 `/reload instructions`（或默认 `/reload`）�
 标准 Skill 根使用有界递归发现（包括 Codex 的 `.system` 等容器目录），遇到 `SKILL.md` 后将该目录视为包边界，不继续收集其示例中的 Skill。
 本地扫描跟随目录链接并按规范路径防环；远程扫描通过 workspace filesystem 跟随链接，以深度和目录预算终止循环。远程项目根与本地项目根采用相同的项目优先、用户次之顺序。
 直接子目录保留原有 `scope::source-slot::directory` key；嵌套目录以根内 POSIX 相对路径作为末段，避免不同容器内同名目录冲突。
-按名称的默认选择维持现有覆盖规则；Web UI 的 `@`、`/`、`$` 和输入框加号菜单中的技能列表只显示当前模式按覆盖规则选出的名称赢家；选择后插入 `[$技能名]`，仍受全局、模式和作者的用户调用可见性约束。已有的完整 key 引用继续兼容解析与调用。
+按名称的默认选择维持现有覆盖规则；NSH UI 的 `@`、`/` 和输入框加号（`+`）菜单中的技能列表只显示当前模式按覆盖规则选出的名称赢家；选择后插入 `[$技能名]`，仍受全局、模式和作者的用户调用可见性约束。已有的完整 key 引用继续兼容解析与调用。
 扫描诊断与可用清单分别返回。Desktop 现有列表命令通过可选 `includeDiagnostics` 返回报告；参数缺省仍返回数组，新客户端接受旧主机的数组并标明诊断不可用。单个目录或文件失败不清空已发现技能。
 
 
@@ -285,9 +298,10 @@ watcher；用户通过统一的 `/reload instructions`（或默认 `/reload`）�
 
 每份 JSON/JSONC 配置文档和 Agent Markdown frontmatter 先独立按 OpenCode V1 key 判型并迁移到统一字段，再参与
 合并；不能把跨文档的 `prompt/system`、`disable/disabled` 或 `permission/permissions` 误判为单份文档冲突。
-本地生产来源依次应用用户 JSON/JSONC、`OPENCODE_CONFIG`、project direct config（root-to-nearest）、用户 Agent
-Markdown、project `.opencode` config/Markdown（opened-to-root）、兼容用户目录与显式目录；物理 alias 保留所在
-位置而不因 scope 重排。生产 V1 `disable` 按普通字段 deep-merge，后续来源省略它时仍保持禁用，只有显式
+本地生产来源直接消费 `local_source_paths::local_source_plan`：依次应用用户 JSON/JSONC、`OPENCODE_CONFIG`、
+project direct config（root-to-nearest）、用户 Agent Markdown、project `.opencode` config/Markdown（opened-to-root）、
+兼容 `~/.opencode`、显式目录 `OPENCODE_CONFIG_DIR`（目录物理 alias 保留首次出现位置，scope 由 `explicit_source_scope` 推导）
+以及 `OPENCODE_CONFIG_CONTENT` 内联配置，并在去重时保留最高优先级项。生产 V1 `disable` 按普通字段 deep-merge，后续来源省略它时仍保持禁用，只有显式
 `disable:false` 才重新启用且不清空已合并字段；Core V2 `disabled:true` 才按逐文档 remove 形成 tombstone，后续
 同名非 disabled 文档（包括逐文档迁移后的 V1 定义）从空定义重建。
 Core 只消费来源无关候选，按当前
@@ -391,8 +405,10 @@ provider 的模板正文总量限制为 8 MiB；超过限制进入明确诊断�
 正文不进入 IPC。执行前以来源限定命令 ID 和命令内容版本校验当前菜单项；若文件在菜单展示后更新，旧菜单项必须返回
 stale selection 并等待重新选择，不能直接执行刚刷新的新内容。
 
-后续阶段接通 shell 输出时仍按 OpenCode 顺序展开。`!shell` 必须进入脚本执行域，不另建绕过可靠性控制
-的同步 shell 路径；展开有期限、取消和输出大小限制，大输出保存后只把引用交给命令模板。
+经审阅的 `!shell` 展开已按第 5 节命令表实现：由 Terminal owner（`TerminalApi`）按 OpenCode 模板顺序以不加载 profile 的
+隔离式 argv 执行，并强制执行硬上限（最多 8 条指令、单条 64 KiB、总计 128 KiB、单条 30 秒超时与
+`MAX_PROMPT_COMMAND_SHELL_OUTPUT_CHARS` = 256 Ki 字符 stdout 硬上限；任一命令超限或失败时整次调用拒绝，不发送部分 Prompt）。
+将超限大输出落盘保存后以文件引用传给命令模板目前尚未实现，保留为后续按需增强项。
 
 OpenCode 生态内部仍按其规则覆盖同名内置命令，但跨独立 provider 或与 OpenBitFun 本地命令同名时不得静默覆盖。
 发生冲突后，兼容视图和 slash picker 保留普通 `/name` 心智，以来源标签展示全部候选；不公开
@@ -492,5 +508,6 @@ OpenCode 配置文档还包含下列不属于声明式目录资产、但会改�
 8. References 本地/Git 来源、Skills paths/urls、旧字段迁移和所有稳定顶层键。
 9. Remote 执行域不静默回本机。
 
-完整样例集固定到 OpenCode `v1.18.9` release commit
-`4da7bb44c84e013fa53e9c5d02ac753d1435c81a`；开发分支变化只触发差异报告，不能静默改变稳定兼容行为。
+完整样例集的目标基线固定到 OpenCode `v1.18.9` release commit
+`4da7bb44c84e013fa53e9c5d02ac753d1435c81a`（当前受管 Bun Plugin Host `src/apps/extension-host` 仍固定
+`@opencode-ai/plugin` 与 `@opencode-ai/sdk` 为 `1.17.18`）；开发分支变化只触发差异报告，不能静默改变稳定兼容行为。

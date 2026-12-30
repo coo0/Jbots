@@ -20,11 +20,12 @@ const pr = {
 };
 const diff = "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new release note";
 
-function reviewBackend({ unsupported = false, launch = (request: Record<string, unknown>) => ({
+function reviewBackend({ unsupported = false, githubLists = false, launch = (request: Record<string, unknown>) => ({
   ok: true, value: { status: "started", intent: "review", mode: "standard", fileCount: 1, agentType: "CodeReview",
     childSessionId: "pr-review-child", childSessionName: request.childSessionName },
 }), history = () => ({ runs: [] }) }: {
   unsupported?: boolean;
+  githubLists?: boolean;
   launch?: (request: Record<string, unknown>) => { ok: boolean; value?: unknown; error?: string };
   history?: (request: Record<string, unknown>) => unknown;
 } = {}) {
@@ -49,14 +50,16 @@ function reviewBackend({ unsupported = false, launch = (request: Record<string, 
     if (action === SNAPSHOT) {
       return reply({
         remotes: [{ id: "upstream", name: "upstream", projectPath: "example/project",
-          webUrl: "https://github.com/example/project", platform: "github", host: "github.com", supported: true },
+          webUrl: "https://github.com/example/project", platform: "github", host: "github.com", supported: true,
+          ...(githubLists && request.remoteId !== "origin" ? { canonicalProjectPath: "new/project", defaultPullRequestState: "open" } : {}) },
           { id: "origin", name: "origin", projectPath: "example/fork",
-            webUrl: "https://github.com/example/fork", platform: "github", host: "github.com", supported: true }],
+            webUrl: "https://github.com/example/fork", platform: "github", host: "github.com", supported: true,
+            ...(githubLists && !request.remoteId ? { listError: "unreachable" } : {}) }],
         selectedRemoteId: request.remoteId ?? "upstream",
         repository: { projectPath: "example/project" },
         pullRequests: request.page === 2 ? [{ ...pr, id: "review-18", number: 1018, title: "Next page request" }] : [pr],
         pagination: { page: request.page, hasNext: request.page === 1 },
-        capabilities: { supportedPullRequestStates: ["all", "open", "merged"] },
+        capabilities: { supportedPullRequestStates: ["all", "open", "draft", "merged", "closed"] },
       });
     }
     if (action === CI_LOG) return reply({ log: "Fixture job failed at the release validation step.", truncated: true });
@@ -390,6 +393,35 @@ test("a runtime without review platform commands gets an explicit state", async 
   await app.press("git-tab-pull-requests");
   await app.waitFor("This workspace's runtime does not support pull request browsing.");
   expect(app.shows("No pull requests match this view.")).toBe(false);
+});
+
+test("GitHub default keeps partial results and a selected remote opens the repository filters", async () => {
+  const { backend, calls } = reviewBackend({ githubLists: true });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await openToolScene(app, "git");
+  await app.press("git-tab-pull-requests");
+  await app.waitFor("My open PRs");
+  await app.waitFor("Could not load PRs from origin. unreachable");
+  await app.waitFor("id:pr-row-review-17");
+  expect(calls.at(-1)?.request).toMatchObject({ remoteId: null, state: "all" });
+  await app.press("id:pr-remote-upstream");
+  expect(calls.at(-1)?.request).toMatchObject({ remoteId: "upstream", state: "open", page: 1 });
+  for (const state of ["draft", "merged", "closed", "all", "open"]) {
+    await app.press(`id:pr-state-${state}`);
+    expect(calls.at(-1)?.request).toMatchObject({ remoteId: "upstream", state, page: 1 });
+  }
+  await app.press("id:pr-remote-origin");
+  expect(calls.at(-1)?.request).toMatchObject({ remoteId: "origin", state: "all" });
+  for (const owner of ["New", "example"]) {
+    await app.type("pr-lookup", `https://github.com/${owner}/project/pull/31`);
+    await app.press("pr-lookup-open");
+    await app.waitFor("Document how we ship the next release.");
+    expect(calls.at(-1)).toMatchObject({ command: DETAIL, request: { remoteId: "upstream", pullRequestId: "31" } });
+    await app.press("Clear");
+  }
+  await app.press("id:pr-remote-default");
+  expect(calls.at(-1)?.request).toMatchObject({ remoteId: null, state: "all", page: 1 });
 });
 
 test("a PR outside the list opens by link or number on the matching workspace remote", async () => {

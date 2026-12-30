@@ -3,7 +3,7 @@ name = "easytier-core"
 description = "EasyTier OS-free control-plane core primitives."
 homepage = "https://github.com/EasyTier/EasyTier"
 repository = "https://github.com/EasyTier/EasyTier"
-version = "2.7.1"
+version = "2.7.2"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["kkrainbow"]
@@ -36,7 +36,7 @@ cidr = { workspace = true, features = ["serde"] }
 crossbeam-utils.workspace = true
 dashmap.workspace = true
 bon.workspace = true
-hickory-proto = { version = "0.25.2", default-features = false, features = ["text-parsing"] }
+hickory-proto = "0.26.4"
 easytier-proto = { workspace = true, features = ["core"] }
 futures = { workspace = true, features = ["std", "async-await"] }
 guarden.workspace = true
@@ -197,3 +197,7 @@ ignored = [
     # Enable browser time for rustls certificate validation.
     "rustls-pki-types",
 ]
+
+[lints.rust]
+# OpenBitFun does not ship the optional DERP transport.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("derp"))'] }

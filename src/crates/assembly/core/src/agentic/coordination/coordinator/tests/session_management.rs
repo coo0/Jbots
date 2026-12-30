@@ -207,6 +207,80 @@ async fn agent_session_management_port_renames_and_sets_persisted_archive_state(
     let _ = std::fs::remove_dir_all(workspace_path);
 }
 
+#[cfg(feature = "remote-workspace")]
+#[tokio::test]
+async fn scoped_rename_keeps_unloaded_remote_sessions_isolated() {
+    use crate::service::session::SessionMetadata;
+    use crate::service::workspace::legacy_compat::register_remote_fixture;
+    use openbitfun_runtime_ports::PortErrorKind;
+
+    let (coordinator, sessions) = test_persistent_coordinator();
+    let persistence = sessions.persistence_manager();
+    let path = format!("/workspace/rename-{}", uuid::Uuid::new_v4());
+    let session_id = format!("shared-{}", uuid::Uuid::new_v4());
+    let mut targets = Vec::new();
+    for host in ["one.example", "two.example"] {
+        let workspace = register_remote_fixture(&path, host, host).await;
+        let storage = coordinator
+            .session_storage_for_reference(Some(&workspace.id), "", None, None)
+            .await
+            .unwrap();
+        let mut metadata = SessionMetadata::new(
+            session_id.clone(),
+            host.into(),
+            "acp:dsh".into(),
+            "primary".into(),
+        );
+        // Old records can carry only the mode, without a provider descriptor.
+        metadata.workspace_id = Some(workspace.id.clone());
+        metadata.workspace_path = Some(path.clone());
+        metadata.workspace_hostname = Some(host.into());
+        persistence
+            .save_session_metadata(&storage, &metadata)
+            .await
+            .unwrap();
+        targets.push((workspace.id, storage));
+    }
+    let (workspace_id, storage) = &targets[0];
+    let rename = || {
+        AgentSessionManagementPort::rename_session(
+            &coordinator,
+            AgentSessionRenameRequest {
+                workspace_id: Some(workspace_id.clone()),
+                workspace_path: String::new(),
+                session_id: session_id.clone(),
+                session_name: "Renamed".into(),
+                remote_connection_id: None,
+                remote_ssh_host: None,
+            },
+        )
+    };
+    let writer = persistence
+        .lock_session_writes(storage, &session_id)
+        .unwrap();
+    assert_eq!(
+        rename().await.unwrap_err().kind,
+        PortErrorKind::SessionInUse
+    );
+    drop(writer);
+    assert!(coordinator.event_queue.dequeue_batch(10).await.is_empty());
+    rename().await.unwrap();
+    assert!(sessions.get_session(&session_id).is_none());
+    for ((_, storage), expected) in targets.iter().zip(["Renamed", "two.example"]) {
+        let saved = persistence
+            .load_session_metadata(storage, &session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.session_name, expected);
+        assert_eq!(saved.agent_type, "acp:dsh");
+        persistence
+            .delete_session(storage, &session_id)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn agent_submission_create_session_preserves_v1_backend_error_classification() {
     let (coordinator, _) = test_coordinator_with_max_active_sessions(0);

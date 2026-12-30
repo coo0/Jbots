@@ -73,7 +73,8 @@ export const modelSettingsReadError = signal("");
 export const modelSettingsNotice = signal("");
 
 export interface ConnectionTestOutcome {
-  status: "idle" | "testing" | "success" | "error";
+  status: "idle" | "testing" | "success" | "partial" | "error";
+  retryImage?: boolean;
   success?: boolean;
   message?: string;
   responseTimeMs?: number;
@@ -273,6 +274,8 @@ export const modelFormOpen = signal(false);
  * picker is only drawn while this machine is driving itself.
  */
 export interface ModelCatalogEndpoint {
+  aliases?: string[];
+  protocolBaseUrls?: Record<string, string>;
   baseUrl: string;
   format: string;
   label: string;
@@ -322,6 +325,8 @@ function readCatalog(raw: unknown): ModelCatalogProvider[] {
           .filter((endpoint): endpoint is Record<string, unknown> => Boolean(endpoint) && typeof endpoint === "object")
           .map(endpoint => ({
             baseUrl: String(endpoint.base_url ?? ""),
+            aliases: Array.isArray(endpoint.trusted_aliases) ? endpoint.trusted_aliases.map(String) : [],
+            protocolBaseUrls: (endpoint.protocol_base_urls ?? {}) as Record<string, string>,
             format: String(endpoint.api_format ?? "openai"),
             label: String(endpoint.label ?? endpoint.base_url ?? ""),
           }))
@@ -413,6 +418,25 @@ export function chooseCustomCatalogProvider(): void {
   }));
 }
 
+/** Use only the host's explicit protocol alternatives. A saved alias or a
+ * custom connection keeps its own base, even when it shares the same host. */
+export function chooseModelProtocol(provider: string): void {
+  const base = modelDraft().baseUrl.trim().replace(/\/+$/, "");
+  for (const preset of modelCatalog()) {
+    for (const { protocolBaseUrls } of preset.endpoints) {
+      if (protocolBaseUrls?.[provider] && Object.values(protocolBaseUrls).includes(base)) {
+        updateDraft({ provider, baseUrl: protocolBaseUrls[provider] });
+        return;
+      }
+    }
+  }
+  updateDraft({ provider });
+}
+
+export function catalogEndpointUrls(endpoint: ModelCatalogEndpoint): string[] {
+  return [endpoint.baseUrl, ...(endpoint.aliases ?? []), ...Object.values(endpoint.protocolBaseUrls ?? {})];
+}
+
 /** Detaches a selected preset when the user edits the base URL away from its endpoints. */
 export function syncCatalogProviderForBaseUrl(baseUrl: string): void {
   const selectedId = modelCatalogProvider();
@@ -420,7 +444,7 @@ export function syncCatalogProviderForBaseUrl(baseUrl: string): void {
   const selected = modelCatalog().find(entry => entry.id === selectedId);
   const normalized = baseUrl.trim().replace(/\/+$/, "").toLowerCase();
   const matches = selected?.endpoints.some(
-    endpoint => endpoint.baseUrl.trim().replace(/\/+$/, "").toLowerCase() === normalized,
+    endpoint => catalogEndpointUrls(endpoint).some(url => url.trim().replace(/\/+$/, "").toLowerCase() === normalized),
   );
   if (!matches) modelCatalogProvider.set(null);
 }
@@ -693,6 +717,7 @@ export function openModelEditor(id: string, action: "editModel" | "update" | "ad
   });
   initialDraft = modelDraft();
   modelFormOpen.set(true);
+  if (action === "update") void loadModelCatalog();
 }
 
 export function closeModelForm(): void {

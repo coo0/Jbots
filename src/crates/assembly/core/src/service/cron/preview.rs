@@ -29,7 +29,7 @@ pub struct CronDraftIssue {
     pub field: String,
     /// `name_required`, `payload_required`, `interval_positive`,
     /// `invalid_cron`, `invalid_timezone`, `invalid_timestamp` or
-    /// `no_future_run`.
+    /// `expired_timestamp` or `no_future_run`.
     pub code: String,
     pub message: String,
 }
@@ -95,7 +95,9 @@ pub fn validate_cron_job_draft(draft: &CronJobDraft, now_ms: i64) -> CronDraftVa
     }
     match &draft.schedule {
         Some(schedule) => {
-            if let Some(issue) = schedule_issue(schedule, now_ms) {
+            if let Some(issue) =
+                schedule_issue(schedule, now_ms).or_else(|| expired_once_issue(schedule, now_ms))
+            {
                 issues.push(issue);
             }
         }
@@ -109,6 +111,22 @@ pub fn validate_cron_job_draft(draft: &CronJobDraft, now_ms: i64) -> CronDraftVa
         valid: issues.is_empty(),
         issues,
     }
+}
+
+/// Only new schedules and re-enabling a job require a future instant.
+/// Historical calendar windows and saved jobs must remain readable.
+pub(super) fn expired_once_issue(schedule: &CronSchedule, now_ms: i64) -> Option<CronDraftIssue> {
+    let CronSchedule::At { at } = schedule else {
+        return None;
+    };
+    let timestamp = DateTime::parse_from_rfc3339(at.trim()).ok()?;
+    (timestamp.timestamp_millis() <= now_ms).then(|| {
+        CronDraftIssue::new(
+            "schedule",
+            "expired_timestamp",
+            "One-time schedule must be in the future",
+        )
+    })
 }
 
 /// Why `schedule` cannot be scheduled, classified for the editor.
@@ -203,7 +221,6 @@ pub fn preview_schedule_occurrences(
 ) -> CronOccurrencePreview {
     let schedule = with_fallback_tz(schedule, fallback_tz);
     if let Some(issue) = schedule_issue(&schedule, from_ms) {
-        // An `at` time in the past is still a valid draft; only parse errors stop it.
         return CronOccurrencePreview {
             valid: false,
             issue: Some(issue),
@@ -328,6 +345,14 @@ pub fn answer_preview_request(
     let from_ms = request.from_ms.unwrap_or(now_ms);
     let to_ms = request.to_ms.filter(|to| *to >= from_ms);
     let schedule = request.schedule.as_ref().map(|schedule| {
+        if let Some(issue) = expired_once_issue(schedule, now_ms) {
+            return CronOccurrencePreview {
+                valid: false,
+                issue: Some(issue),
+                occurrences: vec![],
+                truncated: false,
+            };
+        }
         preview_schedule_occurrences(
             schedule,
             now_ms,
@@ -573,6 +598,42 @@ mod tests {
             preview_schedule_occurrences(&at, anchor, utc_ms(2026, 11, 21, 0, 0), None, 5, None);
         assert!(outside.valid);
         assert!(outside.occurrences.is_empty());
+    }
+
+    #[test]
+    fn one_time_drafts_require_a_future_instant_but_history_is_readable() {
+        let now = utc_ms(2026, 11, 16, 0, 0);
+        let schedule = CronSchedule::At {
+            at: "2026-11-16T08:00:00+08:00".to_string(),
+        };
+        let draft = CronJobDraft {
+            schedule: Some(schedule.clone()),
+            ..Default::default()
+        };
+        let request = PreviewCronOccurrencesRequest {
+            schedule: Some(schedule.clone()),
+            ..Default::default()
+        };
+        for time in [now, now + 1] {
+            let validation = validate_cron_job_draft(&draft, time);
+            assert!(validation
+                .issues
+                .iter()
+                .any(|i| i.code == "expired_timestamp"));
+            let preview = answer_preview_request(&request, &[], time)
+                .schedule
+                .unwrap();
+            assert!(!preview.valid);
+            assert_eq!(preview.issue.unwrap().code, "expired_timestamp");
+        }
+        assert!(
+            answer_preview_request(&request, &[], now - 1)
+                .schedule
+                .unwrap()
+                .valid
+        );
+        let window = preview_schedule_occurrences(&schedule, now, now - 1, Some(now + 1), 1, None);
+        assert_eq!(window.occurrences, vec![now]);
     }
 
     #[test]

@@ -28,6 +28,7 @@ import { ActionCard } from "../ui/ActionCard";
 import { createDiffViewStyles } from "../ui/markdown";
 import { MarkdownPreview } from "../ui/markdownEditor";
 import { Spinner, desktopWheelLineHeight } from "../ui/motion";
+import { repositoryRoot } from "../gitRepositories";
 import { FloatingNotice, pushToast } from "../ui/overlays";
 import { Button, EmptyStateCard, IconButton, InputBox } from "../ui/primitives";
 import { TabGroup } from "../ui/TabGroup";
@@ -231,7 +232,7 @@ export function ReviewPlatformView(props: { compact: boolean }) {
   const scope = computed<WorkspaceScope | null>(() => {
     const workspace = activeWorkspace();
     return workspace ? {
-      request: { workspaceId: workspace.id, repositoryPath: workspace.rootPath },
+      request: { workspaceId: workspace.id, repositoryPath: repositoryRoot() },
       deviceId: deviceContext(), connectionId: workspace.connectionId, remoteWorkspace: isRemoteWorkspace(workspace),
     } : null;
   });
@@ -301,6 +302,16 @@ export function ReviewPlatformView(props: { compact: boolean }) {
         ...target.request, remoteId: remote(), state: state(), page, perPage: 20,
       }, { target: target.deviceId });
       if (!current()) return;
+      // A single-remote refresh only resolves that remote. Keep verified link
+      // aliases for the other unchanged entries until the next workspace snapshot.
+      const previous = snapshot();
+      if (remote() && previous) {
+        for (const item of response.remotes) {
+          if (item.id === remote() || item.canonicalProjectPath || !item.webUrl) continue;
+          const known = previous.remotes.find(old => old.id === item.id && old.webUrl === item.webUrl);
+          if (known?.canonicalProjectPath) item.canonicalProjectPath = known.canonicalProjectPath;
+        }
+      }
       snapshot.set(response);
     } catch (error) {
       if (current()) listError.set(reviewError(error, SNAPSHOT));
@@ -572,10 +583,13 @@ export function ReviewPlatformView(props: { compact: boolean }) {
     }
   }
 
+  const githubDefault = () => snapshot()?.remotes.some(item => item.supported && item.platform === "github");
   const listStates = () => {
+    if (!remote() && githubDefault()) return [];
+    if (remote() && remote() !== snapshot()?.selectedRemoteId) return [];
     const supported = snapshot()?.capabilities?.supportedPullRequestStates ?? [];
-    return [{ value: "all" as const, label: tr(STATES.all) },
-      ...supported.filter(item => item !== "all" && Object.hasOwn(STATES, item)).map(value => ({ value, label: tr(STATES[value]) }))];
+    return [{ value: "all" as const, label: tr(STATES.all), testID: "pr-state-all" },
+      ...supported.filter(item => item !== "all" && Object.hasOwn(STATES, item)).map(value => ({ value, label: tr(STATES[value]), testID: `pr-state-${value}` }))];
   };
   const detailSections = (Object.keys(SECTIONS) as ReviewPlatformDetailSection[]);
   const sectionHasData = (pr: ReviewPlatformDetail, tab: ReviewPlatformDetailSection) =>
@@ -598,10 +612,15 @@ export function ReviewPlatformView(props: { compact: boolean }) {
           <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: space.md, gap: space.sm }}>
             <If when={snapshot()?.remotes.some(value => value.supported)}>
               <TabGroup size="sm" wrap accessibilityLabel="pr-remotes" value={remote() ?? ""}
-                items={[{ value: "", label: tr("pullRequests.defaultRemote"), testID: "pr-remote-default" },
+                items={[{ value: "", label: tr(githubDefault() ? "pullRequests.myOpen" : "pullRequests.defaultRemote"), testID: "pr-remote-default" },
                   ...(snapshot()?.remotes.map(value => ({ value: value.id, label: value.name, disabled: !value.supported,
                     testID: `pr-remote-${value.id}` })) ?? [])]}
-                onChange={value => { remote.set(value || null); state.set("all"); void loadList(); }} />
+                onChange={value => {
+                  const target = snapshot()?.remotes.find(item => item.id === value);
+                  remote.set(value || null);
+                  state.set(target?.defaultPullRequestState ?? "all");
+                  void loadList();
+                }} />
             </If>
             <If when={listStates().length > 1}>
               <TabGroup size="sm" wrap accessibilityLabel="pr-list-states" value={state()} items={listStates()}
@@ -635,8 +654,15 @@ export function ReviewPlatformView(props: { compact: boolean }) {
                     actionLabel={authTarget() && data().authChallenge ? tr("pullRequests.auth.manage") : undefined}
                     onAction={openAuthentication} />}
                 </If>
-                <If when={data().pullRequests.length === 0 && !data().authChallenge}>
-                  <Text style={textStyle("caption", { color: palette().textSecondary })}>{tr("pullRequests.empty")}</Text>
+                <Each of={data().remotes.filter(item => item.listError)} key={item => item.id}>
+                  {item => <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), userSelect: "text" }}>
+                    {tr("pullRequests.remoteFailed", { remote: item().name, error: localizeHostError(item().listError) })}
+                  </Text>}
+                </Each>
+                <If when={data().pullRequests.length === 0 && !data().authChallenge && !data().remotes.some(item => item.listError)}>
+                  <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                    {tr(!remote() && githubDefault() ? "pullRequests.myOpenEmpty" : "pullRequests.empty")}
+                  </Text>
                 </If>
                 <Each of={data().pullRequests} key={pr => `${pr.providerId ?? data().selectedRemoteId}:${pr.id}`}>
                   {pr => <ActionCard icon="git-pull-request" compact label={title(pr())}

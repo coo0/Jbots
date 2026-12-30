@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openbitfun_ai_adapters::models_dev::{ModelsDevCatalog, ModelsDevModelFacts};
+use openbitfun_core_types::ai::opencode::Endpoint;
 use openbitfun_core_types::{
     ProviderCatalog, ProviderCatalogEndpoint, ProviderCatalogModel,
     ProviderCatalogModelCapabilities, ProviderCatalogModelSource, ProviderCatalogProvider,
@@ -44,10 +45,31 @@ struct EndpointOverlay {
     trusted_for_auto_detection: bool,
     #[serde(default)]
     trusted_aliases: Vec<String>,
+    #[serde(skip)]
+    protocol_base_urls: BTreeMap<String, String>,
     #[serde(default)]
     catalog_provider_ids: Vec<String>,
     #[serde(default)]
     reasoning_catalog_bindings: Vec<ReasoningCatalogBindingOverlay>,
+}
+
+impl EndpointOverlay {
+    /// Validate and look up exactly the same set of (protocol, URL) pairs.
+    fn routes(&self) -> impl Iterator<Item = (&str, &str)> {
+        let default = (self.api_format.as_str(), self.base_url.as_str());
+        let alternatives = self
+            .protocol_base_urls
+            .iter()
+            .filter(|(format, _)| !format.eq_ignore_ascii_case(default.0))
+            .map(|(format, url)| (format.as_str(), url.as_str()));
+        std::iter::once(default)
+            .chain(alternatives)
+            .flat_map(|(format, base)| {
+                std::iter::once(base)
+                    .chain(self.trusted_aliases.iter().map(String::as_str))
+                    .map(move |url| (format, url))
+            })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -143,7 +165,7 @@ fn promoted_catalog_source(
 
 fn resolved_catalog_revision(source_revision: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"openbitfun-provider-catalog-v1\0");
+    digest.update(b"openbitfun-provider-catalog-v2\0");
     digest.update(BUILTIN_PROVIDER_OVERLAY.as_bytes());
     digest.update(b"\0models-dev\0");
     digest.update(source_revision.as_bytes());
@@ -162,18 +184,17 @@ pub(crate) fn trusted_models_dev_binding(
 ) -> Option<(String, String)> {
     let overlay = parse_overlay().ok()?;
     let normalized_base_url = normalize_base_url(base_url);
+    let format = api_format.trim();
     let endpoint = overlay
         .providers
         .iter()
         .flat_map(|provider| &provider.endpoints)
         .find(|endpoint| {
             endpoint.trusted_for_auto_detection
-                && endpoint.api_format.eq_ignore_ascii_case(api_format.trim())
-                && (normalize_base_url(&endpoint.base_url) == normalized_base_url
-                    || endpoint
-                        .trusted_aliases
-                        .iter()
-                        .any(|alias| normalize_base_url(alias) == normalized_base_url))
+                && endpoint.routes().any(|(protocol, base)| {
+                    protocol.eq_ignore_ascii_case(format)
+                        && normalize_base_url(base) == normalized_base_url
+                })
         })?;
     if let Some(binding) = endpoint.reasoning_catalog_bindings.iter().find(|binding| {
         binding
@@ -196,8 +217,15 @@ pub(crate) fn trusted_models_dev_binding(
 }
 
 fn parse_overlay() -> Result<ProviderOverlayDocument, String> {
-    let overlay: ProviderOverlayDocument = serde_json::from_str(BUILTIN_PROVIDER_OVERLAY)
+    let mut overlay: ProviderOverlayDocument = serde_json::from_str(BUILTIN_PROVIDER_OVERLAY)
         .map_err(|error| format!("built-in provider overlay is invalid: {error}"))?;
+    // Publish only explicitly interchangeable protocol bases. Other presets
+    // can have multiple regions or billing plans with the same API format.
+    for endpoint in overlay.providers.iter_mut().flat_map(|p| &mut p.endpoints) {
+        if let Some(api) = Endpoint::from_base(&endpoint.base_url) {
+            endpoint.protocol_base_urls = api.protocol_base_urls();
+        }
+    }
     validate_overlay(&overlay)?;
     Ok(overlay)
 }
@@ -332,7 +360,7 @@ fn validate_overlay(overlay: &ProviderOverlayDocument) -> Result<(), String> {
                 }
             }
             if endpoint.trusted_for_auto_detection {
-                for url in std::iter::once(&endpoint.base_url).chain(&endpoint.trusted_aliases) {
+                for (format, url) in endpoint.routes() {
                     let normalized = normalize_base_url(url);
                     if normalized.is_empty() {
                         return Err(format!(
@@ -342,10 +370,8 @@ fn validate_overlay(overlay: &ProviderOverlayDocument) -> Result<(), String> {
                     }
                     // One provider may expose multiple protocols at the same base,
                     // but ownership and each protocol's binding must be unambiguous.
-                    let unique_route = trusted_routes.insert((
-                        normalized.clone(),
-                        endpoint.api_format.trim().to_ascii_lowercase(),
-                    ));
+                    let unique_route = trusted_routes
+                        .insert((normalized.clone(), format.trim().to_ascii_lowercase()));
                     if let Some(previous) = trusted_urls.insert(normalized, provider.id.clone()) {
                         if previous != provider.id || !unique_route {
                             return Err(format!(
@@ -375,6 +401,8 @@ fn resolve_provider(
             label: endpoint.label.clone(),
             is_default: endpoint.is_default,
             trusted_for_auto_detection: endpoint.trusted_for_auto_detection,
+            trusted_aliases: endpoint.trusted_aliases.clone(),
+            protocol_base_urls: endpoint.protocol_base_urls.clone(),
             catalog_provider_ids: endpoint.catalog_provider_ids.clone(),
         })
         .collect::<Vec<_>>();
@@ -630,8 +658,12 @@ mod tests {
         assert_eq!(go.catalog_provider_ids, ["opencode-go"]);
         assert_eq!(go.model_policy.mode, super::ModelPolicyMode::Catalog);
         assert_eq!(go.endpoints.len(), 1);
-        assert_eq!(go.endpoints[0].base_url, "https://opencode.ai/zen/go/v1");
         assert!(go.endpoints[0].is_default);
+        assert_eq!(go.endpoints[0].base_url, super::Endpoint::Go.openai());
+        assert_eq!(
+            go.endpoints[0].trusted_aliases,
+            [super::Endpoint::LegacyGo.openai()]
+        );
         let zen = overlay
             .providers
             .iter()
@@ -641,7 +673,7 @@ mod tests {
         // Zen's account-independent model list and wire routes come from the
         // live OpenCode catalog rather than the bundled models.dev subset.
         assert!(zen.catalog_provider_ids.is_empty());
-        assert_eq!(zen.endpoints[0].base_url, "https://opencode.ai/zen/v1");
+        assert_eq!(zen.endpoints[0].base_url, super::Endpoint::Zen.openai());
         let openbitfun = overlay
             .providers
             .iter()
@@ -853,6 +885,32 @@ mod tests {
     }
 
     #[test]
+    fn opencode_catalog_exposes_protocol_bases_and_reads_old_payloads() {
+        let resolved = resolve_builtin_provider_catalog(
+            None,
+            String::new(),
+            ProviderCatalogSource::OpenBitFun,
+        );
+        let go = resolved
+            .providers
+            .iter()
+            .find(|p| p.id == "opencode-go")
+            .unwrap();
+        let mut wire = serde_json::to_value(&go.endpoints[0]).unwrap();
+        assert_eq!(wire["trusted_aliases"][0], "https://opencode.ai/zen/go/v1");
+        assert_eq!(
+            wire["protocol_base_urls"]["anthropic"],
+            "https://opencode.ai/inference/go/anthropic"
+        );
+        assert_eq!(wire["protocol_base_urls"]["responses"], wire["base_url"]);
+        let fields = wire.as_object_mut().unwrap();
+        fields.remove("trusted_aliases");
+        fields.remove("protocol_base_urls");
+        let old: super::ProviderCatalogEndpoint = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), wire);
+    }
+
+    #[test]
     fn bundled_reasoning_snapshot_still_produces_all_product_providers() {
         let catalog = ModelsDevCatalog::parse_str(include_str!(
             "../../../../../services/services-integrations/assets/models-dev.json"
@@ -970,6 +1028,23 @@ mod tests {
             ),
             Some(("deepseek".to_string(), "deepseek-test".to_string()))
         );
+        let go = ModelsDevCatalog::parse_str(
+            r#"{"opencode-go":{"models":{"go-test":{"id":"go-test"}}}}"#,
+        )
+        .expect("Go catalog");
+        for (format, base_url) in [
+            ("openai", "https://opencode.ai/inference/go/openai/v1"),
+            ("responses", "https://opencode.ai/inference/go/openai/v1"),
+            ("anthropic", "https://opencode.ai/inference/go/anthropic"),
+            ("openai", "https://opencode.ai/zen/go/v1"),
+            ("anthropic", "https://opencode.ai/zen/go/v1"),
+        ] {
+            assert_eq!(
+                trusted_models_dev_binding(format, base_url, "go-test", &go),
+                Some(("opencode-go".to_string(), "go-test".to_string())),
+                "{base_url}"
+            );
+        }
         let relayed = ModelsDevCatalog::parse_str(
             r#"{
                 "zhipuai":{"models":{"glm-5.2":{"id":"glm-5.2"}}},

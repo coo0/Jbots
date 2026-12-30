@@ -26,7 +26,7 @@ test("a session row's ⋯ renames, archives, copies its ID, shows its folder and
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await showAllSessions(app, "Terminal migration");
 
-  // Rename opens a dialog with the current name and saves through the session's own catalogue.
+  // Rename opens a dialog with the current name and updates the owning runtime.
   await app.hover("id:sidebar-session-session-2 >> nth=0");
   await app.press("sidebar-session-actions-session-2");
   await app.waitFor("session-menu-rename-session-2");
@@ -38,10 +38,9 @@ test("a session row's ⋯ renames, archives, copies its ID, shows its folder and
   await app.clear("session-rename-input");
   await app.type("session-rename-input", "Terminal port");
   await app.press("session-rename-save");
-  await app.waitUntil(() => callsOf(backend, "save_session_metadata").length > 0);
-  expect(callsOf(backend, "save_session_metadata").at(-1)?.request).toMatchObject({
-    metadata: { sessionId: "session-2", sessionName: "Terminal port" },
-    fields: ["sessionName"],
+  await app.waitUntil(() => callsOf(backend, "update_session_title").length === 1);
+  expect(callsOf(backend, "update_session_title")[0]?.request).toEqual({
+    sessionId: "session-2", title: "Terminal port", workspaceId: "workspace-1",
   });
   await app.waitFor("Terminal port");
 
@@ -231,6 +230,15 @@ test("a workspace row's ⋯ keeps the old workspace menu: terminal, rename, path
   await app.press("assistant-action-confirm");
   await app.waitUntil(() => callsOf(backend, "reset_assistant_workspace").length === 1);
   expect(callsOf(backend, "reset_assistant_workspace")[0]?.request).toMatchObject({ workspaceId: "assistant-1" });
+
+  await app.hover("id:sidebar-workspace-row-assistant-1");
+  await app.press("sidebar-workspace-actions-assistant-1");
+  await app.press("workspace-menu-delete-assistant-assistant-1");
+  await app.waitFor("assistant-action-confirm");
+  expect(app.texts().some(text => text.includes("Muse") && text.includes("managed files"))).toBe(true);
+  await app.keyboard.press("escape");
+  await app.keyboard.press("escape");
+  expect(callsOf(backend, "delete_assistant_workspace")).toHaveLength(0);
 
   // Close.
   await app.hover("id:sidebar-workspace-row-workspace-1");

@@ -1,4 +1,4 @@
-import { keymap } from "nsh";
+import { keymap, signal } from "nsh";
 
 // LIFO Escape stack so Escape always dismisses only the topmost open modal,
 // menu, drawer, or sheet — even when a focused `<FieldInput>`, `<Editor>`,
@@ -10,6 +10,12 @@ interface EscapeEntry {
   unbind: (() => void) | null;
 }
 const escapeStack: EscapeEntry[] = [];
+const occupied = signal(false);
+
+/** Background keyboard handlers must yield while an overlay owns Escape. */
+export function hasEscapeDismiss(): boolean {
+  return occupied();
+}
 
 function dispatchTopEscape(): void {
   const top = escapeStack[escapeStack.length - 1];
@@ -32,12 +38,14 @@ export function registerEscapeDismiss(onDismiss: () => void): () => void {
   }
   const entry: EscapeEntry = { onDismiss, unbind };
   escapeStack.push(entry);
+  occupied.set(true);
   let removed = false;
   return () => {
     if (removed) return;
     removed = true;
     const idx = escapeStack.lastIndexOf(entry);
     if (idx >= 0) escapeStack.splice(idx, 1);
+    if (escapeStack.length === 0) occupied.set(false);
     const stop = entry.unbind;
     entry.unbind = null;
     stop?.();

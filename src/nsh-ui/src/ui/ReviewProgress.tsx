@@ -2,6 +2,7 @@ import { computed, effect, signal, Text, View } from "nsh";
 import type { TranscriptTurnView } from "../api";
 import { formatCount, toolCallOf, type ToolCallView } from "../format";
 import { tr, type MessageKey } from "../i18n";
+import { linkedSubagentForTool } from "../subagentLinkStore";
 import { space, textStyle } from "../theme";
 import { detailedToolCall, loadToolDetail, toolDetailState } from "../toolDetailStore";
 import { reviewProgressTool, toolInputRecord } from "../toolPresentation";
@@ -79,7 +80,8 @@ export function ReviewProgress(props: {
       if (tool.kind === "report") {
         if (state === "completed") return null;
       } else if (call.id) {
-        checks.push({ id: call.id, call, state, label: tool.label });
+        const label = linkedSubagentForTool(props.scope(), call.id)?.focusedReviewDisplayLabel?.trim() || "";
+        checks.push({ id: call.id, call, state, label });
         if (state !== "active" && state !== "unknown") handled++;
       }
     }

@@ -44,11 +44,14 @@ impl ExecutionEngine {
         runtime_messages: &[Message],
         context_window: usize,
         compression_contract: Option<crate::agentic::core::CompressionContract>,
+        model_config_id: &str,
         ai_client: Arc<crate::infrastructure::ai::AIClient>,
         model_request_context: &ModelRequestContext,
         tool_definitions: &Option<Vec<ToolDefinition>>,
         prepended_prompt_reminders: &PrependedPromptReminders,
         primary_supports_image_understanding: bool,
+        omit_replayed_uploads: bool,
+        view_image_unavailable: bool,
         workspace: Option<&WorkspaceBinding>,
         workspace_services: Option<&crate::agentic::workspace::WorkspaceServices>,
         trace_config: Option<ModelExchangeTraceConfig>,
@@ -59,6 +62,7 @@ impl ExecutionEngine {
             context_window,
             ContextCompressor::DEFAULT_RECENT_CONTEXT_TOKENS,
             CompressionModelSummaryInput {
+                model_config_id,
                 ai_client,
                 model_request_context,
                 runtime_messages,
@@ -68,6 +72,8 @@ impl ExecutionEngine {
                 tool_definitions,
                 prepended_prompt_reminders,
                 primary_supports_image_understanding,
+                omit_replayed_uploads,
+                view_image_unavailable,
                 trace_config,
             },
         );
@@ -91,12 +97,15 @@ impl ExecutionEngine {
         trigger: &str,
         runtime_messages: Vec<Message>,
         before_pressure: TokenPressureSnapshot,
+        model_config_id: &str,
         ai_client: Arc<crate::infrastructure::ai::AIClient>,
         model_request_context: &ModelRequestContext,
         tool_definitions: &Option<Vec<ToolDefinition>>,
         system_prompt_message: Message,
         prepended_prompt_reminders: &PrependedPromptReminders,
         primary_supports_image_understanding: bool,
+        omit_replayed_uploads: bool,
+        view_image_unavailable: bool,
         workspace: Option<&WorkspaceBinding>,
         workspace_services: Option<&crate::agentic::workspace::WorkspaceServices>,
         prefetch: Option<PrefetchedCompression>,
@@ -130,6 +139,7 @@ impl ExecutionEngine {
         // side of the formal threshold observes a published failure.
         let claim = prefetch.map(|task| {
             task.claim(&CompressionModelSummaryInput {
+                model_config_id,
                 ai_client: ai_client.clone(),
                 model_request_context,
                 runtime_messages: &runtime_messages,
@@ -139,6 +149,8 @@ impl ExecutionEngine {
                 tool_definitions,
                 prepended_prompt_reminders,
                 primary_supports_image_understanding,
+                omit_replayed_uploads,
+                view_image_unavailable,
                 trace_config: None,
             })
         });
@@ -218,6 +230,7 @@ impl ExecutionEngine {
                         context_window,
                         ContextCompressor::DEFAULT_RECENT_CONTEXT_TOKENS,
                         CompressionModelSummaryInput {
+                            model_config_id,
                             ai_client: ai_client.clone(),
                             model_request_context,
                             runtime_messages: &runtime_messages,
@@ -227,6 +240,8 @@ impl ExecutionEngine {
                             tool_definitions,
                             prepended_prompt_reminders,
                             primary_supports_image_understanding,
+                            omit_replayed_uploads,
+                            view_image_unavailable,
                             trace_config: trace_config.clone(),
                         },
                     )
@@ -290,6 +305,7 @@ impl ExecutionEngine {
                                 };
                                 let identity = CompressionJob::request_identity(
                                     &CompressionModelSummaryInput {
+                                        model_config_id,
                                         ai_client: ai_client.clone(),
                                         model_request_context,
                                         runtime_messages: &latest_runtime,
@@ -299,6 +315,8 @@ impl ExecutionEngine {
                                         tool_definitions,
                                         prepended_prompt_reminders,
                                         primary_supports_image_understanding,
+                                        omit_replayed_uploads,
+                                        view_image_unavailable,
                                         trace_config: None,
                                     },
                                 );
@@ -390,6 +408,7 @@ impl ExecutionEngine {
                             context_window,
                             ContextCompressor::DEFAULT_RECENT_CONTEXT_TOKENS,
                             CompressionModelSummaryInput {
+                                model_config_id,
                                 ai_client: ai_client.clone(),
                                 model_request_context,
                                 runtime_messages: &latest_runtime,
@@ -399,6 +418,8 @@ impl ExecutionEngine {
                                 tool_definitions,
                                 prepended_prompt_reminders,
                                 primary_supports_image_understanding,
+                                omit_replayed_uploads,
+                                view_image_unavailable,
                                 trace_config: trace_config.clone(),
                             },
                         );
@@ -430,10 +451,15 @@ impl ExecutionEngine {
                         session_id
                     );
                 }
+                // Keep cached SystemPrompt / RuntimeContext / PtcToolCallingGuide
+                // warm across compaction so post-compaction turns retain the
+                // static head prefix; refresh only UserContext for fresh memories
+                // and workspace context (deterministic directory listing preserves
+                // bytes when files are unchanged).
                 self.session_manager
                     .invalidate_prompt_cache(
                         session_id,
-                        crate::agentic::session::PromptCacheScope::All,
+                        crate::agentic::session::PromptCacheScope::UserContext,
                         "context_compression_applied",
                     )
                     .await;

@@ -66,6 +66,8 @@ export interface ToolCallView {
   input?: unknown;
   /** True while tool parameters are still streaming before `Started`. */
   streamingParams?: boolean;
+  /** Bounded raw JSON argument stream, kept for live artifact previews. */
+  partialParams?: string;
   /** A complete model-authored caption available even if Started omits the input. */
   streamedActivityLabel?: string;
   /** Persisted execution status (e.g. `completed`, `error`, `running`, `cancelled`). */
@@ -82,7 +84,8 @@ export interface ToolCallView {
   /** `result` is a preview; `detailTurn` is where it is read whole from. */
   detailOmitted?: boolean;
   detailTurn?: TranscriptTurnView;
-  /** What the host counted from the whole input of an edit or write. */
+  snapshotPath?: string;
+  /** The measured change or an older host’s input estimate. */
   diffStats?: { added: number; removed: number };
   /** Tool execution duration in milliseconds, when persisted. */
   durationMs?: number;
@@ -90,6 +93,8 @@ export interface ToolCallView {
   startedAt?: number;
   /** Persisted child session id linked to a subagent launch call. */
   subagentSessionId?: string;
+  /** Original launch card for a continuation in the same transcript. Display only. */
+  subagentLaunchId?: string;
   /** Model id recorded for the launched subagent session. */
   subagentModelId?: string;
   /** Human-readable model display name recorded for the launched subagent session. */
@@ -157,6 +162,7 @@ export function toolCallOf(tool: TranscriptToolView, turn?: TranscriptTurnView):
     ...(tool.detailOmitted && turn ? { detailOmitted: true, detailTurn: turn } : {}),
     ...(tool.ptcToolCounts ? { ptcToolCounts: tool.ptcToolCounts } : {}),
     ...(tool.diffStats ? { diffStats: tool.diffStats } : {}),
+    ...(tool.snapshotPath ? { snapshotPath: tool.snapshotPath } : {}),
     ...(tool.plan ? { plan: tool.plan } : {}),
     ...(typeof tool.durationMs === "number" ? { durationMs: tool.durationMs } : {}),
     ...(tool.subagentSessionId ? { subagentSessionId: tool.subagentSessionId } : {}),
@@ -661,6 +667,13 @@ function toValidDate(value?: number | Date): Date | null {
   return date;
 }
 
+/** Local wall time with the UTC offset in effect on this date, including DST. */
+export function formatTimestampWithOffset(value: number): string {
+  const offset = -new Date(value).getTimezoneOffset();
+  const digits = (n: number) => String(n).padStart(2, "0");
+  return `${formatTimestamp(value)} UTC${offset < 0 ? "-" : "+"}${digits(Math.floor(Math.abs(offset) / 60))}:${digits(Math.abs(offset) % 60)}`;
+}
+
 export function formatTimestamp(value?: number): string {
   if (!value || !Number.isFinite(value)) return "";
   const date = toValidDate(value);
@@ -917,13 +930,14 @@ export function formatCount(value: number): string {
 /** A token count a reader can take in at a glance: 1200 → `1.2K`. */
 export function formatTokens(value: number): string {
   if (!Number.isFinite(value) || value < 0) return "";
-  if (value < 1000) return String(Math.round(value));
-  if (value < 1_000_000) {
+  const rounded = Math.round(value);
+  if (rounded < 1000) return String(rounded);
+  if (rounded < 999_500) {
     const scaled = value / 1000;
-    return `${scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1)}K`;
+    return `${scaled >= 99.95 ? Math.round(scaled) : scaled.toFixed(1)}K`;
   }
   const scaled = value / 1_000_000;
-  return `${scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1)}M`;
+  return `${scaled >= 99.95 ? Math.round(scaled) : scaled.toFixed(1)}M`;
 }
 
 /** A 0..1 ratio as a percentage, or `null` when there is nothing to divide. */

@@ -6,6 +6,7 @@
 
 #[cfg(all(feature = "tools-pages", feature = "remote-connect"))]
 pub mod account_pages;
+pub mod archived_sessions;
 pub mod embedded;
 mod runtime_services;
 
@@ -2134,7 +2135,7 @@ impl CoreAgentRuntimeCompatibility {
         cursor: Option<&str>,
         limit: usize,
     ) -> OpenBitFunResult<SessionMetadataPage> {
-        self.list_persisted_session_catalog_page(workspace_path, cursor, limit, None, false)
+        self.list_persisted_session_catalog_page(workspace_path, cursor, limit, None, false, None)
             .await
     }
 
@@ -2145,6 +2146,7 @@ impl CoreAgentRuntimeCompatibility {
         limit: usize,
         query: Option<&openbitfun_services_core::session::page::SessionCatalogQuery>,
         refresh_external_discovery: bool,
+        _known_sources: Option<&[openbitfun_services_core::workspace_records::WorkspaceInfo]>,
     ) -> OpenBitFunResult<SessionMetadataPage> {
         #[cfg(not(feature = "external-sources"))]
         if refresh_external_discovery {
@@ -2153,7 +2155,13 @@ impl CoreAgentRuntimeCompatibility {
             ));
         }
         #[cfg(feature = "external-sources")]
-        let warnings = if refresh_external_discovery {
+        let warnings = if let Some(sources) = _known_sources {
+            crate::external_session_import::auto_discovery::discover_workspaces(
+                sources,
+                refresh_external_discovery,
+            )
+            .await
+        } else if refresh_external_discovery {
             crate::external_session_import::auto_discovery::refresh_for_storage_path(workspace_path)
                 .await
         } else {
@@ -2221,11 +2229,7 @@ impl CoreAgentRuntimeCompatibility {
         query: Option<&openbitfun_services_core::session::page::SessionCatalogQuery>,
         refresh_external_discovery: bool,
     ) -> OpenBitFunResult<SessionMetadataPage> {
-        use futures::StreamExt;
-        use openbitfun_agent_runtime::session_state::SessionState;
-        use openbitfun_services_core::session::page::{
-            empty_session_metadata_page, SessionActivitySummary,
-        };
+        use openbitfun_services_core::session::page::empty_session_metadata_page;
 
         if let Some(ids) = session_ids {
             if ids.len() > 128 {
@@ -2237,7 +2241,7 @@ impl CoreAgentRuntimeCompatibility {
                 validate_persisted_session_id(id)?;
             }
         }
-        let mut page = if session_ids.is_some() {
+        let page = if session_ids.is_some() {
             empty_session_metadata_page()
         } else {
             self.list_persisted_session_catalog_page(
@@ -2246,9 +2250,55 @@ impl CoreAgentRuntimeCompatibility {
                 limit,
                 query,
                 refresh_external_discovery,
+                None,
             )
             .await?
         };
+        self.with_session_activity(
+            runtime,
+            workspace_path,
+            page,
+            session_ids,
+            query.is_none() && cursor.is_none(),
+        )
+        .await
+    }
+
+    /// Fleet resolves the storage owner before listing, so it can reuse the
+    /// same workspace registry snapshot for all of its discovery lookups.
+    pub(crate) async fn list_fleet_session_page(
+        &self,
+        runtime: &AgentRuntime,
+        workspace_path: &Path,
+        limit: usize,
+        sources: &[openbitfun_services_core::workspace_records::WorkspaceInfo],
+    ) -> OpenBitFunResult<SessionMetadataPage> {
+        let page = self
+            .list_persisted_session_catalog_page(
+                workspace_path,
+                None,
+                limit,
+                None,
+                false,
+                Some(sources),
+            )
+            .await?;
+        self.with_session_activity(runtime, workspace_path, page, None, true)
+            .await
+    }
+
+    async fn with_session_activity(
+        &self,
+        runtime: &AgentRuntime,
+        workspace_path: &Path,
+        mut page: SessionMetadataPage,
+        session_ids: Option<&[String]>,
+        first_unfiltered_page: bool,
+    ) -> OpenBitFunResult<SessionMetadataPage> {
+        use futures::StreamExt;
+        use openbitfun_agent_runtime::session_state::SessionState;
+        use openbitfun_services_core::session::page::SessionActivitySummary;
+
         let selected = match session_ids {
             Some(ids) => {
                 self.persistence
@@ -2385,7 +2435,7 @@ impl CoreAgentRuntimeCompatibility {
                 })
                 .collect(),
         );
-        if session_ids.is_none() && query.is_none() && cursor.is_none() {
+        if session_ids.is_none() && first_unfiltered_page {
             order_session_page_active_first(&mut page);
         }
         Ok(page)
@@ -3199,6 +3249,41 @@ impl CoreAgentRuntimeCompatibility {
             &permit.session_id,
             visible_turn_end,
             limit,
+        )
+        .await
+    }
+
+    #[cfg(feature = "session-html-export")]
+    pub async fn render_persisted_session_html(
+        &self,
+        storage_path: &Path,
+        session_id: &str,
+        operation: crate::agentic::session::html_export::ExportOperation,
+    ) -> OpenBitFunResult<crate::agentic::session::html_export::ExportResponse> {
+        use crate::agentic::session::html_export::{self, ExportOperation};
+        validate_persisted_session_id(session_id)?;
+        let directory = self
+            .persistence
+            .session_layout(storage_path)
+            .session_dir(session_id);
+        let ExportOperation::Start { options } = operation else {
+            return html_export::transfer(directory, operation).await;
+        };
+        let metadata = self
+            .load_persisted_session_metadata(storage_path, session_id)
+            .await?
+            .ok_or_else(|| {
+                OpenBitFunError::NotFound(format!("Session metadata not found: {session_id}"))
+            })?;
+        let turns = self
+            .load_persisted_session_turns(storage_path, session_id, None)
+            .await?;
+        html_export::start(
+            directory,
+            metadata.workspace_id,
+            metadata.session_name,
+            turns,
+            options,
         )
         .await
     }

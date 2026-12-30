@@ -1,11 +1,104 @@
 use super::super::*;
 use super::support::test_data_dir;
 
+#[tokio::test]
+async fn known_hosts_keep_the_released_sha256_format_and_reject_changed_keys() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SSHConnectionManager::new(dir.path().into());
+    let config = crate::remote_ssh::test_ssh_server_config();
+    let key = config.keys[0].public_key();
+    // russh-keys 0.45 encoded the wire blob digest without padding or a prefix.
+    let legacy = base64::engine::general_purpose::STANDARD_NO_PAD
+        .encode(Sha256::digest(key.to_bytes().unwrap()));
+    manager
+        .add_known_host("fixture".into(), 22, key)
+        .await
+        .unwrap();
+    assert_eq!(manager.list_known_hosts().await[0].fingerprint, legacy);
+
+    let reloaded = SSHConnectionManager::new(dir.path().into());
+    reloaded.load_known_hosts().await.unwrap();
+    let (mut handler, _, _) =
+        SSHHandler::with_known_hosts("fixture".into(), 22, reloaded.known_hosts);
+    assert!(handler.check_server_key(&key.clone().into()).await.unwrap());
+    let changed = crate::remote_ssh::test_ssh_server_config();
+    assert!(handler
+        .check_server_key(&changed.keys[0].public_key().clone().into())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn rsa_private_key_authenticates_with_sha2_over_loopback() {
+    use russh::keys::{key::safe_rng, ssh_key::private::RsaKeypair, PrivateKey};
+
+    struct RsaServer(PublicKey);
+    impl russh::server::Handler for RsaServer {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            _user: &str,
+            key: russh::server::VerifiedPublicKey<'_>,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            assert_eq!(key.public_key.key_data(), self.0.key_data());
+            assert!(matches!(
+                key.algorithm,
+                Algorithm::Rsa {
+                    hash: Some(HashAlg::Sha256 | HashAlg::Sha512)
+                }
+            ));
+            Ok(russh::server::Auth::Accept)
+        }
+    }
+
+    let key = PrivateKey::from(RsaKeypair::random(&mut safe_rng(), 2048).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("id_rsa");
+    key.write_openssh_file(&path, Default::default()).unwrap();
+    let mut profile = none_auth_config("rsa", "fixture");
+    profile.auth = SSHAuthMethod::PrivateKey {
+        key_path: path.to_string_lossy().into_owned(),
+        passphrase: None,
+        certificate_path: None,
+    };
+
+    let server_config = crate::remote_ssh::test_ssh_server_config();
+    let handler = SSHHandler::with_expected_key(
+        "fixture".into(),
+        22,
+        server_config.keys[0].public_key().clone(),
+    );
+    let (client, server) = tokio::io::duplex(65536);
+    let server = tokio::spawn(async move {
+        let session = russh::server::run_stream(
+            Arc::new(server_config),
+            server,
+            RsaServer(key.public_key().clone()),
+        )
+        .await
+        .unwrap();
+        let _ = session.await;
+    });
+    let mut handle = russh::client::connect_stream(build_ssh_client_config(), client, handler)
+        .await
+        .unwrap();
+    authenticate_handle(&mut handle, &profile, "fixture")
+        .await
+        .unwrap();
+    handle
+        .disconnect(russh::Disconnect::ByApplication, "done", "")
+        .await
+        .unwrap();
+    server.await.unwrap();
+}
+
 struct NoneOnlyTestServer {
     none_attempts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-#[async_trait]
 impl russh::server::Handler for NoneOnlyTestServer {
     type Error = russh::Error;
 
@@ -36,11 +129,10 @@ async fn none_auth_over_proxy_command_connects_after_restoring_the_saved_profile
     let server_attempts = none_attempts.clone();
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
-        let config = Arc::new(russh::server::Config {
-            keys: vec![KeyPair::generate_ed25519().unwrap()],
-            methods: russh::MethodSet::NONE,
-            ..Default::default()
-        });
+        let mut config = crate::remote_ssh::test_ssh_server_config();
+        config.methods = russh::MethodSet::empty();
+        config.methods.push(russh::MethodKind::None);
+        let config = Arc::new(config);
         let handler = NoneOnlyTestServer {
             none_attempts: server_attempts,
         };

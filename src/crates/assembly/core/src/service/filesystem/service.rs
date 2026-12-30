@@ -415,7 +415,23 @@ impl FileSystemService {
             .map_err(map_filesystem_error)
     }
 
-    /// Moves a file.
+    /// Creates only when no directory entry occupies the supplied path.
+    pub async fn create_empty_file(&self, path: &str) -> OpenBitFunResult<()> {
+        self.inner
+            .create_empty_file(path)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
+    #[cfg(feature = "workspace-runtime")]
+    pub async fn rename_new(&self, from: &str, to: &str) -> OpenBitFunResult<()> {
+        self.inner
+            .rename_new(from, to)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
+    /// Moves a file. For explorer renames use the exclusive rename operation.
     pub async fn move_file(&self, from: &str, to: &str) -> OpenBitFunResult<()> {
         self.inner
             .move_file(from, to)

@@ -4,6 +4,7 @@
 
 use super::device_crypto;
 use anyhow::{anyhow, Result};
+use openbitfun_services_core::tls_provider::NasEndpoint;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::HashMap, sync::Arc};
@@ -11,7 +12,9 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::remote_connect::device::DeviceIdentity;
 use crate::remote_connect::relay_http::{
-    directory_http_client, send_with_retry, BufferedRelayResponse, RelayHttpRetry,
+    directory_http_client, directory_nas, nas_cert_sha256, nas_directory_base,
+    pinned_directory_http_client, relay_http_client, send_with_retry, BufferedRelayResponse,
+    RelayHttpRetry,
 };
 
 /// An explicit routing request follows credential rotation for this account.
@@ -118,6 +121,7 @@ pub struct AccountSession {
     peer_keys: Arc<Mutex<HashMap<(bool, String), Arc<OnceCell<Arc<PeerCipher>>>>>>,
     peer_generation: Arc<AtomicU64>,
     nas_scope: Option<reqwest::Url>,
+    pub(super) nas_cert_sha256: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for AccountSession {
@@ -137,12 +141,50 @@ impl AccountSession {
             peer_keys: Arc::new(Mutex::new(HashMap::new())),
             peer_generation: Arc::new(AtomicU64::new(0)),
             nas_scope: None,
+            nas_cert_sha256: None,
         }
     }
 
-    pub(super) fn with_nas_scope(mut self, scope: Option<reqwest::Url>) -> Self {
+    pub(super) fn with_nas_scope(
+        mut self,
+        scope: Option<reqwest::Url>,
+        cert_sha256: Option<[u8; 32]>,
+    ) -> Self {
         self.nas_scope = scope;
+        self.nas_cert_sha256 = cert_sha256;
         self
+    }
+
+    fn check_directory_binding(
+        &self,
+        binding: Option<(&NasEndpoint, &reqwest::Url)>,
+    ) -> Result<()> {
+        match binding {
+            Some((nas, directory))
+                if self.nas_scope.as_ref() == Some(directory)
+                    && self.nas_cert_sha256 == Some(nas_cert_sha256(nas)) =>
+            {
+                Ok(())
+            }
+            None if self.nas_scope.is_none() && self.nas_cert_sha256.is_none() => Ok(()),
+            _ => Err(anyhow!(
+                "NAS directory credential belongs to another binding"
+            )),
+        }
+    }
+
+    fn directory_binding(&self, relay_url: &str) -> Result<Option<(NasEndpoint, reqwest::Url)>> {
+        let binding = directory_nas(relay_url, self.nas_scope.as_ref())?;
+        self.check_directory_binding(binding.as_ref().map(|(nas, directory)| (nas, directory)))?;
+        Ok(binding)
+    }
+
+    fn directory_client(&self, relay_url: &str) -> Result<reqwest::Client> {
+        // Do not look up the live binding again when building the TLS client.
+        match self.directory_binding(relay_url)? {
+            Some((nas, _)) => pinned_directory_http_client(&nas),
+            None => Ok(relay_http_client()),
+        }
     }
 
     pub async fn clear_peer_keys(&self) {
@@ -197,8 +239,9 @@ impl AccountSession {
             relay_url,
             &format!("/api/devices/{}/key", urlencoding::encode(device_id)),
         )?;
-        let (http, nas_scope) = directory_http_client(relay_url, self.nas_scope.as_ref())?;
-        let cache_id = (nas_scope.is_some(), endpoint.to_string());
+        let http = self.directory_client(relay_url)?;
+        let pinned = self.nas_scope.is_some();
+        let cache_id = (pinned, endpoint.to_string());
         let cell = {
             let mut keys = self.peer_keys.lock().await;
             keys.entry(cache_id).or_default().clone()
@@ -206,31 +249,38 @@ impl AccountSession {
         // Only callers for this peer share initialization. No account-wide
         // lock survives network IO. Failed/cancelled lookups can be retried;
         // invalidation removes the cell so an older lookup cannot refill it.
-        cell.get_or_try_init(|| async {
-            let response = http.get(endpoint).bearer_auth(&self.token).send().await?;
-            if !response.status().is_success() {
-                return Err(AccountClient::into_error(response).await);
-            }
-            #[derive(Deserialize)]
-            struct PeerKey {
-                device_id: String,
-                public_key: String,
-                #[serde(default)]
-                device_kind: Option<String>,
-            }
-            let peer: PeerKey = response.json().await?;
-            if peer.device_id != device_id {
-                return Err(anyhow!("relay returned a different device identity"));
-            }
-            let public = super::encryption::parse_public_key(&peer.public_key)?;
-            let key = device_crypto::derive_message_key(&self.master_key, &public)?;
-            Ok(Arc::new(PeerCipher {
-                key,
-                kind: peer.device_kind.filter(|kind| !kind.trim().is_empty()),
-            }))
-        })
-        .await
-        .cloned()
+        let cipher = cell
+            .get_or_try_init(|| async {
+                if pinned {
+                    self.directory_binding(relay_url)?;
+                }
+                let response = http.get(endpoint).bearer_auth(&self.token).send().await?;
+                if !response.status().is_success() {
+                    return Err(AccountClient::into_error(response).await);
+                }
+                #[derive(Deserialize)]
+                struct PeerKey {
+                    device_id: String,
+                    public_key: String,
+                    #[serde(default)]
+                    device_kind: Option<String>,
+                }
+                let peer: PeerKey = response.json().await?;
+                if peer.device_id != device_id {
+                    return Err(anyhow!("relay returned a different device identity"));
+                }
+                let public = super::encryption::parse_public_key(&peer.public_key)?;
+                let key = device_crypto::derive_message_key(&self.master_key, &public)?;
+                Ok(Arc::new(PeerCipher {
+                    key,
+                    kind: peer.device_kind.filter(|kind| !kind.trim().is_empty()),
+                }))
+            })
+            .await?;
+        if pinned {
+            self.directory_binding(relay_url)?;
+        }
+        Ok(cipher.clone())
     }
 }
 
@@ -466,15 +516,23 @@ impl AccountClient {
         AccountSession,
         openbitfun_product_domains::account::GitHubUser,
     )> {
-        self.exchange_identity_scoped(relay_url, device, device_kind, previous, None)
-            .await
+        self.exchange_identity_scoped(
+            relay_url,
+            device,
+            std::future::ready(device_kind),
+            previous,
+            None,
+        )
+        .await
     }
 
-    pub(super) async fn exchange_identity_scoped(
+    /// Defer CLI capability discovery until there is an identity to register.
+    /// Link also asks for a directory session on every signed-out account poll.
+    pub(super) async fn exchange_identity_scoped<'a>(
         &self,
         relay_url: &str,
         device: &DeviceIdentity,
-        device_kind: &str,
+        device_kind: impl std::future::Future<Output = &'a str>,
         previous: Option<&super::session_store::LoadedSession>,
         expected_nas: Option<&reqwest::Url>,
     ) -> Result<(
@@ -505,14 +563,18 @@ impl AccountClient {
             self.client_version,
             &access_token,
             device,
-            device_kind,
+            device_kind.await,
             device_crypto::public_key_base64(&device_secret),
             uuid::Uuid::new_v4().to_string(),
         );
-        let (http, current_scope) = directory_http_client(relay_url, nas_scope.as_ref())?;
-        if current_scope != nas_scope {
-            return Err(anyhow!("Account directory changed; try again"));
-        }
+        let (http, cert_sha256) = match directory_nas(relay_url, nas_scope.as_ref())? {
+            Some((nas, scope)) if Some(&scope) == nas_scope.as_ref() => (
+                pinned_directory_http_client(&nas)?,
+                Some(nas_cert_sha256(&nas)),
+            ),
+            None if nas_scope.is_none() => (relay_http_client(), None),
+            _ => return Err(anyhow!("Account directory changed; try again")),
+        };
         let response = send_with_retry(
             "GitHub relay login",
             http.post(Self::endpoint(relay_url, "/api/auth/login")?)
@@ -527,8 +589,8 @@ impl AccountClient {
         if auth.user_id != account_id {
             return Err(anyhow!("relay returned a different account identity"));
         }
-        let session =
-            AccountSession::new(auth.token, auth.user_id, device_secret).with_nas_scope(nas_scope);
+        let session = AccountSession::new(auth.token, auth.user_id, device_secret)
+            .with_nas_scope(nas_scope, cert_sha256);
         if let Err(error) = self
             .report_local_metadata(relay_url, &session, &device.device_id)
             .await
@@ -613,7 +675,8 @@ impl AccountClient {
         let device_secret = super::device_crypto::generate_secret();
         let resp = send_with_retry(
             "delegate account token",
-            directory_http_client(relay_url, session.nas_scope.as_ref())?.0
+            session
+                .directory_client(relay_url)?
                 .post(Self::endpoint(relay_url, "/api/auth/delegate")?)
                 .header("Authorization", Self::auth_header(session))
                 .json(&serde_json::json!({ "public_key": super::device_crypto::public_key_base64(&device_secret) })),
@@ -633,18 +696,49 @@ impl AccountClient {
 
     /// Revoke the account token on the relay (server-side logout).
     pub async fn revoke_token(&self, relay_url: &str, session: &AccountSession) -> Result<()> {
+        match directory_nas(relay_url, session.nas_scope.as_ref())? {
+            Some((nas, _)) => self.revoke_nas_token(&nas, session).await,
+            None => {
+                self.send_revocation(relay_http_client(), relay_url, session)
+                    .await
+            }
+        }
+    }
+
+    pub(super) async fn revoke_nas_token(
+        &self,
+        nas: &NasEndpoint,
+        session: &AccountSession,
+    ) -> Result<()> {
+        let directory = nas_directory_base(&nas.origin)?;
+        session.check_directory_binding(Some((nas, &directory)))?;
+        self.send_revocation(
+            pinned_directory_http_client(nas)?,
+            directory.as_str(),
+            session,
+        )
+        .await
+    }
+
+    async fn send_revocation(
+        &self,
+        http: reqwest::Client,
+        relay_url: &str,
+        session: &AccountSession,
+    ) -> Result<()> {
         let resp = send_with_retry(
             "revoke account token",
-            directory_http_client(relay_url, session.nas_scope.as_ref())?
-                .0
-                .post(Self::endpoint(relay_url, "/api/auth/logout")?)
+            http.post(Self::endpoint(relay_url, "/api/auth/logout")?)
                 .header("Authorization", Self::auth_header(session)),
             RelayHttpRetry::IdempotentWrite,
         )
         .await?;
-        if !resp.status().is_success() {
-            // Non-fatal — best-effort revocation
-            log::warn!("revoke_token: relay returned {}", resp.status());
+        // An already-invalid token is the requested end state.
+        if !resp.status().is_success() && resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Err(anyhow!(
+                "account token revocation answered HTTP {}",
+                resp.status()
+            ));
         }
         Ok(())
     }
@@ -699,16 +793,17 @@ impl AccountClient {
                 if allowed { "true" } else { "false" },
             );
         }
-        let (http, nas_scope) = directory_http_client(relay_url, session.nas_scope.as_ref())?;
+        let http = session.directory_client(relay_url)?;
+        let nas_scope = session.nas_scope.as_ref();
         let check_account = || async {
-            if let Some(scope) = nas_scope.as_ref() {
-                super::relay_http::directory_nas(relay_url, Some(scope))?;
+            if let Some(scope) = nas_scope {
+                session.directory_binding(relay_url)?;
                 if directory_identity_account(Some(scope)).await?.as_deref()
                     != Some(session.user_id.as_str())
                 {
                     return Err(anyhow!("Account directory account changed; try again"));
                 }
-                super::relay_http::directory_nas(relay_url, Some(scope))?;
+                session.directory_binding(relay_url)?;
             }
             Ok(())
         };
@@ -760,8 +855,8 @@ impl AccountClient {
         device_id: &str,
         body: &serde_json::Value,
     ) -> Result<()> {
-        let response = directory_http_client(relay_url, session.nas_scope.as_ref())?
-            .0
+        let response = session
+            .directory_client(relay_url)?
             .patch(Self::endpoint(
                 relay_url,
                 &format!("/api/devices/{}", urlencoding::encode(device_id)),
@@ -807,8 +902,8 @@ impl AccountClient {
         session: &AccountSession,
         target_device_id: &str,
     ) -> Result<()> {
-        let resp = directory_http_client(relay_url, session.nas_scope.as_ref())?
-            .0
+        let resp = session
+            .directory_client(relay_url)?
             .delete(Self::endpoint(
                 relay_url,
                 &format!("/api/devices/{}", urlencoding::encode(target_device_id)),
@@ -948,6 +1043,53 @@ fn project_device_list_entry(entry: DeviceListEntry) -> DeviceInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_directory_binding_rejects_same_url_with_replaced_certificate() {
+        let original = NasEndpoint {
+            origin: "https://nas.test".into(),
+            cert: vec![1],
+        };
+        let directory = nas_directory_base(&original.origin).unwrap();
+        let session = AccountSession::new("test-token".into(), "test-account".into(), [0; 32])
+            .with_nas_scope(Some(directory.clone()), Some(nas_cert_sha256(&original)));
+        assert!(session
+            .check_directory_binding(Some((&original, &directory)))
+            .is_ok());
+
+        let replacement = NasEndpoint {
+            cert: vec![2],
+            ..original.clone()
+        };
+        assert!(session
+            .check_directory_binding(Some((&replacement, &directory)))
+            .is_err());
+        let other = nas_directory_base("https://other.test").unwrap();
+        assert!(session
+            .check_directory_binding(Some((&original, &other)))
+            .is_err());
+        assert!(session.check_directory_binding(None).is_err());
+    }
+
+    #[test]
+    fn session_directory_binding_does_not_adopt_a_pin_for_legacy_sessions() {
+        let nas = NasEndpoint {
+            origin: "https://nas.test".into(),
+            cert: vec![1],
+        };
+        let directory = nas_directory_base(&nas.origin).unwrap();
+        let plain = AccountSession::new("test-token".into(), "test-account".into(), [0; 32]);
+        assert!(plain.check_directory_binding(None).is_ok());
+        assert!(plain
+            .check_directory_binding(Some((&nas, &directory)))
+            .is_err());
+
+        let legacy = plain.with_nas_scope(Some(directory.clone()), None);
+        assert!(legacy
+            .check_directory_binding(Some((&nas, &directory)))
+            .is_err());
+        assert!(legacy.check_directory_binding(None).is_err());
+    }
 
     #[test]
     fn only_requested_routing_follows_credential_rotation() {

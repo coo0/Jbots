@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   publish:
-    if: ${{ inputs.macos_run_id == '' }}
+    if: ${{ github.repository != 'coo0/Jbots' && inputs.macos_run_id == '' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -172,7 +172,7 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,assets
 
   publish-macos:
-    if: ${{ inputs.macos_run_id != '' }}
+    if: ${{ github.repository != 'coo0/Jbots' && inputs.macos_run_id != '' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

@@ -37,6 +37,7 @@ impl UltimateHarness {
                 "Grep",
                 "Glob",
                 "AskUserQuestion",
+                "NotifyUser",
                 "ExecCommand",
                 "WriteStdin",
                 "ExecControl",

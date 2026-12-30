@@ -1,0 +1,127 @@
+name: Android Package
+on:
+  workflow_call:
+    inputs:
+      tag_name:
+        type: string
+        required: true
+      checkout_ref:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Existing release tag on main (signed artifact only)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository != 'coo0/Jbots'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      code: ${{ steps.source.outputs.code }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RUNNER_LTO: 'thin'
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin Android to the desktop release commit
+        id: source
+        env:
+          TAG: ${{ inputs.tag_name }}
+          EXPECTED_SHA: ${{ inputs.checkout_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$TAG" ]]
+          [[ "$TAG" == v* ]]
+          version=${TAG#v}
+          node --test scripts/ci/android-release.test.mjs
+          node scripts/ci/android-release.mjs "$version"
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main
+          [[ -z "$EXPECTED_SHA" || "$EXPECTED_SHA" == "$sha" ]]
+          git worktree add --detach source "$sha"
+          code=$(node scripts/ci/android-release.mjs "$version" source)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Android toolchain
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev protobuf-compiler
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: source/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install the pinned NSH runtime and UI dependencies
+        working-directory: source
+        run: |
+          node scripts/ci/install-nsh.mjs
+          pnpm install --frozen-lockfile
+      - name: Package with the loopback-only network policy
+        working-directory: source
+        run: |
+          pnpm run mobile-nsh:package:android
+          cp target/mobile-nsh/android/*.apk "$RUNNER_TEMP/controller.apk"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-signing-input
+          path: ${{ runner.temp }}/controller.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: android-release
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v7
+        with:
+          name: android-signing-input
+          path: input
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android signing tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Sign and verify Android release
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          VERSION_CODE: ${{ needs.build.outputs.code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: bash scripts/ci/sign-android.sh input/controller.apk signed
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-release-apk
+          path: signed/*.apk
+          if-no-files-found: error
+          compression-level: 0

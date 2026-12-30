@@ -238,6 +238,22 @@ pub(crate) async fn get_operation_diff(
     let manager = openbitfun_core::service::snapshot::open_snapshot_manager_for_view(&workspace.id)
         .await
         .map_err(|error| format!("Failed to open snapshot view: {error}"))?;
+    if let Some(first) = request.get("firstOperationId").filter(|id| !id.is_null()) {
+        let first = first.as_str().ok_or("Invalid firstOperationId")?;
+        let last = operation_id
+            .as_deref()
+            .ok_or("Recorded review requires operationId")?;
+        return manager
+            .recorded_patch_before(
+                &session_id,
+                &file_path,
+                first,
+                last,
+                read.visible_turn_end(),
+            )
+            .await
+            .map_err(|e| format!("Failed to load recorded patch: {e}"));
+    }
     let diff = match operation_id.as_deref() {
         Some(operation_id) => {
             manager

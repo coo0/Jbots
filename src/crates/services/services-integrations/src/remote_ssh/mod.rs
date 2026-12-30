@@ -101,3 +101,14 @@ pub use remote_exec_runtime_port::{RemoteExecRuntimePort, RemoteExecSshManagerPr
 pub use remote_fs::RemoteFileService;
 #[cfg(feature = "remote-ssh-concrete")]
 pub use remote_terminal::{RemoteTerminalManager, RemoteTerminalSession, SessionStatus};
+
+#[cfg(all(test, feature = "remote-ssh-concrete"))]
+fn test_ssh_server_config() -> russh::server::Config {
+    use russh::keys::{key::safe_rng, Algorithm, PrivateKey};
+
+    let mut config = russh::server::Config::default();
+    config
+        .keys
+        .push(PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).unwrap());
+    config
+}

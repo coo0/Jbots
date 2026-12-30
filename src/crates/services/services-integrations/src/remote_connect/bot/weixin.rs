@@ -221,7 +221,14 @@ impl WeixinProviderClient {
     }
 
     fn base_url(&self) -> String {
-        ensure_trailing_slash(&self.config.base_url)
+        // Resolve the legacy empty setting only for IO. Rewriting it on
+        // restore would make the persisted binding appear to have changed.
+        let base = &self.config.base_url;
+        ensure_trailing_slash(if base.trim().is_empty() {
+            DEFAULT_BASE_URL
+        } else {
+            base
+        })
     }
 
     async fn is_session_paused(&self) -> bool {
@@ -371,7 +378,8 @@ impl WeixinProviderClient {
         Ok(value)
     }
 
-    async fn send_message_raw(
+    /// Submit one text item without splitting, retrying, or uploading a file.
+    pub async fn send_message_once(
         &self,
         to_user_id: &str,
         context_token: &str,
@@ -468,7 +476,7 @@ impl WeixinProviderClient {
             chunks,
             &super::delivery::RetryPolicy::default(),
             |chunk| async move {
-                self.send_message_raw(to_user_id, context_token, &chunk)
+                self.send_message_once(to_user_id, context_token, &chunk)
                     .await
             },
         )
@@ -1485,6 +1493,18 @@ pub fn save_context_tokens(bot_account_id: &str, tokens: &HashMap<String, String
 
 pub fn is_user_message(msg: &Value) -> bool {
     msg["message_type"].as_i64() == Some(1)
+}
+
+/// Use the sender's timestamp when available so replaying a delayed update
+/// does not open a new notification window. Older updates only have receipt time.
+pub fn inbound_time_ms(msg: &Value) -> i64 {
+    let received = now_ms();
+    let created = &msg["create_time_ms"];
+    created
+        .as_i64()
+        .or_else(|| created.as_str()?.parse().ok())
+        .unwrap_or(received)
+        .min(received)
 }
 
 pub fn peer_id(msg: &Value) -> Option<String> {
@@ -2559,6 +2579,19 @@ mod tests {
         assert_eq!(body["msg"]["message_state"], 2);
         assert_eq!(body["msg"]["item_list"][0]["text_item"]["text"], "hello");
         assert_eq!(body["base_info"]["channel_version"], "2.4.8");
+    }
+
+    #[test]
+    fn legacy_base_url_defaults_without_rewriting_the_binding() {
+        let client = test_client(String::new());
+        assert_eq!(client.base_url(), format!("{DEFAULT_BASE_URL}/"));
+        assert_eq!(client.config().base_url, "");
+    }
+
+    #[test]
+    fn delayed_messages_keep_the_provider_timestamp() {
+        assert_eq!(inbound_time_ms(&json!({"create_time_ms":1234})), 1234);
+        assert_eq!(inbound_time_ms(&json!({"create_time_ms":"1234"})), 1234);
     }
 
     #[test]

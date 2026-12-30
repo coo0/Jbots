@@ -33,6 +33,10 @@ pub enum ConfiguredShellPreference {
 }
 
 pub fn resolve_local_exec_shell(configured_shell: Option<&str>) -> ResolvedLocalExecShell {
+    #[cfg(target_env = "ohos")]
+    if let Some(shell) = configured_shell.and_then(selected_ohos_shell) {
+        return shell;
+    }
     let configured = configured_shell.and_then(parse_configured_shell_preference);
 
     if cfg!(windows) {
@@ -52,6 +56,10 @@ pub fn resolve_local_exec_shell(configured_shell: Option<&str>) -> ResolvedLocal
 pub fn resolve_local_exec_shell_without_probe(
     configured_shell: Option<&str>,
 ) -> ResolvedLocalExecShell {
+    #[cfg(target_env = "ohos")]
+    if let Some(shell) = configured_shell.and_then(selected_ohos_shell) {
+        return shell;
+    }
     let configured = configured_shell.and_then(parse_configured_shell_preference);
     let resolve_without_probe = |shell_type: ShellType| {
         ShellDetector::resolve_configured_shell_without_probe(shell_type.default_executable()).map(
@@ -67,6 +75,24 @@ pub fn resolve_local_exec_shell_without_probe(
             ResolvedLocalExecShell::new(shell.display_name, shell.path, shell.shell_type)
         })
     }
+}
+
+/// Settings stores the selected shell's absolute path. Keep that exact binary
+/// for both the approval plan and launch, even if PATH contains another sh.
+#[cfg(target_env = "ohos")]
+fn selected_ohos_shell(value: &str) -> Option<ResolvedLocalExecShell> {
+    if !std::path::Path::new(value.trim()).is_absolute() {
+        return None;
+    }
+    let shell = ShellDetector::resolve_configured_shell_without_probe(value)?;
+    if matches!(shell.shell_type, ShellType::Custom(_)) {
+        return None;
+    }
+    Some(ResolvedLocalExecShell::new(
+        shell.display_name,
+        shell.path,
+        shell.shell_type,
+    ))
 }
 
 pub fn parse_configured_shell_preference(raw: &str) -> Option<ConfiguredShellPreference> {

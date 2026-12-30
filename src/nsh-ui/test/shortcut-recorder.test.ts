@@ -1,4 +1,4 @@
-// Cross-platform shortcut parsing, reservation, conflict, and RichEditor forwarding tests.
+// Cross-platform shortcut parsing, reservation, conflict, and editor focus tests.
 import { expect, test } from "nsh/test";
 import { keyHintTokenGap, splitKeyHintTokens } from "../../../design-system/packages/nsh-ui/src/selection";
 import {
@@ -8,7 +8,6 @@ import {
   keystrokeFromKeyEvent,
   keystrokeReservedOn,
   markdownVisualFocused,
-  nshKeystrokeToProseMirror,
   readKeybindingOverrides,
   shortcutNeedsOverFocused,
   terminalFocused,
@@ -118,18 +117,16 @@ test("stored keybindings remain backward compatible and preserve explicit ctrl v
   expect(comparableKeystroke("ctrl+g", true)).not.toBe(comparableKeystroke("mod+g", true));
 });
 
-test("ProseMirror key conversion and focus-aware overFocused rules protect Markdown formatting and Terminal", () => {
-  expect(nshKeystrokeToProseMirror("mod+s")).toBe("Mod-s");
-  expect(nshKeystrokeToProseMirror("mod+shift+b")).toBe("Mod-Shift-b");
-  expect(nshKeystrokeToProseMirror("ctrl+`")).toBe("Ctrl-`");
-  expect(nshKeystrokeToProseMirror("mod+,")).toBe("Mod-,");
-
+test("focus-aware bindings protect Markdown editing and formatting", () => {
   try {
     terminalFocused.set(false);
     codeEditorFocused.set(false);
     markdownVisualFocused.set(true);
     // Mod+B stays Bold inside visual Markdown editor, while Mod+S still saves.
-    expect(shortcutNeedsOverFocused("panel.toggleLeft", "mod+b")).toBe(false);
+    for (const chord of ["mod+b", "mod+shift+7", "alt+mod+2", "Mod+Shift+Z", "mod+x"]) {
+      expect(shortcutNeedsOverFocused("panel.toggleLeft", chord)).toBe(false);
+    }
+    expect(shortcutNeedsOverFocused("panel.toggleLeft", "mod+shift+b")).toBe(true);
     expect(shortcutNeedsOverFocused("file.save", "mod+s")).toBe(true);
     expect(shortcutNeedsOverFocused("search.global", "mod+k")).toBe(true);
   } finally {

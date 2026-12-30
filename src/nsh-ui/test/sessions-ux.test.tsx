@@ -55,10 +55,9 @@ test("welcome empty state also renders when no sessions exist yet", async () => 
   const backend = createBackend({ sessions: [] });
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
 
-  // Create the first session from its workspace in the sidebar.
-  await showAllSessions(app);
-  await app.hover("id:sidebar-workspace-row-workspace-1");
-  await app.press("sidebar-new-session-workspace-1");
+  // The first session can be created from the empty state without finding a hover action.
+  await app.waitFor("welcome-new-session");
+  await app.press("welcome-new-session");
   await app.waitFor("How can I help today?");
   expect(app.shows("OpenBitFun")).toBe(true);
   expect(app.shows("starter-card-plan-feature")).toBe(false);
@@ -104,7 +103,9 @@ test("switching to a blank session keeps the welcome area visible while its tran
     // up and block on load.release, which only runs after the wait.
     await Promise.race([loadStarted, switchSession]);
     expect(load.release).not.toBeNull();
-    await app.waitFor("text:Loading…");
+    await app.waitFor("id:session-loading");
+    expect(app.layout("id:session-loading")).toMatchObject({ width: 16, height: 16 });
+    expect(app.shows("text:How can I help today?")).toBe(false);
     welcomeBounds = app.layout("id:session-welcome");
     expect(welcomeBounds).not.toBeNull();
     expect(app.shows("Port the session list.")).toBe(false);
@@ -114,6 +115,7 @@ test("switching to a blank session keeps the welcome area visible while its tran
   }
   await switchSession;
   await app.waitFor("How can I help today?");
+  expect(app.shows("id:session-loading")).toBe(false);
   expect(app.layout("id:session-welcome")).toEqual(welcomeBounds);
 });
 
@@ -720,8 +722,11 @@ test("sessions scene repaints reactively across the shared dark and light palett
   expect(app.spanStyle("NavPanel.tsx").color).toBe("#6a6a6aff");
 });
 
-test("rename sends the whole session record the host deserializes", async () => {
+test("a refused rename keeps the original session title and reports the error", async () => {
   const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = data => (data as { action: string }).action === "update_session_title"
+    ? { ok: false, error: "Rename refused by the host" } : invoke(data);
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await openSession(app, "NSH skeleton");
   await app.press("thread-actions-trigger");
@@ -730,21 +735,10 @@ test("rename sends the whole session record the host deserializes", async () => 
   await app.clear("session-rename");
   await app.type("session-rename", "Renamed session");
   await app.press("Save");
-  const request = backend.calls.find(call => call.action === "save_session_metadata")?.request as
-    | { metadata: Record<string, unknown>; fields: string[] }
-    | undefined;
-  expect(request?.fields).toEqual(["sessionName"]);
-  expect(request?.metadata).toMatchObject({
-    sessionId: "session-1",
-    sessionName: "Renamed session",
-    agentType: "Standard",
-    status: "active",
-  });
-  for (const field of ["modelName", "createdAt", "lastActiveAt", "turnCount", "messageCount", "toolCallCount"]) {
-    expect(field in (request?.metadata ?? {})).toBe(true);
-  }
-  // Fields this surface adds while normalizing never reach the host record.
-  expect("persistedStatus" in (request?.metadata ?? {})).toBe(false);
+  await app.waitFor("Rename refused by the host");
+  expect(app.shows("id:session-header >> text:NSH skeleton")).toBe(true);
+  expect(app.shows("id:sidebar-session-session-1 >> text:NSH skeleton")).toBe(true);
+  expect(backend.actions()).not.toContain("save_session_metadata");
 });
 
 test("a persisted round keeps its order and every tool card shows its result", async () => {
@@ -1017,6 +1011,10 @@ test("the permission pill writes the session's mode", async () => {
   expect(app.shows("id:permission-mode-icon-shield")).toBe(true);
   await app.press("permission-mode-pill");
   await app.waitFor("label:permission-mode-popover-end");
+  // Crossing the compact breakpoint replaces the trigger while the menu is open.
+  await app.setViewport(390, 844);
+  await app.setViewport(DESKTOP.width, DESKTOP.height);
+  await app.waitFor("permission-mode-pill");
   const permBtn = app.layout("permission-mode-pill")!;
   const permPop = app.layout("id:permission-mode-surface")!;
   expect(Math.abs((permPop.x + permPop.width) - (permBtn.x + permBtn.width))).toBeLessThanOrEqual(1);
@@ -1383,6 +1381,10 @@ test("the context ring reports the window the host measured", async () => {
   await app.waitFor("id:context-breakdown-conversation");
 
   // Context popover anchors directly over the context ring button (not forced to the outer composer card).
+  // Crossing the compact breakpoint replaces the trigger while the menu is open.
+  await app.setViewport(390, 844);
+  await app.setViewport(DESKTOP.width, DESKTOP.height);
+  await app.waitFor("context-usage");
   const ring = app.layout("context-usage")!;
   const popover = app.layout("id:context-usage-surface")!;
   expect(Math.abs((popover.x + popover.width) - (ring.x + ring.width))).toBeLessThanOrEqual(1);
@@ -1462,6 +1464,34 @@ test("a split child restores its own context usage and keeps live updates in its
   await app.press("secondary-composer-plus");
   await app.press("secondary-context-usage");
   await app.waitFor("64.0K of 128K tokens (50%)");
+});
+
+test("context-compression-completed updates composer context ring immediately", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("Port the session list.");
+  await app.host.send("openbitfun.event", {
+    event: "agentic://token-usage-updated",
+    payload: { sessionId: "session-1", turnId: "t1", inputTokens: 64_000, outputTokens: 500, maxContextTokens: 128_000, isSubagent: false },
+  });
+  await app.waitFor("context-usage");
+  await app.hover("context-usage");
+  await app.waitFor("64.0K of 128K tokens (50%)");
+
+  // Unapplied compaction must not rewrite the ring.
+  await app.host.send("openbitfun.event", {
+    event: "agentic://context-compression-completed",
+    payload: { sessionId: "session-1", turnId: "t1", tokensBefore: 64_000, tokensAfter: 8_000, applied: false },
+  });
+  await app.waitFor("64.0K of 128K tokens (50%)");
+
+  // Applied compaction drops the displayed context ring directly to tokensAfter while preserving max.
+  await app.host.send("openbitfun.event", {
+    event: "agentic://context-compression-completed",
+    payload: { sessionId: "session-1", turnId: "t1", tokensBefore: 64_000, tokensAfter: 8_000, applied: true },
+  });
+  await app.waitFor("8.0K of 128K tokens (6%)");
 });
 
 test("slash commands run the host command instead of sending a turn", async () => {
@@ -3393,8 +3423,12 @@ test("per-turn snapshot file changes start collapsed, expand on click, and open 
         ok: true,
         value: {
           filePath: String(req.request?.filePath ?? ""),
-          originalContent: "const a = 1;\n",
-          modifiedContent: "const a = 1;\nconst b = 2;\n",
+          ...(req.request?.firstOperationId ? {
+            patch: "--- before\n+++ after\n@@ -1 +1,2 @@\n const a = 1;\n+const b = 2;\n",
+          } : {
+            originalContent: "old content\n",
+            modifiedContent: "legacy content\n",
+          }),
         },
       };
     }
@@ -3407,8 +3441,9 @@ test("per-turn snapshot file changes start collapsed, expand on click, and open 
               fileChanges: [
                 {
                   filePath: "/repo/src/nsh-ui/src/agentEvents.ts",
-                  linesAdded: 5,
-                  linesRemoved: 1,
+                  linesAdded: 1,
+                  linesRemoved: 0,
+                  firstOperationId: "op-start",
                   changeKind: "modify",
                   operationId: "op-1",
                 },
@@ -3442,8 +3477,8 @@ test("per-turn snapshot file changes start collapsed, expand on click, and open 
   expect(app.shows("turn-changes-card-turn-1")).toBe(false);
   await app.waitFor("turn-changes-card-turn-2");
   expect(app.texts()).toContain("2 files changed");
-  expect(app.texts()).toContain("+16");
-  expect(app.texts()).toContain("-5");
+  expect(app.texts()).toContain("+12");
+  expect(app.texts()).toContain("-4");
   expect(app.shows("turn-change-file-turn-2-agentEvents.ts")).toBe(false);
 
   // Desktop review bar and review button stay compact with uniform inset around the button
@@ -3492,7 +3527,11 @@ test("per-turn snapshot file changes start collapsed, expand on click, and open 
     sessionId: "session-1",
     filePath: "/repo/src/nsh-ui/src/agentEvents.ts",
     operationId: "op-1",
+    firstOperationId: "op-start",
   });
+  await app.press("review-file-tab-state.ts");
+  await app.waitFor("legacy content");
+  expect(diffRequests[diffRequests.length - 1].firstOperationId).toBeUndefined();
 
   // The review bar stays compact. Its footer actions have independent touch targets.
   const compactApp = await open("../App.tsx", {
@@ -4233,6 +4272,7 @@ test("session actions menu matches sidebar session row height and composer mode/
 
   await app.press("session-delete-trigger");
   await app.waitFor("session-delete-inline-confirm");
+  expect(app.texts().some(text => text.includes("NSH skeleton") && text.includes("Its history will be deleted"))).toBe(true);
   expect(app.layout("session-delete-inline-confirm")?.height).toBe(sessionRow?.height);
 });
 

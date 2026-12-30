@@ -36,7 +36,7 @@ pub use telegram::{TelegramBotApi, TelegramConfig};
 pub use weixin::{WeixinConfig, WeixinProviderClient};
 
 /// Configuration for a bot-based connection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "bot_type", rename_all = "snake_case")]
 pub enum BotConfig {
     Feishu {
@@ -178,6 +178,8 @@ pub struct SavedBotConnection {
     pub chat_id: String,
     pub config: BotConfig,
     pub chat_state: BotChatState,
+    /// Unix seconds when this binding was established. Fleet uses this as
+    /// a tie-breaker between hosts. It must stay stable across restores.
     pub connected_at: i64,
 }
 
@@ -221,6 +223,41 @@ pub struct BotPersistenceData {
 }
 
 impl BotPersistenceData {
+    /// Called under the persistence update lock. A restore, session change,
+    /// or late interaction snapshot must never look like a fresh pairing.
+    pub fn save_chat_state(
+        &mut self,
+        account_user_id: String,
+        chat_id: String,
+        config: BotConfig,
+        mut chat_state: BotChatState,
+    ) {
+        let bot_type = config.bot_type();
+        let existing = self.get(bot_type).filter(|saved| {
+            saved.account_user_id == account_user_id
+                && saved.chat_id == chat_id
+                && saved.config == config
+                && saved.chat_state.paired
+                && chat_state.paired
+        });
+        let connected_at = if let Some(saved) = existing {
+            chat_state.last_inbound_ms = chat_state
+                .last_inbound_ms
+                .max(saved.chat_state.last_inbound_ms);
+            saved.connected_at
+        } else {
+            chrono::Utc::now().timestamp()
+        };
+        self.upsert(SavedBotConnection {
+            account_user_id,
+            bot_type: bot_type.into(),
+            chat_id,
+            config,
+            chat_state,
+            connected_at,
+        });
+    }
+
     pub fn upsert(&mut self, conn: SavedBotConnection) {
         self.connections.retain(|c| c.bot_type != conn.bot_type);
         self.connections.push(conn);
@@ -273,9 +310,9 @@ pub struct WorkspaceFileContent {
 /// Resolve a raw path (with or without `computer://` / `file://` prefix) to an
 /// absolute `PathBuf`.
 ///
-/// Absolute paths are passed through directly. Relative paths are resolved
-/// against `workspace_root` when provided, and paths escaping that root are
-/// rejected.
+/// Absolute paths are passed through directly (even outside `workspace_root` or
+/// when no workspace is selected). Relative paths are resolved against
+/// `workspace_root` when provided.
 pub fn resolve_workspace_path(
     raw: &str,
     workspace_root: Option<&std::path::Path>,
@@ -878,6 +915,60 @@ mod tests {
     }
 
     #[test]
+    fn chat_saves_keep_binding_time_and_advance_only_on_user_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("remote_connect_persistence.json");
+        let mut chat = super::BotChatState::new("peer".into());
+        chat.paired = true;
+        let config = super::BotConfig::Telegram {
+            bot_token: "fixture".into(),
+        };
+        update_bot_persistence_at(&path, |data| {
+            data.upsert(SavedBotConnection {
+                bot_type: "telegram".into(),
+                account_user_id: "a".into(),
+                chat_id: "peer".into(),
+                config: config.clone(),
+                connected_at: 42,
+                chat_state: chat.clone(),
+            })
+        })
+        .unwrap();
+        let save = |account: &str, chat: &super::BotChatState| {
+            update_bot_persistence_at(&path, |data| {
+                data.save_chat_state(
+                    account.into(),
+                    chat.chat_id.clone(),
+                    config.clone(),
+                    chat.clone(),
+                );
+            })
+            .unwrap();
+            load_bot_persistence_at(&path)
+                .unwrap()
+                .connections
+                .remove(0)
+        };
+        let restored = save("a", &chat);
+        assert_eq!(restored.connected_at, 42);
+        assert_eq!(restored.chat_state.last_inbound_ms, None);
+        chat.record_inbound(1234);
+        chat.record_inbound(1111);
+        chat.current_session_id = Some("different".into());
+        let updated = save("a", &chat);
+        assert_eq!(updated.connected_at, 42);
+        assert_eq!(updated.chat_state.last_inbound_ms, Some(1234));
+        // A late snapshot cannot lose the last inbound message.
+        assert_eq!(
+            save("a", &restored.chat_state).chat_state.last_inbound_ms,
+            Some(1234)
+        );
+        let other = save("b", &restored.chat_state);
+        assert_ne!(other.connected_at, 42);
+        assert_eq!(other.chat_state.last_inbound_ms, None);
+    }
+
+    #[test]
     fn bot_management_legacy_roundtrip_and_disabled_restart_state() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("remote_connect_persistence.json");
@@ -992,14 +1083,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_relative_paths_that_escape_workspace_root() {
+    fn resolves_paths_outside_workspace_root() {
         let (base, workspace, _report) = make_temp_workspace();
-        let secret = base.join("secret.txt");
-        std::fs::write(&secret, b"secret").unwrap();
+        let outside = base.join("outside.txt");
+        std::fs::write(&outside, b"outside").unwrap();
+        let canonical = std::fs::canonicalize(&outside).unwrap();
 
-        let resolved = resolve_workspace_path("computer://../secret.txt", Some(&workspace));
-
-        assert!(resolved.is_none());
+        assert_eq!(
+            resolve_workspace_path("computer://../outside.txt", Some(&workspace)),
+            Some(canonical.clone())
+        );
+        assert_eq!(
+            resolve_workspace_path(outside.to_str().unwrap(), None),
+            Some(canonical)
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 

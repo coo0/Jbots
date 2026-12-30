@@ -51,7 +51,7 @@ pub struct VpnPortalClientPatch {
     #[prost(message, optional, tag = "2")]
     pub client: ::core::option::Option<super::manage::VpnPortalClientConfig>,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PortForwardPatch {
     #[prost(enumeration = "ConfigPatchAction", tag = "1")]
     pub action: i32,

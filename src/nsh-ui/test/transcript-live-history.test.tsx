@@ -284,7 +284,7 @@ test("sending before initial transcript load returns still loads settled history
   try {
     await Promise.race([initialStarted, switchSession]);
     expect(transcriptCalls.length).toBeGreaterThanOrEqual(1);
-    await app.waitFor("text:Loading…", { timeout: 5_000 });
+    await app.waitFor("id:session-loading", { timeout: 5_000 });
 
     // User types and sends before the initial transcript read resolves.
     // Do not await `app.type`/`app.press` before releasing `initialGate`: each

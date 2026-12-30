@@ -32,6 +32,9 @@ pub struct UploadTarget {
     pub fs: Arc<dyn WorkspaceFileSystem>,
     pub path: String,
     pub remote: bool,
+    /// When true (e.g. `openbitfun://runtime/...` attachments), keep the target
+    /// strictly inside `TransferScope::workspace_root`.
+    pub confine_to_root: bool,
 }
 struct Upload {
     epoch: u64,
@@ -111,6 +114,32 @@ pub async fn paste_entry(
     Ok(path)
 }
 
+fn paste_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    let (stem, suffix) = name
+        .rfind('.')
+        .filter(|&i| i != 0)
+        .map_or((name, ""), |i| name.split_at(i));
+    std::iter::once(name.to_owned()).chain((1u64..).map(move |i| format!("{stem} ({i}){suffix}")))
+}
+
+/// Pick the same numbered name as clipboard publication. This is a suggestion:
+/// the upload still requires an absent destination when it commits.
+pub async fn upload_copy_target(
+    fs: &dyn WorkspaceFileSystem,
+    parent: &str,
+    name: &str,
+    remote: bool,
+) -> Result<String> {
+    validate_paste_name(name, remote)?;
+    for child in paste_names(name) {
+        let path = fs.join_path(parent, &[&child]);
+        if fs.path_kind_no_follow(&path).await?.is_none() {
+            return Ok(path);
+        }
+    }
+    bail!("Upload copy name exhausted")
+}
+
 /// Publish a completed tree or file in one no-replace move. Only the private
 /// stage is modified while negotiating a numbered copy with concurrent writers.
 pub async fn publish_paste(
@@ -129,16 +158,7 @@ pub async fn publish_paste(
     let lock = write_guard(format!("clipboard-publish:{parent}"));
     let _guard = lock.lock().await;
     let mut staged = fs.join_path(stage, &["item"]);
-    let (stem, suffix) = name
-        .rfind('.')
-        .filter(|&i| i != 0)
-        .map_or((name, ""), |i| name.split_at(i));
-    for index in 0u64.. {
-        let child = if index == 0 {
-            name.to_owned()
-        } else {
-            format!("{stem} ({index}){suffix}")
-        };
+    for child in paste_names(name) {
         let destination = fs.join_path(parent, &[&child]);
         if fs.path_kind_no_follow(&destination).await?.is_some() {
             continue;
@@ -529,39 +549,51 @@ async fn checked_parent(scope: &TransferScope, target: &UploadTarget) -> Result<
         {
             bail!("Upload remote path must be normalized absolute POSIX");
         }
-        let root = scope.workspace_root.trim_end_matches('/');
-        if !root.is_empty() && !target.path.starts_with(&format!("{root}/")) {
-            bail!("Upload is outside its workspace");
-        }
         let parent = target
             .path
             .rsplit_once('/')
             .ok_or_else(|| anyhow!("Upload destination has no parent"))?
             .0;
-        let mut ancestor = String::new();
-        for part in parent.split('/').filter(|part| !part.is_empty()) {
-            ancestor.push('/');
-            ancestor.push_str(part);
-            if target.fs.path_kind_no_follow(&ancestor).await? != Some(WorkspacePathKind::Directory)
-            {
-                bail!("Upload parent is not a directory or traverses a symlink");
+        let parent_dir = if parent.is_empty() { "/" } else { parent };
+        if target.confine_to_root {
+            let root = scope.workspace_root.trim_end_matches('/');
+            if !root.is_empty() && !target.path.starts_with(&format!("{root}/")) {
+                bail!("Upload is outside its workspace");
             }
+            let mut ancestor = String::new();
+            for part in parent.split('/').filter(|part| !part.is_empty()) {
+                ancestor.push('/');
+                ancestor.push_str(part);
+                if target.fs.path_kind_no_follow(&ancestor).await?
+                    != Some(WorkspacePathKind::Directory)
+                {
+                    bail!("Upload parent is not a directory or traverses a symlink");
+                }
+            }
+        } else if target
+            .fs
+            .metadata(parent_dir, true)
+            .await?
+            .is_none_or(|meta| meta.kind != WorkspacePathKind::Directory)
+        {
+            bail!("Upload parent is not an existing directory");
         }
-        if parent.is_empty() {
-            "/".to_string()
-        } else {
-            parent.to_string()
-        }
+        parent_dir.to_string()
     } else {
-        let root = tokio::fs::canonicalize(&scope.workspace_root).await?;
         let parent = tokio::fs::canonicalize(
             std::path::Path::new(&target.path)
                 .parent()
                 .ok_or_else(|| anyhow!("Upload destination has no parent"))?,
         )
         .await?;
-        if !parent.starts_with(root) {
-            bail!("Upload is outside its workspace");
+        if !tokio::fs::metadata(&parent).await?.is_dir() {
+            bail!("Upload parent is not a directory");
+        }
+        if target.confine_to_root {
+            let root = tokio::fs::canonicalize(&scope.workspace_root).await?;
+            if !parent.starts_with(root) {
+                bail!("Upload is outside its workspace");
+            }
         }
         parent.to_string_lossy().into_owned()
     };
@@ -591,8 +623,28 @@ mod tests {
             fs: Arc::new(crate::workspace::LocalWorkspaceFs),
             path: path.to_string_lossy().into_owned(),
             remote: false,
+            confine_to_root: false,
         }
     }
+    #[tokio::test]
+    async fn upload_copy_names_skip_files_and_directories_and_preserve_extensions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let fs = crate::workspace::LocalWorkspaceFs;
+        std::fs::write(root.join("a.b.txt"), b"original").unwrap();
+        std::fs::create_dir(root.join("a.b (1).txt")).unwrap();
+        let target = upload_copy_target(&fs, root.to_str().unwrap(), "a.b.txt", false)
+            .await
+            .unwrap();
+        assert_eq!(std::path::Path::new(&target), root.join("a.b (2).txt"));
+        assert!(!std::path::Path::new(&target).exists());
+        assert!(
+            upload_copy_target(&fs, root.to_str().unwrap(), "../a", false)
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn upload_resume_duplicate_scope_and_atomic_publication() {
         let root = tempfile::tempdir().unwrap();

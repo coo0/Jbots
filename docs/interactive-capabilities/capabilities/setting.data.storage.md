@@ -11,9 +11,16 @@ title_en: "Storage"
 
 > 设置 / Setting
 
-按工作区查看本机文件快照占用，手动清理符合条件的会话。
+按工作区查看本机文件变更快照与共享内容占用的磁盘空间，按未活跃天数预览可清理的会话快照并安全释放空间。
 
-Inspect local file snapshot usage by workspace and clean up eligible session histories.
+Inspect local disk space used by per-workspace file snapshots and shared objects, preview eligible inactive sessions, and safely reclaim storage.
+
+## 适用场景 / When to use it
+
+- 长期在大型仓库高频跑代码重构，发现磁盘空间吃紧：打开「存储空间」查看哪个工作区的快照体积最大，按 30 天未活跃筛选预览后一键清理。
+  - Disk running low after months of heavy refactors? Open Storage to identify the largest snapshot workspaces, preview sessions inactive for 30+ days, and reclaim space safely.
+- 项目已经顺利发版合并、不再需要回滚几周前的中间尝试轮次：仅勾选该项目清理旧快照，完整保留对话文本方便日后检索。
+  - Finished shipping a milestone and no longer need turn rollback for old scratch turns? Clean that workspace’s snapshots while keeping every conversation transcript readable.
 
 ## 完整功能清单 / Everything included
 
@@ -24,12 +31,14 @@ Inspect local file snapshot usage by workspace and clean up eligible session his
 
 ## 怎么用 / How to use it
 
-1. 打开存储空间，选择工作区和清理范围。
-   Open Storage and select the workspaces and inactivity period.
-2. 核对预览并确认删除文件快照。
-   Review the preview and confirm deletion of file snapshots.
+1. 按 ⌘, / Ctrl+, 打开设置，进入「设备 → 存储空间」查看当前设备各工作区的快照占用汇总
+   Open Settings (⌘, / Ctrl+,) and go to Device → Storage to inspect per-workspace snapshot usage on the selected device
+2. 勾选需要清理的工作区并选择未活跃天数范围，点击预览核对受影响会话列表与预计释放字节数
+   Select workspaces and an inactivity window, then review the preview of eligible sessions and estimated bytes to reclaim
+3. 确认无需再回滚那些旧轮次的代码快照后，确认执行清理即可释放本机磁盘空间
+   Confirm cleanup once you no longer need turn-by-turn file rollback for those older sessions
 
-入口 / Entry: 设置 → 设备 → 存储空间 / Settings → Device → Storage
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 存储空间 / Settings (⌘, / Ctrl+,) → Device → Storage (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -48,6 +57,13 @@ Inspect local file snapshot usage by workspace and clean up eligible session his
 
 - “打开快照存储设置”
   - “Open snapshot storage settings”
+
+## 实用贴士 / Good to know
+
+- 清理快照是不可逆操作：执行后对应旧会话仍可正常查阅聊天记录，但不能再按历史轮次一键回滚文件改动。
+  - Snapshot cleanup cannot be undone: cleaned sessions remain readable in your history, but turn-level file rollback is no longer available for them.
+- 若存在跨会话去重共享的文件块，删除单个会话时只有不再被引用的块才会计入实际释放空间；预览页会如实估算可回收大小。
+  - Because snapshots deduplicate shared file blobs across sessions, only unreferenced data is reclaimed—the preview shows the realistic reclaimable estimate.
 
 关联条目 / Related: `setting.data.archived`
 

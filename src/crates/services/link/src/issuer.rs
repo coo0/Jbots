@@ -212,7 +212,7 @@ pub async fn fetch_credentials_with(
     roots: TlsRoots,
 ) -> Result<MeshCredentials, FetchError> {
     let issuer = Issuer::Configured(base_url.to_owned());
-    fetch_with_issuer(
+    match issue_credentials(
         &issuer,
         None,
         access_token,
@@ -220,17 +220,30 @@ pub async fn fetch_credentials_with(
         client_version,
         roots,
     )
-    .await
+    .await?
+    {
+        Issuance::Granted(credentials) => Ok(credentials),
+        Issuance::Denied(status) => Err(FetchError::Refused(format!(
+            "the account server refused Link credentials (HTTP {status}); sign in again"
+        ))),
+    }
 }
 
-pub(crate) async fn fetch_with_issuer(
+// The session supervisor must distinguish a rejected identity from an
+// invalid issuer document without interpreting human-readable error text.
+pub(crate) enum Issuance {
+    Granted(MeshCredentials),
+    Denied(reqwest::StatusCode),
+}
+
+pub(crate) async fn issue_credentials(
     issuer: &Issuer,
     pinned_tls: Option<&rustls::ClientConfig>,
     access_token: &str,
     device_id: &str,
     client_version: &str,
     roots: TlsRoots,
-) -> Result<MeshCredentials, FetchError> {
+) -> Result<Issuance, FetchError> {
     let base = issuer.base();
     let client = match (issuer, pinned_tls) {
         (Issuer::Nas(_), Some(tls)) => reqwest::Client::builder()
@@ -270,9 +283,7 @@ pub(crate) async fn fetch_with_issuer(
         )));
     }
     if matches!(status.as_u16(), 401 | 403) {
-        return Err(FetchError::Refused(format!(
-            "the account server refused Link credentials (HTTP {status}); sign in again"
-        )));
+        return Ok(Issuance::Denied(status));
     }
     if !status.is_success() {
         return Err(FetchError::Transient(format!(
@@ -291,7 +302,7 @@ pub(crate) async fn fetch_with_issuer(
     }
     issuer.check_peers(&credentials.peers)?;
     credentials.validate().map_err(FetchError::Refused)?;
-    Ok(credentials)
+    Ok(Issuance::Granted(credentials))
 }
 
 #[cfg(test)]

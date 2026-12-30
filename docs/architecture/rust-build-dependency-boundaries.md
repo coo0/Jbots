@@ -47,8 +47,8 @@ Cargo 会统一同一 package 在依赖图中的 feature；workspace dependency 
 
 ### 3.2 产品入口显式选择 Core 能力
 
-`src/apps/*`、`src/crates/interfaces/*` 和 installer app 直接依赖 `openbitfun-core` 时必须声明非空
-`features` 列表。Core 的 `default` 由 Core 自身和边界检查保证为空，因此仓内 consumer 不重复声明
+`src/apps/*` 与 `src/crates/interfaces/*` 直接依赖 `openbitfun-core` 时必须声明非空
+`features` 列表（旧 `OpenBitFun-Installer` 已在 2.0 退役）。Core 的 `default` 由 Core 自身和边界检查保证为空，因此仓内 consumer 不重复声明
 `default-features = false`；能力边界仍由 consumer 的显式 feature 集合决定。
 
 入口应选择真实需要的 owner feature；`product-full` 只能描述确实需要完整产品装配的兼容入口，不能作为尚未完成 feature/owner 分解时的占位解法。缩小某个产品的 capability 集合时必须从实际 construction/command path 反推，并保留行为等价或明确 unsupported-state 测试。
@@ -109,8 +109,8 @@ SDK Host 与生图一样显式选择该 owner。
 - workspace 级 `reqwest` 只统一版本并关闭默认 feature，不替任何客户端选择 HTTP/2、序列化、表单、流、代理或 TLS 能力；
 - 真正创建 client 的 app、service 或 adapter 必须在自身依赖声明中显式选择实际使用的 Reqwest feature 和 provider-neutral 的 `reqwest/rustls-no-provider`；只使用 `reqwest::Url` 的 contract/assembly 路径不加载传输能力；
 - capability crate 的每个 Reqwest owner feature 必须独立带齐自己的数据/传输 feature、`reqwest/rustls-no-provider` 和进程级 TLS provider owner，不能依赖 `product-full` 或其他 feature 的 Cargo feature-union 偶然补齐；
-- workspace 级 `rustls` 只统一兼容版本并关闭默认 feature；`services-core/tls-provider` 是内置 crypto provider 的唯一 owner，精确选择并安装 `ring`、`std` 和 `tls12`。产品进程入口或集中 client helper 必须在构造 TLS client 前确保该 provider 已安装；
-- 独立 Docker 构建的 Relay 身份校验器是限定例外：它不链接 workspace 服务 facade，只能将显式 ring `ClientConfig` 绑定到自己的 Reqwest client，不能安装或替换进程级 provider。该例外只覆盖 `relay-service/src/identity.rs`，边界检查同时强制 client 绑定并禁止 `install_default`；嵌入式产品的进程 provider 仍由 `services-core` 拥有。
+- workspace 级 `rustls` 只统一兼容版本并关闭默认 feature；`services-core/tls-provider` 是进程级默认 crypto provider 的唯一安装 owner，精确选择并安装 `ring`、`std` 和 `tls12`。产品进程入口或集中 client helper 必须在构造 TLS client 前确保该 provider 已安装；
+- 除 `services-core/tls-provider` 外，当前显式声明 `rustls = { features = ["ring", "std", "tls12"] }` 的直接边还包括：`adapters/obp`（client/server OBP TLS 与自签名证书握手，同时启用 `services-core/tls-provider`）、`services/link`（面向无平台证书校验器宿主内置 `webpki-roots` 的账号签发客户端，同时启用 `services-core/tls-provider`）、独立 workspace 的 `apps/mobile-nsh/native`（手机端 OBP/HTTPS TLS，同时启用 `services-core/tls-provider`），以及独立 Docker 构建的 `services/relay-service`（其 `relay-service/src/identity.rs` 不链接 workspace 服务 facade，仅将显式 ring `ClientConfig` 绑定到自身 Reqwest client，且边界检查强制 client 绑定并禁止 `install_default`）。所有上述边均统一使用 `ring`，嵌入式产品的进程级默认 provider 仍由 `services-core/tls-provider` 安装；
 - 边界检查以 Cargo metadata 的解码结果看护全部直接 consumer，并检查 resolved Reqwest/Rustls feature union，拒绝缺失 provider、同时选择多个 provider、传递依赖重新激活 AWS-LC 或 Native TLS，以及绕过集中 helper 的 Reqwest client 构造；
 - 不并列启用 Native TLS 或 AWS-LC 兼容栈。只有真实产品场景无法由当前 Ring/Rustls 平台证书验证承载时，才以明确行为证据评审替换方案；替换时由同一 owner 切换 provider，不能在同一产品闭包叠加第二后端。
 
@@ -229,9 +229,9 @@ CI 负责 workspace 级检查、真实产品 feature 组合、跨平台、完整
 ### 7.1 Hosted CI 关键路径与缓存
 
 - 日常 Rust 构建检查保留 Linux、Windows 和 macOS 三个平台，macOS 固定使用标准 Apple Silicon macOS 15 runner（`macos-15`），缩短 PR 的阻塞路径。ACP 测试在 Linux 和 macOS 上运行，Agent Runtime、SDK Host 和终端清理测试在 Linux 上运行。自动化流程跳过 CLI 功能测试，打包时继续验证安装和启动。Rust 缓存键必须区分 runner 架构。日常验证提供 Apple Silicon 原生测试证据；macOS x64 仍由发布和 Nightly workflow 的矩阵拥有。
-- 验证 job 只依赖自身的编译期前置条件。Tauri `check`/`test` 只要求配置中的前端和资源目录存在时，Rust job 自行创建空目录，不等待或传递可发布前端产物；真实静态资源仍由前端构建和产品打包 owner 负责。
+- 验证 job 只依赖自身的编译期前置条件。当 workspace crate 在 `check`/`test` 期只要求特定资源路径存在（例如 `.github/workflows/ci.yml` 中的 `Create workspace resource placeholders` 步骤为 `src/apps/extension-host/dist/extension-host.js` 创建占位文件）时，Rust job 自行创建占位路径，不等待或传递可发布前端产物；真实静态资源仍由前端构建和产品打包 owner 负责。
 - Rust 影响分类必须保守且 fail-closed：只有活动路径全部位于前端 surface（`design-system/**`、`src/nsh-ui/**`，以 `scripts/ci/classify-build-impact.mjs` 的 `FRONTEND_ONLY_PREFIXES` 为准）时才允许跳过 Rust 构建与运行时测试矩阵；仓库根目录/`docs/**` 的 Markdown 和 `png/**` 可作为已知中性伴随路径。其他嵌套 Markdown 可能是 `include_str!`/`include_bytes!` 输入，workflow 不得宽泛忽略全部 Markdown。空变更、非法或不可用 diff range、Rust/build 输入、CI 脚本、其他产品 surface 和所有未识别路径都必须运行完整验证，不能依赖易漏维护的“已知 Rust 目录”名单。PR 使用 base/head 的 merge-base range，只分类 PR 自身改动；`main` push 使用事件 before/head 的 direct range，保留 force-push 或回退提交的实际影响。
-- “纯 Web”前提必须是可执行边界：影响分类 job 在计算 diff 前，从 Git 跟踪文件列表扫描全仓 `.rs`（包括 workspace 外 Installer 和根 build script）。除逐行精确登记的既有测试 fixture 外，非注释 Rust 源码不得出现已退役 React 桌面界面的 `web-ui` 路径 token；因此 `include_dir!`、编译嵌入、分段 `PathBuf::join` 和间接路径变量都会在分类前失败。Frontend job 同时显式运行边界 contract tests 和真实 repository boundary check；跨 surface 的命令注册和调用分别由 owner 测试看护。新增类似源码读取时应修复所有权，而不是给影响分类器追加隐式例外。
+- “纯 Web”前提必须是可执行边界：影响分类 job 在计算 diff 前，从 Git 跟踪文件列表扫描全仓 `.rs`（包括 `src/apps/desktop-nsh/native`、`src/apps/mobile-nsh/native` 等 workspace 外 crate 和根 build script；旧 `OpenBitFun-Installer` 已在 2.0 退役）。除逐行精确登记的既有测试 fixture 外，非注释 Rust 源码不得出现已退役 React 桌面界面的 `web-ui` 路径 token；因此 `include_dir!`、编译嵌入、分段 `PathBuf::join` 和间接路径变量都会在分类前失败。Frontend job 同时显式运行边界 contract tests 和真实 repository boundary check；跨 surface 的命令注册和调用分别由 owner 测试看护。新增类似源码读取时应修复所有权，而不是给影响分类器追加隐式例外。
 - 可跳过的 matrix 必须汇总到一个稳定的 `Rust / CLI Validation` 结果：分类失败或输出缺失时下游按需要 Rust 处理；分类为 Web-only 时只接受 matrix 全部 skipped，分类为需要 Rust 时只接受全部 success。Rust 构建和运行时测试子 job 保留 `!cancelled()`，无 checkout 的轻量汇总使用 `always()` 检查上游 result，因此旧 run 被 concurrency 取消时明确失败而不是被当成 skipped success。
 - 该汇总只保证已触发 CI run 内的稳定结果；在 workflow 仍忽略 `png/**` 时不能直接宣称为全局 required check。若未来接入 branch protection，必须先保证所有受保护提交都会产生该 check，或同步调整 trigger 覆盖。
 - Pull Request 可以恢复可信分支产生的 Cargo 缓存，但不得写入 merge-ref 缓存。只有可信 `main` push 可以保存共享缓存；若依赖编译已经完成而后段测试失败，允许该可信构建保存依赖缓存，避免下一次跨平台构建无谓冷启动。
@@ -260,16 +260,14 @@ cargo check -p <product> --timings
 
 ## 独立数据迁移工具的依赖边界
 
-Data Tools 是独立发布的本地离线工具，不依赖 Core、Product Assembly、Desktop 或 Web UI。
-主应用不检测、启动或捆绑迁移器。两者在同一源码工作区复用稳定的数据格式与存储实现：
+独立的 Tauri 离线迁移应用 `data-tools`（原 `src/apps/data-tools`）已在 OpenBitFun 2.0 退役并从仓库移除；主应用继续不检测、启动或捆绑独立迁移器。此前为离线迁移抽离的稳定数据格式与存储实现 crate 仍保留在主 workspace 中，并保持以下依赖边界（不依赖 Core、Product Assembly、Desktop 或前端 UI）：
 
-- contracts/config-contracts：配置 DTO、默认值、版本校验及到共享模型 DTO 的纯转换；Core 原路径保留转发，ConfigProvider 仍在 Core。
-- services-core 的 workspace-persistence、coordination-store、session-event-format：工作区记录、注册表校验、SQLite 物理 schema 和会话日志格式。
-- services/legacy-migration-adapters：旧版读取、转换、引用修复；只调用共享存储 owner。
-- services/legacy-migration：快照、锁、暂存、备份、原子写入、日志恢复和无时效交接依赖的任务存储。
+- `contracts/config-contracts`：配置 DTO、默认值、版本校验及到共享模型 DTO 的纯转换；Core 原路径保留转发，ConfigProvider 仍在 Core。
+- `services-core` 的 `workspace-persistence`、`coordination-store`、`session-event-format`：工作区记录、注册表校验、SQLite 物理 schema 和会话日志格式。
+- `services/legacy-migration-adapters`：旧版读取、转换、引用修复；只调用共享存储 owner。
+- `services/legacy-migration`：快照、锁、暂存、备份、原子写入、日志恢复和无时效交接依赖的任务存储。
 
-本次只移动数据/存储 owner，不移动 WorkspaceManager、会话生命周期、权限、事件或远程执行。
+这些拆分只移动数据/存储 owner，不移动 WorkspaceManager、会话生命周期、权限、事件或远程执行。
 WorkspaceInfo/WorkspaceIdentity 的运行操作由 Core 的 runtime extension traits 保留，稳定记录无需导入这些能力。
-原 Core 存储入口保留错误映射；可选 legacy-migration facade 保留旧导入路径，但不再由 product-full 启用。
-远程四种场景不提供迁移工具的执行入口；仅转换本机保存的连接记录，不连接远端。
-使用与发行契约以 [独立数据工具说明](../../src/apps/data-tools/README.zh-CN.md) 为准。
+原 Core 存储入口保留错误映射；可选 `legacy-migration` facade 保留旧导入路径，但不再由 `product-full` 启用。
+远程四种场景不提供离线迁移的执行入口；相关 crate 仅处理本机保存的持久化记录，不连接远端。

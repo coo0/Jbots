@@ -1,5 +1,5 @@
 import { TabGroup } from "../ui/TabGroup";
-import { ResourceList, ResourceRow, ResourceSkeleton } from "../ui/ResourceList";
+import { ResourceList, ResourceRow } from "../ui/ResourceList";
 import { computed, effect, lifecycle, Scroll, signal, Text, untracked, View } from "nsh";
 import {
   agentKindFilter,
@@ -77,6 +77,7 @@ import {
 } from "../theme";
 import {
   LibraryActionButton,
+  useLibraryNotice,
   LibraryCard,
   LibraryFilterBar,
   LibraryModalDivider,
@@ -120,6 +121,7 @@ import {
   InlineConfirmBar,
   InputBox,
   SearchField,
+  LoadingSpinner,
   SegmentedTabs,
 } from "../ui/primitives";
 
@@ -232,6 +234,8 @@ function botMenuItems(item: AgentCatalogItem): DropdownMenuItem[] {
       danger: true,
       separator: true,
       confirmDelete: true,
+      confirmMessage: tr("agents.deleteConfirmBody", { name: item.name }),
+      confirmLabel: tr("agents.deleteBot"),
       confirmAccessibilityLabel: "agent-delete-confirm",
       cancelAccessibilityLabel: "agent-delete-cancel",
       disabled: !agentCanDelete(item),
@@ -340,7 +344,7 @@ function AgentBuilderModal() {
   const saving = () => builderSaving() || modeSkillsSaving() || parentSubagentsSaving();
   const busy = () => saving() || capabilityLoading(capability() ?? "skills");
   const canManageCapability = (active: AgentCapability | null) => {
-    if (!active || isRemoteAgentWorkspace()) return false;
+    if (!active) return false;
     if (active === "tools") return !toolCatalogError() && selectableToolNames().length > 0;
     if (active === "skills") return modeSkills().some(skill => skill.globallyEnabled);
     return parentSubagents().some(agent => agent.source !== "external");
@@ -408,7 +412,7 @@ function AgentBuilderModal() {
     .filter(agent => agent.source !== "external" && agent.defaultEnabled !== undefined && agent.defaultEnabled !== agent.effectiveEnabled);
   const reset = async () => {
     const active = capability();
-    if (!active || busy() || !capabilityAvailable(active) || isRemoteAgentWorkspace()) return;
+    if (!active || busy() || !capabilityAvailable(active)) return;
     if (active === "tools") {
       await resetProfileConfig();
       if (capability() === active) selectionDraft.set(new Map());
@@ -459,7 +463,10 @@ function AgentBuilderModal() {
   };
 
   const showScopeSwitcher = () =>
-    builderDraft().mode === "create" && builderDraft().kind === "subagent" && Boolean(activeWorkspaceId());
+    builderDraft().mode === "create" &&
+    builderDraft().kind === "subagent" &&
+    Boolean(activeWorkspaceId()) &&
+    !isRemoteAgentWorkspace();
 
   return (
     <ModalDialog
@@ -541,7 +548,6 @@ function AgentBuilderModal() {
                     accessibilityLabel={`${copy().id}-reset`}
                     disabled={
                       busy() ||
-                      isRemoteAgentWorkspace() ||
                       (capability() === "tools" && Boolean(toolCatalogError())) ||
                       (capability() === "subagents" && subagentDefaults().length === 0)
                     }
@@ -631,29 +637,34 @@ function AgentBuilderModal() {
                       </LibraryModalField>
                     </If>
 
-                    <LibraryModalField label={tr("agents.botId")}>
-                      <InputBox
-                        size="md"
-                        variant="soft"
-                        value={builderDraft().id}
-                        placeholder={tr("agents.botIdPlaceholder")}
-                        accessibilityLabel="builder-id-input"
-                        onChange={id => updateBuilderDraft({ id })}
-                      />
-                    </LibraryModalField>
+                    <If when={builderDraft().kind === "mode"}>
+                      <LibraryModalField label={tr("agents.botId")}>
+                        <InputBox
+                          size="md"
+                          variant="soft"
+                          value={builderDraft().id}
+                          placeholder={tr("agents.botIdPlaceholder")}
+                          accessibilityLabel="builder-id-input"
+                          onChange={id => updateBuilderDraft({ id })}
+                        />
+                      </LibraryModalField>
+                    </If>
                   </View>
                   <LibraryModalDivider />
                 </If>
 
                 <View style={{ gap: space.md }}>
-                  <LibraryModalField label={tr("common.name")}>
+                  <LibraryModalField label={tr("common.name")}
+                    hint={builderDraft().mode === "create" && builderDraft().kind === "subagent"
+                      ? tr("agents.subagentIdHint", { id: builderDraft().name.trim().toLowerCase() || "qa-bot" }) : undefined}>
                     <InputBox
                       size="md"
                       variant="soft"
                       value={builderDraft().name}
-                      placeholder={tr(builderDraft().mode === "create"
+                      placeholder={tr(builderDraft().mode === "create" && builderDraft().kind === "mode"
                         ? "agents.createDisplayNamePlaceholder"
                         : "agents.displayNamePlaceholder")}
+                      disabled={builderDraft().mode === "edit-custom" && builderDraft().kind === "subagent"}
                       accessibilityLabel="builder-name-input"
                       onChange={name => updateBuilderDraft({ name })}
                     />
@@ -905,7 +916,7 @@ function ModeSkillsPanel(props: {
         <AgentSkillGroups
           skills={modeSkills()}
           changes={props.changes}
-          disabled={modeSkillsSaving() || modeSkillsLoading() || isRemoteAgentWorkspace()}
+          disabled={modeSkillsSaving() || modeSkillsLoading()}
           onChange={props.onChange}
         />
       </If>
@@ -1029,6 +1040,7 @@ const filteredModeAgents = computed(() => filteredAgents().filter(item => item.k
 const filteredSubagentAgents = computed(() => filteredAgents().filter(item => item.kind === "subagent"));
 
 export function AgentsScene(props: { embedded?: boolean }) {
+  useLibraryNotice(agentsNotice, () => agentsNotice.set(null));
   effect(() => {
     deviceContext();
     untracked(() => {
@@ -1131,8 +1143,6 @@ export function AgentsScene(props: { embedded?: boolean }) {
       label={tr("agents.newAgent")}
       leadingIcon="plus"
       accessibilityLabel="agents-create-bot"
-      disabled={isRemoteAgentWorkspace()}
-      tooltip={isRemoteAgentWorkspace() ? tr("agents.unavailableRemote") : undefined}
       onPress={openCreate}
     />
   );
@@ -1192,34 +1202,20 @@ export function AgentsScene(props: { embedded?: boolean }) {
         </If>
 
         <StudioBody style={props.embedded ? libraryBodyStyle() : undefined}>
-          <If when={isRemoteAgentWorkspace()}>
-            <InlineBanner tone="warning" message={tr("agents.remoteUnsupportedBanner")} />
-          </If>
-
           <If when={agentsCatalogError() ?? ""}>
             {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
           </If>
 
-          <If when={agentsNotice() ?? ""}>
-            {notice => (
-              <FloatingNotice
-                tone="neutral"
-                icon="check-circle"
-                message={localizeHostError(notice())}
-                onDismiss={() => agentsNotice.set(null)}
-              />
-            )}
-          </If>
-
           <If when={agentsLoading() && allCatalogAgents().length === 0}>
-            <ResourceSkeleton />
+            <LoadingSpinner />
           </If>
 
-          <If when={!agentsLoading() && filteredAgents().length === 0}>
+          <If when={!agentsLoading() && !agentsCatalogError() && filteredAgents().length === 0}>
             <StudioEmpty
               icon="agent"
               message={hasActiveFilter() ? tr("agents.emptyFilteredTitle") : tr("agents.emptyTitle")}
-              detail={hasActiveFilter() ? tr("agents.emptyFilteredSubtitle") : tr("agents.emptySubtitle")}
+              detail={agentSourceFilter() !== "all" ? tr("agents.emptySourceSubtitle")
+                : hasActiveFilter() ? tr("agents.emptyFilteredSubtitle") : tr("agents.emptySubtitle")}
               action={
                 hasActiveFilter() ? (
                   <Button
@@ -1229,7 +1225,7 @@ export function AgentsScene(props: { embedded?: boolean }) {
                     pill={false}
                     onPress={resetCatalogFilters}
                   />
-                ) : isRemoteAgentWorkspace() ? undefined : (
+                ) : (
                   <Button
                     label={tr("agents.newAgent")}
                     variant="secondary"

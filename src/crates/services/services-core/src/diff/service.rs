@@ -25,6 +25,29 @@ impl DiffService {
         Self::new(DiffConfig::new())
     }
 
+    /// Compute counts without constructing display lines. A timed out Myers
+    /// diff can report the remaining text as a replacement, so discard it.
+    pub fn line_counts(before: &str, after: &str, budget: Duration) -> Option<(usize, usize)> {
+        if before == after {
+            return Some((0, 0));
+        }
+        let start = std::time::Instant::now();
+        let diff = TextDiff::configure()
+            .timeout(budget)
+            .diff_lines(before, after);
+        if start.elapsed() >= budget {
+            return None;
+        }
+        let (mut additions, mut deletions) = (0, 0);
+        for op in diff.ops() {
+            if !matches!(op, DiffOp::Equal { .. }) {
+                deletions += op.old_range().len();
+                additions += op.new_range().len();
+            }
+        }
+        Some((additions, deletions))
+    }
+
     /// Computes the diff between two texts.
     pub fn compute_diff(&self, original: &str, modified: &str) -> DiffResult {
         self.compute_diff_with_options(original, modified, &DiffOptions::default())

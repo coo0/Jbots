@@ -11,18 +11,18 @@ title_en: "Home, global search & split workbench"
 
 > 功能 / Feature
 
-从首页总览快速进入常用资产与设备，按 ⌘K / Ctrl+K 一键搜索消息、文件、命令与设置，并用双栏工作台或悬浮窗自由组织屏幕空间。
+从首页总览快速进入常用资产与活动热力图，通过「资源库」统一管理助理、智能体、技能与空间，按 ⌘K / Ctrl+K 全局搜索消息、文件、功能与设置，并用分栏工作台或紧凑悬浮窗灵活组织屏幕。
 
-Jump into agents, apps, skills, and devices from Home, press ⌘K / Ctrl+K to search messages, files, commands, and settings anywhere, and arrange work across split panes or a compact floating window.
+Jump into assets and activity heatmaps from Home, manage Assistants, Agents, Skills, and Spaces in Library, press ⌘K / Ctrl+K to search messages, files, features, and settings, and organize work across split panes or Compact mode.
 
 ## 适用场景 / When to use it
 
-- 刚打开 OpenBitFun 想找上次聊到一半的方案，但忘了在哪个项目：直接按 ⌘K / Ctrl+K 输入关键词，就能跨会话消息、文件名和功能说明一起定位。
-  - Looking for a discussion from last week across several repos? Press ⌘K / Ctrl+K and type a phrase to search past messages, sessions, files, and settings all at once.
-- 平时高频使用「智能体」「小应用」或「洞察」：去「设置 → 应用与界面 → 外观 → 左侧导航栏」把它们固定到「首页」下方，不用每次翻找。
-  - Use Agents, Mini Apps, or Insights every day? Pin them right below Home in Settings → Application & Interface → Appearance → Left sidebar.
-- 在浏览器查文档或盯着设计稿修改逻辑时：点左下角齿轮菜单切到「悬浮窗模式」，让对话缩成不挡视线的轻量悬浮窗随时待命。
-  - Reading specs or reviewing designs in another app? Switch to Floating window mode from the bottom-left gear menu to keep a compact AI bar handy.
+- 刚打开 OpenBitFun 想找上次聊到一半的方案，却忘了在哪个项目：按 ⌘K / Ctrl+K 输入关键词，即可跨会话消息、文件名和功能设置一起定位。
+  - Cannot remember which workspace held a design thread? Press ⌘K / Ctrl+K to search across messages, filenames, features, and settings together.
+- 每天高频使用「技能」「空间」或「定时任务」：在「设置 → 偏好设置 → 外观 → 左侧导航栏」把它们固定在侧边栏顶部，一点击达。
+  - Use Skills, Spaces, or Routines daily? Pin them in Settings → Preferences → Appearance → Left sidebar so they stay one click away.
+- 一边看文档或设计稿一边随手提问：从左下角菜单切到「紧凑模式」，让会话缩成窄幅悬浮窗置顶陪伴，随时一键展开回主窗口。
+  - Reading docs or mockups while chatting? Open Compact mode from the bottom-left menu for a narrow floating chat window that expands back in one click.
 
 ## 完整功能清单 / Everything included
 
@@ -30,31 +30,31 @@ Jump into agents, apps, skills, and devices from Home, press ⌘K / Ctrl+K to se
   - Review your activity heatmap and connected devices on Home, with quick actions for Agents, Assistants, Mini Apps, and Skills
   - 说明：首页汇集了累计与单日峰值 Token、连续使用天数热力图、同账号在线设备卡片，以及创建智能体、创建个人助理、启动已安装小应用和浏览技能市场的直达按钮。
   - Why & how: Home brings together token and streak metrics, an activity heatmap, same-account device cards, and one-click launchers to create agents or assistants, open Mini Apps, and discover Skills.
-- **智能体可直接控制 / Direct Agent control** · 用全局搜索（⌘K / Ctrl+K 或 Alt+F）跨项目检索消息、文件、功能与设置，或输入 > 运行命令
+- **智能体可直接控制 / Direct Agent control** · 用全局搜索（⌘K / Ctrl+K）跨项目检索消息、文件、功能与设置，或输入 > 运行命令
   - Search across messages, sessions, files, features, and settings with ⌘K / Ctrl+K, or type > to run commands
   - 说明：不管焦点在编辑器还是聊天框，按下快捷键即可呼出全局搜索；可在「全部 / 命令 / 内容」间切换范围，若当前接入了 Peer 对端设备，搜索也会自动针对当前显示设备执行。
   - Why & how: Open Global Search from any focus scope, filter by All, Commands (>), or Content, and jump straight to matching conversations, files, actions, or settings on the active device.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在双栏工作台中并排查看会话与代码/终端，拖拽移动标签页或使用分屏快捷键
-  - Work side by side in the split workbench with draggable tabs, pane maximize, and canvas overview shortcuts
-  - 说明：在会话中点开文件或终端时会自动在另一侧分栏展示，每个会话独立记住自己的右侧面板开合状态；支持 ⌘\ / Ctrl+\ 分屏、⌘Shift+M 最大化当前栏、⌘Shift+E 打开标签总览、⌘Shift+T 恢复刚关闭的标签。
-  - Why & how: Opening files or terminals beside a chat reveals the opposite pane automatically and remembers pane state per session; use ⌘\ / Ctrl+\ to split, ⌘Shift+M to maximize, ⌘Shift+E for overview, and ⌘Shift+T to reopen closed tabs.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在分栏工作台中并排查看会话、代码、Git、白板或终端，并自由停靠与收放面板
+  - Work side by side across chat, code, Git, Whiteboard, and terminals with dockable split panes
+  - 说明：在会话中点开文件、Git、白板或终端时会自动在侧边面板展示，支持拖拽停靠到左/右/底部、双会话分屏对照，以及用 ⌘J / Ctrl+J 快速收放辅助面板与 ⌘W / Ctrl+W 关闭标签页。
+  - Why & how: Opening files, Git, Whiteboard, or terminals reveals the auxiliary pane beside your chat; dock panels left, right, or bottom, compare two sessions side by side, toggle the side pane with ⌘J / Ctrl+J, and close tabs with ⌘W / Ctrl+W.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 自定义左侧边栏固定入口与顺序，并固定常用的 Mini App 快捷图标
   - Customize pinned items and ordering in the left sidebar, plus pin favorite Mini App shortcuts
-  - 说明：桌面端默认固定「首页」和「定时任务」。在「设置 → 外观 → 左侧导航栏」中可以固定资源库、助理、智能体、技能或空间，并调整顺序。
-  - Why & how: The desktop sidebar starts with Home and Routines. In Settings → Appearance → Left sidebar, pin Library, Assistants, Agents, Skills, or Spaces and reorder the entries.
+  - 说明：桌面端默认固定「首页」和「定时任务」。在「设置 → 偏好设置 → 外观 → 左侧导航栏」中可以固定资源库、助理、智能体、技能或空间，并调整顺序。
+  - Why & how: The desktop sidebar starts with Home and Routines. In Settings → Preferences → Appearance → Left sidebar, pin Library, Assistants, Agents, Skills, or Spaces and reorder the entries.
 
 ## 怎么用 / How to use it
 
-1. 点击左侧边栏顶部的「首页」查看你的设备、智能体、小应用、小卡片和技能概览
-   Click Home at the top of the left sidebar to see your devices, agents, Mini Apps, desktop cards, and Skills at a glance
-2. 随时按 ⌘K（Windows/Linux 按 Ctrl+K 或 Alt+F）打开全局搜索；直接输入文字搜会话与文件，输入 > 查看可执行命令
-   Press ⌘K (Ctrl+K or Alt+F on Windows/Linux) anywhere to search sessions, files, features, and settings — or type > to filter commands
-3. 在会话中点开任意文件或按 ⌘Shift+` / Ctrl+Shift+` 打开终端，拖动顶部标签页即可在左右分栏间自由摆放
-   Open any file or press ⌘Shift+` / Ctrl+Shift+` for a terminal beside your chat, and drag tabs between left and right panes
-4. 想把常用入口常驻在左侧边栏时，前往「设置（⌘, / Ctrl+,）→ 应用与界面 → 外观 → 左侧导航栏」勾选并排序
-   To keep favorite pages in the sidebar, go to Settings (⌘, / Ctrl+,) → Application & Interface → Appearance → Left sidebar
+1. 点击左侧边栏的「首页」查看活动概览，或点击「资源库」切换助理、智能体、技能与空间
+   Click Home in the left sidebar for your overview, or open Library to switch among Assistants, Agents, Skills, and Spaces
+2. 随时按 ⌘K（Windows / Linux 按 Ctrl+K）打开全局搜索；直接输入关键词检索会话、文件与设置，输入 > 查看可执行命令
+   Press ⌘K (Ctrl+K on Windows/Linux) anywhere to search sessions, files, features, and settings—or type > to filter commands
+3. 在会话中点开文件、白板、Git 或按 ⌃` / Ctrl+` 打开终端，系统会自动在右侧辅助面板中展示，按 ⌘J / Ctrl+J 可随时收放
+   Open a file, Whiteboard, Git, or press ⌃` / Ctrl+` for a terminal beside your chat; toggle the side pane anytime with ⌘J / Ctrl+J
+4. 想把常用入口固定到左侧边栏时，前往「设置（⌘, / Ctrl+,）→ 偏好设置 → 外观 → 左侧导航栏」勾选并排序
+   To pin favorite pages to the left sidebar, go to Settings (⌘, / Ctrl+,) → Preferences → Appearance → Left sidebar
 
-入口 / Entry: 左侧边栏顶部「搜索一切」（⌘K / Ctrl+K）与「首页」入口；左下角齿轮菜单可切换「悬浮窗模式」 / Top of the left sidebar: Search everything (⌘K / Ctrl+K) and Home; use the bottom-left gear menu for Floating window mode (`⌘K / Ctrl+K`)
+入口 / Entry: 左侧边栏顶部「搜索」（⌘K / Ctrl+K）、「首页」与「资源库」；左下角账号/设备菜单可切换「紧凑模式」 / Top of the left sidebar: Search (⌘K / Ctrl+K), Home, and Library; bottom-left account/device menu for Compact mode (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -80,12 +80,12 @@ Jump into agents, apps, skills, and devices from Home, press ⌘K / Ctrl+K to se
 
 ## 实用贴士 / Good to know
 
-- 用 Alt+1 / Alt+2 / Alt+3 可以快速聚焦顶部场景栏的前三个常驻标签；在右侧代码画布里用 ⌘1–9 / Ctrl+1–9 可直接切换编辑器标签。
-  - Use Alt+1 / Alt+2 / Alt+3 to jump between your first three top-level scene tabs, and ⌘1–9 / Ctrl+1–9 inside the editor canvas to switch file tabs.
-- 按 ⌘B / Ctrl+B 可收起或展开左侧导航栏，按 ⌘Shift+B / Ctrl+Shift+B 可同时收起左右辅助面板，立刻获得沉浸式阅读视野。
-  - Press ⌘B / Ctrl+B to toggle the left sidebar, or ⌘Shift+B / Ctrl+Shift+B to collapse side panels together when you want distraction-free focus.
-- 侧边栏固定项保存在当前设备的界面偏好中，切换 Peer 对端设备时不会弄乱远端主机的配置。
-  - Sidebar pin preferences stay local to your current controller window and never overwrite another Peer device’s config.
+- 常用布局快捷键一览：⌘K / Ctrl+K 全局搜索、⌘B / Ctrl+B 切换左侧边栏、⌘J / Ctrl+J 切换右侧面板、⌃` / Ctrl+` 切换终端、⌘W / Ctrl+W（网页端 Alt+W）关闭标签页。
+  - Core layout shortcuts: ⌘K / Ctrl+K for Search, ⌘B / Ctrl+B for left sidebar, ⌘J / Ctrl+J for side pane, ⌃` / Ctrl+` for terminal, and ⌘W / Ctrl+W (Alt+W on web) to close tabs.
+- 在「设置 → 偏好设置 → 快捷键」中可以自由重绑全部 10 项核心快捷键，录制后即时生效，无需点击额外确认按钮。
+  - Remap all 10 core shortcuts in Settings → Preferences → Shortcuts—changes save immediately with live conflict and reserved-key checks.
+- 侧边栏固定项保存在当前客户端的界面偏好中，通过 OpenBitFun Link 切换其他设备时不会打乱远端主机的配置。
+  - Sidebar pins stay in your local interface preferences, so switching to another online device over OpenBitFun Link never alters that host’s layout.
 
 关联条目 / Related: `setting.application.appearance`, `setting.application.shortcuts`, `feature.projects`, `feature.ai-assistant`
 

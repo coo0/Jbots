@@ -1,4 +1,7 @@
 // Shared nice-number axis scaling and formatting for native Canvas charts (`GenChart` & `NativeChart`).
+import { numberFormatterAtLocale } from "../../../shared/i18n/formatNumber";
+
+const axisIntegerFormatter = numberFormatterAtLocale("en-US");
 
 export interface NiceScale {
   min: number;
@@ -49,7 +52,7 @@ export function formatAxisTick(value: number, format?: unknown, currency?: unkno
     return `${sign}${prefix}${scaled}k${suffix}`;
   }
   if (Number.isInteger(abs)) {
-    return `${sign}${prefix}${abs.toLocaleString("en-US")}${suffix}`;
+    return `${sign}${prefix}${axisIntegerFormatter(abs)}${suffix}`;
   }
   const rounded = Math.round(abs * 100) / 100;
   return `${sign}${prefix}${rounded}${suffix}`;

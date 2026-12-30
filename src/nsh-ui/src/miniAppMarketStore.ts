@@ -19,11 +19,11 @@ import { isCommandUnavailable } from "./hostCommands";
 import { isAuthRequiredError, tr } from "./i18n";
 import { isAccountSignedIn, loadAccountState } from "./homeStore";
 import { loadSpaces, localizedSpace, normalizeSpaceLocales, type SpaceMeta } from "./spacesStore";
-import { activeWorkspace, deviceContext } from "./state";
+import { deviceContext } from "./state";
 import { pushToast } from "./ui/overlays";
 
 // "cards": the device's desktop cards under Library › Spaces (wave 22, P4).
-export type SpacesView = "library" | "cards" | "market" | "submissions";
+export type SpacesView = "library" | "cards" | "subscriptions" | "market" | "submissions";
 export type MarketSort = "newest" | "downloads" | "rating";
 
 /** The catalogue categories the market accepts (`MARKET_CATEGORIES`), plus `all`. */
@@ -270,6 +270,7 @@ export const confirmingWithdrawId = signal<string | null>(null);
 
 // ── Package import ────────────────────────────────────────────────────────────
 export const packageImportOpen = signal(false);
+let inspectedScope: MarketScope | null = null;
 export const packageImportPath = signal("");
 export const packageInspection = signal<MarketPackageInspection | null>(null);
 export const packageImportBusy = signal(false);
@@ -774,17 +775,12 @@ export function marketInstalledYanked(): boolean {
 }
 
 /**
- * Why this listing cannot be installed or opened here, or "". A Space that
- * reads or writes `{workspace}` runs against a local workspace; the desktop
- * refuses it in a remote one, and so does this view.
+ * Why this listing cannot be installed or opened here, or "". Spaces install
+ * onto the active device regardless of whether the currently focused workspace
+ * is local or remote.
  */
-export function marketWorkspaceBlockedReason(detail: MarketListing | null = marketDetail()): string {
-  if (!detail) return "";
-  const workspace = activeWorkspace();
-  if (!workspace || workspace.workspaceKind !== "remote") return "";
-  const fs = detail.permissions.fs ?? {};
-  const paths = [...(fs.read ?? []), ...(fs.write ?? [])];
-  return paths.includes("{workspace}") ? tr("market.remoteWorkspaceUnsupported") : "";
+export function marketWorkspaceBlockedReason(_detail: MarketListing | null = marketDetail()): string {
+  return "";
 }
 
 const PERMISSION_PREFIX = "Permission confirmation required:";
@@ -958,7 +954,11 @@ export async function inspectPackage(): Promise<void> {
   packageImportBusy.set(true);
   packageImportError.set("");
   try {
-    const raw = asRecord(await invokeCommand<unknown>("miniapp_market_inspect_package", { path }));
+    const scope = captureMarketScope();
+    const raw = asRecord(await invokeCommand<unknown>("miniapp_market_inspect_package", { path },
+      { target: scope.device || undefined }));
+    if (!marketScopeIsCurrent(scope) || packageImportPath().trim() !== path) return;
+    inspectedScope = scope;
     const diff = asRecord(raw.permissionDiff);
     packageInspection.set({
       name: str(raw.name),
@@ -979,11 +979,16 @@ export async function inspectPackage(): Promise<void> {
 export async function importInspectedPackage(): Promise<void> {
   const path = packageImportPath().trim();
   if (!path || !packageInspection() || packageImportBusy()) return;
+  if (!inspectedScope || !marketScopeIsCurrent(inspectedScope)) {
+    setPackageImportPath("");
+    return;
+  }
   packageImportBusy.set(true);
   packageImportError.set("");
   try {
     const app = asRecord(
-      await invokeCommand<unknown>("miniapp_market_import_package", { path, confirmPermissions: true }),
+      await invokeCommand<unknown>("miniapp_market_import_package", { path, confirmPermissions: true },
+        { target: inspectedScope.device || undefined }),
     );
     pushToast(tr("market.import.imported", { name: str(app.name) || packageInspection()?.name || "" }), "success");
     packageImportBusy.set(false);

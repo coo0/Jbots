@@ -5,9 +5,10 @@
 // machine or the active Peer). All file paths join with POSIX separators so
 // remote and peer Linux/macOS targets never receive backslashes.
 
-import { computed, signal } from "nsh";
-import { fleetActive, invokeCommand, invokeRawCommand, type InvokeCommandOptions } from "./bridge";
-import { refreshFleetNavigator } from "./fleetStore";
+import { batch, computed, signal } from "nsh";
+import { backendConnection, entryDeviceId, fleetActive, fleetDeviceContext, invokeCommand, invokeRawCommand, type InvokeCommandOptions } from "./bridge";
+import { fleetWorkspaceByKey, refreshFleetNavigator } from "./fleetStore";
+import { newSessionHere } from "./deviceTree";
 import { contentHash } from "./fileStore";
 import { tr } from "./i18n";
 import { isCommandUnavailable } from "./hostCommands";
@@ -17,10 +18,13 @@ export type IdentityField = "name" | "avatar" | "emoji";
 import { formatTimestamp } from "./format";
 import { listSessions, setActiveWorkspace, type SessionSummary, type WorkspaceRecord } from "./api";
 import {
+  activeScene,
   activeWorkspaceId,
   closeWorkspace,
+  forgetWorkspaceView,
   insertWorkspaceRecord,
   deviceContext,
+  libraryTab,
   loadWorkspaces,
   navigateScene,
   selectSession,
@@ -71,7 +75,7 @@ export const personaSaving = signal(false);
 export const personaPreview = signal(false);
 export const personaError = signal("");
 export const personaNotice = signal("");
-export const confirmingPersonaReset = signal(false);
+const pendingPersonaReset = signal<{ device: string; id: string; rootPath: string } | null>(null);
 export const personaReloadToken = signal(0);
 export const assistantQuickPrompt = signal("");
 export const assistantQuickSending = signal(false);
@@ -90,7 +94,11 @@ export const personaDirty = computed(() => personaDraft() !== personaOriginal())
 
 let assistantsScopeSynced = false;
 let listTicket = 0;
+// The catalog can still refresh after navigation, but it no longer gets to
+// decide which assistant opens. Even opening the preselected row counts.
+let assistantNavigation = 0;
 let fileReadTicket = 0;
+let chatTicket = 0;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -181,11 +189,27 @@ function ensureAssistantInWorkspaces(assistant: AssistantWorkspaceView): void {
   }
 }
 
-export async function loadAssistants(preferredSelectId?: string): Promise<void> {
+/** Only a creation requests a detail page. Background refreshes keep the current selection. */
+export async function loadAssistants(createdId?: string): Promise<void> {
   const ticket = ++listTicket;
   const device = deviceContext();
-  assistantsLoading.set(true);
-  assistantsError.set("");
+  batch(() => {
+    assistantsLoading.set(true);
+    assistantsError.set("");
+    // Rows belong to a device. Never offer the previous device's actions
+    // while waiting for the next catalog, even if the IDs happen to match.
+    if (assistantCatalogDevice() !== device) {
+      openAssistantGallery();
+      assistants.set([]);
+      primaryAssistantId.set(null);
+      applyAssistantSelection(null);
+      assistantCatalogDevice.set(null);
+      assistantsNotice.set("");
+    } else if (createdId) {
+      cancelAssistantSetup();
+    }
+  });
+  const navigation = assistantNavigation;
 
   try {
     const [listRes, primaryRes] = await Promise.allSettled([
@@ -196,9 +220,10 @@ export async function loadAssistants(preferredSelectId?: string): Promise<void> 
     if (ticket !== listTicket || device !== deviceContext()) return;
 
     if (listRes.status === "rejected") {
+      if (navigation !== assistantNavigation) return;
       assistants.set([]);
       primaryAssistantId.set(null);
-      selectedAssistantId.set(null);
+      applyAssistantSelection(null);
       assistantsError.set(errorMessage(listRes.reason));
       return;
     }
@@ -206,7 +231,9 @@ export async function loadAssistants(preferredSelectId?: string): Promise<void> 
     const mapped = (Array.isArray(listRes.value) ? listRes.value : []).map((item, index) =>
       mapAssistant(item, index),
     );
-    assistants.set(mapped);
+    const currentSelected = selectedAssistantId();
+    const currentStillListed = currentSelected && mapped.some(item => item.id === currentSelected);
+    if (navigation !== assistantNavigation && currentSelected && !currentStillListed) return;
 
     let primaryId: string | null = null;
     if (primaryRes.status === "fulfilled" && primaryRes.value) {
@@ -226,22 +253,19 @@ export async function loadAssistants(preferredSelectId?: string): Promise<void> 
         primaryId = readString(asRecord(flagged), ["id", "workspaceId", "workspace_id"]) || null;
       }
     }
-    primaryAssistantId.set(primaryId);
-
-    const currentSelected = selectedAssistantId();
-    const nextSelected =
-      (preferredSelectId && mapped.some(item => item.id === preferredSelectId)
-        ? preferredSelectId
-        : null) ??
-      (currentSelected && mapped.some(item => item.id === currentSelected)
-        ? currentSelected
-        : null) ??
-      (primaryId && mapped.some(item => item.id === primaryId) ? primaryId : null) ??
-      mapped[0]?.id ??
-      null;
-
-    selectedAssistantId.set(nextSelected);
-    assistantCatalogDevice.set(device);
+    const openCreated = navigation === assistantNavigation && createdId &&
+      mapped.some(item => item.id === createdId) ? createdId : null;
+    batch(() => {
+      assistants.set(mapped);
+      primaryAssistantId.set(primaryId);
+      assistantCatalogDevice.set(device);
+      if (openCreated) {
+        openAssistantConfig(openCreated);
+      } else if (!currentStillListed) {
+        const primaryListed = primaryId && mapped.some(item => item.id === primaryId);
+        applyAssistantSelection(primaryListed ? primaryId : mapped[0]?.id ?? null);
+      }
+    });
   } finally {
     if (ticket === listTicket) {
       assistantsLoading.set(false);
@@ -256,24 +280,75 @@ export function syncAssistantsScope(force = false): void {
   void loadAssistants();
 }
 
-export function selectAssistant(workspaceId: string): void {
-  if (selectedAssistantId() === workspaceId) return;
-  selectedAssistantId.set(workspaceId);
+function clearAssistantConfirmations(): void {
   confirmingAssistantAction.set(null);
-  confirmingPersonaReset.set(false);
+  pendingPersonaReset.set(null);
+}
+
+export function cancelAssistantSetup(): void {
+  assistantNavigation++;
+  clearAssistantConfirmations();
+}
+
+function applyAssistantSelection(workspaceId: string | null): void {
+  if (selectedAssistantId() === workspaceId) return;
+  clearAssistantConfirmations();
+  selectedAssistantId.set(workspaceId);
   personaError.set("");
   personaNotice.set("");
 }
+
+export function selectAssistant(workspaceId: string): void {
+  cancelAssistantSetup();
+  applyAssistantSelection(workspaceId);
+}
+
+export function requestPersonaReset(assistant: AssistantWorkspaceView): void {
+  const device = deviceContext();
+  if (assistantCatalogDevice() !== device || selectedAssistantId() !== assistant.id) return;
+  pendingPersonaReset.set({ device, id: assistant.id, rootPath: assistant.rootPath });
+}
+
+export function cancelPersonaReset(): void {
+  pendingPersonaReset.set(null);
+}
+
+export const confirmingPersonaReset = computed(() => {
+  const pending = pendingPersonaReset();
+  return pending !== null && pending.device === deviceContext() && pending.device === assistantCatalogDevice() &&
+    pending.id === selectedAssistantId() && pending.rootPath === selectedAssistantRoot();
+});
 
 export function selectPersonaFile(fileName: PersonaFileName): void {
   if (activePersonaFile() === fileName) return;
   activePersonaFile.set(fileName);
-  confirmingPersonaReset.set(false);
+  cancelPersonaReset();
   personaError.set("");
   personaNotice.set("");
 }
 
+// Retain only unsaved documents. Keep the revision they were edited against
+// so returning to a draft cannot silently overwrite a concurrent disk edit.
+interface PersonaDraft {
+  text: string;
+  original: string;
+  hash: string | null;
+  exists: boolean;
+}
+const personaDrafts = new Map<string, PersonaDraft>();
+const personaKey = (device: string, id: string, file: PersonaFileName) => JSON.stringify([device, id, file]);
+let loadedPersona = "";
+
+export function discardPersonaDrafts(device: string, id: string): void {
+  for (const file of PERSONA_FILES) personaDrafts.delete(personaKey(device, id, file));
+}
+
 export function setPersonaDraftText(text: string): void {
+  if (personaLoading() || !loadedPersona) return;
+  if (text === personaOriginal()) personaDrafts.delete(loadedPersona);
+  else personaDrafts.set(loadedPersona, {
+    text, original: personaOriginal(), hash: personaOriginalHash, exists: personaFileExistsOnDisk,
+  });
   personaDraft.set(text);
   personaNotice.set("");
 }
@@ -286,12 +361,22 @@ export async function loadPersonaFile(
   fileName: PersonaFileName,
 ): Promise<void> {
   const ticket = ++fileReadTicket;
+  loadedPersona = personaKey(deviceContext(), assistant.id, fileName);
+  const draft = personaDrafts.get(loadedPersona);
   personaLoading.set(true);
   personaError.set("");
   personaNotice.set("");
   personaOriginalHash = null;
   personaFileExistsOnDisk = false;
 
+  if (draft) {
+    personaOriginalHash = draft.hash;
+    personaFileExistsOnDisk = draft.exists;
+    personaOriginal.set(draft.original);
+    personaDraft.set(draft.text);
+    personaLoading.set(false);
+    return;
+  }
   if (!assistant.rootPath) {
     personaDraft.set("");
     personaOriginal.set("");
@@ -347,8 +432,11 @@ function syncWorkspaceSidebar(): void {
 
 export async function savePersonaFile(): Promise<void> {
   const assistant = selectedAssistant();
-  if (!assistant || personaSaving()) return;
+  if (!assistant || personaSaving() || personaLoading()) return;
+  const device = deviceContext();
   const fileName = activePersonaFile();
+  const key = personaKey(device, assistant.id, fileName);
+  if (loadedPersona !== key) return;
   const content = personaDraft();
   const filePath = joinPersonaFilePath(assistant.rootPath, fileName);
 
@@ -365,16 +453,23 @@ export async function savePersonaFile(): Promise<void> {
       filePath,
       content,
       ...(expectedHash !== null ? { expectedHash } : {}),
-    });
-    personaOriginal.set(content);
-    personaFileExistsOnDisk = true;
-    personaOriginalHash = await contentHash(content);
+    }, device ? { target: device } : undefined);
+    const hash = await contentHash(content);
+    const pendingText = loadedPersona === key ? personaDraft() : personaDrafts.get(key)?.text;
+    if (pendingText === undefined || pendingText === content) personaDrafts.delete(key);
+    else personaDrafts.set(key, { text: pendingText, original: content, hash, exists: true });
+    if (device !== deviceContext()) return;
+    if (loadedPersona === key) {
+      personaOriginal.set(content);
+      personaFileExistsOnDisk = true;
+      personaOriginalHash = hash;
+    }
     if (fileName === "IDENTITY.md") {
-      void loadAssistants(assistant.id);
+      void loadAssistants();
       syncWorkspaceSidebar();
     }
   } catch (error) {
-    personaError.set(errorMessage(error));
+    if (loadedPersona === key) personaError.set(errorMessage(error));
   } finally {
     personaSaving.set(false);
   }
@@ -393,6 +488,8 @@ export function closeNewAssistantModal(): void {
 
 export async function createAssistant(customName = newAssistantNameInput()): Promise<void> {
   if (assistantsBusy()) return;
+  const device = deviceContext();
+  const navigation = assistantNavigation;
   assistantsBusy.set(true);
   assistantsError.set("");
   assistantsNotice.set("");
@@ -405,6 +502,7 @@ export async function createAssistant(customName = newAssistantNameInput()): Pro
         trimmedName ? { name: trimmedName } : {},
       ),
     );
+    if (device !== deviceContext()) return;
     const createdId = readString(created, ["id", "workspaceId", "workspace_id"]) || undefined;
     const createdName = readString(asRecord(created.identity), ["name"]);
     // An older host ignores `name` and keeps the seeded default: say so instead of
@@ -412,13 +510,12 @@ export async function createAssistant(customName = newAssistantNameInput()): Pro
     const nameIgnored = Boolean(trimmedName && createdId && createdName !== trimmedName);
     newAssistantModalOpen.set(false);
     newAssistantNameInput.set("");
-    await loadAssistants(createdId);
+    await loadAssistants(navigation === assistantNavigation ? createdId : undefined);
+    if (device !== deviceContext()) return;
     syncWorkspaceSidebar();
     assistantsNotice.set(
       nameIgnored ? tr("assistants.store.nameNeedsHostUpdate") : tr("assistants.store.created"),
     );
-    // The desktop opens the new assistant's page, so its identity is set next.
-    if (createdId) openAssistantConfig(createdId);
   } catch (error) {
     assistantsError.set(errorMessage(error));
   } finally {
@@ -436,7 +533,7 @@ export async function setPrimaryAssistant(workspaceId: string): Promise<void> {
       workspaceId,
     });
     primaryAssistantId.set(workspaceId);
-    await loadAssistants(workspaceId);
+    await loadAssistants();
     if (fleetActive()) void refreshFleetNavigator();
     else void loadWorkspaces();
     assistantsNotice.set(tr("assistants.store.primaryUpdated"));
@@ -457,6 +554,7 @@ export function cancelAssistantConfirm(): void {
 
 export async function executeAssistantConfirm(): Promise<void> {
   const pending = confirmingAssistantAction();
+  const device = deviceContext();
   if (!pending || assistantsBusy()) return;
   assistantsBusy.set(true);
   assistantsError.set("");
@@ -466,22 +564,27 @@ export async function executeAssistantConfirm(): Promise<void> {
       await invokeCommand<Record<string, unknown>>("reset_assistant_workspace", {
         workspaceId: pending.id,
       });
+      discardPersonaDrafts(device, pending.id);
+      if (device !== deviceContext()) return;
       confirmingAssistantAction.set(null);
-      await loadAssistants(pending.id);
+      await loadAssistants();
       syncWorkspaceSidebar();
       const current = selectedAssistant();
       if (current && current.id === pending.id) {
         await loadPersonaFile(current, activePersonaFile());
       }
-      assistantsNotice.set(tr("assistants.store.workspaceReset"));
+      if (device === deviceContext()) assistantsNotice.set(tr("assistants.store.workspaceReset"));
     } else {
       await invokeCommand<unknown>("delete_assistant_workspace", {
         workspaceId: pending.id,
       });
+      discardPersonaDrafts(device, pending.id);
+      forgetWorkspaceView(device, pending.id);
+      if (device !== deviceContext()) return;
       confirmingAssistantAction.set(null);
       await loadAssistants();
-      syncWorkspaceSidebar();
-      assistantsNotice.set(tr("assistants.store.deleted"));
+      await loadWorkspaces();
+      if (device === deviceContext()) assistantsNotice.set(tr("assistants.store.deleted"));
     }
   } catch (error) {
     assistantsError.set(errorMessage(error));
@@ -492,31 +595,87 @@ export async function executeAssistantConfirm(): Promise<void> {
 
 export async function resetSelectedPersonaFiles(): Promise<void> {
   const assistant = selectedAssistant();
-  if (!assistant || personaSaving()) return;
+  const pending = pendingPersonaReset();
+  if (!pending || !assistant || !confirmingPersonaReset() || personaSaving()) return;
+  const { device, id, rootPath } = pending;
+  const navigation = assistantNavigation;
+  const stillHere = () => navigation === assistantNavigation && deviceContext() === device &&
+    selectedAssistantId() === id && selectedAssistantRoot() === rootPath;
   personaSaving.set(true);
   personaError.set("");
   personaNotice.set("");
   try {
     await invokeCommand<unknown>("reset_workspace_persona_files", {
-      workspaceId: assistant.id,
-      workspacePath: assistant.rootPath,
-    });
-    confirmingPersonaReset.set(false);
+      workspaceId: id,
+      workspacePath: rootPath,
+    }, device ? { target: device } : undefined);
+    discardPersonaDrafts(device, id);
+    if (pendingPersonaReset() === pending) cancelPersonaReset();
+    if (!stillHere()) return;
     await loadPersonaFile(assistant, activePersonaFile());
+    if (!stillHere()) return;
     personaNotice.set(tr("assistants.store.personaReset"));
-    void loadAssistants(assistant.id);
+    void loadAssistants();
     syncWorkspaceSidebar();
   } catch (error) {
-    personaError.set(errorMessage(error));
+    if (stillHere()) personaError.set(errorMessage(error));
   } finally {
     personaSaving.set(false);
   }
 }
 
 export function chatWithAssistant(assistant: AssistantWorkspaceView): void {
+  const ticket = ++chatTicket;
+  const owner = fleetDeviceContext();
+  if (assistantCatalogDevice() && assistantCatalogDevice() !== owner) return;
   ensureAssistantInWorkspaces(assistant);
-  selectWorkspace(assistant.id);
-  navigateScene("sessions");
+  const openFleet = () => {
+    const deviceId = deviceContext();
+    const row = fleetWorkspaceByKey({ deviceId, workspaceId: assistant.id });
+    if (!row || row.sessionTotal === 0) {
+      void newSessionHere(assistant.id, deviceId, { reuseBlank: true });
+      return;
+    }
+    selectWorkspace(assistant.id, { deviceId });
+    navigateScene("sessions");
+  };
+  if (fleetActive()) {
+    openFleet();
+    return;
+  }
+  const connection = backendConnection();
+  const scene = activeScene();
+  const tab = libraryTab();
+  const view = assistantView();
+  const selection = selectedAssistantId();
+  void (async () => {
+    let hasSessions = true;
+    try {
+      const page = await listSessions(assistant.id, 1);
+      hasSessions = (page?.sessions?.length ?? 0) > 0;
+    } catch {
+      // Preserve the plain workspace switch when the session list cannot be read.
+      hasSessions = true;
+    }
+    // A delayed catalogue reply must not reopen a closed assistant, undo
+    // navigation, or apply a local lookup to a newly selected fleet peer.
+    if (ticket !== chatTicket || backendConnection() !== connection ||
+      activeScene() !== scene || libraryTab() !== tab ||
+      assistantView() !== view || selectedAssistantId() !== selection) return;
+    // A host can finish its fleet handshake during this read. If its identity
+    // was unknown at the start, the lookup is valid only on the entry itself.
+    if (fleetDeviceContext() !== (owner ?? entryDeviceId())) return;
+    if (fleetActive()) {
+      openFleet();
+      return;
+    }
+    if (hasSessions) {
+      selectWorkspace(assistant.id);
+      navigateScene("sessions");
+    } else {
+      void newSessionHere(assistant.id, deviceContext(), { reuseBlank: true });
+    }
+  })();
 }
 
 export async function sendQuickPromptToAssistant(): Promise<void> {
@@ -664,10 +823,11 @@ export function openAssistantConfig(workspaceId: string): void {
 
 /** Returns to the gallery; the selection stays so the page reopens where it was. */
 export function openAssistantGallery(): void {
+  cancelAssistantSetup();
+  chatTicket++;
   editingAssistantName.set(false);
   avatarPickerOpen.set(false);
   personaEditorFile.set(null);
-  confirmingAssistantAction.set(null);
   assistantView.set("gallery");
 }
 
@@ -714,6 +874,8 @@ export function saveIdentityFields(
       // the body, and tells every client through `workspace-identity-changed`.
       const result = await writeAssistantIdentity(assistant.id, patch, device ? { target: device } : undefined);
       const next = typeof result?.content === "string" ? result.content : null;
+      const hash = next !== null ? await contentHash(next) : null;
+      if (device !== deviceContext()) return;
       identitySaveStatus.set("saved");
       // The persona editor shows IDENTITY.md too; keep it in step when it is clean.
       if (
@@ -722,6 +884,8 @@ export function saveIdentityFields(
         !personaDirty() &&
         selectedAssistantId() === assistant.id
       ) {
+        personaOriginalHash = hash;
+        personaFileExistsOnDisk = true;
         personaDraft.set(next);
         personaOriginal.set(next);
       }
@@ -732,7 +896,7 @@ export function saveIdentityFields(
           ? tr("assistants.store.identityNeedsHostUpdate")
           : errorMessage(error),
       );
-      void loadAssistants(assistant.id);
+      void loadAssistants();
     }
   });
   identityWriteQueue = run.catch(() => undefined);
@@ -815,7 +979,7 @@ export function openPersonaEditor(fileName: PersonaFileName): void {
 
 export function closePersonaEditor(): void {
   personaEditorFile.set(null);
-  confirmingPersonaReset.set(false);
+  cancelPersonaReset();
 }
 
 /** Reads the assistant workspace's own sessions, newest first, as the desktop's page lists them. */

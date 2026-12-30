@@ -1,6 +1,14 @@
+import { editorMessages } from "../../desktop/usage/editor.zh-CN";
+import { capsuleMessages } from "../../desktop/usage/capsule.zh-CN";
+import { subscriptionMessages } from "../usage/subscriptions.zh-CN";
 import type { jbotsMessages as english } from "./en-US";
 
 export const jbotsMessages: Record<keyof typeof english, string> = {
+  ...editorMessages,
+  ...capsuleMessages,
+  ...subscriptionMessages,
+  "jbots.usage.unsupported": "当前电脑不支持订阅查询。",
+  "jbots.usage.unavailable": "无法读取订阅，请检查连接与查看权限。",
   "devices.phoneKind": "手机",
   "devices.tabletKind": "平板",
   "devices.mobileKind": "移动设备",
@@ -60,4 +68,6 @@ export const jbotsMessages: Record<keyof typeof english, string> = {
   "controller.nasNoRoute": "在线 · 无可用路由",
   "controller.nasExpired": "授权已失效。请先退出登录，再重新绑定这台手机。",
   "controller.nasSwitch": "切换电脑",
+  "jbots.toolbar.handle": "拖动工具栏",
+  "jbots.toolbar.compactMenu": "工具菜单",
 };

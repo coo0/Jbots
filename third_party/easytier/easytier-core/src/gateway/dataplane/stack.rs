@@ -92,13 +92,16 @@ impl SmoltcpPlane {
                     .to_string()
                     .parse()
                     .expect("validated IPv4 address")],
+                // OpenBitFun: 256 KiB TCP buffers and 512 KiB / 512-packet UDP buffers
+                // give WAN BDP and video keyframe burst headroom for real-time remote
+                // desktop streams (KCP over Link UDP and WebView TCP) over high-RTT P2P links.
                 Some(BufferSize {
-                    tcp_rx_size: 1024 * 128,
-                    tcp_tx_size: 1024 * 128,
-                    udp_rx_size: 1024 * 128,
-                    udp_tx_size: 1024 * 128,
-                    udp_rx_meta_size: 128,
-                    udp_tx_meta_size: 128,
+                    tcp_rx_size: 1024 * 256,
+                    tcp_tx_size: 1024 * 256,
+                    udp_rx_size: 1024 * 512,
+                    udp_tx_size: 1024 * 512,
+                    udp_rx_meta_size: 512,
+                    udp_tx_meta_size: 512,
                 }),
             ),
         );

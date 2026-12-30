@@ -28,6 +28,7 @@ use openbitfun_core::agentic::deep_review::history::{
 use openbitfun_core::agentic::persistence::{
     PersistedSessionTurnPage, SessionBranchResult, SessionMetadataPage,
 };
+use openbitfun_core::agentic::session::html_export::{ExportOperation, ExportResponse};
 use openbitfun_core::agentic::session::SessionViewRestoreTiming;
 use openbitfun_core::product_runtime::{CoreAgentRuntimeCompatibility, CoreProductAgentRuntime};
 #[cfg(test)]
@@ -75,8 +76,6 @@ pub(crate) enum DesktopSessionApplicationError {
     Core(String),
     #[error("{0}")]
     Runtime(String),
-    #[error("{0}")]
-    RestoreBeforeRename(String),
     #[error("outcome_unknown: {0}")]
     OutcomeUnknown(String),
     #[error("session_in_use: {0}")]
@@ -209,10 +208,17 @@ impl DesktopSessionScopeResolver {
         }
         .map_err(desktop_core_session_error)?;
         use openbitfun_runtime_ports::SessionStorePort;
-        let storage = openbitfun_core::agentic::session::CoreSessionStorePort::default()
-            .resolve_workspace_storage(&workspace.id)
-            .await
-            .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?;
+        // Resolve storage through the same catalog this resolver uses, so the
+        // scope never depends on the process-wide registered service.
+        let storage = openbitfun_core::agentic::session::CoreSessionStorePort::new(
+            self.workspace_service.path_manager().clone(),
+            openbitfun_core::service::workspace::WorkspaceServiceSource::Provided(
+                self.workspace_service.clone(),
+            ),
+        )
+        .resolve_workspace_storage(&workspace.id)
+        .await
+        .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?;
         let remote =
             workspace.workspace_kind == openbitfun_core::service::workspace::WorkspaceKind::Remote;
         let remote_connection_id = if remote {
@@ -619,6 +625,20 @@ impl DesktopSessionApplication {
             .collect())
     }
 
+    pub(crate) async fn render_session_html(
+        &self,
+        request: DesktopSessionScopeRequest,
+        session_id: &str,
+        operation: ExportOperation,
+    ) -> DesktopSessionApplicationResult<ExportResponse> {
+        let scope = self.resolved_scope(request).await?;
+        self.ensure_runtime_ownership(&scope)?;
+        self.compatibility
+            .render_persisted_session_html(&self.storage_path(&scope), session_id, operation)
+            .await
+            .map_err(desktop_core_session_error)
+    }
+
     pub(crate) async fn render_session_markdown(
         &self,
         request: DesktopSessionScopeRequest,
@@ -767,7 +787,7 @@ impl DesktopSessionApplication {
         &self,
         request: DesktopSessionScopeRequest,
         incoming: SessionMetadata,
-        fields: Vec<UiSessionMetadataField>,
+        mut fields: Vec<UiSessionMetadataField>,
     ) -> DesktopSessionApplicationResult<()> {
         if fields.is_empty() {
             return Err(DesktopSessionApplicationError::Validation(
@@ -776,12 +796,25 @@ impl DesktopSessionApplication {
         }
         let scope = self.resolved_scope(request).await?;
         self.ensure_runtime_ownership(&scope)?;
-        let storage_path = self.storage_path(&scope);
-        let session_id = incoming.session_id.clone();
+        let session_id = &incoming.session_id;
+        if fields.contains(&UiSessionMetadataField::SessionName) {
+            self.rename_in_scope(&scope, session_id, &incoming.session_name)
+                .await?;
+            fields.retain(|field| *field != UiSessionMetadataField::SessionName);
+            if fields.is_empty() {
+                return Ok(());
+            }
+        }
+        // A combined patch still commits the remaining UI fields separately.
+        // The merge never writes the name, even for a stale client snapshot.
         self.compatibility
-            .update_persisted_session_metadata(&storage_path, &session_id, |current| {
-                merge_ui_owned_session_metadata(current, &incoming, &fields);
-            })
+            .update_persisted_session_metadata(
+                &scope.effective_storage_path,
+                session_id,
+                |current| {
+                    merge_ui_owned_session_metadata(current, &incoming, &fields);
+                },
+            )
             .await
             .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?;
         Ok(())
@@ -917,41 +950,36 @@ impl DesktopSessionApplication {
         .await
     }
 
+    async fn rename_in_scope(
+        &self,
+        scope: &ResolvedDesktopSessionScope,
+        session_id: &str,
+        title: &str,
+    ) -> DesktopSessionApplicationResult<()> {
+        self.agent_runtime
+            .rename_session(AgentSessionRenameRequest {
+                workspace_id: Some(scope.workspace_id.clone()),
+                workspace_path: String::new(),
+                session_id: session_id.to_owned(),
+                session_name: title.to_owned(),
+                remote_connection_id: scope.remote_connection_id.clone(),
+                remote_ssh_host: scope.resolved_remote_ssh_host.clone(),
+            })
+            .await
+            .map_err(desktop_runtime_session_error)
+    }
+
     pub(crate) async fn rename_session(
         &self,
         request: Option<DesktopSessionScopeRequest>,
         session_id: String,
         title: String,
     ) -> DesktopSessionApplicationResult<String> {
-        let normalized_title = title.trim().to_string();
         if let Some(request) = request {
             let scope = self.resolved_scope(request).await?;
             self.ensure_runtime_ownership(&scope)?;
-            if !self
-                .compatibility
-                .is_session_loaded_in_memory(&session_id)
-                .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?
-            {
-                let storage_path = self.storage_path(&scope);
-                self.compatibility
-                    .restore_session_from_storage_path(&storage_path, &session_id, false)
-                    .await
-                    .map_err(|error| {
-                        DesktopSessionApplicationError::RestoreBeforeRename(error.to_string())
-                    })?;
-            }
-            self.agent_runtime
-                .rename_session(AgentSessionRenameRequest {
-                    workspace_id: Some(scope.workspace_id.clone()),
-                    workspace_path: String::new(),
-                    session_id: session_id.clone(),
-                    session_name: title,
-                    remote_connection_id: scope.remote_connection_id,
-                    remote_ssh_host: scope.resolved_remote_ssh_host,
-                })
-                .await
-                .map_err(desktop_runtime_session_error)?;
-            return Ok(normalized_title);
+            self.rename_in_scope(&scope, &session_id, &title).await?;
+            return Ok(title.trim().to_owned());
         }
 
         if !self
@@ -1353,15 +1381,6 @@ fn merge_ui_owned_session_metadata(
     incoming: &SessionMetadata,
     fields: &[UiSessionMetadataField],
 ) {
-    if fields.contains(&UiSessionMetadataField::SessionName) {
-        if current.session_name != incoming.session_name
-            && !fields.contains(&UiSessionMetadataField::TitleMetadata)
-            && openbitfun_services_core::session::naming::is_default_title(current)
-        {
-            openbitfun_services_core::session::naming::clear_default_title(current, true);
-        }
-        current.session_name = incoming.session_name.clone();
-    }
     if fields.contains(&UiSessionMetadataField::Tags) {
         current.tags = incoming.tags.clone();
     }
@@ -1392,9 +1411,26 @@ mod tests {
         AgentSessionWorkspaceBinding, AgentSessionWorkspaceRequest, AgentSubmissionPort,
         AgentSubmissionRequest, AgentSubmissionResult, PortError, PortErrorKind, PortResult,
     };
+    use openbitfun_core::agentic::coordination::{ConversationCoordinator, DialogScheduler};
+    use openbitfun_core::agentic::core::SessionConfig;
+    use openbitfun_core::agentic::events::{
+        AgenticEvent, EventQueue, EventQueueConfig, EventRouter,
+    };
+    use openbitfun_core::agentic::execution::{
+        ExecutionEngine, ExecutionEngineConfig, RoundExecutor, StreamProcessor,
+    };
+    use openbitfun_core::agentic::persistence::PersistenceManager;
+    use openbitfun_core::agentic::session::{
+        ContextCompressor, CoreSessionStorePort, SessionContextStore, SessionManager,
+        SessionManagerConfig,
+    };
+    use openbitfun_core::agentic::tools::{registry::ToolRegistry, ToolPipeline, ToolStateManager};
+    use openbitfun_core::runtime_ownership::CoreRuntimeOwnership;
     use openbitfun_core::service::session::{
         SessionContextUsage, SessionContextUsageSource, SessionKind, SessionMemoryMode,
     };
+    use openbitfun_core::service::token_usage::TokenUsageService;
+    use openbitfun_core::service::workspace::{WorkspaceService, WorkspaceServiceSource};
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -1894,7 +1930,7 @@ mod tests {
             ],
         );
 
-        assert_eq!(current.session_name, "Renamed");
+        assert_eq!(current.session_name, "Current");
         assert_eq!(current.agent_type, "plan");
         assert_eq!(current.model_name, "model-a");
         assert_eq!(current.memory_mode, SessionMemoryMode::Polluted);
@@ -1919,7 +1955,7 @@ mod tests {
     }
 
     #[test]
-    fn ui_metadata_field_mask_keeps_independent_writers_isolated() {
+    fn ui_metadata_merge_leaves_titles_to_the_runtime_and_isolates_other_writers() {
         let mut current = SessionMetadata::new(
             "session".to_string(),
             "Current".to_string(),
@@ -1938,7 +1974,7 @@ mod tests {
             &stale_general_update,
             &[UiSessionMetadataField::SessionName],
         );
-        assert_eq!(current.session_name, "Renamed");
+        assert_eq!(current.session_name, "Current");
         assert_eq!(
             current.review_action_state,
             Some(json!({ "phase": "review_completed" }))
@@ -1961,5 +1997,518 @@ mod tests {
         );
         assert_eq!(current.unread_completion.as_deref(), Some("completed"));
         assert_eq!(current.needs_user_attention.as_deref(), Some("ask_user"));
+    }
+
+    /// The product home is derived from the parent of the isolated user root.
+    /// Keep both the catalog and workspace inside the test's temporary directory.
+    async fn isolated_session_runtime_application(
+        root: &Path,
+    ) -> (
+        DesktopSessionApplication,
+        Arc<ConversationCoordinator>,
+        Arc<SessionManager>,
+        Arc<EventQueue>,
+        Arc<WorkspaceService>,
+    ) {
+        let user_root = root.join("user-root");
+        std::fs::create_dir_all(&user_root).expect("isolated user root");
+        let workspace_service =
+            Arc::new(WorkspaceService::new_isolated_for_tests(user_root.clone()).await);
+        assert_eq!(
+            workspace_service.path_manager().user_root_dir(),
+            user_root.as_path(),
+            "session application tests must run against an isolated workspace catalog"
+        );
+        let paths = workspace_service.path_manager().clone();
+
+        let persistence_manager =
+            Arc::new(PersistenceManager::new(paths.clone()).expect("persistence manager"));
+        let storage = CoreSessionStorePort::new(
+            paths.clone(),
+            WorkspaceServiceSource::Provided(workspace_service.clone()),
+        );
+        let sessions = Arc::new(SessionManager::with_storage(
+            Arc::new(SessionContextStore::new()),
+            persistence_manager.clone(),
+            // `Duration::MAX` keeps SDK hosts attached until explicit unload and
+            // disables the idle-eviction background task; the auto-save interval
+            // never fires inside a short test.
+            SessionManagerConfig {
+                session_idle_timeout: std::time::Duration::MAX,
+                ..Default::default()
+            },
+            storage,
+            persistence_manager,
+        ));
+        let events = Arc::new(EventQueue::new(EventQueueConfig::default()));
+        let tools = Arc::new(ToolPipeline::new(
+            Arc::new(RwLock::new(ToolRegistry::new())),
+            Arc::new(ToolStateManager::new(events.clone())),
+            None,
+        ));
+        let engine = Arc::new(ExecutionEngine::new(
+            Arc::new(RoundExecutor::new(
+                Arc::new(StreamProcessor::new(events.clone())),
+                events.clone(),
+                tools.clone(),
+            )),
+            events.clone(),
+            sessions.clone(),
+            Arc::new(ContextCompressor::new()),
+            ExecutionEngineConfig::default(),
+        ));
+        let coordinator = Arc::new(ConversationCoordinator::new(
+            sessions.clone(),
+            engine,
+            tools,
+            events.clone(),
+            Arc::new(EventRouter::new()),
+            Arc::new(CoreRuntimeOwnership::embedded(
+                &paths,
+                "desktop-session-application-tests",
+            )),
+        ));
+        let scheduler = DialogScheduler::new(coordinator.clone(), sessions.clone());
+        let token_usage_service = Arc::new(
+            TokenUsageService::new(paths)
+                .await
+                .expect("token usage service"),
+        );
+        let application = DesktopSessionApplication::build(
+            coordinator.clone(),
+            scheduler,
+            token_usage_service,
+            workspace_service.clone(),
+            Arc::new(RwLock::new(None)),
+            Arc::new(RecordingHostEffects {
+                events: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(SessionEventJournal::new()),
+        )
+        .expect("desktop session application");
+        (
+            application,
+            coordinator,
+            sessions,
+            events,
+            workspace_service,
+        )
+    }
+
+    /// Registers a fresh local workspace record under the test's isolated
+    /// catalog and returns its canonical root plus workspace id, the same
+    /// facts the desktop scope resolver consumes.
+    async fn isolated_workspace_fixture(
+        service: &WorkspaceService,
+        test_name: &str,
+    ) -> (PathBuf, String) {
+        let workspace_path = service.path_manager().user_root_dir().join(test_name);
+        std::fs::create_dir_all(&workspace_path).expect("workspace directory");
+        let workspace_path = std::fs::canonicalize(&workspace_path).expect("canonical workspace");
+        let record = service
+            .register_local_workspace_record(workspace_path.clone())
+            .await
+            .expect("workspace record");
+        (workspace_path, record.id)
+    }
+
+    async fn create_isolated_session(
+        coordinator: &ConversationCoordinator,
+        workspace_path: &Path,
+        session_name: &str,
+    ) -> String {
+        let session = coordinator
+            .create_session(
+                session_name.to_string(),
+                "Standard".to_string(),
+                SessionConfig {
+                    workspace_path: Some(workspace_path.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("session creation");
+        session.session_id
+    }
+
+    fn isolated_scope_request(
+        workspace_id: &str,
+        workspace_path: &Path,
+    ) -> DesktopSessionScopeRequest {
+        DesktopSessionScopeRequest {
+            workspace_id: Some(workspace_id.to_string()),
+            workspace_path: workspace_path.to_string_lossy().into_owned(),
+            remote_connection_id: None,
+            remote_ssh_host: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn both_rename_commands_preserve_projected_acp_sessions_and_history() {
+        use openbitfun_core::service::session::{TurnStatus, UserMessageData};
+        use openbitfun_services_core::session::SessionStorageLayout;
+
+        let root = tempfile::tempdir().unwrap();
+        let (app, _, sessions, events, service) =
+            isolated_session_runtime_application(root.path()).await;
+        let (workspace, workspace_id) = isolated_workspace_fixture(&service, "acp").await;
+        let request = isolated_scope_request(&workspace_id, &workspace);
+        let storage = app
+            .resolved_scope(request.clone())
+            .await
+            .unwrap()
+            .effective_storage_path;
+        let layout = SessionStorageLayout::new(&storage);
+        let persistence = PersistenceManager::new(service.path_manager().clone()).unwrap();
+        let id = "acp_dsh_projected";
+        let mut record = SessionMetadata::new(
+            id.into(),
+            "Original".into(),
+            "acp:dsh".into(),
+            "primary".into(),
+        );
+        record.workspace_id = Some(workspace_id);
+        record.workspace_path = Some(workspace.to_string_lossy().into_owned());
+        record.custom_metadata = Some(json!({
+            (SESSION_PROVIDER_METADATA_KEY): SESSION_PROVIDER_ACP,
+            "acpClientId": "dsh", "acpRemoteSessionId": "external-1",
+            "titleSource": "i18n", "titleKey": "flow-chat:session.new"
+        }));
+        persistence
+            .save_session_metadata(&storage, &record)
+            .await
+            .unwrap();
+        let mut turn = DialogTurnData::new(
+            "turn-0".into(),
+            0,
+            id.into(),
+            UserMessageData {
+                id: "user-0".into(),
+                content: "hello".into(),
+                timestamp: 1,
+                metadata: None,
+            },
+        );
+        turn.agent_type = Some(record.agent_type.clone());
+        turn.status = TurnStatus::Completed;
+        turn.end_time = Some(turn.start_time + 1);
+        app.save_session_turn(request.clone(), &turn).await.unwrap();
+        let history = std::fs::read(layout.turn_path(id, 0)).unwrap();
+
+        for (via_metadata, name) in [(false, "Direct"), (true, "Legacy")] {
+            if !via_metadata {
+                let title = app
+                    .rename_session(Some(request.clone()), id.into(), " Direct ".into())
+                    .await
+                    .unwrap();
+                assert_eq!(title, name);
+            } else {
+                // The provider and agent in a legacy catalog payload may be stale.
+                let mut patch = SessionMetadata::new(
+                    id.into(),
+                    name.into(),
+                    "Standard".into(),
+                    "primary".into(),
+                );
+                patch.tags = vec!["keep".into()];
+                app.save_ui_metadata(
+                    request.clone(),
+                    patch,
+                    vec![
+                        UiSessionMetadataField::SessionName,
+                        UiSessionMetadataField::Tags,
+                    ],
+                )
+                .await
+                .unwrap();
+            }
+            let saved = persistence
+                .load_session_metadata(&storage, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.session_name, name);
+            assert_eq!(saved.agent_type, "acp:dsh");
+            assert_eq!(saved.turn_count, 1);
+            if via_metadata {
+                assert_eq!(saved.tags, ["keep"]);
+            }
+            let custom = saved.custom_metadata.unwrap();
+            assert_eq!(custom[SESSION_PROVIDER_METADATA_KEY], SESSION_PROVIDER_ACP);
+            assert_eq!(custom["acpClientId"], "dsh");
+            assert_eq!(custom["acpRemoteSessionId"], "external-1");
+            assert_eq!(custom["titleUserEdited"], true);
+            assert_eq!(custom["titleSource"], "text");
+            assert!(custom.get("titleKey").is_none());
+            assert!(sessions.get_session(id).is_none());
+            assert!(!layout.state_path(id).exists());
+            assert_eq!(std::fs::read(layout.turn_path(id, 0)).unwrap(), history);
+            let batch = events.dequeue_batch(10).await;
+            assert_eq!(
+                batch
+                    .iter()
+                    .filter(|e| matches!(&e.event,
+                        AgenticEvent::SessionTitleGenerated {session_id, title, method}
+                        if session_id == id && title == name && method == "manual"
+                    ))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_rename_checks_binding_and_keeps_unloaded_native_sessions_unloaded() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, coordinator, sessions, _, service) =
+            isolated_session_runtime_application(root.path()).await;
+        let (workspace, wid) = isolated_workspace_fixture(&service, "native").await;
+        let (other, other_id) = isolated_workspace_fixture(&service, "other").await;
+        let request = isolated_scope_request(&wid, &workspace);
+        let storage = app
+            .resolved_scope(request.clone())
+            .await
+            .unwrap()
+            .effective_storage_path;
+        let id = create_isolated_session(&coordinator, &workspace, "Original").await;
+        app.rename_session(Some(request.clone()), id.clone(), "First".into())
+            .await
+            .unwrap();
+        assert_eq!(sessions.get_session(&id).unwrap().session_name, "First");
+        assert!(app
+            .compatibility
+            .unload_persisted_session(&id)
+            .await
+            .unwrap());
+        // A wrong workspace must fail even if it happens to contain the same ID.
+        let wrong = isolated_scope_request(&other_id, &other);
+        let other_storage = app
+            .resolved_scope(wrong.clone())
+            .await
+            .unwrap()
+            .effective_storage_path;
+        let persistence = PersistenceManager::new(service.path_manager().clone()).unwrap();
+        let duplicate = SessionMetadata::new(
+            id.clone(),
+            "Other".into(),
+            "Standard".into(),
+            "primary".into(),
+        );
+        persistence
+            .save_session_metadata(&other_storage, &duplicate)
+            .await
+            .unwrap();
+        for (scope, title) in [
+            (None, "Unscoped"),
+            (Some(wrong), "Wrong workspace"),
+            (Some(request.clone()), "  "),
+        ] {
+            assert!(app
+                .rename_session(scope, id.clone(), title.into())
+                .await
+                .is_err());
+        }
+        let read = || {
+            app.compatibility
+                .load_persisted_session_metadata(&storage, &id)
+        };
+        assert_eq!(read().await.unwrap().unwrap().session_name, "First");
+        app.rename_session(Some(request), id.clone(), "Second".into())
+            .await
+            .unwrap();
+        assert!(sessions.get_session(&id).is_none());
+        assert_eq!(read().await.unwrap().unwrap().session_name, "Second");
+    }
+
+    /// A UI rename through `save_session_metadata(fields: ["sessionName"])`
+    /// must ride the runtime rename path: the persisted metadata AND the
+    /// in-memory Session both carry the new name, with `titleUserEdited`
+    /// provenance (issue #4315).
+    #[tokio::test]
+    async fn ui_session_rename_via_metadata_keeps_memory_and_disk_consistent() {
+        let root = tempfile::tempdir().unwrap();
+        let (application, coordinator, sessions, _events, workspace_service) =
+            isolated_session_runtime_application(root.path()).await;
+        let (workspace_path, workspace_id) =
+            isolated_workspace_fixture(&workspace_service, "ui-rename-consistency").await;
+        let session_id =
+            create_isolated_session(&coordinator, &workspace_path, "Initial name").await;
+
+        let incoming = SessionMetadata::new(
+            session_id.clone(),
+            "Renamed session".to_string(),
+            "Standard".to_string(),
+            "primary".to_string(),
+        );
+        application
+            .save_ui_metadata(
+                isolated_scope_request(&workspace_id, &workspace_path),
+                incoming,
+                vec![UiSessionMetadataField::SessionName],
+            )
+            .await
+            .expect("rename should succeed");
+
+        let in_memory = sessions
+            .get_session(&session_id)
+            .expect("session stays loaded after rename");
+        assert_eq!(in_memory.session_name, "Renamed session");
+
+        let scope = application
+            .resolved_scope(isolated_scope_request(&workspace_id, &workspace_path))
+            .await
+            .expect("scope");
+        let storage_path = application.storage_path(&scope);
+        let metadata = application
+            .compatibility
+            .load_persisted_session_metadata(&storage_path, &session_id)
+            .await
+            .expect("metadata load")
+            .expect("metadata exists");
+        assert_eq!(metadata.session_name, "Renamed session");
+        let custom = metadata.custom_metadata.expect("title provenance");
+        assert_eq!(custom["titleUserEdited"], json!(true));
+        assert_eq!(custom["titleSource"], json!("text"));
+        assert!(custom.get("titleKey").is_none());
+    }
+
+    /// Regression for the revert itself: after the runtime rename, the next
+    /// in-memory re-persist (`update_last_submitted_agent_type` writes the
+    /// whole metadata back from the in-memory Session) must not restore the
+    /// old name on disk.
+    #[tokio::test]
+    async fn repersist_after_ui_rename_does_not_revert_the_persisted_name() {
+        let root = tempfile::tempdir().unwrap();
+        let (application, coordinator, sessions, _events, workspace_service) =
+            isolated_session_runtime_application(root.path()).await;
+        let (workspace_path, workspace_id) =
+            isolated_workspace_fixture(&workspace_service, "rename-repersist").await;
+        let session_id =
+            create_isolated_session(&coordinator, &workspace_path, "Initial name").await;
+
+        application
+            .save_ui_metadata(
+                isolated_scope_request(&workspace_id, &workspace_path),
+                SessionMetadata::new(
+                    session_id.clone(),
+                    "Renamed session".to_string(),
+                    "Standard".to_string(),
+                    "primary".to_string(),
+                ),
+                vec![UiSessionMetadataField::SessionName],
+            )
+            .await
+            .expect("rename should succeed");
+
+        sessions
+            .update_last_submitted_agent_type(&session_id, "Standard")
+            .await
+            .expect("re-persist should succeed");
+
+        let scope = application
+            .resolved_scope(isolated_scope_request(&workspace_id, &workspace_path))
+            .await
+            .expect("scope");
+        let storage_path = application.storage_path(&scope);
+        let metadata = application
+            .compatibility
+            .load_persisted_session_metadata(&storage_path, &session_id)
+            .await
+            .expect("metadata load")
+            .expect("metadata exists");
+        assert_eq!(
+            metadata.session_name, "Renamed session",
+            "the in-memory re-persist must not revert the persisted rename"
+        );
+    }
+
+    /// Combined and pure merges keep their existing behavior: `[SessionName,
+    /// Tags]` renames through the runtime path and still merges Tags through
+    /// the persisted-metadata merge; a Tags-only request never touches the
+    /// session name.
+    #[tokio::test]
+    async fn ui_metadata_merge_with_rename_keeps_other_ui_owned_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let (application, coordinator, sessions, _events, workspace_service) =
+            isolated_session_runtime_application(root.path()).await;
+        let (workspace_path, workspace_id) =
+            isolated_workspace_fixture(&workspace_service, "rename-with-tags").await;
+        let session_id =
+            create_isolated_session(&coordinator, &workspace_path, "Initial name").await;
+
+        let mut rename_with_tags = SessionMetadata::new(
+            session_id.clone(),
+            "Renamed session".to_string(),
+            "Standard".to_string(),
+            "primary".to_string(),
+        );
+        rename_with_tags.tags = vec!["alpha".to_string(), "beta".to_string()];
+        application
+            .save_ui_metadata(
+                isolated_scope_request(&workspace_id, &workspace_path),
+                rename_with_tags,
+                vec![
+                    UiSessionMetadataField::SessionName,
+                    UiSessionMetadataField::Tags,
+                ],
+            )
+            .await
+            .expect("rename with tags should succeed");
+
+        assert_eq!(
+            sessions
+                .get_session(&session_id)
+                .expect("session stays loaded")
+                .session_name,
+            "Renamed session"
+        );
+        let scope = application
+            .resolved_scope(isolated_scope_request(&workspace_id, &workspace_path))
+            .await
+            .expect("scope");
+        let storage_path = application.storage_path(&scope);
+        let metadata = application
+            .compatibility
+            .load_persisted_session_metadata(&storage_path, &session_id)
+            .await
+            .expect("metadata load")
+            .expect("metadata exists");
+        assert_eq!(metadata.session_name, "Renamed session");
+        assert_eq!(metadata.tags, vec!["alpha".to_string(), "beta".to_string()]);
+
+        let mut tags_only = SessionMetadata::new(
+            session_id.clone(),
+            "Stale name from the client".to_string(),
+            "Standard".to_string(),
+            "primary".to_string(),
+        );
+        tags_only.tags = vec!["gamma".to_string()];
+        application
+            .save_ui_metadata(
+                isolated_scope_request(&workspace_id, &workspace_path),
+                tags_only,
+                vec![UiSessionMetadataField::Tags],
+            )
+            .await
+            .expect("tags-only merge should succeed");
+
+        let metadata = application
+            .compatibility
+            .load_persisted_session_metadata(&storage_path, &session_id)
+            .await
+            .expect("metadata load")
+            .expect("metadata exists");
+        assert_eq!(metadata.tags, vec!["gamma".to_string()]);
+        assert_eq!(
+            metadata.session_name, "Renamed session",
+            "a non-name merge must not carry the stale client-side name"
+        );
+        assert_eq!(
+            sessions
+                .get_session(&session_id)
+                .expect("session stays loaded")
+                .session_name,
+            "Renamed session"
+        );
     }
 }

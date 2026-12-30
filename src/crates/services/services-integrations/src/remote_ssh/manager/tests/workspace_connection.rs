@@ -8,7 +8,6 @@ struct UnpublishedSessionTestServer {
     release: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
-#[async_trait]
 impl russh::server::Handler for UnpublishedSessionTestServer {
     type Error = russh::Error;
 
@@ -23,14 +22,16 @@ impl russh::server::Handler for UnpublishedSessionTestServer {
     async fn channel_open_session(
         &mut self,
         _channel: russh::Channel<russh::server::Msg>,
+        reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         self.opens += 1;
         if self.delayed_open == Some(self.opens) {
             let _ = self.requested.take().unwrap().send(());
             let _ = self.release.take().unwrap().await;
         }
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     async fn channel_open_direct_tcpip(
@@ -40,14 +41,16 @@ impl russh::server::Handler for UnpublishedSessionTestServer {
         port: u32,
         _originator_host: &str,
         _originator_port: u32,
+        reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         let mut socket = tokio::net::TcpStream::connect((host, port as u16)).await?;
         tokio::spawn(async move {
             let mut stream = channel.into_stream();
             let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
         });
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     async fn exec_request(
@@ -56,14 +59,11 @@ impl russh::server::Handler for UnpublishedSessionTestServer {
         _command: &[u8],
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
-        session.channel_success(channel);
-        session.data(
-            channel,
-            russh::CryptoVec::from_slice(b"Linux\nfixture\n/workspace\n"),
-        );
-        session.exit_status_request(channel, 0);
-        session.eof(channel);
-        session.close(channel);
+        session.channel_success(channel)?;
+        session.data(channel, "Linux\nfixture\n/workspace\n")?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
         Ok(())
     }
 }
@@ -85,12 +85,12 @@ async fn unpublished_session_fixture(
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let key = KeyPair::generate_ed25519().unwrap();
+    let server_config = crate::remote_ssh::test_ssh_server_config();
     manager
         .add_known_host(
             "127.0.0.1".into(),
             address.port(),
-            &key.clone_public_key().unwrap(),
+            server_config.keys[0].public_key(),
         )
         .await
         .unwrap();
@@ -105,10 +105,7 @@ async fn unpublished_session_fixture(
             requested: Some(requested_tx),
             release: Some(release_rx),
         };
-        let config = Arc::new(russh::server::Config {
-            keys: vec![key],
-            ..Default::default()
-        });
+        let config = Arc::new(server_config);
         let session = russh::server::run_stream(config, server_stream, handler)
             .await
             .unwrap();

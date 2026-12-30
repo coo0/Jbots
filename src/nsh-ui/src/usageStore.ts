@@ -11,6 +11,7 @@ import { localTimeZone, readUsageActivity, USAGE_ACTIVITY_COMMAND, USAGE_ACTIVIT
 export interface UsageEntry {
   key: string;
   name: string;
+  modelName?: string;
   providerName: string | null;
   requests: number;
   tokens: number;
@@ -100,14 +101,20 @@ function optionalNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function clampHitRate(value: number | null): number | null {
+  if (value === null) return null;
+  return Math.min(1, Math.max(0, value));
+}
+
 function readEntry(record: Record<string, unknown>): UsageEntry {
   return {
     key: String(record.key ?? ""),
     name: String(record.name ?? record.key ?? ""),
+    modelName: typeof record.modelName === "string" ? record.modelName : undefined,
     providerName: typeof record.providerName === "string" ? record.providerName : null,
     requests: number(record.requests),
     tokens: number(record.tokens),
-    cacheHitRate: optionalNumber(record.cacheHitRate),
+    cacheHitRate: clampHitRate(optionalNumber(record.cacheHitRate)),
   };
 }
 
@@ -275,5 +282,5 @@ export function usageVisibleRows(): {
 /** The overall cache hit rate, or `null` when no request reported telemetry. */
 export function usageCacheHitRate(totals: UsageTotals): number | null {
   if (totals.cacheReportedInputTokens <= 0) return null;
-  return totals.cachedTokens / totals.cacheReportedInputTokens;
+  return clampHitRate(totals.cachedTokens / totals.cacheReportedInputTokens);
 }

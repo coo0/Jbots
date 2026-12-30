@@ -17,7 +17,9 @@ use crate::host::{HostHandle, NativeHost, NativeHostInfo};
 use crate::{crash_diagnostics, logging, BackendCore};
 
 fn native_platform() -> &'static str {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_env = "ohos") {
+        "harmonyos"
+    } else if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "windows") {
         "windows"
@@ -42,6 +44,16 @@ pub fn create_native_host() -> Arc<NativeHost> {
 /// multi-thread Tokio runtime; returns the protocol endpoint once every
 /// startup step has run, or the fatal startup error.
 pub async fn start_native_backend(host: Arc<NativeHost>) -> Result<BackendService, String> {
+    // The HAP has a private tempDir. Configure tempfile before bootstrap so
+    // MiniApp IPC, document renderers and staged imports share that sandbox.
+    #[cfg(target_env = "ohos")]
+    if let Some(dirs) = openbitfun_services_core::ohos::DIRECTORIES.get() {
+        if let Err(existing) = tempfile::env::override_temp_dir(&dirs.temp) {
+            if existing != dirs.temp {
+                return Err("The desktop backend has a different temporary directory".into());
+            }
+        }
+    }
     let BackendCore {
         startup_started,
         startup_timings,
@@ -166,6 +178,8 @@ pub async fn start_native_backend(host: Arc<NativeHost>) -> Result<BackendServic
 /// processes, marks a clean exit and closes the event stream.
 pub async fn shutdown_native_backend(service: &BackendService, reason: &'static str) {
     crate::api::html_preview_api::release_all_previews();
+    // Keep the admission gate closed until the fleet and OBP listeners stop.
+    let _desktop = crate::api::remote_desktop_api::stop_desktop_sessions(false).await;
     crate::miniapp_desktop::deck_render::shutdown().await;
     let host = service.host();
     if let Some(controller) = host.try_state::<Arc<crate::external_control::DesktopController>>() {

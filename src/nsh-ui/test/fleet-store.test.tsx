@@ -6,6 +6,9 @@
 
 import { expect, test } from "nsh/test";
 import type { BackendConnection, BackendEvent } from "../src/backendConnection";
+import { appliedWorkspaceSort, setWorkspaceSort } from "../src/state";
+import { deviceMenuItems } from "../src/deviceActions";
+import { deviceTree } from "../src/deviceTree";
 import { installBackendConnection } from "../src/bridge";
 import {
   fleetDevices,
@@ -21,6 +24,7 @@ import {
   refreshFleetPrompts,
   resetFleetStore,
   startFleetStore,
+  workspaceSort,
 } from "../src/fleetStore";
 import type { FleetHelloAnswer, FleetNavigator } from "../src/fleetTypes";
 import { fleetDeviceRow, fleetSessionRow } from "./support";
@@ -77,6 +81,100 @@ function view(revision: number, devices: FleetNavigator["devices"], full = true,
 function navigatorReads(entry: ScriptedEntry) {
   return entry.requests.filter(item => item.command === "fleet_navigator").map(item => item.request);
 }
+
+const sortable = { hostCapabilities: ["workspace_sort_v1"] };
+
+test("changing workspace order requests a full view and keeps the order on deltas", async () => {
+  const entry = scriptedEntry(ENTRY, command =>
+    command === "fleet_navigator" ? view(1, [device("dev-a", "Studio", [], sortable)]) : null);
+  installBackendConnection(entry);
+  await entry.ready();
+  resetFleetStore();
+  await refreshFleetNavigator({ full: true });
+  entry.requests.length = 0;
+  setWorkspaceSort("createdDesc");
+  await tick();
+  await refreshFleetNavigator();
+  setWorkspaceSort("recent");
+  await tick();
+  expect(navigatorReads(entry)).toEqual([
+    { workspaceSort: "createdDesc" },
+    { sinceRevision: 1, workspaceSort: "createdDesc" },
+    {},
+  ]);
+});
+
+test("the entry negotiates sorting for every device and preserves a saved preference across upgrades", async () => {
+  let upgraded = false;
+  const entry = scriptedEntry(ENTRY, command =>
+    command === "fleet_navigator" ? view(1, [
+      device("dev-a", "Studio", [], upgraded ? sortable : { hostCapabilities: null }),
+      device("dev-b", "Builder", [], upgraded ? {} : sortable),
+    ]) : null);
+  installBackendConnection(entry);
+  await entry.ready();
+  resetFleetStore();
+  workspaceSort.set("nameAsc");
+  await refreshFleetNavigator({ full: true });
+  const menu = () => deviceMenuItems(deviceTree()[1]!);
+  expect(menu().find(item => item.id === "workspace-sort")?.disabled).toBe(true);
+  expect(menu().find(item => item.id === "workspace-sort")?.submenu).toBe(undefined);
+  setWorkspaceSort("nameDesc");
+  expect(workspaceSort()).toBe("nameAsc");
+  expect(navigatorReads(entry).every(request => request.workspaceSort === undefined)).toBe(true);
+  entry.requests.length = 0;
+  upgraded = true;
+  await refreshFleetNavigator({ full: true });
+  expect(navigatorReads(entry)).toEqual([{}, { workspaceSort: "nameAsc" }]);
+  expect(menu().find(item => item.id === "workspace-sort")?.submenu?.find(item => item.id === "workspace-sort-nameAsc")?.active).toBe(true);
+
+  // A replacement entry can have the same revision but a different capability set.
+  const legacy = scriptedEntry({ ...ENTRY, deviceId: "dev-b" }, command =>
+    command === "fleet_navigator" ? view(1, [device("dev-b", "Builder", [])]) : null);
+  installBackendConnection(legacy);
+  await legacy.ready();
+  await refreshFleetNavigator();
+  expect(navigatorReads(legacy)).toEqual([{}]);
+  expect(appliedWorkspaceSort()).toBe(null);
+  expect(workspaceSort()).toBe("nameAsc");
+  workspaceSort.set("recent");
+});
+
+test("after a failed sort change the next index hint replaces every device before resuming deltas", async () => {
+  const row = (id: string, sorted: boolean) => device(id, id, [], {
+    ...sortable,
+    workspaces: (sorted ? ["A", "Z"] : ["Z", "A"]).map(name =>
+      ({ workspaceId: name, deviceId: id, name, rootPath: "/" + name, sessions: [] })),
+  });
+  let fail = true;
+  const entry = scriptedEntry(ENTRY, (command, request) => {
+    if (command !== "fleet_navigator") return null;
+    if (!request.workspaceSort) return view(1, [row("dev-a", false), row("dev-b", false)]);
+    if (fail) throw new Error("simulated timeout");
+    return request.sinceRevision === undefined
+      ? view(2, [row("dev-a", true), row("dev-b", true)])
+      : view(2, [row("dev-a", true)], false);
+  });
+  installBackendConnection(entry);
+  await entry.ready();
+  resetFleetStore();
+  await refreshFleetNavigator({ full: true });
+  entry.requests.length = 0;
+  setWorkspaceSort("nameAsc");
+  await tick();
+  expect(appliedWorkspaceSort()).toBe("recent");
+  fail = false;
+  await refreshFleetNavigator({ minRevision: 2 });
+  expect(fleetDevices().map(d => d.workspaces.map(w => w.name))).toEqual([["A", "Z"], ["A", "Z"]]);
+  expect(appliedWorkspaceSort()).toBe("nameAsc");
+  await refreshFleetNavigator();
+  expect(navigatorReads(entry)).toEqual([
+    { workspaceSort: "nameAsc" },
+    { workspaceSort: "nameAsc" },
+    { workspaceSort: "nameAsc", sinceRevision: 2 },
+  ]);
+  workspaceSort.set("recent");
+});
 
 test("deltas replace changed devices in place and keep the backend's order and totals", async () => {
   // Answers by `sinceRevision`, the way the entry's projection does.

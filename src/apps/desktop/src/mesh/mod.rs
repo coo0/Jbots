@@ -63,6 +63,23 @@ fn nas_retired() -> bool {
     crate::api::account_directory::NasScope::current().is_some_and(|scope| scope.is_retired())
 }
 
+// Link can restart or temporarily lose its routes while the account stays
+// signed in. Remember the owner across that interval so a replacement after
+// the restart cannot inherit the previous controller or clipboard.
+fn desktop_owner_retired(
+    owner: &mut Option<AccountKey>,
+    state: MeshState,
+    account: Option<&AccountKey>,
+) -> bool {
+    if account.is_none() && matches!(state, MeshState::Starting | MeshState::Restarting) {
+        return false;
+    }
+    if owner.as_ref() == account {
+        return false;
+    }
+    std::mem::replace(owner, account.cloned()).is_some()
+}
+
 /// The same-account directory through the signed-in account session.
 struct AccountMeshAuthority {
     account: AccountKey,
@@ -156,7 +173,23 @@ struct DesktopAccountSession {
     last_nas: Mutex<Option<(crate::api::account_directory::NasScope, AccountIdentity)>>,
 }
 
+fn rejection_matches(owner: Option<&AccountKey>, rejected: &AccountIdentity) -> bool {
+    owner.is_some_and(|key| key.user_id == rejected.user_id && key.device_id == rejected.device_id)
+}
+
 impl AccountSession for DesktopAccountSession {
+    fn credentials_rejected<'a>(&'a self, rejected: &'a AccountIdentity) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // A watch receiver can skip a brief Failed state on a fast rejoin.
+            // Retire the lease before this Link generation can be replaced.
+            let Some(runtime) = global() else { return };
+            let current = rejection_matches(runtime.serving.lock().await.as_ref(), rejected);
+            if current {
+                let _desktop = crate::api::remote_desktop_api::retire_account_sessions().await;
+            }
+        })
+    }
+
     fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>> {
         Box::pin(async move {
             use crate::api::account_directory::{confirmed_nas_sign_out, NasScope};
@@ -326,6 +359,11 @@ pub(crate) fn peer_authorized(device_id: &str) -> bool {
 }
 
 impl MeshRuntime {
+    /// Returns the underlying OpenBitFun Link session handle.
+    pub fn link(&self) -> Arc<Link> {
+        Arc::clone(&self.link)
+    }
+
     /// Non-controller backend device IDs currently visible on OpenBitFun Link.
     pub async fn online_peer_ids(&self) -> Vec<String> {
         let targets = match nas_targets().await {
@@ -444,7 +482,11 @@ impl MeshRuntime {
     /// Keeps the OBP mesh listener in step with Link: serving while Link
     /// runs for an account, stopped (with every mesh connection and Peer
     /// Device Mode link) when it stops or the account changes.
-    async fn reconcile_listener(self: &Arc<Self>, status: &MeshStatus) {
+    async fn reconcile_listener(
+        self: &Arc<Self>,
+        status: &MeshStatus,
+        desktop_owner: &mut Option<AccountKey>,
+    ) {
         use crate::api::account_directory::NasScope;
         let scope = NasScope::current();
         let account = if status.state == MeshState::Running {
@@ -462,6 +504,11 @@ impl MeshRuntime {
                     nas_scope: scope.clone(),
                 })
             })
+        } else {
+            None
+        };
+        let _desktop = if desktop_owner_retired(desktop_owner, status.state, account.as_ref()) {
+            Some(crate::api::remote_desktop_api::retire_account_sessions().await)
         } else {
             None
         };
@@ -514,9 +561,10 @@ impl MeshRuntime {
 
     async fn run(self: Arc<Self>) {
         let mut updates = self.link.subscribe();
+        let mut desktop_owner = None;
         loop {
             let status = updates.borrow_and_update().clone();
-            self.reconcile_listener(&status).await;
+            self.reconcile_listener(&status, &mut desktop_owner).await;
             self.publish(status);
             if updates.changed().await.is_err() {
                 break;

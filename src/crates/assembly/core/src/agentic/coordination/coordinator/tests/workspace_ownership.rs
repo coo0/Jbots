@@ -39,10 +39,14 @@ async fn remote_session_metadata_never_falls_back_to_a_local_workspace_binding()
 
     assert!(binding.is_remote());
     assert_eq!(binding.connection_id(), Some("ssh-user@example.test:22"));
+    #[cfg(feature = "remote-workspace")]
+    let build_result =
+        ConversationCoordinator::build_workspace_services_with_remote_manager(&Some(binding), None)
+            .await;
+    #[cfg(not(feature = "remote-workspace"))]
+    let build_result = ConversationCoordinator::build_workspace_services(&Some(binding)).await;
     assert!(
-        ConversationCoordinator::build_workspace_services(&Some(binding))
-            .await
-            .is_err(),
+        build_result.is_err(),
         "a remote binding without a reachable provider must be an error, never local services"
     );
 
@@ -95,10 +99,20 @@ async fn remote_workspace_services_unavailable_is_an_error() {
     .await
     .expect("remote metadata must remain a remote binding");
 
-    // No remote workspace manager is initialized in this test binary, so
-    // the provider cannot be built. The turn must fail with a typed error
-    // that names the connection instead of running the session against
-    // the controller filesystem.
+    // Inject an uninitialized remote manager (and an empty manager without SSH
+    // services) instead of relying on process-global `REMOTE_WORKSPACE_MANAGER`
+    // state, which concurrent `ssh-remote` tests may initialize via
+    // `ensure_saved_connection_services()`. The turn must fail with a typed
+    // error naming the connection instead of running against the controller
+    // filesystem.
+    #[cfg(feature = "remote-workspace")]
+    let error = ConversationCoordinator::build_workspace_services_with_remote_manager(
+        &Some(binding.clone()),
+        None,
+    )
+    .await
+    .expect_err("an unserved remote binding must not yield local services");
+    #[cfg(not(feature = "remote-workspace"))]
     let error = ConversationCoordinator::build_workspace_services(&Some(binding))
         .await
         .expect_err("an unserved remote binding must not yield local services");
@@ -111,6 +125,33 @@ async fn remote_workspace_services_unavailable_is_an_error() {
         message.contains("no local fallback was attempted"),
         "error must state that no fallback happened: {message}"
     );
+    #[cfg(feature = "remote-workspace")]
+    {
+        assert!(
+            message.contains("remote workspace state is not initialized"),
+            "error must report uninitialized remote workspace state: {message}"
+        );
+        let empty_manager = crate::service::remote_ssh::RemoteWorkspaceStateManager::new();
+        let ssh_missing = ConversationCoordinator::build_workspace_services_with_remote_manager(
+            &Some(binding),
+            Some(&empty_manager),
+        )
+        .await
+        .expect_err("a remote manager without SSH services must not yield local services");
+        let ssh_missing_message = ssh_missing.to_string();
+        assert!(
+            ssh_missing_message.contains("ssh-user@example.test:22"),
+            "error must name the connection: {ssh_missing_message}"
+        );
+        assert!(
+            ssh_missing_message.contains("the SSH connection manager is not available"),
+            "error must report missing SSH manager: {ssh_missing_message}"
+        );
+        assert!(
+            ssh_missing_message.contains("no local fallback was attempted"),
+            "error must state that no fallback happened: {ssh_missing_message}"
+        );
+    }
     #[cfg(not(feature = "remote-workspace"))]
     assert!(
         matches!(error, OpenBitFunError::NotImplemented(_)),

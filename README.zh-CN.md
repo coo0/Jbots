@@ -9,8 +9,8 @@
 <h3>持续推进，直到完成。</h3>
 
 <p>
-  <b>快如原生的开源 Agent 工作台。</b><br />
-  轻巧流畅，电脑、手机、浏览器实时同步，走到哪都能接着干。
+  <b>OpenBitFun 是一款面向软件开发的开源 AI 智能体工作台。</b><br />
+  用桌面端或命令行让智能体修改代码、运行测试、审查变更，再从手机或浏览器接着处理同一会话。
 </p>
 
 <p>
@@ -31,6 +31,7 @@
   <a href="https://openbitfun.com/zh"><b>官网</b></a> &nbsp;·&nbsp;
   <a href="https://openbitfun.com/zh/download"><b>下载 2.0</b></a> &nbsp;·&nbsp;
   <a href="https://market.openbitfun.com/miniapp/"><b>Mini App 市场</b></a> &nbsp;·&nbsp;
+  <a href="https://docs.openbitfun.com/zh/"><b>使用文档</b></a> &nbsp;·&nbsp;
   <a href="#加入社区"><b>加入社群</b></a> &nbsp;·&nbsp;
   <a href="./CONTRIBUTING_CN.md"><b>参与共建</b></a>
 </p>
@@ -80,7 +81,7 @@
 
 家里电脑、公司主机、服务器登录即互联。点一下切换设备，文件、终端和会话瞬间就位，操作跟本机一样顺手。
 
-离开工位，用手机、浏览器（[super.openbitfun.com](https://super.openbitfun.com/)）或微信 / 飞书 / Telegram 随时看实时进度、批权限、接着聊；关掉窗口，任务照常在目标电脑跑完。
+离开工位后，可以用手机、[浏览器](https://super.openbitfun.com/)、微信、飞书或 Telegram 查看进度、审批权限。断开手机或浏览器后，任务仍在目标电脑上执行。请让这台电脑保持在线，并持续运行 OpenBitFun 桌面端或 CLI 守护进程。遇到需要审批的操作时，任务会等待你回复。
 
 <div align="center">
   <img src="./png/openbitfun-multi-device.png" alt="多设备切换与手机远程控制" width="100%" />
@@ -90,7 +91,7 @@
 <summary>了解连接方式、远程开发环境与隐私安全</summary>
 
 - **开箱即用**：各端登录同一账号即可自动互联（内置 OpenBitFun Link，同网自动直连、跨网自动穿透），无需自建服务器。详见[连接常见问题](./src/apps/relay-server/FAQ.zh-CN.md)与[自托管指南](./src/apps/relay-server/README.md#for-community-developers-and-forks)。
-- **远程开发与离线派发**：支持直连 SSH / Docker / WSL 工作区，也支持把耗时任务离线派发给常开设备或跨设备共享模型。详见[远程工作区](./docs/features/remote-workspaces.md)。
+- **远程开发、离线派发与远程桌面**：支持直连 SSH / Docker / WSL 工作区（[远程工作区](./docs/features/remote-workspaces.md)），支持把耗时任务离线派发给常开设备（[离线派发](./docs/architecture/detached-task-dispatch.md)）或跨设备共享模型；需要操控整机画面时，也可按需开启经系统密码授权的 Link 远程桌面。
 - **端到端加密**：控制链路端到端加密，会话与文件始终保存在你自己的设备上，配置同步不外传密钥。详见[隐私边界](./src/apps/relay-server/FAQ.zh-CN.md#服务能看到什么)与[架构说明](./docs/architecture/unified-client-architecture.md)。
 
 </details>
@@ -106,7 +107,7 @@
 | **极致 · Ultimate** | 深度拆解，多 Agent 协作攻克难题 |
 | **创造 · Creative** | 一句话做 Mini App，或改造工作台本身 |
 
-<sub>另内置深度研究、桌面操作与个人助理等专项模式，支持 <code>/goal</code> 持续推进与随时分叉会话。</sub>
+<sub>另内置深度审查（Deep Review）、深度研究、桌面操作与个人助理等专项模式，支持 <code>/goal</code> 持续推进与随时分叉会话。</sub>
 
 ## 一句话，长出你的 Mini App
 
@@ -130,7 +131,7 @@ Git 看板、PPT 工作台、效率表单——说出想法，Agent 就能做出
   <tr>
     <td width="50%" valign="top">
       <b>无缝兼容现有习惯</b><br />
-      同台接入 Claude Code / Codex / OpenCode，也能一键导入已有配置与会话。
+      同台接入 Claude Code / Codex / OpenCode / Cursor / DeepSeek Harness / Pi / Zcode——发现的 Skills 开箱即用，MCP、Hooks 与历史会话一键导入。
     </td>
     <td width="50%" valign="top">
       <b>自己改自己</b><br />
@@ -139,7 +140,7 @@ Git 看板、PPT 工作台、效率表单——说出想法，Agent 就能做出
   </tr>
 </table>
 
-<sub>延伸阅读：<a href="./docs/interactive-capabilities/capabilities/feature.agents.md">Agent 管理</a> · <a href="./docs/features/agent-hooks.zh-CN.md">Hooks</a> · <a href="./docs/architecture/product-architecture.md">产品架构</a></sub>
+<sub>延伸阅读：<a href="./docs/interactive-capabilities/capabilities/feature.agents.md">Agent 管理</a> · <a href="./docs/architecture/deep-review.md">深度审查</a> · <a href="./docs/features/agent-hooks.zh-CN.md">Hooks</a> · <a href="./docs/features/remote-workspaces.md">远程工作区</a> · <a href="./docs/architecture/product-architecture.md">产品架构</a></sub>
 
 ## 跑得久，更跑得稳
 
@@ -176,13 +177,24 @@ Git 看板、PPT 工作台、效率表单——说出想法，Agent 就能做出
 <summary><b>下载安装与源码运行（Desktop · CLI · Mobile）</b></summary>
 
 - **安装包下载**：前往[官方下载页](https://openbitfun.com/zh/download)或 [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases)（[使用手册](https://playbook.openbitfun.com) · [下载校验](./docs/verify-downloads.zh-CN.md)）。
-- **源码运行桌面端**：需 Node.js 22.12+、pnpm 12.26.0、Rust 1.97+（Linux 另需 GTK4 / libadwaita / WebKitGTK 6.0 开发包），`pnpm install` 会自动安装锁定版 NSH CLI（`v0.10.0`）：
+- **源码运行桌面端**：需 Node.js 22.12+、pnpm 12.26.0、Rust 1.97+（Linux 另需 GTK4 / libadwaita / WebKitGTK 6.0 开发包），`pnpm install` 会自动安装锁定版 NSH CLI（`v0.11.1`）；可运行 `pnpm run check:build-prereqs` 自检环境，加 `-- --isolated-data` 可隔离本地开发数据与日常安装数据：
   ```bash
   pnpm install
   pnpm run desktop:dev
+  # 或使用仓库隔离数据目录：
+  pnpm run desktop:dev -- --isolated-data
   ```
-- **CLI / TUI**：运行 `pnpm run cli:install`，详见 [CLI 说明](./src/apps/cli/README.md)。
+- **CLI / TUI 与浏览器访问**：运行 `pnpm run cli:install`（详见 [CLI 说明](./src/apps/cli/README.md)）；运行 `openbitfun web` 开启本机/局域网浏览器访问，或通过 [super.openbitfun.com](https://super.openbitfun.com/) 端到端加密远控。
 - **2.0 原生移动端（iOS / Android / 鸿蒙）**：与桌面共用同一套 NSH 界面，构建方式见 [移动端说明](./src/apps/mobile-nsh/README.md)（1.x 旧版移动端仍在 [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)）。
+
+</details>
+
+<details>
+<summary><b>架构与开发者文档导航</b></summary>
+
+- **仓库规则与协作**：[`AGENTS-CN.md`](./AGENTS-CN.md)（[English](./AGENTS.md)） · [`CONTRIBUTING_CN.md`](./CONTRIBUTING_CN.md)
+- **核心架构**：[产品总架构](./docs/architecture/product-architecture.md) · [统一客户端与 OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [NSH 原生前端](./docs/architecture/nsh-frontend.md) · [Rust 构建与依赖边界](./docs/architecture/rust-build-dependency-boundaries.md)
+- **核心能力**：[Deep Review](./docs/architecture/deep-review.md) · [桌面操控（Computer Use）](./docs/architecture/computer-use-control.md) · [远程工作区](./docs/features/remote-workspaces.md) · [离线任务派发](./docs/architecture/detached-task-dispatch.md) · [Agent Hooks](./docs/features/agent-hooks.zh-CN.md) · [外部 AI 生态集成](./docs/architecture/extensions/external-ai-work-sources-design.md)
 
 </details>
 
@@ -205,9 +217,9 @@ Git 看板、PPT 工作台、效率表单——说出想法，Agent 就能做出
 
 ## Star 历史
 
-<a href="https://www.star-history.com/?repos=gcwing%2Fopenbitfun&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=openBitFun%2FOpenBitFun&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=gcwing/openbitfun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
-    <img alt="OpenBitFun Star 历史图" src="https://api.star-history.com/chart?repos=gcwing/openbitfun&amp;type=date&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
+    <img alt="OpenBitFun Star 历史图" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>

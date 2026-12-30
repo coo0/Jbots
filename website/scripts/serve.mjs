@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 const websiteRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = path.resolve(websiteRoot, '..');
-const outputRoot = path.join(websiteRoot, 'dist');
 const args = process.argv.slice(2);
+const docs = args.includes('--docs');
+const outputRoot = path.join(websiteRoot, docs ? 'docs/dist/site' : 'dist');
 const portIndex = args.indexOf('--port');
 const port = Number(portIndex >= 0 ? args[portIndex + 1] : 4174);
 const watchMode = args.includes('--watch');
@@ -18,6 +19,7 @@ const contentTypes = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.js', 'text/javascript; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
+  ['.md', 'text/markdown; charset=utf-8'],
   ['.png', 'image/png'],
   ['.txt', 'text/plain; charset=utf-8'],
   ['.xml', 'application/xml; charset=utf-8'],
@@ -26,7 +28,7 @@ const contentTypes = new Map([
 ]);
 
 function build() {
-  const result = spawnSync(process.execPath, ['scripts/build.mjs'], {
+  const result = spawnSync(process.execPath, ['scripts/build.mjs', ...(docs ? ['--docs'] : [])], {
     cwd: websiteRoot,
     stdio: 'inherit',
     windowsHide: true,
@@ -41,7 +43,7 @@ function resolveRequest(requestUrl) {
   if (existsSync(requested) && statSync(requested).isFile()) return requested;
   const index = path.join(requested, 'index.html');
   if (existsSync(index)) return index;
-  return path.join(outputRoot, 'index.html');
+  return docs ? null : path.join(outputRoot, 'index.html');
 }
 
 build();
@@ -72,5 +74,5 @@ createServer((request, response) => {
   });
   createReadStream(file).pipe(response);
 }).listen(port, '127.0.0.1', () => {
-  process.stdout.write(`OpenBitFun Playbook: http://127.0.0.1:${port}/\n`);
+  process.stdout.write(`OpenBitFun ${docs ? 'Docs' : 'Playbook'}: http://127.0.0.1:${port}/\n`);
 });

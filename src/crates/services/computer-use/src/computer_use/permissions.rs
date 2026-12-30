@@ -13,7 +13,9 @@ use openbitfun_agent_tools::computer_use_permissions::{
 /// installs per-process listen-only taps for focus events, which do not need
 /// Input Monitoring. Windows: no consent prompts exist for input. Linux: portal
 /// seat input is a separate, per-session consent.
-#[cfg(target_os = "linux")]
+#[cfg(target_env = "ohos")]
+const KINDS: &[Kind] = &[Kind::ScreenRecording, Kind::InputPosting];
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 const KINDS: &[Kind] = &[
     Kind::Accessibility,
     Kind::ScreenRecording,
@@ -29,7 +31,12 @@ fn platform_uses(kind: Kind) -> bool {
 pub async fn status() -> ComputerPermissions {
     let permissions = platform_status().await;
     ComputerPermissions {
-        platform: std::env::consts::OS.into(),
+        platform: if cfg!(target_env = "ohos") {
+            "harmonyos"
+        } else {
+            std::env::consts::OS
+        }
+        .into(),
         process_id: std::process::id(),
         executable: std::env::current_exe()
             .ok()
@@ -77,6 +84,8 @@ pub async fn request(kind: Kind) -> Result<ComputerPermissionReceipt, String> {
         api_returned_granted, permission,
         permission_owner: if cfg!(target_os = "macos") {
             "macOS chooses the responsible executable. Requesting does not grant access or prove a visible prompt."
+        } else if cfg!(target_env = "ohos") {
+            "HarmonyOS requests screen capture and, for foreground mode, input authorization when sharing starts."
         } else if cfg!(target_os = "linux") {
             "The desktop portal grants a selected session when sharing starts. AT-SPI access belongs to the desktop user."
         } else {
@@ -189,7 +198,38 @@ mod windows_desktop {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_env = "ohos")]
+async fn platform_status() -> Vec<ComputerPermission> {
+    KINDS
+        .iter()
+        .map(|&kind| {
+            let (granted, detail) = if kind == Kind::InputPosting {
+                (
+                    super::ohos::session_has_input_consent(),
+                    "Allow foreground input when starting desktop control.",
+                )
+            } else {
+                (
+                    super::ohos::session_is_active(),
+                    "Share the desktop and allow screen capture in HarmonyOS.",
+                )
+            };
+            ComputerPermission {
+                kind,
+                requestable: false,
+                settings_url: None,
+                state: if granted {
+                    State::Granted
+                } else {
+                    State::SessionRequired
+                },
+                detail: detail.into(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 async fn platform_status() -> Vec<ComputerPermission> {
     // Opening the accessibility bus and reading the registry does not request
     // portal selection or seat input. Do not infer consent from DISPLAY.
@@ -197,8 +237,8 @@ async fn platform_status() -> Vec<ComputerPermission> {
         Ok(connection) => connection.root_accessible_on_registry().await.is_ok(),
         Err(_) => false,
     };
-    let portal_active = super::linux_control::session_is_active();
-    let portal_input = super::linux_control::session_has_input_consent();
+    let portal_active = super::surface_control::session_is_active();
+    let portal_input = super::surface_control::session_has_input_consent();
     KINDS.iter().map(|&kind| ComputerPermission {
         kind, requestable: false, settings_url: None,
         state: match kind {

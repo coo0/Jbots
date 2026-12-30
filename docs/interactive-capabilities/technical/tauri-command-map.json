@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "7c73c1192a112c6107053cc4babdcc6099d0197505f9f3af4c96843fbc493156",
-  "commandCount": 741,
+  "catalogDigest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
+  "commandCount": 759,
   "coverage": {
-    "commandCount": 741,
-    "documentedCommandCount": 646,
+    "commandCount": 759,
+    "documentedCommandCount": 664,
     "implementationCommandCount": 95,
     "implementationDigest": "298ff97393760cfc4804040fb814b52e55df73729c97fd47a3a039ef6b531c84"
   },
@@ -153,7 +153,7 @@
       "visibility": "documented",
       "rustPath": "api::account_identity_api::account_github_start",
       "sourceFile": "src/apps/desktop/src/api/account_identity_api.rs",
-      "signature": "fn account_github_start() -> Result<GitHubAuthStart, String>",
+      "signature": "fn account_github_start( request: Option<AccessKeySignInRequest>, ) -> Result<GitHubAuthStart, String>",
       "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
@@ -221,7 +221,7 @@
       "visibility": "documented",
       "rustPath": "api::remote_connect_api::account_logout",
       "sourceFile": "src/apps/desktop/src/api/remote_connect_api.rs",
-      "signature": "fn account_logout(app: HostHandle) -> Result<(), String>",
+      "signature": "fn account_logout(app: HostHandle) -> Result<Option<&'static str>, String>",
       "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
@@ -4599,6 +4599,22 @@
       "remoteWorkspacePolicy": "LegacyUnaudited"
     },
     {
+      "id": "get_skill_market_settings",
+      "moduleId": "skill",
+      "capabilityId": "feature.skills",
+      "capabilityIds": [
+        "feature.skills"
+      ],
+      "documentedItemIds": [
+        "feature.skills:market-sources"
+      ],
+      "visibility": "documented",
+      "rustPath": "get_skill_market_settings",
+      "sourceFile": "src/apps/desktop/src/api/skill_api.rs",
+      "signature": "fn get_skill_market_settings( state: State<'_, AppState>, request: GetSkillMarketSettingsRequest, ) -> Result<SkillMarketSettings, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
       "id": "get_snapshot_sessions",
       "moduleId": "snapshot_service",
       "capabilityId": "feature.files-editor",
@@ -5141,7 +5157,7 @@
       "visibility": "documented",
       "rustPath": "git_get_graph",
       "sourceFile": "src/apps/desktop/src/api/git_api.rs",
-      "signature": "fn git_get_graph( state: State<'_, AppState>, repository_path: Option<String>, workspace_id: Option<String>, max_count: Option<usize>, branch_name: Option<String>, ) -> Result<openbitfun_core::service::git::GitGraph, String>",
+      "signature": "fn git_get_graph( state: State<'_, AppState>, repository_path: Option<String>, workspace_id: Option<String>, repository_id: Option<String>, max_count: Option<usize>, branch_name: Option<String>, ) -> Result<openbitfun_core::service::git::GitGraph, String>",
       "remoteWorkspacePolicy": "RemoteUnsupported"
     },
     {
@@ -5242,6 +5258,22 @@
       "rustPath": "git_is_repository",
       "sourceFile": "src/apps/desktop/src/api/git_api.rs",
       "signature": "fn git_is_repository( state: State<'_, AppState>, startup_trace: State<'_, DesktopStartupTrace>, request: GitRepositoryRequest, ) -> Result<bool, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_list_workspace_repositories",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:status-diff"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_list_workspace_repositories",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_list_workspace_repositories( state: State<'_, AppState>, request: GitWorkspaceRepositoriesRequest, ) -> Result<GitWorkspaceRepositories, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
@@ -5835,6 +5867,38 @@
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
+      "id": "jbots_usage_list",
+      "moduleId": "jbots_usage",
+      "capabilityId": "setting.ai.models",
+      "capabilityIds": [
+        "setting.ai.models"
+      ],
+      "documentedItemIds": [
+        "setting.ai.models:providers"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::jbots_usage_api::jbots_usage_list",
+      "sourceFile": "src/apps/desktop/src/api/jbots_usage_api.rs",
+      "signature": "fn jbots_usage_list( state: State<'_, AppState>, request: JbotsUsageRequest, ) -> Result<Value, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "jbots_usage_settings",
+      "moduleId": "jbots_usage",
+      "capabilityId": "setting.ai.models",
+      "capabilityIds": [
+        "setting.ai.models"
+      ],
+      "documentedItemIds": [
+        "setting.ai.models:providers"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::jbots_usage_api::jbots_usage_settings",
+      "sourceFile": "src/apps/desktop/src/api/jbots_usage_api.rs",
+      "signature": "fn jbots_usage_settings( app: HostHandle, state: State<'_, AppState>, request: JbotsUsageRequest, ) -> Result<Value, String>",
+      "remoteWorkspacePolicy": "LocalOnly"
+    },
+    {
       "id": "launch_review",
       "moduleId": "review_launch",
       "capabilityId": "feature.code-review",
@@ -5963,6 +6027,23 @@
       "sourceFile": "src/apps/desktop/src/api/cron_api.rs",
       "signature": "fn list_cron_jobs(request: ListCronJobsRequest) -> Result<Vec<CronJob>, String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
+    },
+    {
+      "id": "list_device_archived_sessions",
+      "moduleId": "session",
+      "capabilityId": "setting.data.archived",
+      "capabilityIds": [
+        "setting.data.archived"
+      ],
+      "documentedItemIds": [
+        "setting.data.archived:browse",
+        "setting.data.archived:search"
+      ],
+      "visibility": "documented",
+      "rustPath": "list_device_archived_sessions",
+      "sourceFile": "src/apps/desktop/src/api/session_api.rs",
+      "signature": "fn list_device_archived_sessions( request: DeviceArchiveRequest, runtime: State<'_, DesktopRuntimeContext>, app_state: State<'_, AppState>, ) -> Result<DeviceArchive, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
       "id": "list_directory_files",
@@ -7447,8 +7528,26 @@
       "visibility": "implementation",
       "rustPath": "paste_files",
       "sourceFile": "src/apps/desktop/src/api/clipboard_file_api.rs",
-      "signature": "fn paste_files(request: PasteFilesRequest) -> Result<PasteFilesResponse, String>",
-      "remoteWorkspacePolicy": "RemoteUnsupported"
+      "signature": "fn paste_files( app_handle: HostHandle, request: PasteFilesRequest, ) -> Result<PasteFilesResponse, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "permission_guide",
+      "moduleId": "permission_guide",
+      "capabilityId": null,
+      "capabilityIds": [
+        "feature.computer-use",
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.computer-use:system-settings",
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::permission_guide_api::permission_guide",
+      "sourceFile": "src/apps/desktop/src/api/permission_guide_api.rs",
+      "signature": "fn permission_guide( request: PermissionGuideRequest, ) -> Result<PermissionGuideStatus, String>",
+      "remoteWorkspacePolicy": "LocalOnly"
     },
     {
       "id": "plan_external_hook_import_command",
@@ -8138,6 +8237,166 @@
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
+      "id": "remote_desktop_capabilities",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_capabilities",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_capabilities( request: RemoteDesktopCapabilitiesRequest, ) -> Result<RemoteDesktopCapabilities, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_close",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_close",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_close( request: RemoteDesktopCloseRequest, ) -> Result<RemoteDesktopCloseResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_control",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_control",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_control( request: RemoteDesktopControlRequest, ) -> Result<RemoteDesktopControlResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_host_status",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_host_status",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_host_status() -> Result<RemoteDesktopHostStatusResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_local_setup",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_local_setup",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_local_setup( request: RemoteDesktopLocalSetupRequest, ) -> Result<RemoteDesktopLocalSetupStatus, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_local_viewer_close",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_local_viewer_close",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_local_viewer_close( request: RemoteDesktopLocalViewerCloseRequest, ) -> Result<RemoteDesktopLocalViewerCloseResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_local_viewer_open",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_local_viewer_open",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_local_viewer_open( request: RemoteDesktopLocalViewerOpenRequest, ) -> Result<RemoteDesktopLocalViewerOpenResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_open",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_open",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_open( request: RemoteDesktopOpenRequest, ) -> Result<RemoteDesktopOpenResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_set_unlock",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_set_unlock",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_set_unlock( request: RemoteDesktopSetUnlockRequest, ) -> Result<RemoteDesktopUnlockStatusResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "remote_desktop_unlock_status",
+      "moduleId": "remote_desktop",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [
+        "feature.remote-connect:remote-desktop"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::remote_desktop_api::remote_desktop_unlock_status",
+      "sourceFile": "src/apps/desktop/src/api/remote_desktop_api.rs",
+      "signature": "fn remote_desktop_unlock_status() -> Result<RemoteDesktopUnlockStatusResponse, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
       "id": "remote_download_to_local_path",
       "moduleId": "ssh",
       "capabilityId": "feature.remote-workspaces",
@@ -8427,6 +8686,22 @@
       "rustPath": "rename_file",
       "sourceFile": "src/apps/desktop/src/api/commands.rs",
       "signature": "fn rename_file( state: State<'_, AppState>, request: RenameFileRequest, ) -> Result<(), String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "render_session_html",
+      "moduleId": "session",
+      "capabilityId": "feature.ai-assistant",
+      "capabilityIds": [
+        "feature.ai-assistant"
+      ],
+      "documentedItemIds": [
+        "feature.ai-assistant:session-lifecycle"
+      ],
+      "visibility": "documented",
+      "rustPath": "render_session_html",
+      "sourceFile": "src/apps/desktop/src/api/session_api.rs",
+      "signature": "fn render_session_html( request: RenderSessionHtmlRequest, runtime: State<'_, DesktopRuntimeContext>, ) -> Result<ExportResponse, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
@@ -10032,6 +10307,22 @@
       "sourceFile": "src/apps/desktop/src/api/agentic_api.rs",
       "signature": "fn set_session_thread_goal_status( coordinator: State<'_, Arc<ConversationCoordinator>>, request: SetSessionThreadGoalStatusRequest, ) -> Result<ThreadGoal, String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
+    },
+    {
+      "id": "set_skill_market_sources",
+      "moduleId": "skill",
+      "capabilityId": "feature.skills",
+      "capabilityIds": [
+        "feature.skills"
+      ],
+      "documentedItemIds": [
+        "feature.skills:market-sources"
+      ],
+      "visibility": "documented",
+      "rustPath": "set_skill_market_sources",
+      "sourceFile": "src/apps/desktop/src/api/skill_api.rs",
+      "signature": "fn set_skill_market_sources( state: State<'_, AppState>, request: SetSkillMarketSourcesRequest, ) -> Result<SkillMarketSaveResult, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
       "id": "set_subagent_timeout",

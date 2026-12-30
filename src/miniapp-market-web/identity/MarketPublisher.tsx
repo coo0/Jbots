@@ -5,7 +5,7 @@ import { categoryLabel, marketCategories } from "../src/marketPresentation";
 import type { CursorPage, MarketSubmission, Me, SubmissionStatus } from "../src/types";
 import type { MarketFailure, MarketFileKind, MarketPage } from "./marketContracts";
 import {
-  AppGlyph, compactMarket, errorText, MarketActionButton, MarketNotice, marketPanel, marketRow, marketWidth,
+  AppGlyph, compactMarket, errorText, MarketActionButton, MarketLoading, MarketNotice, marketPanel, marketRow, marketWidth,
   narrowMarket, navigateMarket, requestMarket, toMarketFailure, type Translate,
 } from "./marketUi";
 
@@ -28,12 +28,6 @@ export function PublisherTitle(props: { eyebrow: string; title: string; descript
       <If when={props.description}>{text => <TextLabel tone="secondary" size={13.5} lineHeight={13.5 * 1.62}>{text()}</TextLabel>}</If>
     </View>
   );
-}
-
-export function PublisherLoading(props: { t: Translate }) {
-  return <View accessibilityLiveRegion="polite" style={{ ...publisher(), alignItems: "center", padding: 64 }}>
-    <TextLabel tone="muted">{props.t("loading")}</TextLabel>
-  </View>;
 }
 
 export function PublisherAuthGate(props: { t: Translate; login: string }) {
@@ -165,14 +159,14 @@ export function MarketSubmit(props: {
 }) {
   const t = props.t;
   return (
-    <If when={props.configResolved} else={<PublisherLoading t={t} />}>
+    <If when={props.configResolved} else={<MarketLoading t={t} />}>
       <If when={props.enabled} else={
         <View style={publisher()}>
           <PublisherTitle eyebrow={t("publisherWorkspace")} title={t("webSubmissionDisabledTitle")} description={t("webSubmissionDisabledBody")} />
           <DesktopNotice t={t} />
         </View>
       }>
-        <If when={props.authResolved} else={<PublisherLoading t={t} />}>
+        <If when={props.authResolved} else={<MarketLoading t={t} />}>
           <If when={props.me} else={<PublisherAuthGate t={t} login={props.login} />}>
             <SubmissionForm page={props.page} t={t} />
           </If>

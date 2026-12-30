@@ -8,7 +8,6 @@
 
 use std::sync::OnceLock;
 
-use dark_light::Mode;
 use log::debug;
 use openbitfun_core::infrastructure::try_get_path_manager_arc;
 
@@ -83,9 +82,14 @@ impl AppearanceConfig {
     fn selection_is_light(selection: &str) -> bool {
         let catalog = catalog();
         let id = if selection == "system" {
-            match dark_light::detect() {
-                Mode::Dark => catalog.default_dark_appearance_id.as_str(),
-                Mode::Light | Mode::Default => catalog.default_light_appearance_id.as_str(),
+            #[cfg(target_env = "ohos")]
+            let dark = crate::host::ohos::is_dark();
+            #[cfg(not(target_env = "ohos"))]
+            let dark = matches!(dark_light::detect(), dark_light::Mode::Dark);
+            if dark {
+                catalog.default_dark_appearance_id.as_str()
+            } else {
+                catalog.default_light_appearance_id.as_str()
             }
         } else {
             selection

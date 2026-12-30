@@ -20,7 +20,7 @@
 //   so embedded videos and audio render natively with `<Video>` and degrade
 //   clearly when oversized or unreachable.
 
-import { effect, Image, openUrl, signal, Text, untracked, Video, View } from "nsh";
+import { effect, Image, openUrl, signal, Text, untracked, Video, View, type ViewRef } from "nsh";
 import type { TextViewImage } from "nsh/base";
 import { readFileContent } from "../api";
 import { BoundedLruCache } from "../boundedCache";
@@ -34,14 +34,16 @@ import {
   dirnameOfPath,
   fileUrlToPath,
   isPathAtOrUnder,
-  isRemoteWorkspace,
   joinWorkspacePath,
   pathSepFor,
 } from "../shared/workspaceUtils";
-import { activeWorkspace, activeWorkspaceKey, activeWorkspaceRoot, openInAuxPane } from "../state";
+import { toolIsRemote, toolWorkspaceKey, toolWorkspaceRoot } from "../auxScope";
+import { openInAuxPane } from "../state";
 import { layout, palette, radii, space, textStyle } from "../theme";
 import { Icon } from "./icons";
-import { openImageLightbox } from "./ImageLightbox";
+import { openImageLightboxFromRef } from "./ImageLightbox";
+import { measureViewRect, recentPress } from "./motion";
+import { resolveOpenBitFunFileUri, type SessionArtifactContext } from "./markdown";
 import { Button } from "./primitives";
 
 export const MARKDOWN_MEDIA_EXTENSION = {
@@ -101,16 +103,17 @@ interface MarkdownMediaOptions {
   documentPath?: string;
   workspaceRoot?: string;
   isRemote?: boolean;
+  sessionContext?: SessionArtifactContext;
   /** Session panes pin reads to their owner. Null means that owner is no longer available. */
-  owner?: (WorkspaceKey & { root: string; isRemoteWorkspace: boolean }) | null;
+  owner?: (WorkspaceKey & { root: string; isRemoteWorkspace: boolean; pane?: 0 | 1 }) | null;
 }
 
 function mediaOwner(options: MarkdownMediaOptions): WorkspaceKey | null {
-  return options.owner === undefined ? activeWorkspaceKey() : options.owner;
+  return options.owner === undefined ? toolWorkspaceKey() : options.owner;
 }
 
 function mediaIsRemote(options: MarkdownMediaOptions): boolean {
-  return options.owner?.isRemoteWorkspace ?? options.isRemote ?? isRemoteWorkspace(activeWorkspace());
+  return options.owner?.isRemoteWorkspace ?? options.isRemote ?? toolIsRemote();
 }
 
 /**
@@ -128,12 +131,17 @@ export function resolveMarkdownMediaTarget(
 
   if (options.owner === null) return { kind: "invalid" };
   const remote = mediaIsRemote(options);
-  const root = options.owner?.root ?? options.workspaceRoot ?? activeWorkspaceRoot();
+  const root = options.owner?.root ?? options.workspaceRoot ?? toolWorkspaceRoot();
 
   if (/^file:\/\//i.test(trimmed)) {
     const withoutQuery = trimmed.split(/[?#]/)[0] ?? trimmed;
     const localPath = fileUrlToPath(withoutQuery);
     return localPath ? { kind: "workspace", paths: [localPath] } : { kind: "invalid" };
+  }
+
+  if (/^openbitfun:\/\//i.test(trimmed)) {
+    const resolved = resolveOpenBitFunFileUri(trimmed, options.sessionContext);
+    return resolved?.path ? { kind: "workspace", paths: [resolved.path] } : { kind: "invalid" };
   }
 
   let rawPath = trimmed;
@@ -600,6 +608,7 @@ export async function loadWorkspaceImageDataUrl(
 
 export interface MarkdownImageViewProps extends MarkdownMediaOptions {
   image: TextViewImage;
+
   /** Reactive reading column width in points; defaults to `layout.conversationWidth`. */
   containerWidth?: () => number;
 }
@@ -634,6 +643,22 @@ function ImageFallbackChip(props: { label: string; failed: boolean }) {
  * remote workspace, `data:`, or `https://`) with intrinsic aspect-ratio sizing
  * so it never collapses to 0px and degrades cleanly on load errors.
  */
+/** Mounted Markdown images by the source they show. `TextView` reports a press on one without its view. */
+const markdownImageViews = new Map<string, Set<ViewRef>>();
+
+/** The image that was pressed: the one under the press when the page shows the source more than once. */
+async function pressedMarkdownImage(src: string): Promise<ViewRef | null> {
+  const views = [...(markdownImageViews.get(src) ?? [])];
+  if (views.length < 2) return views[0] ?? null;
+  const press = recentPress();
+  if (!press) return null;
+  const rects = await Promise.all(views.map(measureViewRect));
+  return views.find((_view, index) => {
+    const rect = rects[index];
+    return rect && press.x >= rect.x && press.x <= rect.x + rect.width && press.y >= rect.y && press.y <= rect.y + rect.height;
+  }) ?? null;
+}
+
 export function MarkdownImageView(props: MarkdownImageViewProps) {
   const remote = () => mediaIsRemote(props);
   const target = () => resolveMarkdownMediaTarget(props.image.src, props);
@@ -669,6 +694,19 @@ export function MarkdownImageView(props: MarkdownImageViewProps) {
     }
     return "";
   };
+
+  const view = signal<ViewRef | null>(null);
+  effect(() => {
+    const node = view();
+    const src = source();
+    if (!node || !src) return;
+    const views = markdownImageViews.get(src) ?? new Set<ViewRef>();
+    markdownImageViews.set(src, views.add(node));
+    return () => {
+      views.delete(node);
+      if (views.size === 0 && markdownImageViews.get(src) === views) markdownImageViews.delete(src);
+    };
+  });
 
   // Probe intrinsic image dimensions whenever `source()` changes.
   effect(() => {
@@ -750,6 +788,7 @@ export function MarkdownImageView(props: MarkdownImageViewProps) {
     >
       {src => (
         <Image
+          ref={node => view.set(node)}
           src={src()}
           accessibilityLabel={displayName()}
           onLoad={event => {
@@ -991,7 +1030,7 @@ export function MarkdownMediaEmbed(props: MarkdownMediaEmbedProps) {
       const entry = cacheEntry();
       const targetPath = entry?.resolvedPath || t.paths[0];
       if (props.onOpenWorkspacePath) props.onOpenWorkspacePath(targetPath);
-      else openInAuxPane("files", targetPath);
+      else openInAuxPane("files", targetPath, props.owner?.pane);
     }
   };
 
@@ -1114,7 +1153,7 @@ export async function openMarkdownImageInLightbox(
   const title = image.alt || image.title || undefined;
   const resolved = await loadWorkspaceImageDataUrl(image.src, options);
   if (resolved) {
-    openImageLightbox({ src: resolved, title });
+    await openImageLightboxFromRef({ src: resolved, title, sourceFit: "contain" }, await pressedMarkdownImage(resolved));
     return;
   }
   const target = resolveMarkdownMediaTarget(image.src, options);
@@ -1123,6 +1162,6 @@ export async function openMarkdownImageInLightbox(
     const entry = owner && mediaCache()[mediaCacheKey(owner, target.paths)];
     const path = entry?.resolvedPath || target.paths[0];
     if (options.onOpenWorkspacePath) options.onOpenWorkspacePath(path);
-    else openInAuxPane("files", path);
+    else openInAuxPane("files", path, options.owner?.pane);
   }
 }

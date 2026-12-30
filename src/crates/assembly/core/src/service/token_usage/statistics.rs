@@ -85,6 +85,7 @@ impl UsageAttributionResolver {
             .map(|id| format!("provider:{id}"))
             .unwrap_or_else(|| format!("model-config:{}", config.id));
         let endpoint = self.resolve_endpoint(config);
+        let endpoint_model = (endpoint == UNKNOWN_ENDPOINT).then(|| model_name.clone());
         let endpoint_key = if endpoint == UNKNOWN_ENDPOINT {
             format!("model-config:{}:unknown-endpoint", config.id)
         } else {
@@ -93,18 +94,21 @@ impl UsageAttributionResolver {
 
         UsageAttribution {
             model: UsageDimensionAttribution {
+                model_name: None,
                 key: format!("model-config:{}", config.id),
                 name: model_name,
                 provider_name,
                 attribution_status: UsageAttributionStatus::Resolved,
             },
             group: UsageDimensionAttribution {
+                model_name: None,
                 key: group_key,
                 name: group_name,
                 provider_name: None,
                 attribution_status: UsageAttributionStatus::Resolved,
             },
             endpoint: UsageDimensionAttribution {
+                model_name: endpoint_model,
                 key: endpoint_key,
                 name: endpoint,
                 provider_name: None,
@@ -132,18 +136,21 @@ impl UsageAttributionResolver {
 
         UsageAttribution {
             model: UsageDimensionAttribution {
+                model_name: None,
                 key: key.clone(),
                 name: model_name.clone(),
                 provider_name: None,
                 attribution_status: status,
             },
             group: UsageDimensionAttribution {
+                model_name: None,
                 key: key.clone(),
-                name: model_name,
+                name: model_name.clone(),
                 provider_name: None,
                 attribution_status: status,
             },
             endpoint: UsageDimensionAttribution {
+                model_name: Some(model_name),
                 key,
                 name: UNKNOWN_ENDPOINT.to_string(),
                 provider_name: None,
@@ -490,6 +497,10 @@ mod tests {
         );
         assert_eq!(attribution.group.key, "missing-config:deleted-config");
         assert_eq!(attribution.endpoint.name, UNKNOWN_ENDPOINT);
+        assert_eq!(
+            attribution.endpoint.model_name.as_deref(),
+            Some("deepseek-v4-pro")
+        );
     }
 
     #[test]

@@ -142,6 +142,31 @@ impl TerminalSession {
         }
     }
 
+    /// The session without its retained output, which can be megabytes: what
+    /// lists and state reads need.
+    pub fn summary(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            shell_type: self.shell_type.clone(),
+            cwd: self.cwd.clone(),
+            initial_cwd: self.initial_cwd.clone(),
+            status: self.status.clone(),
+            pid: self.pid,
+            pty_id: self.pty_id,
+            cols: self.cols,
+            rows: self.rows,
+            created_at: self.created_at,
+            last_activity: self.last_activity,
+            env: self.env.clone(),
+            metadata: self.metadata.clone(),
+            source: self.source.clone(),
+            should_persist: self.should_persist,
+            exit_code: self.exit_code,
+            replay_history: TerminalReplayHistory::default(),
+        }
+    }
+
     /// Add output to history (with automatic trimming)
     pub fn add_output(&mut self, data: &str) {
         self.replay_history

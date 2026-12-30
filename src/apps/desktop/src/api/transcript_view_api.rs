@@ -25,7 +25,7 @@ use openbitfun_core::{
     attach_transcript_figure_source, is_prompt_suggestion_enabled,
     resolved_transcript_prompt_suggestion, session_transcript_view_before_from_turns,
     session_transcript_view_from_turns, SessionTranscriptView, TranscriptFigureSourceRequest,
-    TranscriptTurnFileChange, TRANSCRIPT_TOOL_DETAIL_SUMMARY,
+    TRANSCRIPT_TOOL_DETAIL_SUMMARY,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -200,28 +200,10 @@ pub async fn get_session_transcript_view(
     if !settled_turn_indices.is_empty() {
         if let Some(workspace_id) = workspace_id_for_snapshot.as_deref() {
             if let Ok(manager) = open_snapshot_history_for_workspace(workspace_id).await {
-                if let Ok(by_turn) = manager
-                    .get_turn_file_change_summaries_for_turns(&session_id, &settled_turn_indices)
-                    .await
-                {
-                    for turn in &mut view.turns {
-                        if !turn.settled {
-                            continue;
-                        }
-                        if let Some(changes) = by_turn.get(&turn.turn_index) {
-                            turn.file_changes = changes
-                                .iter()
-                                .map(|entry| TranscriptTurnFileChange {
-                                    file_path: entry.file_path.clone(),
-                                    lines_added: entry.lines_added,
-                                    lines_removed: entry.lines_removed,
-                                    change_kind: entry.change_kind.clone(),
-                                    operation_id: Some(entry.operation_id.clone()),
-                                })
-                                .collect();
-                        }
-                    }
-                }
+                // Snapshot history is optional for legacy and imported sessions.
+                let _ = manager
+                    .attach_transcript_changes(&mut view, &settled_turn_indices)
+                    .await;
             }
         }
     }

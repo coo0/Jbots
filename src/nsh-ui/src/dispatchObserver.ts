@@ -23,6 +23,7 @@ import { refreshDispatchJobs } from "./dispatchStore";
 export interface DispatchRow {
   id: string;
   kind: "state" | "assistant" | "thinking" | "tool" | "user" | "error";
+  state?: string;
   text: string;
 }
 
@@ -193,9 +194,7 @@ function applyEvents(rows: DispatchRow[], events: DispatchEventRecord[]): Dispat
   const next = rows.slice();
   for (const event of events) {
     if (event.type === "jobState") {
-      const state = event.state ?? "";
-      const message = event.message ? ` · ${clipped(event.message, 200)}` : "";
-      next.push({ id: nextRowId(), kind: "state", text: `${state}${message}` });
+      next.push({ id: nextRowId(), kind: "state", state: event.state, text: clipped(event.message ?? "", 200) });
       continue;
     }
     if (event.type === "permissionRejected") {

@@ -11,6 +11,7 @@ import {
   bundlePageOf,
   bundlePageParams,
   controllerPageState,
+  createControllerKeyStore,
   prewarmTargetFromPage,
   readControllerHandoff,
   writeControllerHandoff,
@@ -33,6 +34,133 @@ function place(href) {
   const url = new URL(href);
   return { href: url.href, origin: url.origin, protocol: url.protocol, host: url.host, pathname: url.pathname, hash: url.hash };
 }
+
+// Each page gets fresh in-memory state but the same IndexedDB. A WebKit null
+// read is different from a missing row: add() still rejects a duplicate.
+function controllerBrowser(nativeWrite = 'ok') {
+  const rows = new Map();
+  const conflicts = [];
+  const db = {
+    close() {},
+    transaction(name, mode) {
+      assert.equal(name, 'keys');
+      const tx = {
+        objectStore: () => ({
+          get: id => ({ result: structuredClone(rows.get(id)) }),
+          add(value, id) {
+            assert.equal(mode, 'readwrite');
+            if (id === 'device' && nativeWrite === 'throw') throw new DOMException('', 'DataCloneError');
+            if (rows.has(id)) {
+              conflicts.push(id);
+              tx.error = new DOMException('', 'ConstraintError');
+            } else {
+              rows.set(id, id === 'device' && nativeWrite === 'null' ? null : structuredClone(value));
+            }
+            return { result: id };
+          },
+          delete(id) {
+            assert.equal(mode, 'readwrite');
+            rows.delete(id);
+            return { result: undefined };
+          },
+        }),
+      };
+      queueMicrotask(() => tx.error ? tx.onabort?.() : tx.oncomplete?.());
+      return tx;
+    },
+  };
+  const indexedDB = {
+    open(name, version) {
+      assert.equal(name, 'openbitfun-controller');
+      assert.equal(version, 1);
+      const request = { result: db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  };
+  const page = () => createControllerKeyStore({ indexedDB, crypto, btoa }, message => new Error(message));
+  return { rows, conflicts, page };
+}
+
+async function assertSameIdentity(original, restored) {
+  assert.equal(restored.deviceId, original.deviceId);
+  assert.equal(restored.publicKey, original.publicKey);
+  assert.equal(restored.privateKey.extractable, false);
+  const peer = await crypto.subtle.generateKey('X25519', false, ['deriveBits']);
+  const advertised = await crypto.subtle.importKey('raw', Buffer.from(original.publicKey, 'base64'), 'X25519', false, []);
+  const derive = (key, other) => crypto.subtle.deriveBits({ name: 'X25519', public: other }, key, 256);
+  assert.deepEqual(await derive(restored.privateKey, peer.publicKey), await derive(peer.privateKey, advertised));
+}
+
+test('controller keys survive a page change on browsers with native CryptoKey storage', async () => {
+  const { page, rows } = controllerBrowser();
+  const launcher = page();
+  assert.equal(await launcher.existing(), null);
+  assert.equal(rows.size, 0);
+  const key = await launcher.get();
+  assert.deepEqual([...rows.keys()], ['device']);
+  assert.equal(rows.get('device').privateKey.extractable, false);
+  await assertSameIdentity(key, await page().existing());
+});
+
+test('a malformed native identity is preserved and cannot trigger silent registration', async () => {
+  const { page, rows } = controllerBrowser();
+  const legacy = { deviceId: 'web-existing', publicKey: 'missing-private-key' };
+  rows.set('device', legacy);
+  await assert.rejects(page().get());
+  assert.deepEqual([...rows], [['device', legacy]]);
+});
+
+for (const [mode, behavior] of [['null', 'reads back null'], ['throw', 'throws DataCloneError']]) {
+  test(`controller persists a wrapped identity when native X25519 storage ${behavior}`, async () => {
+    const { page, rows } = controllerBrowser(mode);
+    const launcher = page();
+    const key = await launcher.get();
+    assert.equal(key.privateKey.extractable, false);
+    const saved = rows.get('device-wrapped-v1');
+    assert.equal(saved.privateKey, undefined);
+    assert.equal(saved.wrappingKey.algorithm.name, 'AES-GCM');
+    assert.equal(saved.wrappingKey.extractable, false);
+    assert.ok(saved.wrapped.byteLength > 32);
+    await assertSameIdentity(key, await page().get());
+    await assertSameIdentity(key, await page().existing());
+    await launcher.forget();
+    assert.equal(rows.size, 0);
+    assert.equal(await launcher.existing(), null);
+    assert.notEqual((await launcher.get()).deviceId, key.deviceId);
+  });
+}
+
+test('a legacy Safari null row waits for sign-in and concurrent tabs use the same winner', async () => {
+  const { page, rows, conflicts } = controllerBrowser('null');
+  rows.set('device', null);
+  assert.equal(await page().existing(), null);
+  assert.deepEqual([...rows], [['device', null]]);
+  const [first, second] = await Promise.all([page().get(), page().get()]);
+  assert.deepEqual(conflicts, ['device-wrapped-v1']);
+  assert.equal(rows.get('device'), null);
+  await assertSameIdentity(first, second);
+  await assertSameIdentity(first, await page().existing());
+});
+
+test('a damaged wrapped key or mismatched identity fails closed without replacing either record', async () => {
+  const { page, rows } = controllerBrowser('null');
+  const original = await page().get();
+  const saved = rows.get('device-wrapped-v1');
+  const ciphertext = saved.wrapped.slice(0);
+  new Uint8Array(ciphertext)[0] ^= 1;
+  const reload = page();
+  for (const change of [{ deviceId: 'web-other' }, { publicKey: 'other' }, { wrapped: ciphertext }]) {
+    const damaged = { ...saved, ...change };
+    rows.set('device-wrapped-v1', damaged);
+    await assert.rejects(reload.existing());
+    await assert.rejects(reload.get());
+    assert.equal(rows.get('device-wrapped-v1'), damaged);
+    assert.equal(rows.get('device'), null);
+  }
+  rows.set('device-wrapped-v1', saved);
+  await assertSameIdentity(original, await reload.get());
+});
 
 test('handoff v1 payloads are read as written by any launcher version', () => {
   assert.deepEqual(readControllerHandoff(storage({ [KEY]: '{"v":1,"deviceId":"desk-1","at":1700000000000}' })), {

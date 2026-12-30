@@ -39,7 +39,7 @@ git2 = { workspace = true, optional = true }
 dunce = { workspace = true, optional = true }
 encoding_rs = { workspace = true, optional = true }
 thiserror = { workspace = true }
-log = { workspace = true }
+log = { workspace = true, optional = true }
 fs2 = { workspace = true, optional = true }
 filetime = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
@@ -61,7 +61,7 @@ windows = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [features]
-jbots-updates = ["tls-provider", "tls-webpki-roots", "dep:openbitfun-product-domains", "dep:reqwest", "dep:tempfile", "dep:rand", "dep:tokio", "tokio/rt"]
+jbots-updates = ["tls-provider", "tls-webpki-roots", "dep:log", "dep:openbitfun-product-domains", "dep:reqwest", "dep:tempfile", "dep:rand", "dep:tokio", "tokio/rt"]
 workspace-reader = ["dep:cap-std", "dep:libc", "tokio/fs", "tokio/rt"]
 asar = []
 installed-apps = ["dep:windows", "windows/Win32_Foundation", "windows/Win32_System_Registry"]
@@ -84,6 +84,7 @@ credential-vault = [
     "dep:base64",
     "dep:fs2",
     "dep:libc",
+    "dep:log",
     "dep:rand",
     "dep:tokio",
     "tokio/fs",
@@ -97,6 +98,7 @@ filesystem = [
     "dep:base64",
     "dep:chrono",
     "dep:ignore",
+    "dep:log",
     "dep:openbitfun-core-types",
     "dep:regex",
     "dep:sha2",
@@ -107,6 +109,7 @@ filesystem = [
 file-text-encoding = ["dep:encoding_rs", "dep:sha2"]
 json-io = [
     "dep:fs2",
+    "dep:log",
     "dep:tokio",
     "dep:windows",
     "tokio/fs",
@@ -141,6 +144,7 @@ token-usage-statistics = ["obf-agent-runtime/token-usage-statistics", "local-sto
 offline-renderer = ["process-runtime", "dep:anyhow", "dep:tempfile", "dep:uuid"]
 process-runtime = [
     "dep:libc",
+    "dep:log",
     "dep:tokio",
     "dep:which",
     "dep:win32job",
@@ -156,6 +160,7 @@ process-runtime = [
 ]
 workspace-instructions = [
     "dep:globset",
+    "dep:log",
     "dep:regex",
     "dep:serde_yaml",
     "dep:tokio",

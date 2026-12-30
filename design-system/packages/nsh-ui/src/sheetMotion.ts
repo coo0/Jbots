@@ -1,9 +1,10 @@
 import {
-  Animated, PanResponder, cleanup, createAnimatedValue, effect, signal, untracked,
+  Animated, PanResponder, cleanup, createAnimatedValue, effect, signal, untracked, windowSize,
   type AnimatedNode, type CompositeAnimation, type ViewStyle,
 } from "nsh";
 import {
-  MOTION_DURATION, MOTION_LINEAR, REDUCED_MOTION_FADE_MS, motionReduced,
+  MOTION_DURATION, MOTION_EASE_OUT_BEZIER, MOTION_LINEAR, MOTION_SPRING, REDUCED_MOTION_FADE_MS,
+  createReleaseVelocity, motionReduced, recentPress, rubberBand,
 } from "./motion";
 
 export type SheetEdge = "bottom" | "left" | "right" | "center";
@@ -22,12 +23,34 @@ export interface SheetMotionOptions {
   onDismiss?: () => void;
 }
 
-/** One native progress value drives both the sheet position and backdrop. */
+/** Dragging past fully open stretches the sheet by up to this fraction of its size. */
+const STRETCH_LIMIT = 0.04;
+/** A centered card starts this far towards the press that opened it. */
+const ORIGIN_NUDGE = { fraction: 0.06, limit: 20 };
+/** Seconds of the release velocity that count towards where the sheet would land. */
+const RELEASE_PROJECTION_S = 0.18;
+
+/**
+ * One native progress value drives both the sheet position and backdrop.
+ * Opening, restoring and flinging away are springs, so a sheet caught or
+ * reversed midway goes on from the speed it already has.
+ */
 export function createSheetMotion(options: SheetMotionOptions) {
   const present = signal(untracked(options.open));
   const progress = createAnimatedValue(0);
   let activeAnim: CompositeAnimation | null = null;
   let dragging = false;
+  /** Release speed (progress/s) that a drag hands to the dismissal it causes. */
+  let releaseVelocity = 0;
+  const originOffset = signal({ x: 0, y: 8 });
+  const captureOrigin = () => {
+    const press = recentPress();
+    const { width, height } = windowSize();
+    const nudge = (distance: number) =>
+      Math.max(-ORIGIN_NUDGE.limit, Math.min(ORIGIN_NUDGE.limit, distance * ORIGIN_NUDGE.fraction));
+    originOffset.set(press ? { x: nudge(press.x - width / 2), y: nudge(press.y - height / 2) } : { x: 0, y: 8 });
+  };
+  if (untracked(options.open)) untracked(captureOrigin);
 
   const stopAnim = () => {
     const previous = activeAnim;
@@ -42,20 +65,25 @@ export function createSheetMotion(options: SheetMotionOptions) {
     progress.flattenOffset();
   };
 
-  const moveTo = (target: 0 | 1, onDone?: (finished: boolean) => void) => {
-    stopAnim();
+  // A running animation is replaced, not stopped: stopping would drop its velocity.
+  const moveTo = (target: 0 | 1, velocity?: number, onDone?: (finished: boolean) => void) => {
     const centered = untracked(options.edge) === "center";
     const compact = options.compact?.();
-    const duration = centered
-      ? target ? MOTION_DURATION.sheetInDesktop : MOTION_DURATION.sheetOutDesktop
-      : compact
-        ? target ? MOTION_DURATION.sheetInMobile : MOTION_DURATION.sheetOutMobile
-        : target ? MOTION_DURATION.drawerIn : MOTION_DURATION.drawerOut;
-    const animation = Animated.timing(progress, {
-      toValue: target,
-      duration: motionReduced() ? REDUCED_MOTION_FADE_MS : duration,
-      easing: MOTION_LINEAR,
-    });
+    const animation = motionReduced()
+      ? Animated.timing(progress, { toValue: target, duration: REDUCED_MOTION_FADE_MS, easing: MOTION_LINEAR })
+      : target === 0 && !velocity
+        // A fixed time, not a spring's tail: a closing sheet unmounts only once it is done.
+        ? Animated.timing(progress, {
+            toValue: 0,
+            duration: centered ? MOTION_DURATION.sheetOutDesktop
+              : compact ? MOTION_DURATION.sheetOutMobile : MOTION_DURATION.drawerOut,
+            easing: MOTION_EASE_OUT_BEZIER,
+          })
+        : Animated.spring(progress, {
+            ...(compact ? MOTION_SPRING.surfaceCompact : MOTION_SPRING.surface),
+            toValue: target,
+            ...(velocity === undefined ? undefined : { velocity }),
+          });
     activeAnim = animation;
     void animation.start(({ finished }) => {
       if (animation !== activeAnim) return;
@@ -69,6 +97,7 @@ export function createSheetMotion(options: SheetMotionOptions) {
     if (isOpen) {
       if (!untracked(present)) {
         stopAnim();
+        untracked(captureOrigin);
         progress.set(0);
         present.set(true);
       }
@@ -84,6 +113,8 @@ export function createSheetMotion(options: SheetMotionOptions) {
 
     if (!untracked(present)) return;
     endDrag();
+    const velocity = releaseVelocity;
+    releaseVelocity = 0;
     if (options.instant?.() && !options.animateHeadlessExit) {
       stopAnim();
       progress.set(0);
@@ -91,20 +122,21 @@ export function createSheetMotion(options: SheetMotionOptions) {
       return;
     }
 
-    moveTo(0, finished => {
+    moveTo(0, velocity, finished => {
       if (finished && !options.open()) present.set(false);
     });
   });
 
-  const restoreOpen = () => {
-    stopAnim();
+  const restoreOpen = (velocity: number) => {
     if (motionReduced() || options.instant?.()) {
+      stopAnim();
       progress.set(1);
       return;
     }
-    moveTo(1);
+    moveTo(1, velocity);
   };
 
+  const release = createReleaseVelocity();
   const panResponder = PanResponder.create({
     onStartShouldSetPanResponder: () => false,
     onMoveShouldSetPanResponder: (_event, state) => {
@@ -117,38 +149,46 @@ export function createSheetMotion(options: SheetMotionOptions) {
     },
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: () => {
+      release.start();
       stopAnim();
       // Keep the exact presentation value on the UI thread, even when a
       // finger takes over during an animation.
       progress.extractOffset();
       dragging = true;
     },
-    onPanResponderMove: (_event, state) => {
+    onPanResponderMove: (event, state) => {
       if (!dragging) return;
+      release.move(event.timestamp);
       const edge = options.edge();
       const span = Math.max(180, options.extent());
       const rawDelta = edge === "bottom" ? state.dy : edge === "left" ? -state.dx : state.dx;
-      progress.set(-Math.max(0, Math.min(1, rawDelta / span)));
+      progress.set(rawDelta >= 0 ? -Math.min(1, rawDelta / span) : rubberBand(-rawDelta, span, STRETCH_LIMIT));
     },
-    onPanResponderRelease: (_event, state) => {
+    onPanResponderRelease: (event, state) => {
       if (!dragging) return;
       endDrag();
       const edge = options.edge();
       const span = Math.max(180, options.extent());
       const rawDelta = edge === "bottom" ? state.dy : edge === "left" ? -state.dx : state.dx;
-      const velocity = edge === "bottom" ? state.vy : edge === "left" ? -state.vx : state.vx;
+      const { vx, vy } = release.read(event.timestamp, state);
+      const velocity = edge === "bottom" ? vy : edge === "left" ? -vx : vx;
       const allowed = options.canDismiss ? options.canDismiss() : true;
-      if (allowed && (rawDelta > span * 0.32 || velocity > 480)) {
+      // Where the finger was heading decides, so a flick back up keeps the sheet.
+      const landing = rawDelta + velocity * RELEASE_PROJECTION_S;
+      const progressVelocity = Math.max(-8, Math.min(4, -velocity / span));
+      if (allowed && (landing > span * 0.32 || velocity > 480)) {
+        releaseVelocity = Math.min(0, progressVelocity);
         options.onDismiss?.();
         // A guarded form can decline dismissal.
         if (!options.open()) return;
+        releaseVelocity = 0;
       }
-      restoreOpen();
+      restoreOpen(Math.max(-4, progressVelocity));
     },
     onPanResponderTerminate: () => {
       if (!dragging) return;
       endDrag();
-      if (options.open()) restoreOpen();
+      if (options.open()) restoreOpen(0);
     },
   });
 
@@ -162,17 +202,25 @@ export function createSheetMotion(options: SheetMotionOptions) {
     if (motionReduced()) return undefined;
     const edge = options.edge();
     const span = Math.max(180, options.extent());
-    if (edge === "bottom") {
-      return [{ translateY: progress.interpolate({ inputRange: [0, 1], extrapolate: "clamp", outputRange: [span, 0] }) }];
+    if (edge !== "center") {
+      // Past fully open the sheet stretches from its docked edge. Moving it
+      // instead would open a gap between the sheet and the edge of the screen.
+      const away = edge === "left" ? -1 : 1;
+      const travel = progress.interpolate({
+        inputRange: [0, 1, 1 + STRETCH_LIMIT], extrapolate: "clamp",
+        outputRange: [away * span, 0, -away * options.extent() * STRETCH_LIMIT / 2],
+      });
+      const stretch = progress.interpolate({
+        inputRange: [0, 1, 1 + STRETCH_LIMIT], extrapolate: "clamp", outputRange: [1, 1, 1 + STRETCH_LIMIT],
+      });
+      return edge === "bottom"
+        ? [{ translateY: travel }, { scaleY: stretch }]
+        : [{ translateX: travel }, { scaleX: stretch }];
     }
-    if (edge === "left") {
-      return [{ translateX: progress.interpolate({ inputRange: [0, 1], extrapolate: "clamp", outputRange: [-span, 0] }) }];
-    }
-    if (edge === "right") {
-      return [{ translateX: progress.interpolate({ inputRange: [0, 1], extrapolate: "clamp", outputRange: [span, 0] }) }];
-    }
+    const from = originOffset();
     return [
-      { translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) },
+      { translateX: progress.interpolate({ inputRange: [0, 1], outputRange: [from.x, 0] }) },
+      { translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [from.y, 0] }) },
       { scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.975, 1] }) },
     ];
   };

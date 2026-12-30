@@ -105,7 +105,8 @@ impl NativeComputerUseHost {
     {
         Self::ensure_input_automation_allowed()?;
         #[cfg(target_os = "linux")]
-        crate::computer_use::linux_control::require_legacy_x11().map_err(OpenBitFunError::tool)?;
+        crate::computer_use::surface_control::require_legacy_x11()
+            .map_err(OpenBitFunError::tool)?;
         let settings = Settings::default();
         let mut enigo = Enigo::new(&settings)
             .map_err(|e| OpenBitFunError::tool(format!("enigo init: {}", e)))?;
@@ -342,9 +343,9 @@ impl NativeComputerUseHost {
         crate::computer_use::macos_input_focus::forget_web_text_focus();
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
-            let code = crate::computer_use::linux_control::button_code(button)
+            let code = crate::computer_use::surface_control::button_code(button)
                 .map_err(OpenBitFunError::tool)?;
             session
                 .button(code, true)
@@ -764,7 +765,7 @@ impl NativeComputerUseHost {
         self.guard_foreground_input().await?;
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
             session
                 .move_pointer(gx, gy)
@@ -817,7 +818,7 @@ impl NativeComputerUseHost {
 
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
             session
                 .move_relative(dx, dy)
@@ -903,9 +904,9 @@ impl NativeComputerUseHost {
         crate::computer_use::macos_input_focus::forget_web_text_focus();
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
-            let code = crate::computer_use::linux_control::button_code(button)
+            let code = crate::computer_use::surface_control::button_code(button)
                 .map_err(OpenBitFunError::tool)?;
             session
                 .button(code, true)
@@ -937,9 +938,9 @@ impl NativeComputerUseHost {
     pub(super) async fn mouse_up_impl(&self, button: &str) -> OpenBitFunResult<()> {
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
-            let code = crate::computer_use::linux_control::button_code(button)
+            let code = crate::computer_use::surface_control::button_code(button)
                 .map_err(OpenBitFunError::tool)?;
             session
                 .button(code, false)
@@ -984,9 +985,9 @@ impl NativeComputerUseHost {
         );
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
-            let code = crate::computer_use::linux_control::button_code(button)
+            let code = crate::computer_use::surface_control::button_code(button)
                 .map_err(OpenBitFunError::tool)?;
             session
                 .move_pointer(from.0, from.1)
@@ -1139,7 +1140,7 @@ impl NativeComputerUseHost {
         self.guard_foreground_input().await?;
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
             session
                 .scroll(f64::from(delta_x), f64::from(delta_y))
@@ -1204,7 +1205,7 @@ impl NativeComputerUseHost {
         }
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
             session
                 .key_chord(&keys)
@@ -1272,7 +1273,7 @@ impl NativeComputerUseHost {
         Self::ensure_foreground_target()?;
         #[cfg(target_os = "linux")]
         if let Some(session) =
-            crate::computer_use::linux_control::session().map_err(OpenBitFunError::tool)?
+            crate::computer_use::surface_control::session().map_err(OpenBitFunError::tool)?
         {
             session
                 .type_text(text)

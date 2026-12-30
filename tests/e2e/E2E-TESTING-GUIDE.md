@@ -18,7 +18,7 @@ root and this environment:
 | `OPENBITFUN_E2E_LOG_DIR` | `<tmp>/logs` | `<timestamp>/app.log` |
 | `OPENBITFUN_OBP_PORT` | free loopback port | never collides with a running app on 47610 |
 | `HOME`, `XDG_*` (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA` on Windows) | `<tmp>/os-home` | NSH UI storage and other OS-home paths |
-| `NSH_APP_DIR` | NSH bundle (profile builds only) | packaged apps use their own `Resources/nsh` |
+| `NSH_APP_DIR` | NSH bundle (`debug` and `desktop-dev` only) | packaged apps use their own `Resources/nsh`; release profiles ignore the variable, so the test links the bundle to where their runner reads it and removes the link at the end |
 
 `OPENBITFUN_USER_ROOT`, `OPENBITFUN_HOME`, `OPENBITFUN_LOG_DIR`,
 `OPENBITFUN_OBP_LISTENER` and `OPENBITFUN_WEBDRIVER_PORT` are removed from the

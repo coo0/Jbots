@@ -27,6 +27,8 @@ pub struct GetWorkspaceNavigatorRequest {
     /// The caller's current selection; kept while it is still opened.
     #[serde(default)]
     pub selected_id: Option<String>,
+    #[serde(default)]
+    pub workspace_sort: openbitfun_product_domains::fleet::WorkspaceSort,
 }
 
 /// Opened and recent workspaces, deduplicated (a recent row is never an opened
@@ -45,6 +47,14 @@ pub async fn get_workspace_navigator(
         .map(|info| info.id);
     let mut opened_infos = service.get_opened_workspaces().await;
     order_workspaces_for_navigator(&mut opened_infos, primary_assistant_id.as_deref());
+    request.workspace_sort.apply(&mut opened_infos, |w| {
+        (
+            w.workspace_kind
+                == openbitfun_services_core::workspace_records::WorkspaceKind::Assistant,
+            &w.name,
+            Some(w.opened_at.timestamp_millis()),
+        )
+    });
     let opened = opened_infos
         .iter()
         .map(WorkspaceInfoDto::from_workspace_info)

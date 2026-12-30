@@ -932,3 +932,68 @@ test("whitespace-only text before a tool call does not shift live text cell keys
 
   expect(liveProjected.blocks.map(b => b.key)).toEqual(settledBlocks.map(b => b.key));
 });
+
+const offsets = (h: ReturnType<typeof createHarness>) =>
+  h.calls.filter(call => call.kind === "offset").map(call => call.offset ?? 0);
+
+test("a row added at the tail glides into view once its height is known", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(600, 1200, 600));
+  h.ctrl.notifyContentChanged();
+  h.flushFrame();
+  expect(h.calls).toHaveLength(0);
+  h.ctrl.handleContentSize(1330, 600);
+  for (let i = 0; i < 60; i++) h.flushFrame();
+  const steps = offsets(h);
+  expect(h.calls.some(call => call.kind === "end")).toBe(false);
+  expect(steps.length).toBeGreaterThan(5);
+  expect(Math.abs(steps.at(-1)! - 730)).toBeLessThan(1);
+  steps.reduce((from, to) => {
+    expect(to).toBeGreaterThanOrEqual(from);
+    expect(to - from).toBeLessThan(40);
+    return to;
+  }, 600);
+});
+
+test("a row that measures shorter than its estimate ends the glide at the real end", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(600, 1200, 600));
+  h.ctrl.notifyContentChanged();
+  h.ctrl.handleContentSize(1400, 600);
+  h.flushFrame();
+  h.flushFrame();
+  h.ctrl.handleContentSize(1300, 600);
+  for (let i = 0; i < 60; i++) h.flushFrame();
+  expect(Math.max(...offsets(h))).toBeLessThanOrEqual(701);
+  expect(Math.abs(offsets(h).at(-1)! - 700)).toBeLessThan(1);
+});
+
+test("without a measured height the tail is still reached", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(600, 1200, 600));
+  h.ctrl.notifyContentChanged();
+  for (let i = 0; i < 10; i++) h.flushFrame();
+  expect(h.calls.some(call => call.kind === "end")).toBe(true);
+});
+
+test("a reader who scrolled up is not moved by new rows", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(600, 1200, 600));
+  h.ctrl.handleWheel(wheelEvent(-60));
+  h.ctrl.handleScroll(scrollEvent(400, 1200, 600));
+  h.calls.length = 0;
+  h.ctrl.notifyContentChanged();
+  h.ctrl.handleContentSize(1400, 600);
+  for (let i = 0; i < 20; i++) h.flushFrame();
+  expect(h.calls).toHaveLength(0);
+});
+
+test("content the reader opens at the tail does not move the conversation", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(600, 1200, 600));
+  h.calls.length = 0;
+  h.ctrl.handleContentSize(1260, 600);
+  for (let i = 0; i < 20; i++) h.flushFrame();
+  expect(h.calls).toHaveLength(0);
+  expect(h.ctrl.following()).toBe(true);
+});

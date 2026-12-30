@@ -443,7 +443,7 @@ mod tests {
         let tls = endpoint
             .tls_config()
             .unwrap_or_else(|_| panic!("Invalid NAS TLS configuration"));
-        let client = reqwest::Client::builder()
+        let client = crate::reqwest_client_builder()
             .tls_backend_preconfigured(tls)
             .https_only(true)
             .no_proxy()

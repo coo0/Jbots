@@ -34,17 +34,29 @@ pub struct Usage {
 
 impl Usage {
     pub fn update(&mut self, other: &Usage) {
-        if other.input_tokens.is_some() {
-            self.input_tokens = other.input_tokens;
+        // Anthropic-compatible gateways (MiniMax, GLM, Kimi, LiteLLM/OneAPI)
+        // often report real input/cache counters in `message_start` and send
+        // placeholder `0`s in `message_delta.usage`. Never clobber an already
+        // observed positive count with a zero placeholder.
+        if let Some(input) = other.input_tokens {
+            if input > 0 || self.input_tokens.is_none() {
+                self.input_tokens = Some(input);
+            }
         }
-        if other.output_tokens.is_some() {
-            self.output_tokens = other.output_tokens;
+        if let Some(output) = other.output_tokens {
+            if output > 0 || self.output_tokens.is_none() {
+                self.output_tokens = Some(output);
+            }
         }
-        if other.cache_read_input_tokens.is_some() {
-            self.cache_read_input_tokens = other.cache_read_input_tokens;
+        if let Some(cache_read) = other.cache_read_input_tokens {
+            if cache_read > 0 || self.cache_read_input_tokens.is_none() {
+                self.cache_read_input_tokens = Some(cache_read);
+            }
         }
-        if other.cache_creation_input_tokens.is_some() {
-            self.cache_creation_input_tokens = other.cache_creation_input_tokens;
+        if let Some(cache_creation) = other.cache_creation_input_tokens {
+            if cache_creation > 0 || self.cache_creation_input_tokens.is_none() {
+                self.cache_creation_input_tokens = Some(cache_creation);
+            }
         }
     }
 
@@ -347,5 +359,26 @@ mod tests {
         assert_eq!(unified.cache_creation_token_count, None);
         // prompt_token_count = input + read (no creation contribution)
         assert_eq!(unified.prompt_token_count, 130);
+    }
+
+    #[test]
+    fn usage_update_does_not_clobber_positive_cache_or_input_with_zero() {
+        let mut usage = Usage {
+            input_tokens: Some(1200),
+            output_tokens: Some(10),
+            cache_read_input_tokens: Some(900),
+            cache_creation_input_tokens: Some(300),
+        };
+        let delta = Usage {
+            input_tokens: Some(0),
+            output_tokens: Some(85),
+            cache_read_input_tokens: Some(0),
+            cache_creation_input_tokens: Some(0),
+        };
+        usage.update(&delta);
+        assert_eq!(usage.input_tokens, Some(1200));
+        assert_eq!(usage.output_tokens, Some(85));
+        assert_eq!(usage.cache_read_input_tokens, Some(900));
+        assert_eq!(usage.cache_creation_input_tokens, Some(300));
     }
 }

@@ -46,7 +46,7 @@ pub async fn build_nas_router(
     let issuer = mesh_issuer::MeshIssuerConfig {
         key,
         peers: vec!["/mesh/et/".into()],
-        easytier_version: "2.7.1".into(),
+        easytier_version: "2.7.2".into(),
     };
     jbots::enrollment::initialize(&directory).await?;
     let admission = link::NasLink {

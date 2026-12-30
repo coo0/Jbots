@@ -6,6 +6,7 @@ mod peer;
 mod peer_runtime;
 mod stream_registry;
 
+use openbitfun_services_core::process_manager::create_tokio_command;
 use openbitfun_services_core::process_tree::{CleanupOutcome, ProcessTreeChild};
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,6 @@ use std::time::Duration;
 use std::time::Instant;
 use thiserror::Error;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 
 pub use backend::{
     register_backend_handlers, BackendDiagnostic, BackendDiagnosticError, BackendDiagnosticEvent,
@@ -271,7 +271,7 @@ impl PluginHost {
             .map(char::from)
             .collect();
 
-        let mut command = Command::new(&config.runtime_command);
+        let mut command = create_tokio_command(&config.runtime_command);
         command
             .arg(&config.entry)
             .current_dir(&config.working_directory)

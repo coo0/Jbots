@@ -102,15 +102,20 @@ pub(crate) async fn test_ai_config_connection(args: &Value) -> Result<Value, Str
         serde_json::from_value(request.get("config").cloned().ok_or("Missing config")?)
             .map_err(|error| format!("Invalid model configuration: {error}"))?;
     let model_id = config.id.clone();
+    let image_only = request
+        .get("imageOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     get_global_config_service()
         .await
         .map_err(|error| error.to_string())?
-        .run_model_connection_test(&model_id, probe_model_connection(config))
+        .run_model_connection_test(&model_id, probe_model_connection(config, image_only))
         .await
 }
 
 async fn probe_model_connection(
     config: openbitfun_core::service::config::types::AIModelConfig,
+    image_only: bool,
 ) -> Result<Value, String> {
     use openbitfun_core::service::config::types::{ModelCapability, ModelCategory};
     if let Some(result) = openbitfun_core::agentic::execution::round_model_routing::configuration::test_configured_router_connection(&config)
@@ -125,7 +130,7 @@ async fn probe_model_connection(
         || matches!(config.category, ModelCategory::Multimodal);
     let client = create_transient_ai_client_for_config(config).await?;
     let result = client
-        .test_model_connection(image_input)
+        .test_model_connection_stage(image_input, image_only)
         .await
         .map_err(|error| error.to_string())?;
     serde_json::to_value(result).map_err(|error| error.to_string())

@@ -1,4 +1,4 @@
-import { platform, signal, View, type JSX, type StyleProp, type ViewStyle } from "nsh";
+import { platform, signal, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
 import { sizeToken, space, TextLabel, token, useAppearance } from "./appearance";
 import { IconButton } from "./controls";
 import type { AlertTone } from "./feedback";
@@ -33,6 +33,7 @@ export function ToastSurface(props: {
   accessibilityLabel?: string;
   testID?: string;
   style?: StyleProp<ViewStyle>;
+  viewRef?: (view: ViewRef | null) => void;
 }) {
   const hovered = signal(false);
   const copyFocused = signal(false);
@@ -48,7 +49,7 @@ export function ToastSurface(props: {
     copied.set(await props.onCopy?.([props.title, props.message].filter(Boolean).join("\n")) === true);
   };
 
-  return <View testID={props.testID} role={props.announce === false ? undefined : assertive() ? "alert" : "region"}
+  return <View ref={view => props.viewRef?.(view)} testID={props.testID} role={props.announce === false ? undefined : assertive() ? "alert" : "region"}
     accessibilityLabel={props.accessibilityLabel ?? props.title ?? props.message}
     accessibilityLiveRegion={props.announce === false ? undefined : assertive() ? "assertive" : "polite"}
     onMouseLeave={() => { hovered.set(false); copied.set(false); }}

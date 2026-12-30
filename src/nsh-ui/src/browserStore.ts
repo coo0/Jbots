@@ -26,7 +26,7 @@
 // another desktop draws of a desktop's page (`browser_webview_capture_preview`,
 // a script-free copy the backend takes; there is no pixel snapshot API).
 
-import { computed, lifecycle, openUrl, signal, WebView } from "nsh";
+import { computed, lifecycle, openUrl, signal, WebView, type WebViewRef } from "nsh";
 import { invokeCommand, listenEvent, windowShellId } from "./bridge";
 import { isCommandUnavailable } from "./hostCommands";
 import { localizeHostError, tr } from "./i18n";
@@ -97,7 +97,7 @@ function touchBrowserPage(label: string): void {
 }
 
 function hasPendingEvaluations(label: string): boolean {
-  for (const entry of pendingEvaluations.values()) {
+  for (const entry of pendingEvaluations) {
     if (entry.label === label) return true;
   }
   return false;
@@ -156,6 +156,7 @@ export interface BrowserViewHandle {
   goForward(): void;
   stopLoading(): void;
   injectJavaScript(script: string): void;
+  evaluate: WebViewRef["evaluate"];
   sendInput(input: BrowserInput): void;
 }
 
@@ -174,8 +175,6 @@ export interface BrowserPageEvents {
   load(facts: BrowserNavigationFacts): void;
   error(error: { message: string; code?: string }): void;
   navigationState(facts: BrowserNavigationFacts): void;
-  /** The page called `window.nsh.postMessage(data)`. */
-  message(data: string): void;
 }
 
 /**
@@ -272,7 +271,7 @@ export async function probeBrowserAvailability(): Promise<void> {
   }
   let shows = false;
   try {
-    shows = await WebView.available();
+    shows = (await WebView.available()) && (await WebView.evaluateAvailable());
     webViewInputAvailable = shows && (await WebView.inputAvailable());
   } catch {
     shows = false;
@@ -335,100 +334,52 @@ function waitForHandle(label: string): Promise<BrowserViewHandle> {
   });
 }
 
-// ── Scripts with a result ──
-//
-// NSH 0.6's `WebViewRef.evaluate` never answers on macOS (every call ends in
-// ETIMEDOUT, also for `1 + 1`), while `injectJavaScript` and the page's
-// `window.nsh.postMessage` work. A script with a result therefore runs
-// injected and posts its envelope back, keyed by a per-request nonce; the
-// envelope has `evaluate`'s shape. Like `evaluate`, the value comes from the
-// page: the backend treats it as untrusted data.
+// NSH owns result delivery and timeouts. A removed WebView can stay alive
+// while an evaluation holds its ref, so close and navigation still cancel
+// the shell request immediately.
+type EvaluationReply =
+  | { ok: true; value: unknown }
+  | { ok: false; code: string | null; message: string };
+const pendingEvaluations = new Set<{ label: string; resolve: (reply: EvaluationReply) => void }>();
 
-interface PendingEvaluation {
-  label: string;
-  resolve(reply: { ok: boolean; value?: unknown; code?: string | null; message?: string }): void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-const EVALUATION_KEY = "__openbitfunEvaluation";
-const pendingEvaluations = new Map<string, PendingEvaluation>();
-let evaluationSeq = 0;
-
-function evaluationNonce(): string {
-  evaluationSeq += 1;
-  const random = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `${Math.random()}`.slice(2);
-  return `${evaluationSeq}-${random}`;
-}
-
-/** The injected wrapper: runs `script` as `evaluate` does and posts its envelope. */
-export function evaluationScript(nonce: string, script: string): string {
-  return `(() => {
-  const nonce = ${JSON.stringify(nonce)};
-  const post = envelope => {
-    try { window.nsh.postMessage(JSON.stringify({ ${EVALUATION_KEY}: nonce, ...envelope })); } catch (_) {}
-  };
-  const fail = error => post({ ok: false, code: "ERR_NSH_WEBVIEW_SCRIPT", message: String(error && error.message !== undefined ? error.message : error).slice(0, 512) });
-  try {
-    Promise.resolve((0, eval)(${JSON.stringify(script)})).then(value => {
-      let text;
-      try { text = JSON.stringify(value === undefined ? null : value); } catch (error) { fail(error); return; }
-      post({ ok: true, value: text === undefined ? null : JSON.parse(text) });
-    }, fail);
-  } catch (error) { fail(error); }
-})();`;
-}
-
-function settleEvaluation(nonce: string, reply: { ok: boolean; value?: unknown; code?: string | null; message?: string }): void {
-  const pending = pendingEvaluations.get(nonce);
-  if (!pending) return;
-  pendingEvaluations.delete(nonce);
-  clearTimeout(pending.timer);
-  pending.resolve(reply);
-}
-
-/** A navigation or a closed page ends the scripts still running in it. */
 function abortEvaluations(label: string, message: string): void {
-  for (const [nonce, pending] of [...pendingEvaluations]) {
-    if (pending.label === label) settleEvaluation(nonce, { ok: false, code: "ERR_NSH_WEBVIEW_ABORTED", message });
+  for (const pending of pendingEvaluations) {
+    if (pending.label === label) pending.resolve({ ok: false, code: "ERR_NSH_WEBVIEW_ABORTED", message });
   }
 }
 
-function evaluateInPage(
+// Preserve the shell's JSON completion semantics (including undefined → null)
+// before NSH checks for non-JSON values. A script with side effects runs once.
+function evaluationScript(script: string): string {
+  return `(() => {
+  const json = value => JSON.parse(JSON.stringify(value) ?? "null");
+  const result = (0, eval)(${JSON.stringify(script)});
+  // A thenable can expose a one-shot getter. Read it once and preserve its receiver.
+  const then = result != null && (typeof result === "object" || typeof result === "function") ? result.then : undefined;
+  if (typeof then !== "function") return json(result);
+  return Promise.resolve({ then: (resolve, reject) => Reflect.apply(then, result, [resolve, reject]) }).then(json);
+})()`;
+}
+
+async function evaluateInPage(
   label: string,
   handle: BrowserViewHandle,
   script: string,
-  timeoutMs: number,
-): Promise<{ ok: boolean; value?: unknown; code?: string | null; message?: string }> {
-  const nonce = evaluationNonce();
-  return new Promise(resolve => {
-    const timer = setTimeout(
-      () => settleEvaluation(nonce, { ok: false, code: "ETIMEDOUT", message: "the page did not answer the script in time" }),
-      timeoutMs,
-    );
-    pendingEvaluations.set(nonce, { label, resolve, timer });
-    handle.injectJavaScript(evaluationScript(nonce, script));
-  });
-}
-
-/** A page's message: an evaluation envelope, or the page's own (ignored). */
-function receivePageMessage(label: string, data: string): void {
-  if (!data.includes(EVALUATION_KEY)) return;
-  let parsed: Record<string, unknown>;
+  timeout: number,
+): Promise<EvaluationReply> {
+  let cancel!: (reply: EvaluationReply) => void;
+  const cancelled = new Promise<EvaluationReply>(resolve => { cancel = resolve; });
+  const pending = { label, resolve: cancel };
+  pendingEvaluations.add(pending);
   try {
-    parsed = JSON.parse(data) as Record<string, unknown>;
-  } catch {
-    return;
+    const result = handle.evaluate(evaluationScript(script), { timeout });
+    return await Promise.race([cancelled, result.then(({ value }) => ({ ok: true as const, value }))]);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    return { ok: false, code: typeof code === "string" ? code : null, message: errorMessage(error) };
+  } finally {
+    pendingEvaluations.delete(pending);
   }
-  const nonce = parsed[EVALUATION_KEY];
-  if (typeof nonce !== "string") return;
-  // Only the page the script was sent to may answer it.
-  if (pendingEvaluations.get(nonce)?.label !== label) return;
-  settleEvaluation(nonce, {
-    ok: parsed.ok === true,
-    value: parsed.value ?? null,
-    code: typeof parsed.code === "string" ? parsed.code : null,
-    message: typeof parsed.message === "string" ? parsed.message : undefined,
-  });
 }
 
 function pageIsOnScreen(label: string): boolean {
@@ -484,7 +435,6 @@ export function browserPageEvents(label: string): BrowserPageEvents {
       });
       if (presentedLabel() === label && facts.url && !facts.loading) browserAddress.set(facts.url);
     },
-    message: data => receivePageMessage(label, data),
   };
 }
 
@@ -562,10 +512,7 @@ export const BROWSER_SHELL_OPERATIONS: Record<string, (args: Record<string, unkn
     const timeout = typeof args.timeoutMs === "number" && args.timeoutMs > 0 ? args.timeoutMs : DEFAULT_SCRIPT_TIMEOUT_MS;
     touchBrowserPage(label);
     const handle = await waitForHandle(label);
-    const reply = await evaluateInPage(label, handle, script, timeout);
-    return reply.ok
-      ? { ok: true, value: reply.value ?? null }
-      : { ok: false, code: reply.code ?? null, message: reply.message ?? "JavaScript evaluation failed" };
+    return evaluateInPage(label, handle, script, timeout);
   },
   "browser.input": async args => {
     const label = requireLabel(args);
@@ -929,9 +876,10 @@ export async function startElementPicker(): Promise<void> {
   const reply = await evaluateInPage(label, handle, script, PICKER_TIMEOUT_MS);
   if (browserPicking() === label) browserPicking.set(null);
   if (!reply.ok) {
-    // A navigation or a cancel ends the picker without a word; a page that
-    // refused the script says so.
-    if (reply.code === "ERR_NSH_WEBVIEW_SCRIPT") browserNotice.set(tr("browser.pickFailed"));
+    // Navigation, cancellation and an idle picker can end normally.
+    if (reply.code !== "ERR_NSH_WEBVIEW_ABORTED" && reply.code !== "ETIMEDOUT") {
+      browserNotice.set(tr("browser.pickFailed"));
+    }
     return;
   }
   const picked = readPicked(reply.value);

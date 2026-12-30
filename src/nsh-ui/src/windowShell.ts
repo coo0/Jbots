@@ -11,6 +11,20 @@
 import { host } from "nsh";
 import type { JbotsUpdateReport } from "./jbots/shared/product/localUpdates";
 
+/** Screen coordinates in points (or device pixels when flagged). A native
+ * panel may also report live window-relative points during a system move. */
+export interface DesktopPointer {
+  x: number;
+  y: number;
+  down: boolean;
+  pixels?: boolean;
+  localX?: number;
+  localY?: number;
+}
+
+/** Null while temporarily unavailable, e.g. on a locked screen. */
+export type ReadDesktopPointer = (title: string) => Promise<DesktopPointer | null>;
+
 /** What the shell reports about the window it draws in. */
 export interface WindowChromeState {
   native?: boolean;
@@ -35,6 +49,7 @@ export interface WindowChromeSink {
 
 /** What the UI's menus and tray run. */
 export interface ShellActions {
+  hasUnsentDrafts?(): boolean;
   newSession(): void;
   openFolder(): void;
   newWorkspace(): void;
@@ -109,6 +124,12 @@ export interface WindowShell {
   /** Exports text on the device displaying the UI. */
   textFileExport?: TextFileExport;
   binaryFileExport?: BinaryFileExport;
+  /** Backpressure from the local save destination bounds in-flight peer data. */
+  streamFileExport?: (options: {
+    title: string; fileName: string; mimeType: string; size: number;
+    signal?: AbortSignal;
+    read(offset: number): Promise<{ next: number; base64: string }>;
+  }) => ReturnType<TextFileExport["run"]>;
   /** This window's own build version, when the shell knows it; `null` defers to the backend's `ready()`. */
   appVersion(): Promise<string | null>;
   /** The user asked to close the main window. */

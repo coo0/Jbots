@@ -113,7 +113,8 @@ function nativeFleetWire(
       const { command, argsJson } = data as { command: string; argsJson: string };
       if (command === "host_shell_attach" || command === "host_shell_respond") return "null";
       if (command === "fleet_events") {
-        return new Promise<string>(resolve => setTimeout(() => resolve(JSON.stringify({ events: [] })), 400));
+        // No events in this fixture: keep the long poll pending instead of delaying every UI step.
+        return new Promise<string>(() => undefined);
       }
       const args = JSON.parse(argsJson) as Record<string, unknown>;
       const replies = obp.handlers["openbitfun.obpSend"]({
@@ -157,7 +158,6 @@ test("New Workspace on a peer device shows Browse, navigates the peer filesystem
     "/Users/raing/code": [
       { path: "/Users/raing/code/app", name: "app", isDirectory: true },
     ],
-    "/Users/raing/code/new-proj": [],
   };
 
   backend.handlers["openbitfun.invoke"] = (data: unknown) => {
@@ -170,6 +170,9 @@ test("New Workspace on a peer device shows Browse, navigates the peer filesystem
     if (action === "get_directory_children") {
       const path = String(request.path ?? "");
       return { ok: true, value: fsEntries[path] ?? [], transport: "dev" };
+    }
+    if (action === "check_path_exists") {
+      return { ok: true, value: String(request.path) in fsEntries, transport: "dev" };
     }
     if (action === "create_directory") {
       const path = String(request.path ?? "");
@@ -197,6 +200,7 @@ test("New Workspace on a peer device shows Browse, navigates the peer filesystem
   await app.press("sidebar-new-workspace-dev-b");
   await app.waitFor("new-workspace-modal");
   await app.waitFor("On Raing5Days_1");
+  expect(app.shows("new-workspace-modal >> text:Device")).toBe(true);
 
   // The Browse button MUST be visible and enabled on a peer device.
   await app.waitFor("new-workspace-browse-local");
@@ -232,6 +236,10 @@ test("New Workspace on a peer device shows Browse, navigates the peer filesystem
         asRecord(call.args.request).remoteConnectionId === "",
     ),
   );
+
+  expect(wire.fleetCalls.find(call => call.command === "check_path_exists")).toMatchObject({
+    target: "dev-b", args: { request: { path: "/Users/raing/code/new-proj", remoteConnectionId: "" } },
+  });
 
   // Select this folder -> fills New Workspace path input and closes the browser.
   await app.waitFor("/Users/raing/code/new-proj");
@@ -315,6 +323,8 @@ test("New Workspace browses Docker and creates a WSL project on the chosen peer,
         return { ok: true, value: [{ name: peer ? "peer-app" : "local-app", image: "node", state: "running" }] };
       case "ssh_connect":
         return { ok: true, value: { success: true, connectionId: config.id, serverInfo: { homeDir: "/home/peer" } } };
+      case "remote_exists":
+        return { ok: true, value: false };
       case "remote_create_dir":
         return { ok: true, value: null };
       case "open_remote_workspace":
@@ -338,6 +348,7 @@ test("New Workspace browses Docker and creates a WSL project on the chosen peer,
   await app.press("new-ws-env-wsl");
   await app.press("new-workspace-env-select");
   await app.press("Debian");
+  await app.press("new-workspace-choice-project");
   await app.type("new-workspace-name", "new-project");
   await app.press("new-workspace-confirm");
   await app.waitUntil(() => wire.fleetCalls.some(call => call.command === "open_remote_workspace"));
@@ -348,12 +359,23 @@ test("New Workspace browses Docker and creates a WSL project on the chosen peer,
   expect(wire.fleetCalls.find(call => call.command === "remote_read_dir")).toMatchObject({
     target: "dev-b", args: { connectionId: "docker-local-peer-app", path: "/home/peer" },
   });
-  expect(wire.fleetCalls.find(call => call.command === "remote_create_dir")).toMatchObject({
-    target: "dev-b", args: { connectionId: "wsl-Debian@", path: "/home/peer/OpenBitFun/Projects/new-project" },
-  });
+  const parent = "/home/peer/OpenBitFun/Projects";
+  const path = parent + "/new-project";
+  const connectionId = "wsl-Debian@";
+  expect(wire.fleetCalls.filter(call => ["remote_exists", "remote_create_dir"].includes(call.command))).toMatchObject([
+    { target: "dev-b", command: "remote_exists", args: { connectionId, path } },
+    { target: "dev-b", command: "remote_create_dir", args: { connectionId, path: parent, recursive: true } },
+    { target: "dev-b", command: "remote_create_dir", args: { connectionId, path, recursive: false } },
+  ]);
   expect(wire.fleetCalls.find(call => call.command === "open_remote_workspace")?.target).toBe("dev-b");
   expect(wire.fleetCalls.some(call => call.command === "open_workspace")).toBe(false);
   await app.waitFor("new-workspace-modal >> text:Peer workspace unavailable");
+  await app.press("new-workspace-confirm");
+  await app.waitUntil(() => wire.fleetCalls.filter(call => call.command === "open_remote_workspace").length === 2);
+  expect(wire.fleetCalls.filter(call => call.command === "remote_create_dir")).toHaveLength(2);
+  expect(wire.fleetCalls.filter(call => call.command === "open_remote_workspace").at(-1)).toMatchObject({
+    target: "dev-b", args: { request: { connectionId, remotePath: path } },
+  });
 });
 
 test("Skills folder install works on peer devices with in-app Browse and auto-validation", async () => {
@@ -403,6 +425,9 @@ test("Skills folder install works on peer devices with in-app Browse and auto-va
   await app.waitFor("skills-folder-install-dialog");
   await app.waitFor("On Raing5Days_1");
 
+  expect(app.shows("text:Install skill from folder")).toBe(true);
+  expect(app.texts().some(t => t.includes("folder containing SKILL.md"))).toBe(true);
+
   // Browse button is enabled on peer and auto-validates SKILL.md on dev-b.
   expect(app.enabled("skill-folder-browse")).toBe(true);
   await app.press("skill-folder-browse");
@@ -441,9 +466,60 @@ test("Peer Markdown export renders on the owner and saves only on the controller
   expect(wire.fleetCalls.some(call => ["export_session_transcript", "save_file_to_downloads", "reveal_in_explorer"].includes(call.command))).toBe(false);
 });
 
+test("HTML export on an older peer keeps Markdown available and never falls back locally", async () => {
+  const wire = nativeFleetWire(createBackend(), createPeerFleetNavigator());
+  const app = await open(NATIVE_HARNESS, { ...DESKTOP, host: { handlers: wire.handlers } });
+  await app.waitFor("id:sidebar-session-session-peer-1");
+  await app.hover("id:sidebar-session-session-peer-1");
+  await app.press("sidebar-session-actions-session-peer-1");
+  await app.waitFor("session-menu-export-session-peer-1");
+  await app.press("session-menu-html-session-peer-1");
+  await app.waitFor("Update OpenBitFun on the session device to export HTML.");
+  expect(wire.fleetCalls.some(c => c.command === "render_session_html")).toBe(false);
+  expect(wire.calls.some(c => c.command === "render_session_html")).toBe(false);
+});
+
+test("CLI peer HTML export reads bounded chunks on the owner and commits only on this desktop", async () => {
+  const backend = createBackend();
+  const baseInvoke = backend.handlers["openbitfun.invoke"];
+  const requests: Array<Record<string, unknown>> = [];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const call = asRecord(data);
+    if (call.action !== "render_session_html") return baseInvoke(data);
+    const operation = asRecord(asRecord(call.request).operation);
+    requests.push(operation);
+    const value = operation.action === "start" ? { kind: "file", id: "export", size: 4, missing: 0 }
+      : operation.action === "read" ? { kind: "chunk", offset: operation.offset, next: Number(operation.offset) + 2,
+        base64: operation.offset ? "Y2Q=" : "YWI=" } : { kind: "released" };
+    return { ok: true, value, transport: "dev" };
+  };
+  const wire = nativeFleetWire(backend, createPeerFleetNavigator({ peerHostKind: "cli", peerCapabilities: ["fleet_v1", "session_html_export_v1"] }));
+  const saves: Array<Record<string, unknown>> = [];
+  wire.handlers["openbitfun.wireSaveStream"] = data => {
+    saves.push(asRecord(data));
+    return asRecord(data).action === "start" ? "local-save" : "";
+  };
+  const app = await open(NATIVE_HARNESS, { ...DESKTOP, host: { handlers: wire.handlers } });
+  await app.waitFor("id:sidebar-session-session-peer-1");
+  await app.hover("id:sidebar-session-session-peer-1");
+  await app.press("sidebar-session-actions-session-peer-1");
+  await app.press("session-menu-html-session-peer-1");
+  await app.waitFor("session-html-zip");
+  await app.press("session-html-zip");
+  await app.press("session-html-save");
+  await app.waitUntil(() => requests.length === 4);
+  expect(requests[0]).toMatchObject({ action: "start", options: { zip: true } });
+  expect(requests[3]).toEqual({ action: "release", id: "export" });
+  expect(saves.map(s => s.action)).toEqual(["start", "write", "write", "finish"]);
+  expect(saves[2]).toMatchObject({ id: "local-save", offset: 2, base64: "Y2Q=" });
+  expect(String(saves[0].file_name).endsWith(".zip")).toBe(true);
+  expect(wire.fleetCalls.filter(c => c.command === "render_session_html").map(c => c.target)).toEqual(["dev-b", "dev-b", "dev-b", "dev-b"]);
+});
+
 test("Peer Diagnostics log folder opens read-only host browser and Export downloads bundle to controller", async () => {
   const backend = createBackend();
   const baseInvoke = backend.handlers["openbitfun.invoke"] as (data: unknown) => unknown;
+  let missingBundle = false;
   const savedDownloads: Array<Record<string, unknown>> = [];
   backend.handlers["openbitfun.invoke"] = (data: unknown) => {
     const args = asRecord(data);
@@ -469,13 +545,8 @@ test("Peer Diagnostics log folder opens read-only host browser and Export downlo
       };
     }
     if (action === "export_diagnostics_bundle") {
+      if (missingBundle) return { ok: true, value: {}, transport: "dev" };
       return { ok: true, value: { bundlePath: "/Users/raing/.openbitfun/logs/diag-42.zip" }, transport: "dev" };
-    }
-    if (action === "get_file_metadata") {
-      return { ok: true, value: { size: 12, isDir: false }, transport: "dev" };
-    }
-    if (action === "read_file_content" && request.filePath === "/Users/raing/.openbitfun/logs/diag-42.zip") {
-      return { ok: true, value: Buffer.from("PK\x03\x04diag").toString("base64"), transport: "dev" };
     }
     if (action === "save_file_to_downloads") {
       savedDownloads.push(request);
@@ -511,9 +582,19 @@ test("Peer Diagnostics log folder opens read-only host browser and Export downlo
   await app.waitFor("id:logging-export-confirm");
   await app.press("id:logging-export-confirm >> Export");
   await app.waitUntil(() => savedDownloads.length === 1);
-  expect(savedDownloads[0]).toMatchObject({ fileName: "diag-42.zip" });
+  expect(savedDownloads[0].peerSource).toEqual({ deviceId: "dev-b", path: "/Users/raing/.openbitfun/logs/diag-42.zip" });
+  expect(savedDownloads[0].path).toBeUndefined();
+  expect(savedDownloads[0].contentBase64).toBeUndefined();
+  expect(wire.fleetCalls.some(call => ["read_file_content", "save_file_to_downloads"].includes(call.command))).toBe(false);
   expect(wire.fleetCalls.some(call => call.target === "dev-b" && call.command === "export_diagnostics_bundle")).toBe(true);
   expect(wire.fleetCalls.some(call => call.command === "reveal_in_explorer")).toBe(false);
+
+  missingBundle = true;
+  await app.press("logging-export");
+  await app.waitFor("id:logging-export-confirm");
+  await app.press("id:logging-export-confirm >> Export");
+  await app.waitFor("The file changed or the download was incomplete. Try downloading it again.");
+  expect(savedDownloads).toHaveLength(1);
 });
 
 function peerSshNavigator() {
@@ -835,6 +916,112 @@ test("Browser/OBP Files explorer uploads picked files to a peer workspace via wo
       call => call.target === "dev-b" && call.command === "workspace_file_upload",
     ),
   ).toBe(true);
+});
+
+test("Browser upload falls back when an older host lacks workspace_paste_target", async () => {
+  const uploaded: Array<Record<string, unknown>> = [];
+  const backend = createBackend({ files: [{ name: "README.md", path: "/repo/README.md", isDirectory: false }] });
+  const baseInvoke = backend.handlers["openbitfun.invoke"] as (data: unknown) => unknown;
+  const uploadTotals = new Map<string, number>();
+  const uploadOffsets = new Map<string, number>();
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const args = asRecord(data);
+    const action = String(args.action ?? "");
+    const request = asRecord(args.request);
+    if (action === "workspace_paste_target") {
+      return { ok: false, error: "Command not found: workspace_paste_target", transport: "dev" };
+    }
+    if (action === "workspace_file_upload") {
+      uploaded.push(request);
+      const transferId = String(request.transferId ?? "");
+      const op = String(request.action ?? "");
+      const totalBytes = Number(request.totalBytes ?? uploadTotals.get(transferId) ?? 0);
+      if (op === "begin") {
+        uploadTotals.set(transferId, totalBytes);
+        uploadOffsets.set(transferId, 0);
+      } else if (op === "append") {
+        const chunkBytes = Buffer.from(String(request.contentBase64 ?? ""), "base64").byteLength;
+        uploadOffsets.set(transferId, (uploadOffsets.get(transferId) ?? 0) + chunkBytes);
+      }
+      const nextOffset = op === "finish" ? totalBytes : (uploadOffsets.get(transferId) ?? 0);
+      return {
+        ok: true,
+        value: { transferId, totalBytes, nextOffset, completed: op === "finish" },
+        transport: "dev",
+      };
+    }
+    return baseInvoke(data);
+  };
+
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.waitFor("Explorer");
+  app.onPick(() => [{ name: "report.txt", data: new TextEncoder().encode("hello local") }]);
+  await app.press("file-actions-menu");
+  await app.waitFor("Upload files");
+  await app.press("Upload files");
+
+  await app.waitUntil(() => uploaded.some(req => req.action === "finish"));
+  expect(uploaded.find(req => req.action === "begin")?.path).toBe("/repo/report.txt");
+  await app.waitUntil(() => app.texts().some(text => text.includes("Imported 1 item")));
+});
+
+test("Browser upload stops on target refusal or a missing destination from a supported host", async () => {
+  const backend = createBackend({ files: [{ name: "README.md", path: "/repo/README.md", isDirectory: false }] });
+  const baseInvoke = backend.handlers["openbitfun.invoke"] as (data: unknown) => unknown;
+  let writes = 0;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = asRecord(data);
+    if (action === "workspace_paste_target") {
+      return asRecord(request).name === "refused.txt"
+        ? { ok: false, error: "Upload destination refused", transport: "dev" }
+        : { ok: true, value: "", transport: "dev" };
+    }
+    if (action === "workspace_file_upload") {
+      writes++;
+      return { ok: false, error: "Unexpected upload", transport: "dev" };
+    }
+    return baseInvoke(data);
+  };
+
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.waitFor("Explorer");
+  for (const [name, reason] of [
+    ["refused.txt", "Upload destination refused"],
+    ["empty.txt", "The device did not return an upload destination."],
+  ]) {
+    app.onPick(() => [{ name, data: new TextEncoder().encode("test") }]);
+    await app.press("file-actions-menu");
+    await app.press("Upload files");
+    await app.waitUntil(() => writes > 0 || app.texts().some(text => text.includes(reason)));
+    expect(writes).toBe(0);
+  }
+});
+
+test("Browser upload reports an existing destination instead of overwriting it", async () => {
+  const backend = createBackend({ files: [{ name: "README.md", path: "/repo/README.md", isDirectory: false }] });
+  const baseInvoke = backend.handlers["openbitfun.invoke"] as (data: unknown) => unknown;
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const args = asRecord(data);
+    const action = String(args.action ?? "");
+    if (action === "workspace_paste_target") return { ok: true, value: "/repo/report.txt", transport: "dev" };
+    if (action === "workspace_file_upload") {
+      return { ok: false, error: "FILE_ALREADY_EXISTS", transport: "dev" };
+    }
+    return baseInvoke(data);
+  };
+
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.waitFor("Explorer");
+  app.onPick(() => [{ name: "report.txt", data: new TextEncoder().encode("hello local") }]);
+  await app.press("file-actions-menu");
+  await app.waitFor("Upload files");
+  await app.press("Upload files");
+
+  await app.waitUntil(() =>
+    app.texts().some(text => text.includes("report.txt") && text.includes("already exists or changed")));
 });
 
 test("Empty online peer device offers an inline New workspace row when expanded in the sidebar", async () => {

@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { createBackend } from "./support";
+import { createBackend, fleetObpHost } from "./support";
 import { clearClosedSearch, closeGlobalSearch, openGlobalSearch, searchItems, searchQuery } from "../src/globalSearchStore";
 
 test("search shortcuts navigate from the focused input without opening the first action", async () => {
@@ -119,6 +119,37 @@ test("documented capabilities reveal destinations in the global search Actions s
   await app.waitFor("library-tab-skills");
   await app.waitFor("text:Installed");
   expect(backend.settingsWrites).toHaveLength(0);
+});
+
+test("JBots search keeps device and session controls without advertising unavailable services", async () => {
+  const host = fleetObpHost(createBackend(), { fleet: null });
+  const app = await open("./fixtures/jbotsSidebarApp.tsx", {
+    platform: "linux", width: 1440, height: 900, host: { handlers: host.handlers },
+  });
+  await app.press("global-search-trigger");
+  const search = async (query: string) => {
+    await app.clear("global-search-input");
+    await app.type("global-search-input", `>${query}`);
+  };
+  const capability = (name: string) => `id:global-search-item-capability:feature.${name}`;
+  await search("会话远控");
+  await app.waitFor(`${capability("remote-connect")} >> text:Devices`);
+  await app.waitFor(`${capability("remote-connect")} >> text:All sessions by device`);
+  for (const query of ["Remote Desktop", "远程桌面", "super.openbitfun.com", "Telegram", "微信机器人"]) {
+    await search(query);
+    expect(app.shows(capability("remote-connect"))).toBe(false);
+    expect(app.shows(capability("cli-tui"))).toBe(false);
+  }
+  for (const [query, feature] of [["Skill Market", "skills"], ["Mini App Market", "miniapps"], ["Pages Publishing", "pages"]] as const) {
+    await search(query);
+    expect(app.shows(capability(feature))).toBe(false);
+  }
+  await search("SKILL.md");
+  await app.waitFor(capability("skills"));
+  await search("设备管理");
+  await app.waitFor(capability("remote-connect"));
+  await search("devices");
+  await app.waitFor("id:global-search-item-command:devices");
 });
 
 test("search omits retired voice controls and still opens supported input settings", async () => {

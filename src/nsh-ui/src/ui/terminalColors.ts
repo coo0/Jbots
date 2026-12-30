@@ -1,9 +1,7 @@
-// NSH 0.7.2's `Terminal` draws the 16 ANSI colors from one fixed palette (VS
-// Code's), the same in both schemes: its blue (#2472c8) is dim on a dark canvas,
-// its yellow and whites vanish on a light one. The widget has no palette prop, so
-// the view rewrites the program's 16-color references into 24-bit colors of the
-// scheme in use. The PTY stream and its history keep the original bytes; a scheme
-// change replays them through a new projection.
+// NSH's Terminal.palette assigns one color per ANSI index. A readable foreground
+// on the canvas can disappear over a program's explicit background, so the view
+// projects each reference to a 24-bit color according to its role and scheme.
+// The PTY stream and history keep the original bytes for replay on scheme changes.
 //
 // These values are terminal-domain colors (a program picks them by ANSI index), not
 // app tokens: no semantic token says "ANSI bright magenta", and the canvas tokens

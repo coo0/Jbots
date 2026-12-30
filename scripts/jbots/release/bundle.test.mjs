@@ -46,6 +46,7 @@ def mac_tar(file, issue):
             CFBundleVersion=version, CFBundleShortVersionString='0.0.0' if issue == 'version' else version)))
         add(prefix + '/MacOS/JBots', macho(2), mode=0o755)
         add(prefix + '/MacOS/jbots-desktop', kind=tarfile.SYMTYPE, link='../../outside' if issue == 'unsafe-link' else 'JBots')
+        if issue == 'sidecar': add(prefix + '/MacOS/openbitfun-rustdesk', macho(2), mode=0o755)
         if issue == 'wrong-arch': cpu = 0x01000007
         add(prefix + '/Frameworks/libopenbitfun_desktop_lib.dylib', macho(6))
         add(prefix + '/Resources/nsh/app.json', b'{"id":"com.jbots.desktop"}')
@@ -65,6 +66,7 @@ for file in map(Path, sys.argv[3:]):
     if file.suffix == '.zip':
         with zipfile.ZipFile(file, 'w') as z:
             z.writestr('JBots/openbitfun-package.json', json.dumps(dict(bundleId='com.jbots.desktop', version=release['desktop'])))
+            if malformed == 'service': z.writestr('JBots/OpenBitFun-RD-Service.exe', pe(0x8664))
             z.writestr('JBots/jbots-desktop.exe', pe(0x8664))
             z.writestr('JBots/openbitfun_desktop_lib.dll', pe(0x8664))
     if file.suffix == '.apk':
@@ -133,6 +135,8 @@ test('归集七个安装包与两个原生更新包，发行说明只列安装�
 });
 
 for (const [issue, reason] of Object.entries({
+  sidecar: /Unexpected remote desktop component/,
+  service: /Unexpected remote desktop component/,
   version: /Wrong macOS bundle identity or version/,
   'wrong-arch': /Wrong macOS Mach-O type or architecture/,
   'missing-ui': /Incomplete macOS update bundle/,
@@ -145,7 +149,7 @@ for (const [issue, reason] of Object.entries({
   'truncated-gzip': /EOFError/,
   'trailing-data': /Unexpected data after macOS tar terminator/,
 })) {
-  test(`已重算摘要的无效 macOS 更新包不能归集：${issue}`, async t => {
+  test(`已重算摘要的无效桌面包不能归集：${issue}`, async t => {
     const { cwd, run } = await fixture(t, issue);
     const result = run();
     assert.equal(result.status, 1);

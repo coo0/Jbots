@@ -3,9 +3,10 @@ import { View, type JSX, type StyleProp, type ViewProps, type ViewStyle } from "
 import { ContextMenu, Menu as NativeMenu, MenuItem as NativeMenuItem, MenuSeparator as NativeMenuSeparator, Submenu } from "nsh/base";
 import { focusPaint, Glyph, sizeToken, space, TextLabel, textRecipe, token } from "./appearance";
 import { Button } from "./controls";
-import { MOTION_DURATION } from "./motion";
+import { MOTION_DURATION, MOTION_EASE_OUT } from "./motion";
 import { KeyHint } from "./selection";
 import { overlayFrameStyle } from "./surfaces";
+import { resolveTooltipElement } from "./tooltipBubble";
 
 type Action = { id: string; label: string; icon?: GlyphArtwork; disabled?: boolean; shortcut?: string };
 export type MenuEntry =
@@ -18,7 +19,7 @@ const row = () => ({ flexDirection: "row" as const, alignItems: "center" as cons
 
 type RowProps = Pick<ViewProps, "ref" | "onLayout" | "onMouseEnter" | "tooltip" | "accessibilityHint" | "testID" | "style" |
   "activeStyle" | "hoverStyle" | "focusVisibleStyle"> & {
-  label: string; children?: JSX.Element; selected?: boolean; highlighted?: boolean; disabled?: boolean;
+  label: string; children?: JSX.Element; selected?: boolean; expanded?: boolean; highlighted?: boolean; disabled?: boolean;
   danger?: boolean; compact?: boolean; focusable?: boolean; hoverable?: boolean; onPress: () => void;
 };
 
@@ -26,8 +27,8 @@ function PopupRow(props: RowProps & { role: "menuitem" | "option" }) {
   const hover = () => token(props.danger ? "color.status.danger.surface" : "color.selection.surface");
   return <View role={props.role} ref={node => { if (typeof props.ref === "function") props.ref(node); }}
     testID={props.testID} accessibilityLabel={props.label} accessibilityHint={props.accessibilityHint}
-    accessibilityState={{ disabled: Boolean(props.disabled), selected: props.selected }} disabled={props.disabled}
-    focusable={props.focusable} tooltip={props.tooltip} onLayout={props.onLayout} onMouseEnter={props.onMouseEnter} onPress={props.onPress}
+    accessibilityState={{ disabled: Boolean(props.disabled), selected: props.selected, expanded: props.expanded }} disabled={props.disabled}
+    focusable={props.focusable} tooltip={resolveTooltipElement(props.tooltip)} onLayout={props.onLayout} onMouseEnter={props.onMouseEnter} onPress={props.onPress}
     style={[{ flexDirection: "row", alignItems: "center", minWidth: 0,
       minHeight: props.compact ? space(12) : menuSize("itemHeight"),
       paddingHorizontal: menuSize("itemPaddingInline"), paddingVertical: space(1),
@@ -35,7 +36,7 @@ function PopupRow(props: RowProps & { role: "menuitem" | "option" }) {
       backgroundColor: props.highlighted && !props.disabled ? hover() : "transparent",
       cursor: props.disabled ? "not-allowed" : "pointer", userSelect: "none",
       transitionProperty: "background-color, transform", transitionDuration: MOTION_DURATION.fast,
-      transitionTimingFunction: "linear",
+      transitionTimingFunction: MOTION_EASE_OUT,
     }, props.style]}
     disabledStyle={{ opacity: 0.45 }}
     hoverStyle={props.hoverable === false ? undefined : (props.hoverStyle ?? { backgroundColor: props.disabled ? "transparent" : hover() })}

@@ -19,7 +19,7 @@ Rust Runtime SDK（当前 preview），不是公开 Python/TypeScript OpenBitFun
 Desktop 仍复用 `openbitfun-core` 的兼容 owner；只有 Desktop 与本机兼容 Server Host 选择 `product-full`。CLI 与 CLI 托管的 ACP server 已消费各自的产品组装结果；
 Desktop 主交互只消费由现有 Core 归属模块构造的少量应用接口，尚未组装完整 Desktop profile。桌面、CLI 和 SDK Host 的生产入口通过 `assemble_agentic_system` 装配同一套执行器。每个运行实例拥有一个调度器、一套会话状态和一条引擎事件队列。执行层的 `scheduler` 持有轮次队列、在途执行租约和精确到轮次的结算状态，定向取消与出队共用会话操作锁。`session` 持有会话驻留名额、写者租约和存储绑定。Core 注入磁盘存取、工作区路径规范化和运行时缓存清理，并沿用原会话文件与写锁。SDK Host 及需要完整产品装配的进程内调用方通过 `product_runtime::embedded::EmbeddedAgentRuntime` 使用这套能力。
 
-独立 Rust 应用可通过 `openbitfun-agent` 的 `local` feature 显式提供模型配置、工作区和数据目录。两种装配共用执行层的轮次驱动、模型尝试与流处理、工具批次执行、权限邮箱、会话驻留与写锁，以及消息快照和轮次记录的读写。基础装配提供本地文本 Read；产品组装继续提供工具目录、上下文压缩、模型路由和 Hook 策略。导出和跨进程接管会话的操作见 [Rust SDK 接入说明](../../sdk/rust/README.md)。
+独立 Rust 应用可直接依赖 `obf-agent-runtime`（默认启用 `providers` feature；兼容包 `openbitfun-agent` 通过 `in-process` feature 保留旧源码依赖别名）显式提供模型配置、工作区和数据目录。两种装配共用执行层的轮次驱动、模型尝试与流处理、工具批次执行、权限邮箱、会话驻留与写锁，以及消息快照和轮次记录的读写。基础装配提供本地文本 Read；产品组装继续提供工具目录、上下文压缩、模型路由和 Hook 策略。导出和跨进程接管会话的操作见 [Rust SDK 接入说明](../../sdk/rust/README.md)。
 
 ACP 的完整持久化历史、模型/模式目录与提供方配置、MCP、客户端路径与
 Desktop 的其余入口仍保留明确的兼容边界，活动会话的模型/模式写入已通过 Agent Runtime API 回到 Core owner。
@@ -49,7 +49,7 @@ Agent Runtime，不形成两套 Agent loop。
 
 | 入口 | 面向谁 | 主要接口 | 不暴露 |
 |---|---|---|---|
-| Rust Runtime SDK | OpenBitFun 内部入口、低层 Rust 嵌入 | Query/Session/Turn/事件等类型化 Rust 用例；builder 和 registry 仅用于内部装配 | Tauri/React、具体 manager、生态原始对象 |
+| Rust Runtime SDK | OpenBitFun 内部入口、低层 Rust 嵌入 | Query/Session/Turn/事件等类型化 Rust 用例；builder 和 registry 仅用于内部装配 | 桌面宿主/UI 渲染层（NSH/React 等）、具体 manager、生态原始对象 |
 | OpenBitFun Agent SDK | Python/TypeScript 应用开发者 | `AgentClient`、query/session、async Message/Event/Result、typed callback | builder、port、registry、Product Assembly、SDK Host protocol |
 
 公开 Agent SDK 必须覆盖以下用户用例，而不是要求调用方自行装配 Runtime：
@@ -137,7 +137,7 @@ Rust 调用方删除 `ModelCapabilityProfile`、`ContextProfile`、`ContextProfi
 
 ### 1.3 运行时、能力服务、扩展与主机接口面
 
-接口边界以 [`product-architecture.md`](product-architecture.md#2-接口边界) 为准。本文件不维护第二套能力服务状态词、插件接口字段或生态兼容矩阵，只补充运行时和 crate 归属：
+接口边界以 [`product-architecture.md`](product-architecture.md#3-接口边界) 为准。本文件不维护第二套能力服务状态词、插件接口字段或生态兼容矩阵，只补充运行时和 crate 归属：
 
 | 接口边界 | 本文件补充的内容 | 不在本文件重复定义 |
 |---|---|---|
@@ -149,7 +149,7 @@ Rust 调用方删除 `ModelCapabilityProfile`、`ContextProfile`、`ContextProfi
 OpenCode 适配器、ACP 桥接和未来插件运行时必须先映射到主架构定义的接口边界，再由产品组装注册。它们不能直接写智能体内核权威状态；通过插件兼容接口、Tool Runtime 或界面宿主调用的 OpenBitFun 能力必须经过相应权限与审计路径。插件脚本直接使用 Bun 文件、网络或进程接口产生的副作用不在这项保证内：没有可执行的操作系统隔离时，严格策略必须禁用相应插件或明确报告 `policy-limited`，不能宣称已被沙箱拦截。
 
 当前 Agentic 前端事件视图属于事件归属子接口：智能体内核产生提供方无关 `AgenticEvent`，`events` 层只为
-现有 Desktop Tauri 和 peer host 只转换 `event_name` 与 `payload`，不定义跨协议的事件类型、版本、回放或保留语义。
+现有原生 NSH Desktop 宿主（`src/apps/desktop` 经 `backend_protocol::ffi` / OBP `BackendService`）和 peer host 只转换 `event_name` 与 `payload`，不定义跨协议的事件类型、版本、回放或保留语义。
 Server/WebSocket 或 OpenCode v1/v2 的版本化事件清单必须随真实消费方单独设计和验证，不能从当前转换方式推导兼容性，
 也不能在交付 adapter 中重复定义字段映射。
 
@@ -164,21 +164,21 @@ Server/WebSocket 或 OpenCode v1/v2 的版本化事件清单必须随真实消�
 | 接口 / 归属 | 主要 crate | 允许依赖 | 不允许依赖 | 对外承诺 |
 |---|---|---|---|---|
 | 产品组装接口 | `src/crates/assembly/*` | 特性包、内核接口、执行层接口、运行时服务、平台提供方 | 智能体内部状态机、具体 UI 组件实现作为下层依赖 | 按产品形态组装能力，输出类型化运行时部件 |
-| 产品特性接口 | `product-capabilities`、`product-domains`、对应入口归属模块 | 内核接口、能力状态只读接口、能力/副作用接口、领域接口 | OS 具体实现、Tauri 句柄、执行层具体实现、最终权限策略 | 把内核能力映射为用户功能、入口视图和默认策略 |
-| Rust 内核接口 | `agent-runtime`、`agent-stream`、`runtime-services`、`runtime-ports`、`events`、`core-types` | 稳定接口、通用 Agent/Tool/Hook 注册接口、类型化服务 | `openbitfun-core`、命名产品工作流、Tauri、Web UI、ACP 协议、提供方具体实现 | 会话 / 轮次 / 事件 / 权限 / 调度 / 上下文等 SDK 候选接口 |
+| 产品特性接口 | `product-capabilities`、`product-domains`、对应入口归属模块 | 内核接口、能力状态只读接口、能力/副作用接口、领域接口 | OS 具体实现、桌面宿主句柄（`HostHandle` / shell 通道）、执行层具体实现、最终权限策略 | 把内核能力映射为用户功能、入口视图和默认策略 |
+| Rust 内核接口 | `agent-runtime`、`agent-stream`、`runtime-services`、`runtime-ports`、`events`、`core-types` | 稳定接口、通用 Agent/Tool/Hook 注册接口、类型化服务 | `openbitfun-core`、命名产品工作流、桌面/NSH 宿主框架、UI 渲染层、ACP 协议、提供方具体实现 | 会话 / 轮次 / 事件 / 权限 / 调度 / 上下文等 SDK 候选接口 |
 | 执行层接口 | `agent-workflows`、`tool-contracts`、`tool-provider-groups`、`tool-execution` | 稳定接口、运行时端口、注入的服务端口 | 产品注册表、UI、具体文件系统/Git/终端/MCP 客户端 | 命名工作流策略、工具、skills、MCP 工具桥接、沙箱和执行语义 |
-| 扩展接口 | `PluginRuntimeClient` / OpenCode 兼容 / ACP 适配器归属模块 | Rust 内核接口、工具/事件/权限子接口、能力/副作用接口 | Web UI React 实现、Tauri 状态、内核权威状态写入 | 把外部生态能力转换为工具、Hook 变换、界面贡献和诊断 |
+| 扩展接口 | `PluginRuntimeClient` / OpenCode 兼容 / ACP 适配器归属模块 | Rust 内核接口、工具/事件/权限子接口、能力/副作用接口 | UI 渲染实现（NSH 等）、桌面宿主状态、内核权威状态写入 | 把外部生态能力转换为工具、Hook 变换、界面贡献和诊断 |
 | 平台/提供方适配器接口 | `services/*`、`adapters/*`、app-local provider | 运行时端口、稳定 DTO、允许的第三方库 | 产品特性、智能体内核状态机、UI 命令 | 实现文件系统、终端、网络、远端、Git、MCP 传输、AI 提供方等边界外 I/O |
 | 稳定数据接口 | `contracts/*` | 低层无行为依赖或标准序列化依赖 | 上层 crate、具体管理器、UI 渲染 | DTO、事件、端口、能力/副作用、权限、沙箱、审计、类型化错误 |
 
 禁止依赖：
 
 - `contracts/*` 或 `runtime-ports` 依赖 `openbitfun-core`、assembly、apps、UI 或具体服务。
-- `agent-runtime` 依赖 `openbitfun-core`、Tauri、Web UI、ACP 协议、AI 提供方具体实现、MCP 客户端具体实现或 OS 服务管理器。
+- `agent-runtime` 依赖 `openbitfun-core`、桌面/NSH 宿主框架、UI 渲染层、ACP 协议、AI 提供方具体实现、MCP 客户端具体实现或 OS 服务管理器。
 - `tool-contracts` 依赖具体 service crate；`tool-execution` 依赖产品注册表、产品权限策略或具体 UI。
 - 禁止 `agent-runtime` 反向依赖 `agent-workflows`；命名工作流可以消费 Runtime / contracts，Runtime 不感知工作流名称。
 - 禁止 `agent-workflows` 依赖具体文件系统/Git/终端管理器；具体 I/O 由 Services 持有，工作流只保留无 I/O 决策或通过窄端口调用。
-- `plugin-runtime-client` 不能依赖 Web UI React 组件实现、Tauri app 状态或具体 core 管理器。
+- `plugin-runtime-client` 不能依赖 UI 组件实现（NSH 等）、桌面 app 状态或具体 core 管理器。
 - 产品特性直接依赖平台适配器具体实现、执行层具体实现、全局可变运行时状态或边界外资源客户端。
 
 接口暴露原则：
@@ -588,7 +588,7 @@ impl AgentRuntime {
 不得拥有：
 
 - 具体 filesystem / Git / terminal / MCP client。
-- Tauri、CLI TUI、Web rendering。
+- 原生 NSH 桌面/移动端/浏览器渲染、CLI TUI 渲染。
 - ACP protocol。
 - 产品 feature matrix。
 - 具体 tool 实现。
@@ -757,9 +757,9 @@ Remote Workspace 注册 capability marker；该诊断仍不等于对外部服务
 
 CLI 与 ACP 不复制这些状态。ACP 服务端通过 Rust Runtime SDK 处理会话创建/列举、轮次、取消、交互响应和事件订阅，
 但完整持久化历史回放、模型/模式目录与提供方配置和 MCP 仍走单一 Core 兼容接口；会话模型/模式写入通过 Agent Runtime API 回到同一 Core 归属模块。ACP stdio、连接和协议转换仍在
-`interfaces/acp`。Desktop 复用同一 Core owner 构造一个窄口径 Rust Runtime SDK，主界面的轮次提交/取消、工具确认/拒绝和
-用户问题回答与会话模型更新已通过 Rust Runtime SDK；会话 CRUD/恢复视图、MCP、MiniApp、Cron、远程连接、Tauri 窗口与平台资源
-仍保留在 Desktop/Core 兼容入口。Server 仅提供健康检查、信息与 ping 路由。未接入入口的 profile、枚举分支和
+`interfaces/acp`。Desktop（原生 NSH 桌面宿主 `src/apps/desktop-nsh` 通过进程内 C ABI `backend_protocol::ffi` 加载 `src/apps/desktop`，不再使用 Tauri 运行时）复用同一 Core owner 构造一个窄口径 Rust Runtime SDK，主界面的轮次提交/取消、工具确认/拒绝和
+用户问题回答与会话模型更新已通过 Rust Runtime SDK；会话 CRUD/恢复视图、MCP、MiniApp、Cron、远程连接以及桌面平台资源与宿主能力（窗口、托盘、通知等经 `host://shell-request` 走 NSH shell 通道）
+仍保留在 Desktop/Core 兼容入口。Server（`src/apps/server`，已标注为 Deprecated 的本机回环兼容试验宿主）已组装嵌入式 Agent Runtime 与 `OpenBitFunAppServer`，暴露 `/health`、`/api/v1/health`、`/api/v1/info` 与 `/ws`（每个 WebSocket 连接运行一条 `OpenBitFunAppServer::serve`；无 `/ping` HTTP 路由）。未接入入口的 profile、枚举分支和
 单元测试仍不能证明对应产品形态可用。
 
 Desktop 与 CLI Peer Host 还各自注入同一个 Core-backed `LocalWorkspaceSnapshotPort` 契约。它是两个本地宿主之间的内部 owner 边界，
@@ -811,10 +811,10 @@ Desktop 与 CLI Peer Host 还各自注入同一个 Core-backed `LocalWorkspaceSn
 - 组装层不得改变底层运行时语义来适配某个入口。
 - `DeliveryProfile` 只能影响能力/提供方选择，不得让下层出现 `if desktop`
   或 `if cli` 这样的产品分支。
-- Tauri 句柄、窗口、命令宏和桌面 app 状态只能存在于 Desktop 提供方或
-  传输/接口适配器；运行时部件只接收类型化服务端口、DTO、事件事实和能力可用性。
-- 宿主通信的抽取门槛、Tauri 薄适配职责和逐能力迁移顺序以
-  [`product-architecture.md`](product-architecture.md#22-宿主通信契约与-tauri-薄适配) 为准；不得用通用 API 转发层
+- 桌面宿主句柄（`HostHandle` / `NativeHost`）、NSH shell 窗口通道（`host://shell-request`）、`// @backend-command` 派发适配与桌面 app 状态只能存在于 Desktop 提供方或
+  传输/接口适配器（原生桌面已退役 Tauri 运行时与命令宏）；运行时部件只接收类型化服务端口、DTO、事件事实和能力可用性。
+- 宿主通信的抽取门槛、桌面后端薄适配职责和逐能力迁移顺序以
+  [`product-architecture.md`](product-architecture.md#32-宿主通信契约与桌面后端薄适配) 为准；不得用通用 API 转发层
   包装所有 Agent Runtime API 方法。
 - 插件运行时客户端只能作为内核可调用的类型化边界注入；智能体内核、工具运行时和工作流不直接加载
   OpenCode 插件代码。
@@ -831,13 +831,13 @@ Desktop 与 CLI Peer Host 还各自注入同一个 Core-backed `LocalWorkspaceSn
 
 | 产品形态 | 关键差异 | 组装时必须稳定的下层接口 / schema |
 |---|---|---|
-| Desktop | Tauri 窗口、桌面接口、本地权限界面 | 运行时事件、权限事实、产物引用、桌面服务提供方、能力状态只读接口 |
+| Desktop | 原生 NSH 桌面窗口（`desktop-nsh` + `host://shell-request`）、进程内 C ABI（`backend_protocol::ffi`）桌面后端、本地权限界面 | 运行时事件、权限事实、产物引用、桌面服务提供方、能力状态只读接口 |
 | CLI | TUI、命令输入、终端展示、包工作流 | 命令提供方、智能体/会话/工具接口、CLI 安全服务提供方、能力状态只读接口 |
 | Server | HTTP/WebSocket 路由、server 工作区策略 | 传输 DTO、运行时请求/响应、工作区身份、能力状态只读接口 |
 | Public Agent SDK | Python/TypeScript `AgentClient`、query/session、异步消息流、callback | 版本化 SDK Host、能力协商、稳定/实验 schema、流量控制与进程生命周期 |
 | Remote / mobile | 远端工作区、relay/bot、文件/终端视图 | 远端状态、逻辑路径、权限/事件事实、远端能力事实 |
 | ACP | ACP 协议、客户端生命周期、远端探测 | 外部智能体/工具能力、环境事实、权限桥接 |
-| Web UI / mobile web | UI 状态、hydration、配对、会话展示、插件状态视图 | 接口/传输 DTO、运行时事件事实、能力状态只读接口 |
+| Browser (NSH web bundle) / Native Mobile (`mobile-nsh`) | UI 状态、hydration、配对、会话展示、插件状态视图 | 接口/传输 DTO、运行时事件事实、能力状态只读接口 |
 
 #### SDK 已覆盖
 
@@ -1151,7 +1151,7 @@ Product 测试：
   全局有界 broadcast 继续服务 CLI/TUI，活动 ACP prompt 使用固定容量、仅接收本会话事件的临时通道，并在最后一个订阅者
   释放时立即回收。CLI 宿主进程只保留一个旧消费队列排空任务，不增加每会话转发任务或第二套事件 schema。ACP 组装入口使用独立的
   轮次提交适配器，在会话锁内拒绝忙碌会话的第二个 prompt；CLI/TUI、Desktop 和远程入口的既有排队策略不变。
-- Desktop 主交互已从现有协调器与调度器端口构造窄口径 Rust Runtime SDK；Tauri 命令只负责保留现有 DTO、
+- Desktop 主交互已从现有协调器与调度器端口构造窄口径 Rust Runtime SDK；桌面后端命令（`src/apps/desktop` 中的 `// @backend-command`，由原生 NSH 桌面通过 `backend_protocol::ffi` 及其他客户端通过 OBP 调用）只负责保留现有 DTO、
   补全图片载荷并映射类型化请求。ACP 取消分支继续优先处理，Desktop 平台生命周期和未迁移服务不进入该 Rust 接口，也不创建
   第二套 owner 或事件 schema。完整 `DeliveryProfile::Desktop` 必须等待真实 Desktop `RuntimeServices` 提供方和事件
   消费和转换路径齐备后再组装；当前切片只额外注入本地工作区快照归属端口，不注册 `Events` 或快照 capability，

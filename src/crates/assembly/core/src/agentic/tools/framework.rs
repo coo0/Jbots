@@ -310,6 +310,10 @@ mod permission_defaults_tests {
                 Box::new(SessionMessageTool::new()),
                 json!({"session_id":"other","message":"hello"}),
             ),
+            (
+                Box::new(NotifyUserTool),
+                json!({"reason":"user_requested","message":"Build finished"}),
+            ),
             (Box::new(GetGoalTool::new()), json!({})),
             (Box::new(CreateGoalTool::new()), json!({"objective":"work"})),
             (
@@ -341,7 +345,7 @@ mod permission_defaults_tests {
             let expected_action = match tool.name() {
                 "ExecControl" => "process.control",
                 "Cron" => "schedule.manage",
-                "SessionMessage" => "session.message",
+                "SessionMessage" | "NotifyUser" => "session.message",
                 "get_goal" => "goal.read",
                 "create_goal" => "goal.create",
                 "update_goal" => "goal.update",

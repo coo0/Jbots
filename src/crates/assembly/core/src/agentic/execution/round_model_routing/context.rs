@@ -5,6 +5,7 @@ use super::{append_trace_record, parse_env_usize, RouterTraceGuard};
 use crate::agentic::core::{
     InternalReminderKind, Message, MessageContent, MessageRole, MessageSemanticKind,
 };
+use crate::agentic::execution::model_requests::text_response_issue;
 use crate::service::config::types::AIConfig;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 #[cfg(test)]
@@ -185,23 +186,9 @@ struct SummaryDiagnostics {
 impl SummaryResult {
     fn from_response(response: GeminiResponse, model_id: String, client: &AIClient) -> Self {
         let tool_call_count = response.tool_calls.as_ref().map_or(0, Vec::len);
-        let finish_reason = response
-            .finish_reason
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let incomplete_reason = if matches!(
-            finish_reason.as_str(),
-            "length" | "max_tokens" | "max_output_tokens"
-        ) {
-            Some("output_limit")
-        } else if tool_call_count > 0 {
-            Some("tool_calls")
-        } else if response.text.trim().is_empty() {
-            Some("empty_text")
-        } else {
-            None
-        };
+        let incomplete_reason = text_response_issue(&client.config.format, &response)
+            .map(|issue| issue.diagnostic())
+            .or_else(|| response.text.trim().is_empty().then_some("empty_text"));
         let diagnostics = SummaryDiagnostics {
             finish_reason: response.finish_reason,
             text_chars: response.text.chars().count(),

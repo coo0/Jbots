@@ -26,8 +26,73 @@ pub(crate) fn miniapp_shell_call(request: Value) -> Result<Value, String> {
     Err("MiniApp Shell command is unavailable on this surface".into())
 }
 
+// A shortcut Want can arrive before the backend starts or the window shell
+// attaches. The Stage boundary accepts an opaque ID, never a path or command.
+#[cfg(target_env = "ohos")]
+mod shortcut {
+    use super::*;
+    use std::sync::LazyLock;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+    struct Launches {
+        send: UnboundedSender<uuid::Uuid>,
+        receive: Mutex<Option<UnboundedReceiver<uuid::Uuid>>>,
+    }
+
+    static LAUNCHES: LazyLock<Launches> = LazyLock::new(|| {
+        let (send, receive) = unbounded_channel();
+        Launches {
+            send,
+            receive: Mutex::new(Some(receive)),
+        }
+    });
+
+    #[no_mangle]
+    unsafe extern "C" fn obf_backend_ohos_shortcut(data: *const u8, len: usize) {
+        // SAFETY: the native runner lends the UTF-8 bytes for this call.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        if let Ok(id) = uuid::Uuid::try_parse_ascii(bytes) {
+            let _ = LAUNCHES.send.send(id);
+        }
+    }
+
+    pub(super) fn attach(app: &HostHandle) {
+        if app.try_state::<DesktopMiniApps>().is_none() {
+            return;
+        }
+        let Some(mut pending) = LAUNCHES.receive.lock().unwrap().take() else {
+            return;
+        };
+        let handle = app.clone();
+        tokio::spawn(async move {
+            while let Some(id) = pending.recv().await {
+                let pinned = tokio::task::spawn_blocking(move || {
+                    system_install::shortcuts("status", &[&id.to_string()])
+                })
+                .await;
+                match pinned {
+                    Ok(Ok(ids)) if ids.contains(&id.to_string()) => {
+                        if let Err(e) =
+                            dispatch(&handle, "openLaunch", json!({"launchId":id})).await
+                        {
+                            log::warn!("Could not open MiniApp shortcut: {e}");
+                        }
+                    }
+                    _ => log::warn!("Could not verify the MiniApp shortcut with the launcher"),
+                }
+            }
+        });
+    }
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn maybe_open_pending_cli_launch(app: &HostHandle) {
+    shortcut::attach(app);
+}
+
 /// Opens a MiniApp window requested via `--miniapp-launch <launch.json>` on
 /// cold startup once the native NSH shell attaches with `miniapp.window.open`.
+#[cfg(not(target_env = "ohos"))]
 pub(crate) fn maybe_open_pending_cli_launch(app: &HostHandle) {
     static CONSUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if CONSUMED.swap(true, std::sync::atomic::Ordering::AcqRel) {

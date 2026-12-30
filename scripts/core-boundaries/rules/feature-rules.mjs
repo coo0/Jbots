@@ -2,6 +2,7 @@
 
 export const servicesReqwestOwnerFeatures = [
   'account-identity',
+  'jbots-usage',
   'browser-control',
   'mcp',
   'miniapp-market',
@@ -70,6 +71,10 @@ export const optionalDependencyFeatureOwnerRules = [
       { depName: 'ignore', ownerFeatures: ['filesystem'] },
       { depName: 'cap-std', ownerFeatures: ['workspace-reader'] },
       { depName: 'libc', ownerFeatures: ['credential-vault', 'local-storage', 'process-runtime', 'workspace-reader'] },
+      {
+        depName: 'log',
+        ownerFeatures: ['credential-vault', 'filesystem', 'jbots-updates', 'json-io', 'process-runtime', 'workspace-instructions'],
+      },
       { depName: 'rand', ownerFeatures: ['credential-vault', 'jbots-updates'] },
       {
         depName: 'regex',
@@ -311,6 +316,7 @@ export const optionalDependencyFeatureOwnerRules = [
         depName: 'openbitfun-services-core',
         ownerFeatures: [
           'account-identity',
+          'jbots-usage',
           'browser-control',
           'git',
           'hook-import',
@@ -355,12 +361,11 @@ export const optionalDependencyFeatureOwnerRules = [
       { depName: 'reqwest', ownerFeatures: servicesReqwestOwnerFeatures },
       { depName: 'rmcp', ownerFeatures: ['mcp'] },
       { depName: 'russh', ownerFeatures: ['remote-ssh-concrete'] },
-      { depName: 'russh-keys', ownerFeatures: ['remote-ssh-concrete'] },
       { depName: 'russh-sftp', ownerFeatures: ['remote-ssh-concrete'] },
       { depName: 'rustls', ownerFeatures: ['remote-connect'] },
       { depName: 'rustls-native-certs', ownerFeatures: ['remote-connect'] },
       { depName: 'schannel', ownerFeatures: ['remote-connect'] },
-      { depName: 'sha2', ownerFeatures: ['hook-import', 'mcp', 'miniapp-market', 'models-dev', 'plugin-source', 'remote-connect', 'remote-persistence', 'remote-ssh-concrete', 'review-platform'] },
+      { depName: 'sha2', ownerFeatures: ['hook-import', 'jbots-usage', 'mcp', 'miniapp-market', 'models-dev', 'plugin-source', 'remote-connect', 'remote-persistence', 'remote-ssh-concrete', 'review-platform'] },
       { depName: 'shellexpand', ownerFeatures: ['remote-ssh-concrete'] },
       { depName: 'sse-stream', ownerFeatures: ['mcp'] },
       { depName: 'terminal-core', ownerFeatures: ['remote-ssh', 'remote-ssh-concrete'] },
@@ -380,7 +385,7 @@ export const optionalDependencyFeatureOwnerRules = [
       'product-domains optional runtime dependencies must stay owned by explicit product-domain features',
     dependencies: [
       { depName: 'dirs', ownerFeatures: ['miniapp'] },
-      { depName: 'log', ownerFeatures: ['function-agents'] },
+      { depName: 'log', ownerFeatures: ['function-agents', 'miniapp'] },
       { depName: 'base64', ownerFeatures: ['jbots-updates'] },
       { depName: 'hex', ownerFeatures: ['external-sources', 'jbots-updates', 'miniapp', 'plugin-source'] },
       { depName: 'minisign-verify', ownerFeatures: ['jbots-updates'] },
@@ -1571,6 +1576,7 @@ export const coreClosedFeatureProfileRules = [
       'dep:base64',
       'dep:chrono',
       'dep:ignore',
+      'dep:log',
       'dep:openbitfun-core-types',
       'dep:regex',
       'dep:sha2',
@@ -1587,6 +1593,7 @@ export const coreClosedFeatureProfileRules = [
     featureName: 'json-io',
     requiredFeatureRefs: [
       'dep:fs2',
+      'dep:log',
       'dep:tokio',
       'dep:windows',
       'tokio/fs',
@@ -1643,6 +1650,7 @@ export const coreClosedFeatureProfileRules = [
     featureName: 'process-runtime',
     requiredFeatureRefs: [
       'dep:libc',
+      'dep:log',
       'dep:tokio',
       'dep:which',
       'dep:win32job',
@@ -1664,6 +1672,7 @@ export const coreClosedFeatureProfileRules = [
     featureName: 'workspace-instructions',
     requiredFeatureRefs: [
       'dep:globset',
+      'dep:log',
       'dep:regex',
       'dep:serde_yaml',
       'dep:tokio',

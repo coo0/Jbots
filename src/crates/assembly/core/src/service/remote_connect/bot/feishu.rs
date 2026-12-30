@@ -22,7 +22,7 @@ use super::command_router::{
     BotLanguage, BotTurnMessage, BotTurnMessageSender, HandleResult,
 };
 use super::pairing_gate::{PairingGate, UnpairedDecision};
-use super::{BotConfig, BotRuntimeFence, SavedBotConnection, WorkspaceFileContent};
+use super::{BotConfig, BotRuntimeFence, WorkspaceFileContent};
 use crate::service::remote_connect::remote_server::ImageAttachment;
 
 /// Feishu Open Platform calls this adapter makes. The provider client is the
@@ -31,6 +31,7 @@ use crate::service::remote_connect::remote_server::ImageAttachment;
 pub(crate) trait FeishuPlatform: Send + Sync {
     fn config(&self) -> &FeishuConfig;
     async fn send_message(&self, chat_id: &str, content: &str) -> Result<()>;
+    async fn send_message_once(&self, chat_id: &str, text: &str) -> Result<()>;
     async fn send_action_card(
         &self,
         chat_id: &str,
@@ -60,6 +61,10 @@ impl FeishuPlatform for FeishuBotApi {
 
     async fn send_message(&self, chat_id: &str, content: &str) -> Result<()> {
         FeishuBotApi::send_message(self, chat_id, content).await
+    }
+
+    async fn send_message_once(&self, chat_id: &str, text: &str) -> Result<()> {
+        FeishuBotApi::send_message_once(self, chat_id, text).await
     }
 
     async fn send_action_card(
@@ -107,8 +112,6 @@ pub struct FeishuBot {
     /// Final replies that could not be delivered, resent with the chat's next
     /// message.
     held_replies: super::HeldReplies<String>,
-    /// Last `(bound_device_id, bound_session_id)` announced to Fleet digests.
-    last_published_binding: std::sync::Mutex<Option<(Option<String>, Option<String>)>>,
 }
 
 /// Bound on one ping write. A half-open socket can accept writes for a while,
@@ -196,7 +199,6 @@ impl FeishuBot {
             runtime_fence,
             event_deduper: Default::default(),
             held_replies: Default::default(),
-            last_published_binding: std::sync::Mutex::new(None),
         }
     }
 
@@ -249,6 +251,15 @@ impl FeishuBot {
         };
 
         match payload {
+            BotChannelDeliveryPayload::AgentNotification { text } => {
+                let Some(chat_id) = resolve_chat(&*self.chat_states.read().await) else {
+                    return Ok(false);
+                };
+                if !self.runtime_fence.can_notify(epoch, &text) {
+                    return Ok(false);
+                }
+                Ok(self.api.send_message_once(&chat_id, &text).await.is_ok())
+            }
             BotChannelDeliveryPayload::ProcessSegment { text, .. }
             | BotChannelDeliveryPayload::SystemNotice { text, .. } => {
                 let Some(chat_id) = resolve_chat(&*self.chat_states.read().await) else {
@@ -640,6 +651,7 @@ impl FeishuBot {
         {
             UnpairedDecision::Pair => {
                 let mut state = BotChatState::new(chat_id.to_string());
+                state.record_inbound(chrono::Utc::now().timestamp_millis());
                 let result = complete_im_bot_pairing(&mut state).await;
                 if !self.runtime_fence.is_lifecycle_current()
                     || self.runtime_fence.identity_epoch() != epoch
@@ -944,6 +956,7 @@ impl FeishuBot {
         if self.runtime_fence.identity_epoch() != command_identity_epoch {
             return;
         }
+        state.record_inbound(chrono::Utc::now().timestamp_millis());
         let cmd = parse_command(text);
         let result = handle_command(state, cmd, images).await;
 
@@ -1113,44 +1126,14 @@ impl FeishuBot {
     }
 
     async fn persist_chat_state(&self, chat_id: &str, state: &BotChatState) {
-        let snapshot = self.runtime_fence.persistence_snapshot(state);
-        let connection = SavedBotConnection {
-            account_user_id: self.runtime_fence.account_user_id(),
-            bot_type: "feishu".to_string(),
-            chat_id: chat_id.to_string(),
-            config: BotConfig::Feishu {
+        self.runtime_fence.persist_chat_state(
+            chat_id.to_string(),
+            BotConfig::Feishu {
                 app_id: self.api.config().app_id.clone(),
                 app_secret: self.api.config().app_secret.clone(),
             },
-            chat_state: snapshot,
-            connected_at: chrono::Utc::now().timestamp(),
-        };
-        self.runtime_fence.persist_connection(connection);
-
-        let binding = state.paired.then(|| {
-            (
-                state
-                    .active_remote_device
-                    .as_ref()
-                    .map(|dev| dev.device_id.clone()),
-                state.current_session_id.clone(),
-            )
-        });
-        let changed = {
-            let mut last = self
-                .last_published_binding
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if *last != binding {
-                *last = binding;
-                true
-            } else {
-                false
-            }
-        };
-        if changed && self.runtime_fence.is_lifecycle_current() {
-            super::super::control::notify_bot_state_changed();
-        }
+            state,
+        );
     }
 }
 
@@ -1218,6 +1201,10 @@ mod tests {
                 text: content.to_string(),
             });
             Ok(())
+        }
+
+        async fn send_message_once(&self, chat_id: &str, text: &str) -> Result<()> {
+            self.send_message(chat_id, text).await
         }
 
         async fn send_action_card(
@@ -1557,12 +1544,7 @@ mod tests {
             .saved_connection("feishu")
             .expect("restored connection is saved");
         assert_eq!(resaved.chat_id, OWNER);
-        assert!(resaved.chat_state.paired);
-        // The stored shape is unchanged: an older build reads it back.
-        let stored = serde_json::to_value(&resaved.chat_state).unwrap();
-        let legacy = serde_json::to_value(&saved.chat_state).unwrap();
-        assert_eq!(stored, legacy);
-        assert_eq!(stored["paired"], serde_json::json!(true));
+        super::super::test_support::assert_first_inbound(&saved.chat_state, resaved.chat_state);
     }
 
     #[tokio::test]
@@ -1644,6 +1626,32 @@ mod tests {
             parsed,
             Some(("oc_actual".to_string(), "/switch_workspace".to_string()))
         );
+    }
+
+    #[tokio::test]
+    async fn agent_notification_only_reaches_the_paired_chat_without_a_selected_session() {
+        let (fake, bot) = connected_bot().await;
+        let notification =
+            || openbitfun_product_domains::fleet::BotChannelDeliveryPayload::AgentNotification {
+                text: "Build finished".into(),
+            };
+        let before = bot.active_bound_target().await;
+        assert!(!bot
+            .handle_channel_delivery(Some("not-paired"), notification())
+            .await
+            .unwrap());
+        assert!(bot
+            .handle_channel_delivery(None, notification())
+            .await
+            .unwrap());
+        assert_eq!(
+            fake.sent_to(OWNER),
+            vec![Sent::Text {
+                chat_id: OWNER.into(),
+                text: "Build finished".into(),
+            }]
+        );
+        assert_eq!(bot.active_bound_target().await, before);
     }
 
     #[tokio::test]

@@ -251,10 +251,10 @@ function runFixes(pendingFixes, rootDir) {
         execFileSync(
           process.env.ComSpec || 'cmd.exe',
           ['/d', '/s', '/c', fix.join(' ')],
-          { stdio: 'inherit', cwd: rootDir },
+          { stdio: 'inherit', cwd: rootDir, windowsHide: true },
         );
       } else {
-        execFileSync(cmd, args, { stdio: 'inherit', cwd: rootDir });
+        execFileSync(cmd, args, { stdio: 'inherit', cwd: rootDir, windowsHide: true });
       }
     } catch {
       console.error(`Fix command failed: ${fix.join(' ')}\n`);

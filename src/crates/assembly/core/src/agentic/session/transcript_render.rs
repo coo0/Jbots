@@ -60,7 +60,7 @@ fn transcript_tool_input(item: &ToolItemData, tool_inputs: bool) -> Option<Strin
     Some(transcript_value_string(item.effective_input()))
 }
 
-fn transcript_tool_result(item: &ToolItemData) -> Option<String> {
+pub(super) fn transcript_tool_result(item: &ToolItemData) -> Option<String> {
     item.tool_result.as_ref().and_then(|result| {
         result
             .result_for_assistant
@@ -117,7 +117,7 @@ pub(crate) fn transcript_display_assistant_content(turn: &DialogTurnData) -> Str
         .join("\n\n")
 }
 
-fn effective_attempt_index(round: &ModelRoundData) -> Option<u32> {
+pub(super) fn effective_attempt_index(round: &ModelRoundData) -> Option<u32> {
     round
         .text_items
         .iter()
@@ -137,7 +137,10 @@ fn effective_attempt_index(round: &ModelRoundData) -> Option<u32> {
         .max()
 }
 
-fn is_effective_attempt(attempt_index: Option<u32>, effective_attempt_index: Option<u32>) -> bool {
+pub(super) fn is_effective_attempt(
+    attempt_index: Option<u32>,
+    effective_attempt_index: Option<u32>,
+) -> bool {
     effective_attempt_index
         .map(|effective| attempt_index == Some(effective))
         .unwrap_or(true)

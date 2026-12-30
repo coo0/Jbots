@@ -112,6 +112,7 @@ test("a dialog with typed input stays on a backdrop click and asks for a second 
 
   // Typed into, it stays.
   await openNewWorkspace();
+  await app.press("new-workspace-choice-project");
   await app.type("new-workspace-name", "half-typed");
   await app.press("id:new-workspace-modal-backdrop");
   expect(app.shows("new-workspace-modal")).toBe(true);
@@ -142,4 +143,33 @@ test("a select opens on its current value and Up / Down / Return choose without 
   // Docker on this machine asks which container.
   await app.waitFor("new-workspace-env-select");
   expect(app.shows("label:new-ws-env-container")).toBe(false);
+});
+
+test("New Workspace keeps phone controls reachable and replaces invalid project previews with feedback", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...TALL_PHONE, width: 320, height: 680, host: { handlers: backend.handlers } });
+  await app.waitFor("sidebar-new-workspace");
+  await app.press("sidebar-new-workspace");
+  await app.waitFor("new-workspace-modal");
+  for (const id of ["choice-open", "choice-project", "choice-assistant", "location-other", "env-mode", "browse-local"]) {
+    const box = app.layout(`new-workspace-${id}`)!;
+    expect(box.x).toBeGreaterThanOrEqual(8);
+    expect(box.x + box.width).toBeLessThanOrEqual(312);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+  }
+  await app.press("new-workspace-env-mode");
+  await app.waitFor("label:new-ws-env-container");
+  await app.press("label:new-ws-env-system");
+  await app.press("new-workspace-choice-project");
+  for (const name of ["bad/name", "bad\\name", ".", ".."]) {
+    await app.clear("new-workspace-name");
+    await app.type("new-workspace-name", name);
+    expect(app.enabled("new-workspace-confirm")).toBe(false);
+    expect(app.texts().some(t => t.includes("without slashes"))).toBe(true);
+    expect(app.texts().some(t => t.includes("Creates ~/"))).toBe(false);
+  }
+  await app.clear("new-workspace-name");
+  await app.type("new-workspace-name", "valid-name");
+  expect(app.enabled("new-workspace-confirm")).toBe(true);
+  expect(app.texts().some(t => t.includes("Creates ~/") && t.endsWith("/valid-name"))).toBe(true);
 });

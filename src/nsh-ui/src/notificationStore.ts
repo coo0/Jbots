@@ -96,17 +96,30 @@ async function sendSystemNotification(path: string, title: string, body: string)
   }
 }
 
+interface BackgroundDeliveryPayload {
+  disposition?: string | null;
+}
+
 interface TurnEndPayload {
   sessionId?: string;
   session_id?: string;
   turnId?: string;
   turn_id?: string;
   success?: boolean | null;
+  backgroundDelivery?: BackgroundDeliveryPayload | null;
+  background_delivery?: BackgroundDeliveryPayload | null;
+}
+
+function suppressesTurnNotification(payload: TurnEndPayload | null | undefined, failed: boolean): boolean {
+  if (failed) return false;
+  const disposition = (payload?.backgroundDelivery ?? payload?.background_delivery)?.disposition;
+  return disposition === "quiet" || disposition === "pending";
 }
 
 function onTurnEnded(payload: TurnEndPayload | null | undefined, failed: boolean): void {
   const sessionId = payload?.sessionId ?? payload?.session_id ?? "";
   if (!sessionId) return;
+  if (suppressesTurnNotification(payload, failed)) return;
   // Subagent and side sessions are not listed; their parents report the result.
   const session = sessions().find(item => item.sessionId === sessionId);
   if (!session) return;

@@ -15,9 +15,11 @@ import trayMark from "../assets/tray-mark.svg";
 /** Members the contract marks optional: a host that lacks them is refused per call, loudly. */
 interface OptionalBackendMembers {
   onReopen?: (listener: () => void) => () => void;
+  desktopPointer?: (title: string) => Promise<string>;
   pickDirectory?: (optionsJson: string) => Promise<string>;
   pickFileDialog?: (optionsJson: string) => Promise<string>;
   saveTextFile?: (optionsJson: string) => Promise<boolean>;
+  saveFileStream?: (optionsJson: string) => Promise<string>;
   saveBinaryFile?: (optionsJson: string) => Promise<boolean>;
 }
 
@@ -55,10 +57,14 @@ const shell = createNshDesktopShell({
   artwork: mark ? { mark, icon: DesktopChrome.productArtwork(true) || mark } : undefined,
   productLinks: DesktopChrome.productLinks(),
   trayIcon: DesktopChrome.trayIcon() || trayMark,
+  readPointer: typeof optional.desktopPointer === "function"
+    ? async title => JSON.parse(await optional.desktopPointer!(title))
+    : undefined,
   onReopen: optional.onReopen,
   saveTextFile: typeof optional.saveTextFile === "function"
     ? async options => await optional.saveTextFile!(JSON.stringify(options)) ? "saved" : "cancelled"
     : undefined,
+  saveFileStream: typeof optional.saveFileStream === "function" ? json => optional.saveFileStream!(json) : undefined,
   saveBinaryFile: typeof optional.saveBinaryFile === "function"
     ? async options => await optional.saveBinaryFile!(JSON.stringify(options)) ? "saved" : "cancelled"
     : undefined,

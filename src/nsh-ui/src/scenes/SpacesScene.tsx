@@ -7,6 +7,8 @@ import { Editor } from "nsh/base";
 import { formatCount, formatPlural, lineCountOf } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { installedSpaceRows } from "../installedSpaceCatalog";
+import { SubscriptionsRefresh, SubscriptionsView } from "../jbots/shared/usage/subscriptions";
+import { usageEnabled } from "../jbots/shared/usage/store";
 import {
   cancelDeleteSpace,
   closeSpaceInspector,
@@ -68,7 +70,8 @@ import {
 import { StateMark, stateColor } from "../ui/fleet";
 import { Icon } from "../ui/icons";
 import { createEditorStyles, inferCodeLanguage } from "../ui/markdown";
-import { Spinner, desktopWheelLineHeight } from "../ui/motion";
+import { ArtworkEnd, type ArtworkFlight } from "../ui/artworkFlight";
+import { Spinner, createGroupEntrance, desktopWheelLineHeight } from "../ui/motion";
 import { FloatingNotice, ModalDialog, type DropdownMenuItem } from "../ui/overlays";
 import {
   MarketListingDetails,
@@ -104,6 +107,7 @@ import {
   IconButton,
   InlineBanner,
   InlineDeleteConfirm,
+  LoadingSpinner,
   SegmentedTabs,
   type SegmentedTabOption,
 } from "../ui/primitives";
@@ -119,7 +123,7 @@ import {
 } from "../ui/studio";
 import { CardsSection } from "../ui/cardView"; // wave22-p3
 import { SpacePinButton, SpaceStatusLabel, SpaceSystemAppRow, SpaceWindowButton } from "../ui/SpaceDetailActions";
-import { ResourceList, ResourceRow, ResourceSkeleton } from "../ui/ResourceList";
+import { ResourceList, ResourceRow } from "../ui/ResourceList";
 import { SpaceIcon, spaceIconName } from "../ui/SpaceIcon";
 import { changeSpaceSystemApp, spaceSystemAppBusy, spaceSystemAppScope } from "../spaceSystemAppStore";
 import { cardsDeviceForLibrary, loadDeviceCards } from "../desktopCardsStore"; // wave22-p3
@@ -218,6 +222,7 @@ function viewTabs(): ReadonlyArray<SegmentedTabOption<SpacesView>> {
   const tabs: SegmentedTabOption<SpacesView>[] = [
     { value: "library", label: tr("spaces.p4.apps"), accessibilityLabel: "spaces-view-library" },
     { value: "cards", label: tr("spaces.p4.cards"), accessibilityLabel: "spaces-view-cards" },
+    { value: "subscriptions", label: tr("jbots.subscriptions.tab"), accessibilityLabel: "spaces-view-subscriptions" },
     { value: "market", label: tr("market.viewMarket"), accessibilityLabel: "spaces-view-market" },
     { value: "submissions", label: tr(compactLayout() ? "market.mySubmissionsShort" : "market.viewSubmissions"), accessibilityLabel: "spaces-view-submissions" },
   ];
@@ -225,6 +230,7 @@ function viewTabs(): ReadonlyArray<SegmentedTabOption<SpacesView>> {
 }
 
 function viewEnabled(view: SpacesView): boolean {
+  if (view === "subscriptions") return usageEnabled();
   if (view === "submissions") return productService("market") && productService("account");
   return view !== "market" || productService("market");
 }
@@ -350,6 +356,8 @@ function spaceMenuItems(space: SpaceMeta, running: boolean, onManage?: () => voi
       danger: true,
       disabled: spacesBusy() || systemAppBusy === space.id,
       confirmDelete: true,
+      confirmMessage: tr("spaces.deleteConfirmCard", { name: localizedSpace(space).name }),
+      confirmLabel: tr("spaces.deleteSpace"),
       confirmAccessibilityLabel: `space-delete-confirm-${space.id}`,
       accessibilityLabel: `space-menu-delete-${space.id}`,
       onSelect: () => void deleteSpaceAndUpdateListing(space.id),
@@ -357,7 +365,15 @@ function spaceMenuItems(space: SpaceMeta, running: boolean, onManage?: () => voi
   ];
 }
 
+function installedVersionText(app: SpaceMeta): string {
+  const origin = Object.values(marketOrigins()).find(value => value.appId === app.id);
+  return origin
+    ? tr("spaces.marketVersion", { n: origin.releaseNumber })
+    : tr("spaces.localRevision", { n: app.version });
+}
+
 function InstalledSpaceRow(props: {
+  artwork: ArtworkFlight;
   space: () => SpaceMeta;
   updateAvailable: boolean;
   onManage?: () => void;
@@ -370,7 +386,9 @@ function InstalledSpaceRow(props: {
   return (
     <ResourceRow
       title={copy().name}
-      leading={<SpaceIcon icon={app().icon} color={palette().textSecondary} size={space.lg} />}
+      leading={<ArtworkEnd flight={props.artwork} name={app().id} size={space.lg}>
+        {size => <SpaceIcon icon={app().icon} color={palette().textSecondary} size={size} />}
+      </ArtworkEnd>}
       testID={`space-details-${app().id}`}
       label={tr("spaces.detail.open", { name: copy().name })}
       description={copy().description}
@@ -378,7 +396,7 @@ function InstalledSpaceRow(props: {
       onOpen={props.onDetails}
       metadata={
         <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 1, minWidth: 0, gap: space.xs }}>
-          <Text style={{ ...textStyle("caption", { tabular: true }), numberOfLines: 1 }}>{`v${app().version}`}</Text>
+          <Text style={{ ...textStyle("caption", { tabular: true }), numberOfLines: 1 }}>{installedVersionText(app())}</Text>
           <If when={running()}>
             <View accessibilityLabel={`space-running-${app().id}`} accessibilityDescription={tr("spaces.workerRunning")}
               style={{ flexDirection: "row", gap: space.xs, alignItems: "center", minWidth: 0, flexShrink: 1 }}>
@@ -417,6 +435,7 @@ function InstalledSpaceRow(props: {
 }
 
 function InstalledSpaceDetails(props: {
+  artwork: ArtworkFlight;
   space: () => SpaceMeta;
   backText?: string;
   onBack: () => void;
@@ -442,7 +461,9 @@ function InstalledSpaceDetails(props: {
         backLabel={props.backText ?? tr("spaces.p4.back")}
         backAccessibilityLabel="space-detail-back"
         onBack={props.onBack}
-        leading={<SpaceIcon icon={app().icon} color={palette().textSecondary} size={36} />}
+        leading={<ArtworkEnd flight={props.artwork} name={app().id} size={36}>
+          {size => <SpaceIcon icon={app().icon} color={palette().textSecondary} size={size} />}
+        </ArtworkEnd>}
         title={
           <Text role="header" style={{ ...textStyle("pageTitle"), minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>
             {copy().name}
@@ -451,7 +472,7 @@ function InstalledSpaceDetails(props: {
         subtitle={
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
             <Text style={textStyle("caption", { color: palette().textMuted, tabular: true })}>
-              {`${source()} · ${version()}`}
+              {origin() ? installedVersionText(app()) : `${source()} · ${installedVersionText(app())}`}
             </Text>
             <Each of={tags()} key={tag => tag}>
               {tag => <Badge tone="neutral" label={tag()} />}
@@ -595,7 +616,7 @@ function SpaceInspectorModal() {
       title={copy()?.name ?? tr("spaces.inspectTitle")}
       subtitle={
         selectedSpaceDetail()
-          ? `${selectedSpaceDetail()!.category} · v${selectedSpaceDetail()!.version} · ${selectedSpaceDetail()!.runtimeProfile}`
+          ? `${selectedSpaceDetail()!.category} · ${tr("spaces.localRevision", { n: selectedSpaceDetail()!.version })} · ${selectedSpaceDetail()!.runtimeProfile}`
           : tr("spaces.loadingMeta")
       }
       size="lg"
@@ -861,7 +882,7 @@ function SpaceInspectorModal() {
   );
 }
 
-export function SpacesScene(props: { embedded?: boolean }) {
+export function SpacesScene(props: { embedded?: boolean; artwork: ArtworkFlight }) {
   void loadSpacePins();
   const installedDetail = signal<{ appId: string; from: "library" | "market" } | null>(null);
   const marketFromAppCard = signal<string | null>(null);
@@ -936,8 +957,10 @@ export function SpacesScene(props: { embedded?: boolean }) {
     const detail = installedDetail();
     if (detail?.from === "market") queueMicrotask(() => manageButton?.focus());
     else rememberCatalogReturn("library", detail?.appId ?? null);
-    closeSpaceInspector();
-    installedDetail.set(null);
+    void props.artwork.change(detail?.from === "library" ? detail.appId : undefined, () => {
+      closeSpaceInspector();
+      installedDetail.set(null);
+    });
   }
   function backToMarket() {
     if (marketFromInstalled()) queueMicrotask(() => listingButton?.focus());
@@ -972,25 +995,29 @@ export function SpacesScene(props: { embedded?: boolean }) {
     }
   });
   const toolbarActions = () => (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: compactLayout() ? 0 : space.sm }}>
-      <If when={currentViewBusy() && !spacesInitialLoad()}>
-        <Spinner size={14} />
-      </If>
-      <LibraryRefreshButton
-        accessibilityLabel="spaces-refresh"
-        tooltip={tr("spaces.refreshTooltip")}
-        disabled={currentViewBusy()}
-        onPress={() => refreshCurrentView()}
-      />
-      <If when={spacesView() === "library"}>
-        <LibraryActionButton
-          label={tr("market.import.open")}
-          leadingIcon="download"
-          accessibilityLabel="spaces-import-package"
-          onPress={() => openPackageImport()}
+    <If when={spacesView() === "subscriptions" && usageEnabled()} else={
+      <View style={{ flexDirection: "row", alignItems: "center", gap: compactLayout() ? 0 : space.sm }}>
+        <If when={currentViewBusy() && !spacesInitialLoad()}>
+          <Spinner size={14} />
+        </If>
+        <LibraryRefreshButton
+          accessibilityLabel="spaces-refresh"
+          tooltip={tr("spaces.refreshTooltip")}
+          disabled={currentViewBusy()}
+          onPress={() => refreshCurrentView()}
         />
-      </If>
-    </View>
+        <If when={spacesView() === "library"}>
+          <LibraryActionButton
+            label={tr("market.import.open")}
+            leadingIcon="download"
+            accessibilityLabel="spaces-import-package"
+            onPress={() => openPackageImport()}
+          />
+        </If>
+      </View>
+    }>
+      <SubscriptionsRefresh />
+    </If>
   );
   const viewSelector = () => (
     <TabGroup size="sm" accessibilityLabel="spaces-views" items={viewTabs()} value={spacesView()} onChange={next => spacesView.set(next)} />
@@ -1045,6 +1072,7 @@ export function SpacesScene(props: { embedded?: boolean }) {
     spaceDetailHeaderHidden.set(false);
   });
   // wave22-p4: a Space page belongs to the device it opened on.
+  const enterRow = createGroupEntrance();
   let openedFor = deviceContext();
   effect(() => {
     const device = deviceContext();
@@ -1069,6 +1097,7 @@ export function SpacesScene(props: { embedded?: boolean }) {
             style={{ flex: 1, minHeight: 0, display: installedCovered() ? "none" : "flex" }}
           >
             <InstalledSpaceDetails
+              artwork={props.artwork}
               space={app}
               onBack={backFromInstalledDetails}
               backText={installedDetail()?.from === "market" ? tr("market.backToListing") : undefined}
@@ -1166,6 +1195,9 @@ export function SpacesScene(props: { embedded?: boolean }) {
               <If when={spacesView() === "cards"}>
                 <CardsSection deviceId={cardsDeviceForLibrary()} hideHeader />
               </If>
+              <If when={spacesView() === "subscriptions" && usageEnabled()}>
+                <SubscriptionsView />
+              </If>
               <If when={spacesView() === "library"}>
                 <SpaceCatalogToolbar
                   scope="spaces"
@@ -1202,7 +1234,7 @@ export function SpacesScene(props: { embedded?: boolean }) {
                   }
                 >
                   <If when={spaces().length === 0 && spacesBusy() && spacesInitialLoad()}>
-                    <ResourceSkeleton />
+                    <LoadingSpinner />
                   </If>
                   <If when={!hasFilters() && spaces().length === 0 && !spacesError() && !(spacesBusy() && spacesInitialLoad())}>
                     <StudioEmpty
@@ -1241,16 +1273,18 @@ export function SpacesScene(props: { embedded?: boolean }) {
                     />
                   </If>
                   <If when={visibleInstalled().length > 0}>
-                    <ResourceList items={visibleInstalled()} keyOf={item => item.app.id}>
+                    <ResourceList items={visibleInstalled()} keyOf={item => item.app.id} enter={enterRow}>
                       {item => (
                         <InstalledSpaceRow
+                          artwork={props.artwork}
                           space={() => item().app}
                           updateAvailable={item().updateAvailable}
                           onManage={
                             item().listing
                               ? () => {
                                   if (spaceInCurrentCatalog(item().app.id)) {
-                                    installedDetail.set({ appId: item().app.id, from: "library" });
+                                    const appId = item().app.id;
+                                    void props.artwork.change(appId, () => installedDetail.set({ appId, from: "library" }));
                                   }
                                 }
                               : undefined
@@ -1262,7 +1296,7 @@ export function SpacesScene(props: { embedded?: boolean }) {
                               marketFromAppCard.set(app.id);
                               void openMarketListing({ listingId: listing.listingId });
                             } else {
-                              installedDetail.set({ appId: app.id, from: "library" });
+                              void props.artwork.change(app.id, () => installedDetail.set({ appId: app.id, from: "library" }));
                             }
                           }}
                           onRef={node => restoreCardFocus("library", item().app.id, node)}
@@ -1285,7 +1319,7 @@ export function SpacesScene(props: { embedded?: boolean }) {
         </Scroll>
       </If>
 
-      <If when={spacesError()}>
+      <If when={spacesView() === "subscriptions" ? "" : spacesError()}>
         {error => <FloatingNotice tone="danger" message={localizeHostError(error())} />}
       </If>
       <SpaceInspectorModal />

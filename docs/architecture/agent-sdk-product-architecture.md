@@ -9,10 +9,14 @@
 并存时的 Runtime 部署、共享和进程隔离由
 [`agent-runtime-deployment-design.md`](agent-runtime-deployment-design.md) 定义。
 
-本文只记录长期产品心智、架构边界和发布门槛。当前代码中的
-`agent-runtime::sdk` 是供 OpenBitFun 内部入口和受控 Rust 嵌入使用的低层 Rust Runtime SDK；
-`interfaces/sdk-host` 与 `apps/sdk-host` 是本地协议和独立 Host 进程的实现候选；`sdk/typescript` 是仓库内私有的
-TypeScript 垂直切片，用于验证 managed Host、Query、显式 Session、取消、终态和错误语义。其 internal wire 类型与
+本文只记录长期产品心智、架构边界和发布门槛。当前代码中的独立进程内 Rust SDK crate
+（`obf-agent-runtime`、`obf-agent-core`、`obf-agent-providers`）已内嵌于 `third_party/agent-sdk/src/crates/`
+（使用说明见 `sdk/rust/README.md`），`src/crates/execution/agent-runtime`（含 `agent-runtime::sdk` /
+`obf_agent_runtime::host`）作为其产品 feature facade，供 OpenBitFun 内部入口和受控 Rust 嵌入使用；
+`interfaces/sdk-host`（当前协议版本 v6）与 `apps/sdk-host` 是本地协议和独立 Host 进程的实现候选；`sdk/typescript` 是仓库内私有的
+TypeScript 垂直切片，现已覆盖 managed Host、Query、显式持久化 Session 与恢复（`session_resume`）、取消、终态 `Result`、错误语义、
+工具生命周期事件（`tool_events`）、本地图片输入（`image_input`）、结构化输出（`structured_output`）、用量（`usage`）、
+权限响应（`permission_responses`）以及原生工具批恢复（native tool batch recovery）。其 internal wire 类型与
 runtime validator 均由 Rust Host 协议生成，不构成公开 API。该切片对 Query 事件、终态聚合、JSON-RPC pending request
 和载体写队列分别设置条目与字节预算；Windows Host 通过 `services-core` 的 kill-on-close Job Object owner 持有后代进程，
 Unix managed client 通过独立进程组回收 Host 树。Python binding、平台原生 Host 包、安装与签名链路尚未交付，握手仍返回
@@ -132,7 +136,7 @@ flowchart LR
 | Skill / Plugin | 可复用说明、资源和经策略启用的扩展包 | 自动受信任的任意代码 |
 
 公开文档不要求用户理解 `SDK Host`、SDK Host protocol、`RuntimeServices`、`DeliveryProfile`、
-Rust port/provider、Product Assembly、Tauri adapter 或能力版本。这些词只出现在贡献者文档和高级诊断中。
+Rust port/provider、Product Assembly、NSH / Desktop Host adapter 或能力版本。这些词只出现在贡献者文档和高级诊断中。
 
 ### 3.2 只有一个公开 SDK
 
@@ -209,15 +213,16 @@ flowchart TB
 一次性 Headless CLI 继续 Embedded；公开 SDK 默认连接私有 SDK Host。Shared Agent Runtime process 和 SDK Host 都是 Rust 产品进程，
 与运行第三方 JS/TS 的 Node/Bun Plugin Host 不同；三者不能共享名称或业务归属。
 
-当前代码已经交付显式启用的 Shared TUI 最小切片，包含本机 IPC、身份、握手、Session/Turn、当前 Session 的 name/Agent mode/model、Permission/UserInput、
-ownership 和生命周期治理；Model、Skill、Subagent 和 MCP 管理暂由 Shared CLI adapter 的本地 compatibility provider 保留，不属于 v17 或公开 SDK 合同。GUI、Headless CLI、ACP、SDK Host、Server/Remote 仍没有 Shared consumer。该图中的多入口逻辑复用是
+当前代码已经交付显式启用的 Shared TUI 切片（私有 Runtime IPC v20，仅保留 v18 用于升级兼容），覆盖本机 IPC、身份、握手、
+Session/Turn 生命周期（含删除、分支、压缩、撤销/重做、`/prune` 清理、上下文重载、工作区 diff、用量以及谱系查看与取消）、
+当前 Session 的 name/Agent mode/model、Permission/UserInput、ownership 和生命周期治理；Model、Skill、Subagent 和 MCP 管理暂由 Shared CLI adapter 的本地 compatibility provider 保留，不属于私有 Runtime IPC v20 或公开 SDK 合同。GUI、Headless CLI、ACP、SDK Host、Server/Remote 仍没有 Shared consumer。该图中的多入口逻辑复用是
 当前事实，除 Shared TUI 外的跨进程 Shared deployment 仍是目标架构。
 
 ### 4.3 各形态能做什么
 
 | 形态 | 最适合 | 共享能力 | 形态特有职责 |
 |---|---|---|---|
-| GUI | 日常交互、审批、设置、诊断和可视化 | Session、Tool/MCP、Permission、Hook 结果、用量与事件 | React/Tauri/Web 渲染、窗口和平台生命周期 |
+| GUI | 日常交互、审批、设置、诊断和可视化 | Session、Tool/MCP、Permission、Hook 结果、用量与事件 | 原生 NSH（`src/nsh-ui`）/ Web 渲染、窗口和桌面宿主生命周期 |
 | TUI | 终端内持续交互 | 与 GUI 相同的业务事实和控制动作 | 终端渲染、键位和终端恢复 |
 | Headless CLI | shell、一次性任务、普通 CI、简单脚本 | Query、结构化输出、取消、非交互权限策略 | flags、stdin/stdout/stderr、退出码、JSON/JSONL |
 | Agent SDK | 应用、服务、IDE、复杂自动化和语言内扩展 | CLI 的 Agent 能力，加类型明确的对象、并发 Session 和 callback | Python/TypeScript API、Host 生命周期、函数 Tool/Permission/Hook callback |
@@ -349,7 +354,7 @@ for await (const message of query) {
 const quickResult = await query.result(); // cached terminal Result from the stream
 
 // 需要多轮、恢复或并发控制时使用显式 Session。
-await using session = await client.sessions.create({ agent: "agentic" });
+await using session = await client.sessions.create({ agent: "Standard" });
 await using review = await session.startTurn({ prompt: "Review the resulting diff" });
 for await (const event of review) {
   // observe, approve/deny, answer, cancel or steer when supported
@@ -677,7 +682,7 @@ GA 必须同时满足：
 - 不发布多个互不兼容的“本地 SDK”“远程 SDK”“UI SDK”。
 - 不让 CLI、GUI/TUI、ACP 或 Server 依赖公开 Python/TypeScript SDK 或 SDK Host。
 - 不把 `stream-json`、ACP 或 HTTP Server 全量路由冒充正式 Agent SDK。
-- 不发布 OpenBitFun 第一方 React UI 作为稳定 SDK ABI。
+- 不发布 OpenBitFun 第一方 NSH 界面（`src/nsh-ui`）作为稳定 SDK ABI。
 - 不把 OpenCode/Claude/Codex 原始插件对象、Hook payload 或配置类型带入 Runtime 公共合同。
 - 不在没有真实消费者、owner 和失败语义时建立通用工作流、HookBus、远程 SDK transport 或公共 Capability SDK。
 

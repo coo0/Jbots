@@ -466,11 +466,7 @@ impl RemoteConnectService {
 
                         let wx_cfg = bot::weixin::WeixinConfig {
                             ilink_token: ilink_token.clone(),
-                            base_url: if base_url.trim().is_empty() {
-                                "https://ilinkai.weixin.qq.com".to_string()
-                            } else {
-                                base_url.clone()
-                            },
+                            base_url: base_url.clone(),
                             bot_account_id: bot_account_id.clone(),
                         };
 
@@ -689,11 +685,7 @@ impl RemoteConnectService {
 
                 let wx_cfg = bot::weixin::WeixinConfig {
                     ilink_token: ilink_token.clone(),
-                    base_url: if base_url.trim().is_empty() {
-                        "https://ilinkai.weixin.qq.com".to_string()
-                    } else {
-                        base_url.clone()
-                    },
+                    base_url: base_url.clone(),
                     bot_account_id: bot_account_id.clone(),
                 };
 

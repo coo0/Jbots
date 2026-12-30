@@ -8,9 +8,11 @@ import type { Locale } from "../src/i18n";
 import type { CursorPage, MarketConfig, MarketListingSummary, Me } from "../src/types";
 import type { MarketFailure, MarketSort } from "./marketContracts";
 import {
-  AppGlyph, compactMarket, DownloadClient, errorText, MarketActionButton, MarketChip, MarketImage, MarketNotice, marketPanel,
+  AppGlyph, compactMarket, DownloadClient, errorText, MarketActionButton, MarketChip, MarketImage, MarketLoading, MarketNotice, marketPanel,
   marketRow, marketWidth, narrowMarket, navigateMarket, requestMarket, splitMarket, toMarketFailure, type Translate,
 } from "./marketUi";
+
+const FILTER_DEBOUNCE_MS = 220;
 
 function Hero(props: { t: Translate; locale: Locale }) {
   const size = () => compactMarket() ? 28 : narrowMarket() ? Math.max(29, Math.min(40, windowSize().width * 0.06))
@@ -107,20 +109,6 @@ function AppCard(props: { item: MarketListingSummary; t: Translate; locale: Loca
   );
 }
 
-function Skeleton() {
-  const fill = () => token("color.surface.tertiary");
-  return (
-    <View accessibilityElementsHidden style={{ ...marketPanel(12), overflow: "hidden" }}>
-      <View style={{ aspectRatio: 16 / 9, backgroundColor: fill() }} />
-      <View style={{ padding: 13, gap: 9 }}>
-        <Each of={[70, 160, 220, 145, 110]}>{width =>
-          <View style={{ minHeight: 9, maxWidth: "100%", width: width(), borderRadius: 4, backgroundColor: fill() }} />}
-        </Each>
-      </View>
-    </View>
-  );
-}
-
 export function MarketCatalog(props: { t: Translate; locale: Locale; config: MarketConfig | null; me: Me | null }) {
   const t = props.t;
   const query = signal("");
@@ -160,7 +148,7 @@ export function MarketCatalog(props: { t: Translate; locale: Locale; config: Mar
     failure.set(null);
     cursor.set(undefined);
     loading.set(true);
-    const timer = setTimeout(() => void load(selected), 220);
+    const timer = setTimeout(() => void load(selected), FILTER_DEBOUNCE_MS);
     cleanup(() => { requestId++; clearTimeout(timer); });
   });
   const categories = () => ["", ...(props.config?.categories ?? marketCategories)];
@@ -248,14 +236,14 @@ export function MarketCatalog(props: { t: Translate; locale: Locale; config: Mar
             </If>
           </View>
         </If>
+        <If when={loading() && !listing().length}>
+          <MarketLoading t={t} debounceMs={FILTER_DEBOUNCE_MS} />
+        </If>
         <View accessibilityState={{ busy: loading() }} style={{ display: "grid", minWidth: 0, gap: 14,
           gridTemplateColumns: `repeat(${columns()}, minmax(0, 1fr))` }}>
           <Each of={listing()} key={item => item.listingId}>
             {item => <AppCard item={item()} locale={props.locale} t={t} />}
           </Each>
-          <If when={loading() && !listing().length}>
-            <Each of={[0, 1, 2, 3, 4, 5]}>{() => <Skeleton />}</Each>
-          </If>
         </View>
         <If when={cursor()}>
           <View style={{ alignItems: "center", marginTop: 24 }}>

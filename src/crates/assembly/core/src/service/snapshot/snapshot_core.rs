@@ -93,12 +93,20 @@ impl SessionHistory {
     }
 }
 
+struct CachedCounts {
+    before: Option<String>,
+    after: Option<String>,
+    summary: DiffSummary,
+}
+
 /// Snapshot core: keep operation history and snapshots (before/after).
 pub struct SnapshotCore {
     sessions: HashMap<String, SessionHistory>,
     operation_index: HashMap<String, (String, usize, usize)>,
     snapshot_system: FileSnapshotSystem,
     sessions_dir: PathBuf,
+    // Immutable source IDs invalidate a cached count when the turn changes.
+    turn_counts: std::sync::Mutex<std::collections::VecDeque<CachedCounts>>,
 }
 
 impl SnapshotCore {
@@ -112,6 +120,7 @@ impl SnapshotCore {
             operation_index: HashMap::new(),
             snapshot_system,
             sessions_dir,
+            turn_counts: Default::default(),
         }
     }
 
@@ -279,6 +288,16 @@ impl SnapshotCore {
         operation_id: &str,
         max_turn_exclusive: Option<usize>,
     ) -> SnapshotResult<FileOperation> {
+        self.operation_before_ref(session_id, operation_id, max_turn_exclusive)
+            .cloned()
+    }
+
+    fn operation_before_ref(
+        &self,
+        session_id: &str,
+        operation_id: &str,
+        max_turn_exclusive: Option<usize>,
+    ) -> SnapshotResult<&FileOperation> {
         let Some((sid, turn_index, seq)) = self.operation_index.get(operation_id).cloned() else {
             return Err(SnapshotError::OperationNotFound(operation_id.to_string()));
         };
@@ -303,7 +322,7 @@ impl SnapshotCore {
             .operations
             .get(seq)
             .ok_or_else(|| SnapshotError::ConfigError("seq_in_turn out of bounds".to_string()))?;
-        Ok(op.clone())
+        Ok(op)
     }
 
     /// Complete a file operation (after snapshot + diff summary).
@@ -354,11 +373,10 @@ impl SnapshotCore {
             (op.before_snapshot_id.clone(), op.after_snapshot_id.clone())
         };
 
-        let before_text = self.load_snapshot_text(before_snapshot_id.as_deref()).await;
-        // Diff the exact bytes just recorded, avoiding a second workspace
-        // transfer and a race with edits after the after-snapshot was taken.
-        let after_text = self.load_snapshot_text(after_snapshot_id.as_deref()).await;
-        let diff_summary = compute_diff_summary(&before_text, &after_text);
+        // Use exactly the bytes captured on either side of the tool call.
+        let diff_summary = self
+            .recorded_counts(before_snapshot_id.as_deref(), after_snapshot_id.as_deref())
+            .await;
 
         let (completed_op, previous_completed) = {
             let session = self
@@ -675,20 +693,111 @@ impl SnapshotCore {
         }
     }
 
-    async fn read_recorded_snapshot_text_if_within_size(
-        &self,
-        snapshot_id: Option<&str>,
-        max_bytes: u64,
-    ) -> SnapshotResult<Option<String>> {
-        match snapshot_id {
-            None => Ok(Some(String::new())),
-            Some(id) if id.starts_with("empty_snapshot_") => Ok(Some(String::new())),
-            Some(id) => {
-                self.snapshot_system
-                    .get_snapshot_content_if_within_size(id, max_bytes)
-                    .await
+    async fn recorded_counts(&self, before: Option<&str>, after: Option<&str>) -> DiffSummary {
+        match self.compare_recorded(before, after, false).await {
+            Ok((counts, _)) => counts,
+            Err(error) => {
+                debug!("Recorded diff stats unavailable: {error}");
+                DiffSummary {
+                    unavailable: true,
+                    ..Default::default()
+                }
             }
         }
+    }
+
+    async fn compare_recorded(
+        &self,
+        before: Option<&str>,
+        after: Option<&str>,
+        render: bool,
+    ) -> SnapshotResult<(DiffSummary, String)> {
+        // Hold the permit across both reads and the CPU work to bound concurrent
+        // memory, even when several clients page through the same history.
+        static JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = JOBS.acquire().await.expect("diff semaphore stays open");
+        let before = self.read_recorded_snapshot_text(before).await?;
+        let after = self.read_recorded_snapshot_text(after).await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            recorded_diff(&before, &after, render)
+        })
+        .await
+        .map_err(|err| SnapshotError::ConfigError(err.to_string()))?
+    }
+
+    /// Both ends are operation IDs scoped to a visible turn. Never accept
+    /// client-supplied blob IDs or read the workspace when history is missing.
+    pub async fn recorded_patch_before(
+        &self,
+        file_path: &Path,
+        session_id: &str,
+        first_id: &str,
+        last_id: &str,
+        max_turn_exclusive: Option<usize>,
+    ) -> SnapshotResult<String> {
+        let first = self.operation_before_ref(session_id, first_id, max_turn_exclusive)?;
+        let last = self.operation_before_ref(session_id, last_id, max_turn_exclusive)?;
+        if first.turn_index != last.turn_index
+            || first.seq_in_turn > last.seq_in_turn
+            || [first, last].iter().any(|op| {
+                op.file_path.as_os_str() != file_path.as_os_str()
+                    || !operation_is_completed_for_session_file(op)
+            })
+        {
+            return Err(SnapshotError::ConfigError(
+                "Invalid recorded file change range".into(),
+            ));
+        }
+        self.compare_recorded(
+            first.before_snapshot_id.as_deref(),
+            last.after_snapshot_id.as_deref(),
+            true,
+        )
+        .await
+        .map(|(_, patch)| patch)
+    }
+
+    async fn range_counts(&self, first: &FileOperation, last: &FileOperation) -> DiffSummary {
+        // Old records can have uninitialized zero counts. Recover these
+        // from the same snapshots for both the tool and the turn.
+        if first.operation_id == last.operation_id
+            && (first.diff_summary.unavailable
+                || first.diff_summary.lines_added > 0
+                || first.diff_summary.lines_removed > 0)
+        {
+            return first.diff_summary.clone();
+        }
+        let before = &first.before_snapshot_id;
+        let after = &last.after_snapshot_id;
+        if before == after {
+            return DiffSummary::default();
+        }
+        if let Some(hit) = self
+            .turn_counts
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|entry| &entry.before == before && &entry.after == after)
+            .map(|entry| entry.summary.clone())
+        {
+            return hit;
+        }
+        let summary = self
+            .recorded_counts(before.as_deref(), after.as_deref())
+            .await;
+        if !summary.unavailable {
+            let mut cache = self.turn_counts.lock().unwrap();
+            if cache.len() >= 256 {
+                cache.pop_back();
+            }
+            cache.push_front(CachedCounts {
+                before: before.clone(),
+                after: after.clone(),
+                summary: summary.clone(),
+            });
+        }
+        summary
     }
 
     pub async fn get_file_diff_with_anchor_before(
@@ -877,14 +986,83 @@ impl SnapshotCore {
 
         let mut ops_by_turn: std::collections::BTreeMap<usize, Vec<&FileOperation>> =
             std::collections::BTreeMap::new();
-        for op in session.all_operations_iter() {
-            if turn_indices.contains(&op.turn_index) && operation_is_completed_for_session_file(op)
-            {
-                ops_by_turn.entry(op.turn_index).or_default().push(op);
+        for &index in turn_indices {
+            if let Some(turn) = session.turns.get(&index) {
+                ops_by_turn.insert(
+                    index,
+                    turn.operations
+                        .iter()
+                        .filter(|op| operation_is_completed_for_session_file(op))
+                        .collect(),
+                );
             }
         }
 
         self.compute_turn_file_change_summaries(ops_by_turn).await
+    }
+
+    #[cfg(feature = "remote-connect")]
+    pub(super) async fn attach_transcript_changes(
+        &self,
+        view: &mut crate::SessionTranscriptView,
+        indices: &std::collections::BTreeSet<usize>,
+    ) -> SnapshotResult<()> {
+        use openbitfun_services_integrations::remote_connect::transcript_view::{
+            TranscriptDiffStats, TranscriptItemView, TranscriptTurnFileChange,
+        };
+        let Some(session) = self.sessions.get(&view.session_id) else {
+            return Ok(());
+        };
+        let mut summaries = self
+            .get_turn_file_change_summaries_for_turns(&view.session_id, indices)
+            .await?;
+        for turn in &mut view.turns {
+            if !turn.settled || !indices.contains(&turn.turn_index) {
+                continue;
+            }
+            if let Some(changes) = summaries.remove(&turn.turn_index) {
+                turn.file_changes = changes
+                    .into_iter()
+                    .map(|entry| TranscriptTurnFileChange {
+                        file_path: entry.file_path,
+                        lines_added: entry.lines_added,
+                        lines_removed: entry.lines_removed,
+                        change_kind: entry.change_kind,
+                        operation_id: Some(entry.operation_id),
+                        first_operation_id: entry.first_operation_id,
+                        stats_unavailable: entry.stats_unavailable,
+                    })
+                    .collect();
+            }
+            // Also enrich reverted operations: they have no net file row.
+            let Some(history) = session.turns.get(&turn.turn_index) else {
+                continue;
+            };
+            for item in &mut turn.items {
+                let TranscriptItemView::Tool { tool, .. } = item else {
+                    continue;
+                };
+                let Some((sid, index, seq)) = self.operation_index.get(&tool.id) else {
+                    continue;
+                };
+                if sid != &view.session_id || *index != turn.turn_index {
+                    continue;
+                }
+                let Some(op) = history.operations.get(*seq) else {
+                    continue;
+                };
+                if op.operation_id != tool.id || !operation_is_completed_for_session_file(op) {
+                    continue;
+                }
+                tool.snapshot_path = Some(op.file_path.to_string_lossy().into_owned());
+                let counts = self.range_counts(op, op).await;
+                tool.diff_stats = (!counts.unavailable).then_some(TranscriptDiffStats {
+                    added: counts.lines_added,
+                    removed: counts.lines_removed,
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn compute_turn_file_change_summaries(
@@ -929,75 +1107,13 @@ impl SnapshotCore {
                     continue;
                 }
 
-                let (lines_added, lines_removed) = if file_ops.len() == 1
-                    && (first.diff_summary.lines_added > 0 || first.diff_summary.lines_removed > 0)
-                {
-                    // Single completed operation in this turn already recorded its
-                    // exact line diff summary at completion time: avoid reading
-                    // snapshot metadata/blobs and re-diffing on every transcript read.
-                    (
-                        first.diff_summary.lines_added,
-                        first.diff_summary.lines_removed,
-                    )
-                } else if !created_in_turn
-                    && !deleted_in_turn
-                    && !renamed_in_turn
-                    && first.before_snapshot_id.is_some()
-                    && first.before_snapshot_id == last.after_snapshot_id
-                {
-                    continue;
-                } else {
-                    let before = match self
-                        .read_recorded_snapshot_text_if_within_size(
-                            first.before_snapshot_id.as_deref(),
-                            SESSION_FILE_DIFF_STATS_MAX_SOURCE_BYTES,
-                        )
-                        .await
-                    {
-                        Ok(Some(text)) => Some(text),
-                        Ok(None) => None,
-                        Err(_) => continue,
-                    };
-                    let after = if before.is_none() {
-                        None
-                    } else if deleted_in_turn {
-                        Some(String::new())
-                    } else {
-                        match self
-                            .read_recorded_snapshot_text_if_within_size(
-                                last.after_snapshot_id.as_deref(),
-                                SESSION_FILE_DIFF_STATS_MAX_SOURCE_BYTES,
-                            )
-                            .await
-                        {
-                            Ok(Some(text)) => Some(text),
-                            Ok(None) => None,
-                            Err(_) => continue,
-                        }
-                    };
-                    match (before, after) {
-                        (Some(before), Some(after)) => {
-                            if !created_in_turn
-                                && !deleted_in_turn
-                                && !renamed_in_turn
-                                && before == after
-                            {
-                                continue;
-                            }
-                            let summary = compute_diff_summary(&before, &after);
-                            (summary.lines_added, summary.lines_removed)
-                        }
-                        _ => {
-                            let mut added = 0usize;
-                            let mut removed = 0usize;
-                            for op in file_ops {
-                                added += op.diff_summary.lines_added;
-                                removed += op.diff_summary.lines_removed;
-                            }
-                            (added, removed)
-                        }
-                    }
-                };
+                let summary = self.range_counts(first, last).await;
+                let DiffSummary {
+                    lines_added,
+                    lines_removed,
+                    unavailable,
+                    ..
+                } = summary;
 
                 let change_kind = if created_in_turn {
                     "create"
@@ -1009,7 +1125,8 @@ impl SnapshotCore {
                     "modify"
                 };
 
-                if change_kind == "modify" && lines_added == 0 && lines_removed == 0 {
+                if !unavailable && change_kind == "modify" && lines_added == 0 && lines_removed == 0
+                {
                     continue;
                 }
 
@@ -1019,6 +1136,8 @@ impl SnapshotCore {
                     lines_removed,
                     change_kind: change_kind.to_string(),
                     operation_id: last.operation_id.clone(),
+                    first_operation_id: Some(first.operation_id.clone()),
+                    stats_unavailable: unavailable,
                 });
             }
 
@@ -1678,14 +1797,52 @@ fn unique_paths<I: Iterator<Item = PathBuf>>(iter: I) -> Vec<PathBuf> {
     out
 }
 
+/// Counts and review patches use the same line matcher and newline semantics.
+/// Decline pathological input instead of presenting a timed-out replacement
+/// or a sum of intervening edits as the net change.
+fn recorded_diff(before: &str, after: &str, render: bool) -> SnapshotResult<(DiffSummary, String)> {
+    if before == after {
+        return Ok(Default::default());
+    }
+    if [before, after]
+        .iter()
+        .any(|s| s.contains('\0') || s.lines().take(250_001).count() > 250_000)
+    {
+        return Err(SnapshotError::ConfigError(
+            "Binary or oversized snapshot diff".into(),
+        ));
+    }
+    let budget = std::time::Duration::from_millis(250);
+    let start = Instant::now();
+    let diff = similar::TextDiff::configure()
+        .timeout(budget)
+        .diff_lines(before, after);
+    if start.elapsed() >= budget {
+        return Err(SnapshotError::ConfigError(
+            "Snapshot line comparison timed out".into(),
+        ));
+    }
+    let patch = if render {
+        diff.unified_diff()
+            .context_radius(3)
+            .header("before", "after")
+            .to_string()
+    } else {
+        String::new()
+    };
+    Ok((count_changes(&diff), patch))
+}
+
 fn compute_diff_summary(before: &str, after: &str) -> DiffSummary {
-    let diff = similar::TextDiff::from_lines(before, after);
+    count_changes(&similar::TextDiff::from_lines(before, after))
+}
+
+fn count_changes(diff: &similar::TextDiff<'_, '_, '_, str>) -> DiffSummary {
     let mut summary = DiffSummary::default();
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            similar::ChangeTag::Delete => summary.lines_removed += 1,
-            similar::ChangeTag::Insert => summary.lines_added += 1,
-            similar::ChangeTag::Equal => {}
+    for op in diff.ops() {
+        if !matches!(op, similar::DiffOp::Equal { .. }) {
+            summary.lines_removed += op.old_range().len();
+            summary.lines_added += op.new_range().len();
         }
     }
     summary
@@ -2374,7 +2531,7 @@ mod tests {
         assert_eq!(turn0.len(), 2);
         let created_entry = turn0
             .iter()
-            .find(|c| c.file_path == created_path)
+            .find(|c| c.file_path == created_path.to_string_lossy())
             .expect("created.rs present");
         assert_eq!(created_entry.change_kind, "create");
         assert_eq!(created_entry.lines_added, 2);
@@ -2382,16 +2539,81 @@ mod tests {
 
         let lib_entry = turn0
             .iter()
-            .find(|c| c.file_path == lib_path)
+            .find(|c| c.file_path == lib_path.to_string_lossy())
             .expect("lib.rs present");
         assert_eq!(lib_entry.change_kind, "modify");
         assert_eq!(lib_entry.lines_added, 2);
         assert_eq!(lib_entry.lines_removed, 1);
         assert_eq!(lib_entry.operation_id, op2);
+        assert_eq!(lib_entry.first_operation_id.as_deref(), Some(op1.as_str()));
+        let patch = runtime
+            .core
+            .recorded_patch_before(
+                &lib_path,
+                "session-turn-diff",
+                lib_entry.first_operation_id.as_deref().unwrap(),
+                &lib_entry.operation_id,
+                Some(1),
+            )
+            .await
+            .unwrap();
+        assert!(patch.contains("-line2\n+line2_new\n+line3\n"), "{patch}");
+        assert!(!patch.contains("temp"));
+        let single = runtime
+            .core
+            .recorded_patch_before(&lib_path, "session-turn-diff", &op2, &op2, Some(1))
+            .await
+            .unwrap();
+        assert!(single.contains("-temp\n"));
+        for (path, from, to, end) in [
+            (&lib_path, &op2, &op1, None),
+            (&lib_path, &op_create, &op2, None),
+            (&created_path, &op_create, &op_del, None),
+            (&lib_path, &op1, &op2, Some(0)),
+        ] {
+            assert!(runtime
+                .core
+                .recorded_patch_before(path, "session-turn-diff", from, to, end)
+                .await
+                .is_err());
+        }
+
+        // A pre-upgrade transcript has neither snapshotPath nor diffStats.
+        // Even a reverted file keeps its individual tool evidence.
+        #[cfg(feature = "remote-connect")]
+        {
+            let mut view: crate::SessionTranscriptView = serde_json::from_value(json!({
+                "sessionId": "session-turn-diff", "mode": "full", "hasEarlier": false,
+                "turns": [{
+                    "turnId": "old", "turnIndex": 0, "kind": "user_dialog",
+                    "status": "done", "settled": true, "startTimeMs": 1, "assistantTimestampMs": 2,
+                    "user": { "id": "u", "text": "edit", "timestampMs": 1 },
+                    "items": [ { "kind": "tool", "roundIndex": 0, "tool": {
+                        "id": op_rev1, "name": "Edit", "status": "completed", "startMs": 1,
+                        "input": { "old_string": "wrong", "new_string": "preview" , "replace_all": true }
+                    }} ]
+                }]
+            })).unwrap();
+            runtime
+                .core
+                .attach_transcript_changes(&mut view, &[0].into())
+                .await
+                .unwrap();
+            view.summarize_tool_results();
+            let wire = serde_json::to_value(view).unwrap();
+            let turn = &wire["turns"][0];
+            assert_eq!(turn["fileChanges"].as_array().unwrap().len(), 2);
+            let tool = &turn["items"][0]["tool"];
+            assert_eq!(
+                tool["snapshotPath"],
+                reverted_path.to_string_lossy().as_ref()
+            );
+            assert_eq!(tool["diffStats"], json!({ "added": 1, "removed": 1 }));
+        }
 
         let turn1 = all_turns.get(&1).expect("turn 1 changes");
         assert_eq!(turn1.len(), 1);
-        assert_eq!(turn1[0].file_path, created_path);
+        assert_eq!(turn1[0].file_path, created_path.to_string_lossy());
         assert_eq!(turn1[0].change_kind, "delete");
         assert_eq!(turn1[0].lines_added, 0);
         assert_eq!(turn1[0].lines_removed, 2);
@@ -2491,5 +2713,91 @@ mod tests {
         assert_eq!(entries[0].lines_added, 2);
         assert_eq!(entries[0].lines_removed, 1);
         assert_eq!(entries[0].operation_id, op_id);
+    }
+
+    #[tokio::test]
+    async fn turn_diff_over_badge_budget_uses_the_endpoints_and_caches_counts_only() {
+        let mut runtime = make_test_runtime("turn-diff-large").await;
+        let path = runtime.workspace.join("large.txt");
+        let prefix = "x".repeat(512 * 1024);
+        tokio::fs::write(&path, format!("{prefix}\noriginal\n"))
+            .await
+            .unwrap();
+        for text in ["intermediate", "final", "original"] {
+            let id = runtime
+                .core
+                .start_file_operation(
+                    "large",
+                    0,
+                    path.clone(),
+                    OperationType::Modify,
+                    "Edit".into(),
+                    json!({}),
+                    None,
+                )
+                .await
+                .unwrap();
+            tokio::fs::write(&path, format!("{prefix}\n{text}\n"))
+                .await
+                .unwrap();
+            runtime
+                .core
+                .complete_file_operation("large", &id, 1)
+                .await
+                .unwrap();
+            let rows = runtime
+                .core
+                .get_turn_file_change_summaries_before("large", None)
+                .await
+                .unwrap();
+            if text == "original" {
+                assert!(rows.is_empty(), "reverted changes must disappear");
+            } else {
+                let entry = &rows[&0][0];
+                assert!(!entry.stats_unavailable);
+                assert_eq!((entry.lines_added, entry.lines_removed), (1, 1));
+                if text == "final" {
+                    let again = runtime
+                        .core
+                        .get_turn_file_change_summaries_before("large", None)
+                        .await
+                        .unwrap();
+                    assert_eq!(rows, again);
+                    assert_eq!(runtime.core.turn_counts.lock().unwrap().len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recorded_diff_counts_match_hunks_and_reject_binary_input() {
+        for (before, after, expected) in [
+            ("foo\nfoo\nfoo\n", "bar\nbar\nbar\n", (3, 3)),
+            ("a\nb\n", "b\na\n", (1, 1)),
+            ("a\nb\n", "a\n", (0, 1)),
+            ("--old;\n", "++new;\n", (1, 1)),
+            ("", "one\ntwo\n", (2, 0)),
+            ("a", "a\n", (1, 1)),
+        ] {
+            let (summary, patch) = recorded_diff(before, after, true).unwrap();
+            assert_eq!((summary.lines_added, summary.lines_removed), expected);
+            let body = patch.lines().skip_while(|line| !line.starts_with("@@"));
+            assert_eq!(
+                (
+                    body.clone().filter(|line| line.starts_with('+')).count(),
+                    body.filter(|line| line.starts_with('-')).count()
+                ),
+                expected
+            );
+        }
+        assert!(recorded_diff("a\0", "x", false).is_err());
+        let legacy: DiffSummary =
+            serde_json::from_value(json!({"lines_added":1,"lines_removed":2,"lines_modified":0}))
+                .unwrap();
+        assert!(!legacy.unavailable);
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("unavailable")
+            .is_none());
     }
 }

@@ -26,10 +26,20 @@ impl EventSubscriber for CronEventSubscriber {
             AgenticEvent::DialogTurnCompleted {
                 turn_id,
                 duration_ms,
+                success,
+                finish_reason,
                 ..
             } => {
+                // Older producers omitted success. Only an explicit failure
+                // distinguishes an unsuccessful run from a normal completion.
+                let failure = (*success == Some(false)).then(|| {
+                    finish_reason
+                        .as_deref()
+                        .filter(|reason| !reason.trim().is_empty())
+                        .unwrap_or("unsuccessful_completion")
+                });
                 self.cron_service
-                    .handle_turn_completed(turn_id, *duration_ms)
+                    .handle_turn_completion(turn_id, *duration_ms, failure)
                     .await
             }
             AgenticEvent::DialogTurnFailed { turn_id, error, .. } => {

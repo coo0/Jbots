@@ -159,6 +159,7 @@ test("apps: installed listing summaries drive rankings, update badges, and detai
   expect(app.shows("label:space-update-app-standup")).toBe(false);
   await app.press("Retry");
   await app.waitFor("label:space-update-app-standup");
+  expect(app.texts()).toContain("Market v3");
   expect(app.shows("label:space-update-app-weather")).toBe(false);
   expect(app.texts()).toContain("Most downloaded");
   expect(cardOrder()).toEqual(["Standup Board", "Weather Glance", "Personal Notes"]);
@@ -658,18 +659,42 @@ test("submissions: signed out shows a sign-in state and reads nothing", async ()
 
 test("package import: the host inspects the package before it installs it", async () => {
   const backend = createMiniAppMarketBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const { action } = (data ?? {}) as { action?: string };
+    if (action === "get_system_info") return { ok: true, value: { homeDir: "/tmp" }, transport: "dev" };
+    if (action === "get_directory_children") return {
+      ok: true,
+      value: [{ path: "/tmp/pocket.bfminiapp", name: "pocket.bfminiapp", isDirectory: false, size: 512 }],
+      transport: "dev",
+    };
+    return invoke(data);
+  };
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await openSpaces(app);
   await app.waitFor("label:spaces-import-package");
   await app.press("label:spaces-import-package");
   await app.waitFor("label:package-import-path");
+  expect(app.shows("label:package-import-browse")).toBe(true);
 
   await app.type("label:package-import-path", "/tmp/pocket.zip");
   await app.press("label:package-import-inspect");
+  await app.waitFor("label:package-import-details");
+  expect(app.texts()).not.toContain("Select a .bfminiapp package.");
+  await app.press("label:package-import-details");
   await app.waitFor("Select a .bfminiapp package.");
+  await app.press("label:package-import-cancel");
+  await app.press("label:spaces-import-package");
+  await app.type("label:package-import-path", "/tmp/other.zip");
+  await app.press("label:package-import-inspect");
+  await app.waitFor("label:package-import-details");
+  expect(app.texts()).not.toContain("Select a .bfminiapp package.");
 
-  await app.clear("label:package-import-path");
-  await app.type("label:package-import-path", "/tmp/pocket.bfminiapp");
+  await app.press("label:package-import-browse");
+  await app.waitFor("remote-entry-pocket.bfminiapp");
+  await app.press("remote-entry-pocket.bfminiapp");
+  await app.press("remote-browser-open");
+  expect(app.value("label:package-import-path")).toBe("/tmp/pocket.bfminiapp");
   await app.press("label:package-import-inspect");
   await app.waitFor("Pocket Notes");
   expect(marketCalls(backend, "miniapp_market_inspect_package").at(-1)?.request).toMatchObject({

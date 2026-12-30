@@ -5,7 +5,8 @@ import { Button } from "./controls";
 import { OverflowText } from "./content";
 import { focusPaint, Glyph, sizeToken, space, TextLabel, token, useAppearance, type Tone } from "./appearance";
 import { Spinner } from "./spinner";
-import { desktopWheelLineHeight, MOTION_DURATION } from "./motion";
+import { desktopWheelLineHeight, MOTION_DURATION, MOTION_EASE_OUT } from "./motion";
+import { resolveTooltipElement } from "./tooltipBubble";
 
 export const flowSize = (name: string) => sizeToken(`control.flowChat.${name}`);
 
@@ -302,11 +303,11 @@ export function FlowDisclosureRow(props: Pick<ViewProps, "style" | "hoverStyle" 
   label: string; expanded?: boolean; children?: JSX.Element;
 }) {
   return <View role={props.onPress ? "button" : undefined} accessibilityLabel={props.label} accessibilityHint={props.accessibilityHint}
-    accessibilityState={props.onPress ? { expanded: props.expanded } : undefined} tooltip={props.tooltip} hitSlop={props.hitSlop}
+    accessibilityState={props.onPress ? { expanded: props.expanded } : undefined} tooltip={resolveTooltipElement(props.tooltip)} hitSlop={props.hitSlop}
     onPress={props.onPress} onMouseEnter={props.onMouseEnter} onMouseLeave={props.onMouseLeave} onFocus={props.onFocus} onBlur={props.onBlur}
     style={[{ flexDirection: "row", alignItems: "center", minWidth: 0, borderRadius: sizeToken("radius.sm"),
       gap: flowSize("rowIconGap"), cursor: props.onPress ? "pointer" : "default", userSelect: "none",
-      transitionProperty: "background-color, transform", transitionDuration: reduceMotion() ? 0 : MOTION_DURATION.fast, transitionTimingFunction: "linear" }, props.style]}
+      transitionProperty: "background-color, transform", transitionDuration: reduceMotion() ? 0 : MOTION_DURATION.fast, transitionTimingFunction: MOTION_EASE_OUT }, props.style]}
     hoverStyle={props.hoverStyle ?? (props.onPress ? { backgroundColor: token("color.surface.subtle") } : undefined)}
     activeStyle={props.activeStyle} focusVisibleStyle={props.focusVisibleStyle ?? (props.onPress ? focusPaint(-1) : undefined)}>
     {props.children}

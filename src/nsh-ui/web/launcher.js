@@ -23,9 +23,6 @@
 (function install(scope) {
   "use strict";
 
-  const CONTROLLER_DB = "openbitfun-controller";
-  const CONTROLLER_STORE = "keys";
-  const CONTROLLER_KEY_ID = "device";
   const HANDOFF_KEY = "obf.controller.handoff.v1";
   const DISCLAIMER_KEY = "openbitfun:remote-connect:disclaimer-agreed:v1";
   const UI_LOADER_STORE_MESSAGE = "obf-ui-store";
@@ -463,75 +460,15 @@
     return subtle;
   }
 
-  function openControllerDb() {
-    return new Promise((resolve, reject) => {
-      const request = scope.indexedDB.open(CONTROLLER_DB, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(CONTROLLER_STORE);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error("IndexedDB is unavailable"));
-    });
-  }
-
-  async function controllerDbRun(mode, run) {
-    const db = await openControllerDb();
-    try {
-      return await new Promise((resolve, reject) => {
-        const transaction = db.transaction(CONTROLLER_STORE, mode);
-        const request = run(transaction.objectStore(CONTROLLER_STORE));
-        transaction.oncomplete = () => resolve(request ? request.result : undefined);
-        transaction.onerror = () => reject(transaction.error || new Error("IndexedDB transaction failed"));
-        transaction.onabort = () => reject(transaction.error || new Error("IndexedDB transaction aborted"));
-      });
-    } finally {
-      db.close();
-    }
-  }
-
-  let deviceKeyPromise = null;
+  const deviceKeys = createControllerKeyStore(scope, message => new LauncherError("unsupported", message));
 
   function getDeviceKey() {
-    if (!deviceKeyPromise) {
-      deviceKeyPromise = (async () => {
-        const subtle = requireSubtle();
-        const stored = await controllerDbRun("readonly", store => store.get(CONTROLLER_KEY_ID));
-        if (stored && stored.privateKey && stored.publicKey && stored.deviceId) return stored;
-        let pair;
-        try {
-          pair = await subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]);
-        } catch {
-          throw new LauncherError("unsupported", "This browser has no X25519 key support; update it.");
-        }
-        const id = new Uint8Array(16);
-        scope.crypto.getRandomValues(id);
-        const record = {
-          deviceId: `web-${Array.from(id, byte => byte.toString(16).padStart(2, "0")).join("")}`,
-          privateKey: pair.privateKey,
-          publicKey: bytesToBase64(new Uint8Array(await subtle.exportKey("raw", pair.publicKey))),
-          createdAt: Date.now(),
-        };
-        try {
-          await controllerDbRun("readwrite", store => store.add(record, CONTROLLER_KEY_ID));
-          return record;
-        } catch {
-          const winner = await controllerDbRun("readonly", store => store.get(CONTROLLER_KEY_ID));
-          if (winner && winner.privateKey) return winner;
-          throw new LauncherError("unsupported", "This browser could not store its device key.");
-        }
-      })();
-      deviceKeyPromise.catch(() => {
-        deviceKeyPromise = null;
-      });
-    }
-    return deviceKeyPromise;
+    requireSubtle();
+    return deviceKeys.get();
   }
 
   async function forgetDeviceKey() {
-    deviceKeyPromise = null;
-    try {
-      await controllerDbRun("readwrite", store => store.delete(CONTROLLER_KEY_ID));
-    } catch {
-      // Ignore cleanup failure on sign-out.
-    }
+    await deviceKeys.forget().catch(() => undefined);
   }
 
   // ── One-shot E2EE manifest fetch (`fleet_ui_bundle` -> `ui_bundle_manifest`) ──
@@ -938,10 +875,8 @@
 
   function waitForActiveWorker(registration) {
     return new Promise((resolve, reject) => {
-      if (registration.active && registration.active.state === "activated") {
-        resolve(registration.active);
-        return;
-      }
+      // An older active loader may still be serving an already open tab.
+      // Prefer its replacement, which uses skipWaiting and clients.claim.
       const worker = registration.installing || registration.waiting || registration.active;
       if (!worker) {
         reject(new Error("the UI loader did not install"));
@@ -1097,9 +1032,9 @@
 
     // Register the UI loader Service Worker immediately in parallel with auth/devices.
     let swPromise = null;
-    function ensureUiWorker() {
-      if (!swPromise) {
-        swPromise = (async () => {
+    function ensureUiWorker(refresh = false) {
+      if (!swPromise || refresh) {
+        const current = (async () => {
           const container = window.navigator && window.navigator.serviceWorker;
           if (!container) {
             throw new LauncherError(
@@ -1111,13 +1046,31 @@
             scope: new URL("b/", baseHref).href,
             updateViaCache: "none",
           });
-          return waitForActiveWorker(registration);
+          if (refresh && registration.active && !registration.installing && !registration.waiting) {
+            await registration.update();
+          }
+          const worker = await waitForActiveWorker(registration);
+          worker.addEventListener("statechange", () => {
+            if (worker.state === "redundant" && swPromise === current) swPromise = null;
+          }, { once: true });
+          return worker;
         })();
-        swPromise.catch(() => {
-          swPromise = null;
+        swPromise = current;
+        current.catch(() => {
+          if (swPromise === current) swPromise = null;
         });
       }
       return swPromise;
+    }
+    async function askUiWorker(worker, message, timeout) {
+      const answer = await askWorker(worker, message, timeout);
+      // Same-URL register() can return the old active worker without an
+      // update check. Only pay for a refresh when it lacks this capability.
+      if (answer.ok && !answer.controllerPage) {
+        const updated = await ensureUiWorker(true);
+        if (updated !== worker) return { worker: updated, answer: await askWorker(updated, message, timeout) };
+      }
+      return { worker, answer };
     }
     if (window.navigator && window.navigator.serviceWorker) {
       void ensureUiWorker().catch(() => undefined);
@@ -1136,6 +1089,7 @@
       devices: [],
       entryCandidates: [],
       sessionSnapshot: null,
+      wrappedKey: false,
       sessionFetchedAt: 0,
       connectingId: null,
       warmProgress: null,
@@ -1215,6 +1169,17 @@
       return parsed;
     }
 
+    function openBundlePage(deviceId, answer) {
+      const entry = answer.controllerPage ? ".obf-controller.html" : "index.html";
+      if (state.wrappedKey && !answer.controllerPage) {
+        throw new LauncherError("page_outdated", tr("launcher.pageOutdated"));
+      }
+      const target = new URL(`b/${answer.bundleId}/${entry}`, baseHref);
+      if (state.wrappedKey) target.searchParams.set("wrapped", "1");
+      target.hash = `device=${encodeURIComponent(deviceId)}`;
+      window.location.replace(target.href);
+    }
+
     async function openDeviceBundle(device) {
       state.connectingId = device.deviceId;
       state.warmProgress = null;
@@ -1238,7 +1203,7 @@
           })
           .catch(() => undefined);
       }
-      const [keyAnswer, key, worker] = await Promise.all([
+      const [keyAnswer, key, initialWorker] = await Promise.all([
         inlineKey ? Promise.resolve({ publicKey: inlineKey }) : apiRequest(`/devices/${encodeURIComponent(device.deviceId)}/key`),
         getDeviceKey(),
         workerPromise,
@@ -1263,9 +1228,9 @@
         ...(extraHolders.length > 0 ? { holders: resolved.holders } : {}),
       };
 
-      let answer;
+      let answer, worker;
       try {
-        answer = await askWorker(worker, payload);
+        ({ worker, answer } = await askUiWorker(initialWorker, payload));
       } catch (err) {
         throw uiPrepareError(err);
       }
@@ -1298,9 +1263,7 @@
         );
       }
 
-      const target = new URL(`b/${answer.bundleId}/index.html`, baseHref);
-      target.hash = `device=${encodeURIComponent(device.deviceId)}`;
-      window.location.replace(target.href);
+      openBundlePage(device.deviceId, answer);
     }
 
     async function tryFastPathBundle(device) {
@@ -1312,17 +1275,18 @@
       }
       let lookup;
       try {
-        lookup = await askWorker(
+        ({ answer: lookup } = await askUiWorker(
           worker,
           { type: UI_LOADER_LOOKUP_MESSAGE, deviceId: device.deviceId },
           UI_LOADER_LOOKUP_TIMEOUT_MS,
-        );
+        ));
       } catch {
         return false;
       }
       if (!lookup || !lookup.ok || typeof lookup.bundleId !== "string" || !BUNDLE_ID_RE.test(lookup.bundleId)) {
         return false;
       }
+      if (state.wrappedKey && !lookup.controllerPage) return false;
       if (device.clientVersion && lookup.version && compareVersions(device.clientVersion, lookup.version) > 0) {
         return false;
       }
@@ -1336,9 +1300,7 @@
       } catch {
         return false;
       }
-      const target = new URL(`b/${lookup.bundleId}/index.html`, baseHref);
-      target.hash = `device=${encodeURIComponent(device.deviceId)}`;
-      window.location.replace(target.href);
+      openBundlePage(device.deviceId, lookup);
       return true;
     }
 
@@ -1776,6 +1738,19 @@
         const session = await apiRequest("/session?include=devices");
         state.githubAvailable = Array.isArray(session.signInMethods) && session.signInMethods.includes("github");
         if (session.signedIn === true) {
+          // A session cookie can outlive its key, including a WebKit record
+          // that exists but decodes to null. A new key must first be enrolled.
+          requireSubtle();
+          const existing = await deviceKeys.existing();
+          if (!existing || (session.account?.deviceId && existing.deviceId !== session.account.deviceId)) {
+            state.account = null;
+            state.sessionSnapshot = null;
+            state.phase = "email";
+            state.failure = new LauncherError("signed_out", tr("controller.error.signedOut"));
+            render();
+            return;
+          }
+          state.wrappedKey = existing.wrapped === true;
           state.account = session.account || { signedIn: true };
           state.sessionSnapshot = session;
           state.sessionFetchedAt = Date.now();

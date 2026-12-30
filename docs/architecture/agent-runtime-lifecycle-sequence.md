@@ -8,7 +8,10 @@
 [session_state.rs](../../third_party/agent-sdk/src/crates/runtime/src/engine/session_state.rs)、
 [events.rs](../../third_party/agent-sdk/src/crates/runtime/src/engine/events.rs)、
 [scheduler.rs](../../third_party/agent-sdk/src/crates/runtime/src/engine/scheduler.rs)、
-[post_call_hooks.rs](../../third_party/agent-sdk/src/crates/runtime/src/engine/post_call_hooks.rs)。
+[post_call_hooks.rs](../../third_party/agent-sdk/src/crates/runtime/src/engine/post_call_hooks.rs)、
+[native_hooks/kind.rs](../../third_party/agent-sdk/src/crates/runtime/src/engine/native_hooks/kind.rs)、
+[native_hooks.rs](../../src/crates/assembly/core/src/native_hooks.rs)、
+[agent_api.rs](../../third_party/agent-sdk/src/crates/core/src/ports/agent_api.rs)。
 
 > 范围：本文件只描述 `agent-runtime` crate 暴露的稳定 SDK 接口与对应 Port 的调用顺序，不构成
 > 对内部协调器、调度器、持久化或具体工具执行的承诺。`run()` 是 SDK 层对「会话解析 + turn 提交」
@@ -155,17 +158,23 @@
     │  settlement(req)     │                         │  settlement()       │                       │
     ├──────────────────────►│                         │                     │ 阻塞至turn结束         │
     │                        │                          │                     │   ┊                   │
-    │                        │                          │                     │   ▼ TurnOutcome      │
+    │                        │                          │                     │   ▼ 调度器TurnOutcome │
     │                        │                          │                     │ Completed/Cancelled/  │
-    │                        │                          │                     │ Failed                │
+    │                        │                          │                     │ Interrupted/Failed    │
+    │                        │                          │                     │ →对外返回AgentTurn    │
+    │                        │                          │                     │  SettlementResult     │
+    │                        │                          │                     │ (Completed/Failed/    │
+    │                        │                          │                     │  Cancelled)           │
     │                        │                          │                     │ →publish TurnCompleted/│
     │                        │                          │                     │ TurnCancelled/TurnFailed│
     │                        │                          │                     │ →SessionState→Idle/Error│
     │                        │                          │                     │                       │
-    │  (post-call hooks)     │                          │                     │                       │
-    │                        │ hook_registry.hooks()    │                     │ 成功工具调用后:        │
-    │                        │ run_successful_tool_     │                     │ DeepReviewSharedContext│
-    │                        │  post_call_hooks()       │                     │ ToolUse               │
+    │  (runtime/post-call   │                          │                     │ 统一 hook_registry:   │
+    │   hooks)              │ hook_registry            │                     │ Lifecycle/Successful  │
+    │                        │ (Lifecycle / PostCall / │                     │ ToolPostCall/Plugin   │
+    │                        │  PluginHook)            │                     │ Builtin PostCall 含   │
+    │                        │                         │                     │ DeepReviewSharedContext│
+    │                        │                         │                     │ Executor              │
     │                        │                          │                     │                       │
     │ generate_session_     │ session_usage ─────────►│ generate_session_   │                       │
     │  usage()             │                         │  usage()            │ SessionUsageReport    │
@@ -211,7 +220,7 @@
 | **③ 会话管理 Manage** | `list_sessions()`、`rename_session()`、`archive_session()`、`set_session_archived()`、`update_session_model()`、`update_session_mode()`、`resolve_session_workspace_binding()` | `AgentSessionManagementPort`、`AgentSessionModelPort`、`AgentSessionModePort` | 元数据/归档/模型/模式切换 |
 | **④ 提交/运行 Run** | `run()`（高层封装）、`submit_turn()`、`submit_dialog_turn()` | `run()` 内部 = `create_session` 或 `resolve_session_agent_type` + `submit_turn`；`AgentSubmissionPort::submit_message()`；`AgentDialogTurnPort::submit_dialog_turn()` | 发 `TurnStarted`；`SessionState→Processing(Starting)`；返回 `AgentRunHandle` |
 | **⑤ 处理中 Process** | `pending_permission_requests()`、`subscribe_permission_requests()`、`respond_permission()`、`submit_user_answers()`、`deliver_background_result()`、`deliver_thread_goal()`、`create/get/update_thread_goal_status()`、`publish_event()` | `PermissionRequestManager`、`AgentInteractionResponsePort::submit_user_answers()`、`AgentLifecycleDeliveryPort::deliver_background_result/deliver_thread_goal()`、`AgentThreadGoalManagementPort`、`RuntimeEventSink`(services.events) + `AgentEventStream` | `ProcessingPhase` 流转：Starting→Compacting→Thinking→Streaming→ToolCalling→ToolConfirming；发 `RuntimeEventType::SessionStateChanged` |
-| **⑥ 结算 Settle** | `wait_for_turn_settlement()`、`read_session_transcript()`、`generate_session_usage()`、`record_completed_local_command_turn()` | `AgentTurnSettlementPort::wait_for_turn_settlement()`、`SessionTranscriptReader`、`AgentSessionUsagePort`、`AgentLocalCommandTurnPort`；`hook_registry` 内 `run_successful_tool_post_call_hooks()` | `TurnOutcome` Completed/Cancelled/Failed；发 `TurnCompleted`/`TurnCancelled`/`TurnFailed`；`SessionState→Idle/Error`；`SessionUsageReport` |
+| **⑥ 结算 Settle** | `wait_for_turn_settlement()`、`read_session_transcript()`、`generate_session_usage()`、`record_completed_local_command_turn()` | `AgentTurnSettlementPort::wait_for_turn_settlement()`、`SessionTranscriptReader`、`AgentSessionUsagePort`、`AgentLocalCommandTurnPort`；统一 `hook_registry`（`RuntimeHookKind::{Lifecycle(AgentHookEvent), SuccessfulToolPostCall, PluginHook(String)}`；`post_call_hooks::run_successful_tool_post_call_hooks()` 为独立底层辅助函数） | 调度器内部 `TurnOutcome::{Completed, Cancelled, Interrupted, Failed}`；`wait_for_turn_settlement()` 返回 `AgentTurnSettlementResult`（`status` 为 `AgentTurnSettlementStatus::{Completed, Failed, Cancelled}`，附带 `final_response`/`finish_reason`）；发 `TurnCompleted`/`TurnCancelled`/`TurnFailed`；`SessionState→Idle/Error`；`SessionUsageReport` |
 | **⑦ 中断/恢复 Cancel/Restore/Fork** | `cancel_turn()`、`restore_session()`、`fork_session()`、`fork_session_at_turn()` | `AgentTurnCancellationPort::cancel_turn()`、`AgentSessionRestorePort::restore_session()`、`AgentSessionForkPort::fork_session()/fork_session_at_turn()` | `AgentTurnCancellationResult`；`AgentSessionRestoreResult{session,state}` |
 | **⑧ 销毁 Delete** | `delete_session()` | `AgentSessionManagementPort::delete_session()` | 会话移除 |
 
@@ -237,17 +246,30 @@
    - **用户问答旁路**：`submit_user_answers` → 回答挂起的 user-question 工具
    - **后台回投旁路**：`deliver_background_result` / `deliver_thread_goal` → 注入到当前 / 精确 turn 的下一轮
 
-5. **结算同步点（[runtime.rs:1542](../../third_party/agent-sdk/src/crates/runtime/src/engine/runtime.rs#L1542)）**：
-   `wait_for_turn_settlement()` 是阻塞调用，调用方用它等 turn 进入
-   `TurnOutcome::{Completed, Cancelled, Failed}`，并取得 Runtime 确认的终态、最终回答和结束原因；
-   transcript 与 usage 仍按需通过各自的只读接口获取。
+5. **结算同步点（[runtime.rs:1542-1555](../../third_party/agent-sdk/src/crates/runtime/src/engine/runtime.rs#L1542-L1555)、[scheduler.rs:831-846](../../third_party/agent-sdk/src/crates/runtime/src/engine/scheduler.rs#L831-L846)、[agent_api.rs:540-554](../../third_party/agent-sdk/src/crates/core/src/ports/agent_api.rs#L540-L554)）**：
+   调度器内部使用四态 `TurnOutcome::{Completed, Cancelled, Interrupted, Failed}`（其中 `Interrupted` 表示可原地恢复的受控中断）；
+   面向调用方的阻塞接口 `wait_for_turn_settlement()` 返回 `Result<AgentTurnSettlementResult, RuntimeError>`，
+   其终态枚举为 `AgentTurnSettlementStatus::{Completed, Failed, Cancelled}`，并附带 Runtime 确认的
+   `final_response` 和 `finish_reason`；transcript 与 usage 仍按需通过各自的只读接口获取。
 
-6. **post-call hooks（[post_call_hooks.rs:156-172](../../third_party/agent-sdk/src/crates/runtime/src/engine/post_call_hooks.rs#L156-L172)）**：
-   仅在「成功工具调用后」（`SuccessfulToolPostCall`）触发，当前唯一具体钩子是
-   `DeepReviewSharedContextToolUse`，由 `hook_registry` 驱动，不影响主线生命周期但附加观测副作用。
+6. **运行时钩子与 post-call hooks（[native_hooks/kind.rs:9-33](../../third_party/agent-sdk/src/crates/runtime/src/engine/native_hooks/kind.rs#L9-L33)、[post_call_hooks.rs:20-28](../../third_party/agent-sdk/src/crates/runtime/src/engine/post_call_hooks.rs#L20-L28)、[native_hooks.rs:730-777](../../src/crates/assembly/core/src/native_hooks.rs#L730-L777)）**：
+   `hook_registry` 统一承载三类 `RuntimeHookKind`：`Lifecycle(AgentHookEvent)`、`SuccessfulToolPostCall` 与
+   `PluginHook(String)`；来源枚举 `RuntimeHookSource` 包含 `Builtin`、`UserCommand`、`ImportedUserCommand`、
+   `ProjectCommand`、`ImportedCommand`、`SkillCommand` 与 `Plugin`（声明顺序即稳定优先级）。
+   DeepReview 共享上下文统计由 `DeepReviewSharedContextExecutor` 作为 `RuntimeHookSource::Builtin` 的
+   `SuccessfulToolPostCall` 钩子（id `"deep-review.shared-context"`）注册到 `hook_registry`，与命令、Skill 及插件钩子
+   共用同一注册表；`post_call_hooks.rs` 中的 `run_successful_tool_post_call_hooks()` 则是接收
+   `SuccessfulToolPostCallHookExecutor` 的底层辅助函数，而非直接遍历 `hook_registry`。
 
-7. **Port 为可选注入**：除 `submission` 外所有 Port 都是 `Option`；缺端口时调用对应接口会返回
-   `RuntimeError::Missing*`（如 `MissingDialogTurnPort`、`MissingCancellationPort`），因此同一 `AgentRuntime`
+7. **Port 为可选注入**：除 `submission` 外所有 Port 都是 `Option`。缺端口时按端口类别返回两类错误：
+   既有核心可选端口（如 `dialog_turn`、`cancellation`、`session_management`、`session_restore`、
+   `session_transcript_reader`、`session_lineage`、`workspace_reference`、`local_command_turn`、
+   `lifecycle_delivery`、`thread_goal_management`、`interaction_response`、`permission_requests`、
+   `event_sink`/`event_source`）缺失时返回对应的 `RuntimeError::Missing*`（如 `MissingDialogTurnPort`、
+   `MissingCancellationPort`）；后续扩展的可选端口（如 `mode_catalog`、`session_close`、`session_model`、
+   `session_mode`、`session_compaction`、`session_revert`、`session_fork`、`session_usage`、
+   `turn_settlement`、`user_shell_command`、`workspace_diff` 等）缺失时返回
+   `RuntimeError::Port(PortError::new(PortErrorKind::NotAvailable, ...))`。因此同一 `AgentRuntime`
    可在不同产品 profile 下裁剪能力。
 
 8. **事件双通道**：`publish_event()` 会同时写入注入的 `RuntimeServices` 事件 sink（跨进程/跨产品广播，

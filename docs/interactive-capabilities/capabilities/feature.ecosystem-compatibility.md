@@ -11,23 +11,23 @@ title_en: "Import from other tools"
 
 > 设置 / Setting
 
-集中扫描本机或当前工作区中 Claude Code、Codex、OpenCode、ZCode 等外部 AI 工具的配置与历史记录，安全续聊 Codex / ZCode 会话（自动切出独立分支），并按冲突审阅导入受支持的 Skills、MCP 与 Hooks。
+集中发现并接入 Claude Code、Codex、OpenCode、Cursor、DeepSeek Harness、Pi 与 Zcode 等 7 大外部 AI 工具生态：发现的 Skills 开箱即用，支持在独立分支安全续聊历史会话，并经冲突审阅一键导入 MCP 服务器与 Hooks。
 
-Discover existing configurations and histories from Claude Code, Codex, OpenCode, ZCode, and other AI tools—continue Codex or ZCode sessions safely on independent branches, and import supported Skills, MCP servers, and Hooks after conflict review.
+Discover and work alongside 7 external AI ecosystems—Claude Code, Codex, OpenCode, Cursor, DeepSeek Harness, Pi, and Zcode: discovered Skills work out of the box, past sessions continue safely on independent branches, and MCP servers and Hooks import after conflict review.
 
 ## 适用场景 / When to use it
 
-- 从 Claude Code 或 Codex 换到 OpenBitFun，不想把攒了好久的 Skills、MCP 服务器和 Hooks 重新手配一遍：打开“外部导入”点开对应应用，勾选想要的条目审阅冲突后一键保存副本，再去对应设置页开启即可。
-  - Moving over from Claude Code, Codex, or OpenCode without rebuilding your setup from scratch: open External import, pick the source app, review any naming conflicts, and import copies of your Skills, MCP servers, and Hooks.
-- 刚才在终端用 Codex 或 ZCode 排查问题聊到一半，想切到 OpenBitFun 结合图形 Diff 和内置浏览器接着改：开启自动发现后直接在工作区会话列表点开那条外部会话，接着往下发消息就会自动新建独立分支续聊。
-  - Picking up a debugging thread you started in Codex or ZCode CLI: open the discovered external session in your workspace—OpenBitFun refreshes the latest turns and automatically forks an independent branch as soon as you send a new message.
-- 不想在侧栏看到某个外部工具的只读跟随会话：在“外部导入”关闭自动发现或单独移除该来源会话（随时可从已移除列表恢复），原工具里的历史文件毫发无损。
-  - Cleaning up sidebar clutter without losing data: hide or remove external source sessions (and restore them anytime later) or turn off Automatic discovery while keeping every branch you already forked.
+- 从 Claude Code、Codex、Cursor 或 OpenCode 切到 OpenBitFun，不想把攒了好久的 Skills、MCP 服务器和 Hooks 重配一遍：打开「设置 → 设备 → 从其他工具导入」，按应用勾选条目审阅冲突后一键保存副本。
+  - Moving over from Claude Code, Codex, Cursor, or OpenCode without rebuilding from scratch: open Settings → Device → Import from other tools, review conflicts per app, and import copies of your Skills, MCP servers, and Hooks.
+- 刚在终端用 Codex、Zcode、Claude Code 或 DeepSeek Harness 排查问题聊到一半，想切到 OpenBitFun 结合图形 Diff 和内置浏览器接着改：在「历史会话」开启对应开关，从项目会话列表点开即可在独立分支无缝续聊。
+  - Midway through debugging in Codex, Zcode, Claude Code, or DeepSeek Harness and want side-by-side diffs and the built-in browser? Enable session discovery for that app and continue on a fresh branch without touching the original history.
+- 不想在侧栏看到某个外部工具的只读跟随会话：在「从其他工具导入」关闭该来源的会话发现或单独移除记录（随时可从已移除列表恢复），原工具文件毫发无损。
+  - Want a cleaner sidebar? Turn off discovery or remove an external source session anytime (restorable from Removed sessions) without modifying the source tool’s files.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容
-  - Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets
+- **智能体可直接控制 / Direct Agent control** · 自动发现 Claude Code、Codex、OpenCode、Cursor、DeepSeek Harness、Pi 与 Zcode 来源与资产
+  - Discover assets and histories from Claude Code, Codex, OpenCode, Cursor, DeepSeek Harness, Pi, and Zcode
   - 说明：在「工具与配置」中选择要查看的应用。自动发现开关控制当前工作区内所有受支持应用的资源扫描。
   - Why & how: Select an app in Tools & settings. Automatic discovery applies to resources from all supported apps in the workspace.
 - **智能体可直接控制 / Direct Agent control** · 发现、移除与恢复 Codex 来源会话，并在 OpenBitFun 独立分支中安全续聊
@@ -40,12 +40,12 @@ Discover existing configurations and histories from Claude Code, Codex, OpenCode
   - Why & how: Discovers ZCode sessions for the active workspace, supports hiding or restoring source entries anytime, and forks an independent branch when you reply.
 - **智能体可直接控制 / Direct Agent control** · 预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本
   - Preview external MCP import plans, resolve server conflicts individually, and save copies
-  - 说明：清晰展示待导入的 MCP 服务定义与同名冲突选项；导入后请前往“工具与集成 → MCP”补齐密钥认证并确认连接状态。
-  - Why & how: Shows candidate MCP server definitions and per-server conflict choices; after importing, visit Tools & Integrations → MCP to verify credentials and connectivity.
+  - 说明：清晰展示待导入的 MCP 服务定义与同名冲突选项；导入后请前往「设置 → 设备 → MCP 服务器」补齐密钥认证并确认连接状态。
+  - Why & how: Shows candidate MCP server definitions and per-server conflict choices; after importing, visit Settings → Device → MCP servers to verify credentials and connectivity.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划
   - Inspect external Hook catalogs and plan, edit, and apply Hook imports
-  - 说明：将受支持的外部生命周期 Hooks 导入为本地配置副本，导入后可在“工具与集成 → 自动化”中查看与管理开关。
-  - Why & how: Imports supported external lifecycle hooks as local copies that you can review and toggle under Tools & Integrations → Automation.
+  - 说明：将受支持的外部生命周期 Hooks 导入为本地配置副本，导入后可在「设置 → 设备 → 执行（Agent Hooks）」中查看与管理开关。
+  - Why & how: Imports supported external lifecycle hooks as local copies that you can review and toggle under Settings → Device → Execution (Agent Hooks).
 - **智能体可直接控制 / Direct Agent control** · 按外部来源启用或停用兼容集成，并选择管理、预览或只读策略
   - Enable or disable integration per source and choose managed, preview, or read-only policy
   - 说明：决定每个外部工具来源在当前环境中的参与级别与同名优先级策略，避免多套配置互相覆盖。
@@ -80,7 +80,7 @@ Discover existing configurations and histories from Claude Code, Codex, OpenCode
 3. 要导入工具或配置，切到「工具与配置」，选择来源应用，再打开需要的类别确认内容。
    For resources, open Tools & settings, select the source app and review the desired category before importing.
 
-入口 / Entry: 设置 → 设备 → 从其他工具导入 / Settings → Device → Import from other tools (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 从其他工具导入 / Settings (⌘, / Ctrl+,) → Device → Import from other tools (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -101,15 +101,15 @@ Discover existing configurations and histories from Claude Code, Codex, OpenCode
 
 ## 可以直接对智能体说 / Try saying
 
-- “打开外部导入，我想把 Claude Code 的 Skills 和 MCP 迁过来”
-  - “Open External import so I can migrate my Claude Code Skills and MCP servers”
+- “打开「从其他工具导入」，我想把 Claude Code 和 Cursor 的配置迁过来”
+  - “Open Import from other tools so I can migrate my Claude Code and Cursor setup”
 - “怎么在 OpenBitFun 里接着聊之前的 Codex 会话？带我去设置”
-  - “Take me to External import so I can continue my Codex sessions here”
+  - “Take me to Import from other tools so I can continue my Codex sessions here”
 
 ## 实用贴士 / Good to know
 
-- 重要提示：在“外部导入”页看到状态变为“已导入”，仅代表配置文件副本已安全写入本地，不等于已经生效运行！请务必去对应的 Skills、MCP 或自动化（Hooks）管理页确认开启与连接。
-  - Important: "Imported" on the External import page means a local copy was saved—it does not mean the item is active or connected yet. Confirm activation and credentials on the Skills, MCP, or Automation pages.
+- 重要提示：在「从其他工具导入」页看到状态变为「已导入」，代表配置文件副本已安全写入本地，不等于已自动连接或生效；请前往「技能」「设备 → MCP 服务器」或「设备 → 执行（Agent Hooks）」核对凭据并开启。
+  - Important: "Imported" in Import from other tools means a local copy was saved—confirm credentials and activation in Skills, Device → MCP servers, or Device → Execution (Agent Hooks).
 - 目前支持创建本地副本导入的资产类型为 Skill、MCP 与 Hook；外部 Command、Tool 与子智能体则通过兼容策略直接关联管理。
   - Copy-import currently covers Skills, MCP servers, and Hooks, whereas external Commands, Tools, and Subagents operate through live compatibility policies.
 - 关闭“自动发现”会立即隐藏侧栏里跟随外部源文件实时刷新的只读会话入口，但你之前已经发过消息分叉出来的 OpenBitFun 本地会话会完整保留。

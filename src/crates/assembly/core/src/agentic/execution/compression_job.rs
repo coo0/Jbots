@@ -104,6 +104,7 @@ pub(super) struct CompressionJob {
     compressor: Arc<ContextCompressor>,
     session_id: String,
     turn_id: String,
+    model_config_id: String,
     messages: Vec<Message>,
     context_window: usize,
     initial_recent: usize,
@@ -112,6 +113,8 @@ pub(super) struct CompressionJob {
     tools: Option<Vec<ToolDefinition>>,
     reminders: PrependedPromptReminders,
     attach_images: bool,
+    omit_replayed_uploads: bool,
+    view_image_unavailable: bool,
     workspace: Option<WorkspaceBinding>,
     workspace_services: Option<crate::agentic::workspace::WorkspaceServices>,
     trace: Option<ModelExchangeTraceConfig>,
@@ -186,6 +189,8 @@ impl CompressionJob {
             "tools": input.tool_definitions,
             "reminders": input.prepended_prompt_reminders.ordered_reminders(),
             "images": input.primary_supports_image_understanding,
+            "omit_uploads": input.omit_replayed_uploads,
+            "view_image_unavailable": input.view_image_unavailable,
             "system": input.runtime_messages.iter()
                 .take_while(|message| message.role == MessageRole::System)
                 .map(|message| &message.content).collect::<Vec<_>>(),
@@ -204,6 +209,7 @@ impl CompressionJob {
             compressor,
             session_id: session_id.into(),
             turn_id: input.dialog_turn_id.into(),
+            model_config_id: input.model_config_id.into(),
             messages: input.runtime_messages.to_vec(),
             context_window,
             initial_recent,
@@ -212,6 +218,8 @@ impl CompressionJob {
             tools: input.tool_definitions.clone(),
             reminders: input.prepended_prompt_reminders.clone(),
             attach_images: input.primary_supports_image_understanding,
+            omit_replayed_uploads: input.omit_replayed_uploads,
+            view_image_unavailable: input.view_image_unavailable,
             workspace: input.workspace.cloned(),
             workspace_services: input.workspace_services.cloned(),
             trace: input.trace_config,
@@ -219,20 +227,27 @@ impl CompressionJob {
         }
     }
 
-    async fn request_summary(&self, plan: &CompressionPlan) -> OpenBitFunResult<String> {
+    async fn request_summary(
+        &self,
+        plan: &CompressionPlan,
+        omit_uploads: bool,
+    ) -> OpenBitFunResult<(String, usize)> {
         let mut image_context = ToolUseContext::for_tool_listing(
             self.workspace.clone(),
             self.workspace_services.clone(),
         );
         image_context.session_id = Some(self.session_id.clone());
-        let mut messages = ExecutionEngine::build_ai_message_prefix_for_send(
+        let (mut messages, uploads) = ExecutionEngine::build_ai_message_prefix_for_send(
             &plan.summary_request_messages,
             &self.client.config.format,
             image_context,
             &self.turn_id,
-            plan.summary_pending_image_start,
+            ImageHistory {
+                pending_start: plan.summary_pending_image_start,
+                omit_uploads,
+            },
             self.attach_images,
-            false,
+            self.view_image_unavailable,
             &self.reminders.ordered_reminders(),
         )
         .await?;
@@ -250,14 +265,50 @@ impl CompressionJob {
             );
         }
         messages.push(AIMessage::user(self.compressor.build_compact_prompt()));
-        super::super::compression_request::request_summary(
+        let response = super::super::compression_request::request_summary(
             self.client.clone(),
             messages,
             self.tools.clone(),
             &self.request_context,
             self.trace.clone(),
         )
-        .await
+        .await?;
+        if let Some(usage) = response.usage.as_ref() {
+            info!(
+                "Compression summary usage: session_id={}, turn_id={}, prompt_tokens={}, cached_tokens={}, completion_tokens={}",
+                self.session_id,
+                self.turn_id,
+                usage.prompt_token_count,
+                usage.cached_content_token_count.unwrap_or(0),
+                usage.candidates_token_count
+            );
+            if let Some(service) = crate::service::token_usage::get_global_token_usage_service() {
+                let model_config_id = if self.model_config_id.trim().is_empty() {
+                    self.client.config.model.clone()
+                } else {
+                    self.model_config_id.clone()
+                };
+                let details =
+                    crate::agentic::execution::round_executor::token_details_from_usage(usage);
+                if let Err(err) = service
+                    .record_usage(
+                        model_config_id,
+                        self.client.config.model.clone(),
+                        self.session_id.clone(),
+                        self.turn_id.clone(),
+                        usage.prompt_token_count,
+                        usage.candidates_token_count,
+                        usage.cached_content_token_count,
+                        details,
+                        false,
+                    )
+                    .await
+                {
+                    debug!("Failed to record compression summary token usage: {}", err);
+                }
+            }
+        }
+        Ok((response.summary, uploads.replayed))
     }
 
     pub(super) async fn run_manual(self) -> OpenBitFunResult<CompressionCandidate> {
@@ -342,10 +393,36 @@ impl CompressionJob {
                 }
             }
 
-            let summary_result = self.request_summary(&plan).await;
+            let mut summary_result = self
+                .request_summary(&plan, self.omit_replayed_uploads)
+                .await;
+            // Preserve replayed user uploads on the first attempt to hit the
+            // active session's KV cache; only strip them if the summary request
+            // actually overflows provider context and had replayed uploads.
+            if !self.omit_replayed_uploads
+                && matches!(
+                    &summary_result,
+                    Err(err) if err.is_recoverable_context_overflow()
+                )
+            {
+                let has_replayed_uploads = plan.summary_request_messages
+                    [..plan.summary_pending_image_start.min(plan.summary_request_messages.len())]
+                    .iter()
+                    .any(|msg| matches!(msg.content, MessageContent::Multimodal { ref images, .. } if !images.is_empty()));
+                if self.attach_images && has_replayed_uploads {
+                    warn!(
+                        "Compression summary overflowed with inline user uploads; retrying same plan without replayed uploads: session_id={}, turn_id={}, attempt={}/{}",
+                        session_id,
+                        dialog_turn_id,
+                        attempt + 1,
+                        ExecutionEngine::MAX_COMPRESSION_OVERFLOW_ATTEMPTS
+                    );
+                    summary_result = self.request_summary(&plan, true).await;
+                }
+            }
 
             match summary_result {
-                Ok(summary) => {
+                Ok((summary, _)) => {
                     return Ok(Some(CompressionCandidate {
                         plan,
                         summary,

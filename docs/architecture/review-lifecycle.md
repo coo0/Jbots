@@ -9,10 +9,10 @@ already implemented.
 
 The current execution baseline remains in
 [deep-review.md](deep-review.md): Review resolves bounded target evidence and
-runs an isolated read-only `CodeReview` or `DeepReview` child. Today, one run is
-still represented primarily by that child session. This design adds a stable
-user-facing layer above those executions; it does not replace their runtime,
-target-evidence, or safety owners.
+runs an isolated read-only `CodeReview` or `DeepReview` child. Each execution
+revision still runs in one child session; this design adds a stable
+user-facing record layer above those executions without replacing their
+runtime, target-evidence, or safety owners.
 
 NSH lists saved PR Review runs from the Session metadata index with execution
 status, commit match, and the available bounded report outcome. The outcome is
@@ -233,12 +233,17 @@ The UI composes the dimensions instead of choosing one winner. Examples include
 and “Needs attention · stale target”. `stale` is reserved for target-version
 mismatch; `limited` describes coverage of the target that was actually reviewed.
 
-A lossless source contract is required before this projection ships. The
-current single `evidence_status` value cannot be the only source because a stale
-target may also have limited coverage. Structured Review output must preserve
-independent `coverage` and `freshness` fields, or equivalent machine-readable
-reason codes from which both can be derived without precedence-based
-overwriting. The derivation rules are:
+A lossless source contract is required so a stale target cannot overwrite an
+earlier limited-coverage fact. Report enrichment (`deep_review::report`) and
+outcome projection (`deep_review::outcome`) now implement independent
+`evidence_coverage` (`complete`, `limited`, `failed`, or `unknown`) and
+`target_changed_during_review` (`bool`) fields alongside the legacy combined
+`evidence_status` field (retained as a fallback for historical reports). When
+runtime staleness occurs mid-run (`apply_review_runtime_stale`),
+`target_changed_during_review` is set without overwriting an existing
+`evidence_coverage` value; if a prepared manifest was already marked stale
+before report enrichment, `evidence_coverage` maps to `unknown` rather than
+guessing coverage. The derivation rules are:
 
 - workspace freshness compares the prepared workspace fingerprint with the
   current fingerprint; mismatch is stale and unavailable comparison is unknown;

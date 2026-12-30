@@ -424,6 +424,7 @@ export function runManifestParserSelfTest({
         'dep:base64',
         'dep:chrono',
         'dep:ignore',
+        'dep:log',
         'dep:openbitfun-core-types',
         'dep:regex',
         'dep:sha2',
@@ -463,6 +464,7 @@ export function runManifestParserSelfTest({
       'process-runtime',
       [
         'dep:libc',
+        'dep:log',
         'dep:tokio',
         'dep:which',
         'dep:win32job',
@@ -482,6 +484,7 @@ export function runManifestParserSelfTest({
       'workspace-instructions',
       [
         'dep:globset',
+        'dep:log',
         'dep:regex',
         'dep:serde_yaml',
         'dep:tokio',
@@ -1157,6 +1160,7 @@ export function runManifestParserSelfTest({
     ['globset', ['workspace-instructions']],
     ['ignore', ['filesystem']],
     ['libc', ['local-storage', 'process-runtime']],
+    ['log', ['credential-vault', 'filesystem', 'json-io', 'process-runtime', 'workspace-instructions']],
     [
       'regex',
       ['diagnostics', 'filesystem', 'local-storage', 'markdown', 'workspace-instructions'],
@@ -4202,7 +4206,7 @@ export function runManifestParserSelfTest({
         'ensure_current_workspace_runtime',
         'resolve_tool_path',
         'enforce_path_operation',
-        'workspace_path_resolution_rejects_absolute_paths_outside_remote_workspace',
+        'workspace_path_resolution_allows_absolute_paths_outside_remote_workspace',
         'runtime_uri_resolution_rejects_different_workspace_scope',
         'path_policy_allows_only_configured_local_roots',
         'tool_call_runtime_hook_returns_cancelled_before_impl_completes',

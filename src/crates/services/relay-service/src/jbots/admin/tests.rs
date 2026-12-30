@@ -92,7 +92,7 @@ async fn admin_session_controls_device_enrollment_and_revocation() {
         MeshIssuerConfig {
             key: [42; 32],
             peers: vec!["tcp://127.0.0.1:11010".into()],
-            easytier_version: "2.7.1".into(),
+            easytier_version: "2.7.2".into(),
         },
         "test",
     )

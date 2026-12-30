@@ -1,6 +1,7 @@
 //! Configured skill sources, discovery and installation on the workspace owner.
 use super::{SkillData, SkillLocation, SkillRegistry};
 use crate::infrastructure::get_path_manager_arc;
+use crate::service::config::settings_mutations::skill_market::deployment_root;
 use crate::service::config::types::{SkillMarketConfig, SkillMarketSource};
 use crate::service::config::ConfigService;
 use crate::service::runtime::RuntimeManager;
@@ -52,6 +53,8 @@ pub struct SkillMarketDownloadRequest {
     #[serde(default)]
     pub workspace_id: Option<String>,
     pub package: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     pub level: Option<SkillLocation>,
     pub workspace_path: Option<String>,
 }
@@ -75,6 +78,8 @@ pub struct SkillMarketItem {
     pub installs: u64,
     pub url: String,
     pub install_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_name: Option<String>,
 }
@@ -262,7 +267,7 @@ pub async fn download_skill_market(
     };
 
     let market = configured_market(config).await?;
-    let selected = resolve_market_installation(&market, &package)?;
+    let selected = resolve_market_installation(&market, &package, request.source_id.as_deref())?;
     if selected.provider == "skillhub" {
         let client = SkillHubClient::new(&selected.url, &selected.api_token)?;
         let slug = client.slug_from_installation_id(&package)?.to_string();
@@ -298,7 +303,7 @@ pub async fn download_skill_market(
     }
     // Discovery endpoints do not change the existing repository-based skills installer.
     let package = package
-        .strip_prefix(&format!("skills-sh:{}#", source_base_url(&selected)?))
+        .strip_prefix(&format!("skills-sh:{}#", selected.url))
         .unwrap_or(&package)
         .to_string();
 
@@ -414,48 +419,45 @@ fn source_base_url(source: &SkillMarketSource) -> Result<String, String> {
     } else {
         source.url.clone()
     };
-    let url = reqwest::Url::parse(configured.trim()).map_err(|_| "Invalid marketplace URL")?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Marketplace URL must be an HTTP(S) deployment root without credentials, query or fragment".into());
-    }
-    Ok(url.as_str().trim_end_matches('/').into())
+    deployment_root(&configured)
 }
 
 fn resolve_market_installation(
     market: &SkillMarketConfig,
     package: &str,
+    source_id: Option<&str>,
 ) -> Result<SkillMarketSource, String> {
-    for source in market.sources.iter().filter(|s| s.enabled) {
+    let mut selected = None;
+    for source in market
+        .sources
+        .iter()
+        .filter(|s| s.enabled && source_id.is_none_or(|id| s.id == id))
+    {
         let Ok(base) = source_base_url(source) else {
             continue;
         };
         let prefix = format!("{}:{}#", source.provider, base);
-        if matches!(source.provider.as_str(), "skillhub" | "skills-sh")
-            && package.starts_with(&prefix)
-        {
-            return Ok(SkillMarketSource {
-                url: base,
-                ..source.clone()
-            });
-        }
-        // Older clients send an unqualified repository coordinate.
-        if source.provider == "skills-sh"
+        let matches_package = matches!(source.provider.as_str(), "skillhub" | "skills-sh")
+            && package.starts_with(&prefix);
+        // A legacy request may lack the source ID or even the marketplace prefix.
+        let legacy_repo = source_id.is_none()
+            && source.provider == "skills-sh"
             && !package.starts_with("skillhub:")
-            && !package.starts_with("skills-sh:")
-        {
-            return Ok(SkillMarketSource {
-                url: base,
-                ..source.clone()
-            });
+            && !package.starts_with("skills-sh:");
+        if !matches_package && !legacy_repo {
+            continue;
         }
+        if selected.is_some() {
+            return Err("Multiple marketplace sources match this package. Select a source in an updated client.".into());
+        }
+        selected = Some(SkillMarketSource {
+            url: base,
+            ..source.clone()
+        });
     }
-    Err("Marketplace changed or is disabled. Refresh marketplace results and retry.".into())
+    selected.ok_or_else(|| {
+        "Marketplace changed or is disabled. Refresh marketplace results and retry.".into()
+    })
 }
 
 async fn fetch_configured_skill_markets(
@@ -497,7 +499,7 @@ async fn fetch_configured_skill_markets(
         for (_, items) in &mut responses {
             if let Some(item) = items.next() {
                 received = true;
-                if seen.insert(item.install_id.clone()) {
+                if seen.insert((item.source_id.clone(), item.install_id.clone())) {
                     skills.push(item);
                 }
                 if skills.len() >= limit as usize {
@@ -549,6 +551,7 @@ async fn fetch_market_source(
                         description: item.summary.unwrap_or_default(),
                         source: base.clone(),
                         installs: 0,
+                        source_id: None,
                         market_name: None,
                     })
                 })
@@ -557,6 +560,7 @@ async fn fetch_market_source(
         _ => return Err("Unsupported marketplace API format".into()),
     };
     for item in &mut items {
+        item.source_id = Some(source.id.clone());
         item.market_name = Some(source.name.clone());
         if source.provider == "skills-sh" {
             item.install_id = format!("skills-sh:{base}#{}", item.install_id);
@@ -630,6 +634,7 @@ async fn fetch_skill_market(
             installs: raw.installs,
             url: format!("{}/{}", base_url, raw.id.trim_start_matches('/')),
             install_id,
+            source_id: None,
             market_name: None,
         });
     }
@@ -839,31 +844,39 @@ fn limit_text_len(text: &str, max_len: usize) -> String {
 #[cfg(test)]
 mod tests {
     async fn market_fixture(
-        body: &'static str,
+        responses: &[(&'static str, &'static str)],
         expected_path: &'static str,
         barrier: Option<std::sync::Arc<tokio::sync::Barrier>>,
     ) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let mut responses: std::collections::HashMap<_, _> = responses.iter().copied().collect();
         tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).await.unwrap();
-                bytes.push(byte[0]);
+            while !responses.is_empty() {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).await.unwrap();
+                    bytes.push(byte[0]);
+                }
+                let request = String::from_utf8(bytes).unwrap();
+                assert!(request.starts_with(expected_path), "{request}");
+                let headers = request.to_lowercase();
+                let token = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("authorization: bearer "))
+                    .unwrap();
+                let body = responses
+                    .remove(token)
+                    .expect("unexpected or duplicate token");
+                if let Some(barrier) = &barrier {
+                    barrier.wait().await;
+                }
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
             }
-            let request = String::from_utf8(bytes).unwrap();
-            assert!(request.starts_with(expected_path), "{request}");
-            assert!(request
-                .to_lowercase()
-                .contains("authorization: bearer test-key"));
-            if let Some(barrier) = barrier {
-                barrier.wait().await;
-            }
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            socket.write_all(response.as_bytes()).await.unwrap();
         });
         format!("http://{address}/hub")
     }
@@ -872,8 +885,8 @@ mod tests {
     async fn markets_search_both_api_formats_concurrently_and_keep_partial_results() {
         use super::*;
         let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-        let sh = market_fixture(r#"{"skills":[{"id":"team/skills/review","name":"review","source":"team/skills","description":"Review code"}]}"#, "GET /hub/api/search?", Some(barrier.clone())).await;
-        let hub = market_fixture(r#"{"results":[{"slug":"team--review","displayName":"Review","summary":"Review code"}]}"#, "GET /hub/api/v1/search?", Some(barrier)).await;
+        let sh = market_fixture(&[("test-key", r#"{"skills":[{"id":"team/skills/review","name":"review","source":"team/skills","description":"Review code"}]}"#)], "GET /hub/api/search?", Some(barrier.clone())).await;
+        let hub = market_fixture(&[("test-key", r#"{"results":[{"slug":"team--review","displayName":"Review","summary":"Review code"}]}"#)], "GET /hub/api/v1/search?", Some(barrier)).await;
         let sources = vec![
             SkillMarketSource {
                 id: "custom-sh".into(),
@@ -931,14 +944,108 @@ mod tests {
         ));
         assert!(resolve_market_installation(
             &market,
-            &format!("skills-sh:{sh}#team/skills@review")
+            &format!("skills-sh:{sh}#team/skills@review"),
+            None
         )
         .is_ok());
         assert!(resolve_market_installation(
             &SkillMarketConfig { sources: vec![] },
-            &format!("skillhub:{hub}#team--review")
+            &format!("skillhub:{hub}#team--review"),
+            None
         )
         .is_err());
+    }
+
+    #[test]
+    fn market_download_rejects_ambiguous_legacy_packages() {
+        use super::*;
+        let mut market = SkillMarketConfig {
+            sources: ["one", "two"]
+                .into_iter()
+                .map(|id| SkillMarketSource {
+                    id: id.into(),
+                    provider: "skillhub".into(),
+                    url: "https://example.com/hub".into(),
+                    api_token: format!("token-{id}"),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let package = "skillhub:https://example.com/hub#team--review";
+        assert!(resolve_market_installation(&market, package, None).is_err());
+        assert!(resolve_market_installation(&market, package, Some("missing")).is_err());
+        assert!(resolve_market_installation(
+            &market,
+            "skillhub:https://other.example#team--review",
+            Some("two")
+        )
+        .is_err());
+        assert!(resolve_market_installation(
+            &market,
+            "skills-sh:https://example.com/hub#team/skills@review",
+            Some("two")
+        )
+        .is_err());
+        market.sources[1].enabled = false;
+        assert!(resolve_market_installation(&market, package, Some("two")).is_err());
+        assert_eq!(
+            resolve_market_installation(&market, package, None)
+                .unwrap()
+                .id,
+            "one"
+        );
+    }
+
+    #[tokio::test]
+    async fn market_keeps_accounts_separate_through_search_and_download_selection() {
+        use super::*;
+        use crate::service::config::settings_mutations::skill_market::SetSkillMarketSourcesRequest;
+        use serde_json::json;
+
+        let url = market_fixture(&[
+            ("key-a", r#"{"results":[{"slug":"shared","name":"Shared"}]}"#),
+            ("key-b", r#"{"results":[{"slug":"shared","name":"Shared"},{"slug":"private","name":"Private"}]}"#),
+        ], "GET /hub/api/v1/search?", None).await;
+        let request: SetSkillMarketSourcesRequest = serde_json::from_value(json!({
+            "expected": [],
+            "sources": [
+                {"provider":"skillhub","url":url,"name":"Work","enabled":true,"apiToken":"key-a"},
+                {"provider":"skillhub","url":format!("{url}/"),"name":"Personal","enabled":true,"apiToken":"key-b"}
+            ]
+        })).unwrap();
+        let mut ids = ["work", "personal"].into_iter();
+        let sources = request
+            .into_sources(&[], "revision", || ids.next().unwrap().into())
+            .ok()
+            .unwrap();
+        let mut market = SkillMarketConfig { sources };
+        let results = fetch_configured_skill_markets(&market, None, 10).await;
+        assert!(results.source_errors.is_empty());
+        assert_eq!(results.skills.len(), 3);
+        assert_eq!(results.skills[0].install_id, results.skills[1].install_id);
+        assert_eq!(results.skills[2].name, "Private");
+        // Reordering the sources between discovery and installation must not change the account.
+        market.sources.reverse();
+        for (item, (id, token)) in results.skills.iter().zip([
+            ("work", "key-a"),
+            ("personal", "key-b"),
+            ("personal", "key-b"),
+        ]) {
+            let row = serde_json::to_value(item).unwrap();
+            assert_eq!(row["sourceId"], id);
+            assert!(!row.to_string().contains(token));
+            let download: SkillMarketDownloadRequest = serde_json::from_value(json!({
+                "package": row["installId"], "sourceId": row["sourceId"]
+            }))
+            .unwrap();
+            let selected = resolve_market_installation(
+                &market,
+                &download.package,
+                download.source_id.as_deref(),
+            )
+            .unwrap();
+            assert_eq!(selected.api_token, token);
+        }
     }
 
     #[tokio::test]

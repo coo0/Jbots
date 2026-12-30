@@ -109,6 +109,10 @@ test("the floating preview stays inside the transcript without resizing the list
   const transcript = () => app.layout("id:primary-transcript-stage")!;
   const composer = () => app.layout("id:chat-composer-surface")!;
   const startPanel = panel();
+  const stop = app.layout("label:Stop control")!;
+  expect(stop.width).toBe(stop.height);
+  expect(app.viewStyle("computer-use-stop")?.cornerRadii?.every(radius => radius >= stop.width / 2)).toBe(true);
+  expect(app.texts("computer-use-stop").join("")).toBe("");
   const stage = transcript();
   const card = composer();
   expect(app.shows("id:primary-session-controls >> id:computer-use-panel")).toBe(false);
@@ -127,6 +131,9 @@ test("the floating preview stays inside the transcript without resizing the list
   await app.waitFor("computer-use-preview");
   await app.setViewport(390, 680);
   await app.waitFor("computer-use-preview");
+  const touchStop = app.layout("label:Stop control")!;
+  expect(touchStop.width).toBe(touchStop.height);
+  expect(touchStop.width).toBeGreaterThanOrEqual(44);
   expect(panel().clipped).toBe(false);
   expect(panel().x + panel().width).toBeLessThanOrEqual(transcript().x + transcript().width);
   expect(panel().y + panel().height).toBeLessThanOrEqual(composer().y);

@@ -182,6 +182,10 @@ fn bundled_profile_source(profile: &str) -> Option<PathBuf> {
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_env = "ohos")]
+    if let Some(dirs) = openbitfun_core::infrastructure::app_paths::ohos::DIRECTORIES.get() {
+        candidates.push(dirs.resources.join("resources/dsh-profile"));
+    }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(directory) = executable.parent() {
             candidates.push(directory.join("resources").join("dsh-profile"));
@@ -259,9 +263,16 @@ fn read_stamp(directory: &Path) -> OpenBitFunResult<Option<BridgeStamp>> {
 
 /// `$DSH_HOME/profiles`, created if the user has not run dsh yet.
 fn dsh_profiles_directory() -> OpenBitFunResult<PathBuf> {
+    #[cfg(target_env = "ohos")]
+    let base = openbitfun_core::infrastructure::app_paths::ohos::DIRECTORIES
+        .get()
+        .map(|dirs| dirs.files.clone())
+        .or_else(dirs::home_dir);
+    #[cfg(not(target_env = "ohos"))]
+    let base = dirs::home_dir();
     let home = match std::env::var_os(DSH_HOME_ENV) {
         Some(home) if !home.is_empty() => PathBuf::from(home),
-        _ => dirs::home_dir()
+        _ => base
             .ok_or_else(|| {
                 OpenBitFunError::service(
                     "Cannot locate the home directory that holds the DeepSeek Harness install"

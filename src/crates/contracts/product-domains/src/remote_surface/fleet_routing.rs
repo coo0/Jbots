@@ -182,6 +182,9 @@ const LIVE_VIEW_ON_PAGE_DEVICE: &str =
 const SNAPSHOT_STORAGE_ON_CHOSEN_DEVICE: &str =
     "snapshot cleanup targets the chosen device's snapshot store, which may include closed or removed workspaces absent from the active fleet index";
 
+const REMOTE_DESKTOP_SESSION_ON_TARGET: &str =
+    "remote desktop sessionId is ephemeral to the target host's media session, not an indexed fleet chat session";
+
 use FleetEntity::{Session, Terminal, Workspace};
 
 #[rustfmt::skip]
@@ -456,6 +459,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("get_session_usage_report",                                  Session,   "request.session_id"),
     target("get_settings_schema"),
     owner("get_skill_configs",                                         Workspace, "workspaceId"),
+    target("get_skill_market_settings"),
     owner("get_snapshot_sessions",                                     Workspace, "request.workspace_id"),
     owner("get_snapshot_system_stats",                                 Workspace, "request.workspace_id"),
     target("get_startup_native_trace"),
@@ -496,6 +500,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("git_get_status",                                            Workspace, "request.workspaceId"),
     owner("git_get_tracked_change_count",                              Workspace, "request.workspaceId"),
     owner("git_is_repository",                                         Workspace, "request.workspaceId"),
+    owner("git_list_workspace_repositories",                           Workspace, "request.workspaceId"),
     owner("git_list_worktrees",                                        Workspace, "request.workspaceId"),
     owner("git_pull",                                                  Workspace, "request.workspaceId"),
     owner("git_push",                                                  Workspace, "request.workspaceId"),
@@ -534,6 +539,8 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     target("install_acp_client_cli"),
     local("install_pending_update"),
     owner("interrupt_dialog_turn",                                     Session,   "request.sessionId"),
+    target("jbots_usage_list"),
+    local("jbots_usage_settings"),
     owner("launch_review",                                             Session,   "request.parentSessionId"),
     owner("launch_review_remediation",                                 Session,   "request.sessionId"),
     local("list_agent_companion_pets"),
@@ -542,6 +549,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("list_archived_sessions",                                    Workspace, "request.workspace_id"),
     owner("list_background_command_activities",                        Session,   "request.agentSessionId"),
     owner("list_cron_jobs",                                            Workspace, "request.workspaceId"),
+    target_because("list_device_archived_sessions", "The workspace filter is local to the selected device's archive catalog."),
     owner("list_directory_files",                                      Workspace, "request.workspaceId"),
     owner("list_manageable_subagents",                                 Workspace, "request.workspaceId"),
     target("list_mcp_prompts"),
@@ -636,6 +644,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     target_because("open_workspace",                                            OPENS_ON_CHOSEN_DEVICE),
     local("paste_controller_files"),
     owner("paste_files",                                               Workspace, "request.workspaceId"),
+    local("permission_guide"),
     owner("plan_external_hook_import_command",                         Workspace, "request.workspaceId"),
     owner("plan_external_mcp_import_command",                          Workspace, "request.workspaceId"),
     target("predownload_acp_client_adapter"),
@@ -679,6 +688,16 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     local("remote_connect_weixin_qr_poll"),
     local("remote_connect_weixin_qr_start"),
     target("remote_create_dir"),
+    target("remote_desktop_capabilities"),
+    target_because("remote_desktop_close", REMOTE_DESKTOP_SESSION_ON_TARGET),
+    target_because("remote_desktop_control", REMOTE_DESKTOP_SESSION_ON_TARGET),
+    local("remote_desktop_host_status"),
+    local("remote_desktop_local_setup"),
+    local("remote_desktop_local_viewer_close"),
+    local("remote_desktop_local_viewer_open"),
+    target("remote_desktop_open"),
+    local("remote_desktop_set_unlock"),
+    local("remote_desktop_unlock_status"),
     target("remote_download_to_local_path"),
     target("remote_execute"),
     target("remote_exists"),
@@ -697,6 +716,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("remove_project_permission_grant",                           Workspace, "request.workspaceId"),
     owner("remove_recent_workspace",                                   Workspace, "request.workspaceId"),
     owner("rename_file",                                               Workspace, "request.workspaceId"),
+    owner("render_session_html",                                      Session,   "request.session_id"),
     owner("render_session_markdown",                                  Session,   "request.session_id"),
     target("reorder_opened_workspaces"),
     owner("replace_mode_skill_selection",                              Workspace, "request.workspaceId"),
@@ -798,6 +818,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("set_primary_assistant_workspace",                           Workspace, "request.workspaceId"),
     owner("set_session_memory_mode",                                   Session,   "request.sessionId"),
     owner("set_session_thread_goal_status",                            Session,   "request.sessionId"),
+    target("set_skill_market_sources"),
     owner("set_subagent_timeout",                                      Session,   "request.sessionId"),
     target("set_superagent_settings"),
     target("set_task_model"),

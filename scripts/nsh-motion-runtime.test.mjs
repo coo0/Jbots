@@ -9,10 +9,8 @@ import { runInNewContext } from 'node:vm';
 
 import { findMatchingNsh, NSH_VERSION } from './ci/install-nsh.mjs';
 import {
-  addComponentWithRetry,
-  addComponentWithRetryAsync,
   applyPatch,
-  downloadCrateArchive,
+  installedWebSource,
   isInstalledComponentCurrent,
   webRuntimeEnv,
 } from './nsh-motion-runtime.mjs';
@@ -99,107 +97,28 @@ test('isInstalledComponentCurrent detects missing, stale, corrupt, and matching 
   assert.equal(isInstalledComponentCurrent(runtimeDir, 'web', '0.10.0'), false);
 });
 
-test('addComponentWithRetry and addComponentWithRetryAsync retry transient download failures and honor abort', async () => {
-  const syncSleeps = [];
-  let syncCalls = 0;
-  addComponentWithRetry('/fake/nsh', 'web', {}, {
-    attempts: 3,
-    delayMs: 1000,
-    runCommand: () => {
-      syncCalls += 1;
-      if (syncCalls < 3) throw new Error('timeout: per read');
-    },
-    sleep: (ms) => syncSleeps.push(ms),
-  });
-  assert.equal(syncCalls, 3);
-  assert.deepEqual(syncSleeps, [1000, 2000]);
-
-  assert.throws(
-    () => addComponentWithRetry('/fake/nsh', 'web', {}, {
-      attempts: 2,
-      delayMs: 10,
-      runCommand: () => { throw new Error('timeout: per read'); },
-      sleep: () => {},
-    }),
-    /nsh component add web.*--no-web/,
-  );
-
-  const asyncSleeps = [];
-  let asyncCalls = 0;
-  await addComponentWithRetryAsync('/fake/nsh', 'web', {}, {
-    attempts: 3,
-    delayMs: 500,
-    runCommand: async () => {
-      asyncCalls += 1;
-      if (asyncCalls < 2) throw new Error('timeout: per read');
-    },
-    sleep: async (ms) => asyncSleeps.push(ms),
-  });
-  assert.equal(asyncCalls, 2);
-  assert.deepEqual(asyncSleeps, [500]);
-
-  const abortController = new AbortController();
-  let abortedCalls = 0;
-  await assert.rejects(
-    () => addComponentWithRetryAsync('/fake/nsh', 'web', {}, {
-      attempts: 3,
-      delayMs: 500,
-      signal: abortController.signal,
-      runCommand: async () => {
-        abortedCalls += 1;
-        abortController.abort();
-        throw new Error('Aborted');
-      },
-      sleep: async () => { throw new Error('must not sleep after abort'); },
-    }),
-    /Aborted/,
-  );
-  assert.equal(abortedCalls, 1);
-});
-
-test('downloadCrateArchive retries curl TLS/network errors and cleans partial files between attempts', (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'openbitfun-crate-dl-'));
+test('a partial or outdated web component is not reused, and explicit NSH_RUNTIME never falls back', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'openbitfun-web-source-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const archive = path.join(dir, 'nsh-base-0.10.0.crate');
-  const sleeps = [];
-  let calls = 0;
-  downloadCrateArchive('https://static.crates.io/crates/nsh-base/nsh-base-0.10.0.crate', archive, dir, {}, {
-    attempts: 3,
-    delayMs: 500,
-    runCommand: (cmd, args) => {
-      calls += 1;
-      assert.equal(cmd, 'curl');
-      assert.equal(existsSync(archive), false, 'stale partial archive must be removed before each attempt');
-      assert.ok(args.includes('--connect-timeout'));
-      assert.ok(args.includes('--speed-time'));
-      writeFileSync(archive, `attempt-${calls}`);
-      if (calls < 3) throw new Error('curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL');
-    },
-    sleep: (ms) => sleeps.push(ms),
-  });
-  assert.equal(calls, 3);
-  assert.deepEqual(sleeps, [500, 1000]);
-  assert.equal(readFileSync(archive, 'utf8'), 'attempt-3');
-
-  const failingArchive = path.join(dir, 'failing.crate');
-  assert.throws(
-    () => downloadCrateArchive('https://static.crates.io/crates/nsh-base/failing.crate', failingArchive, dir, {}, {
-      attempts: 2,
-      delayMs: 10,
-      runCommand: () => {
-        writeFileSync(failingArchive, 'partial');
-        throw new Error('curl: (35) SSL_ERROR_SYSCALL');
-      },
-      sleep: () => {},
-    }),
-    /Failed to download .* after 2 attempts.*SSL_ERROR_SYSCALL/,
-  );
-  assert.equal(existsSync(failingArchive), false, 'failed download must not leave a partial archive behind');
+  const runtime = path.join(dir, 'runtime');
+  const web = path.join(runtime, 'web');
+  mkdirSync(path.join(web, 'browser'), { recursive: true });
+  for (const file of ['nsh.js', 'browser/standard.js', 'browser/bootstrap.js', 'nsh-browser.wasm']) {
+    writeFileSync(path.join(web, file), 'fixture');
+  }
+  assert.equal(installedWebSource(runtime, false), web);
+  assert.equal(installedWebSource(runtime, true), null);
+  assert.throws(() => installedWebSource(runtime, true, true), /NSH_RUNTIME.*nsh-dev.wasm/);
+  writeFileSync(path.join(web, 'nsh-dev.wasm'), 'fixture');
+  assert.equal(installedWebSource(runtime, true), web);
+  mkdirSync(path.join(dir, 'components'));
+  writeFileSync(path.join(dir, 'components/web.json'), '{"version":"0.9.0"}');
+  assert.equal(installedWebSource(runtime, false), null);
+  assert.equal(installedWebSource(runtime, false, true), web);
 });
 
 test('.gitattributes pins patch files and patches/ assets to LF', () => {
   const checked = [
-    `${PATCH_DIR}/base.patch`,
     `${PATCH_DIR}/web.patch`,
     `${PATCH_DIR}/macos.patch`,
     `${PATCH_DIR}/windows.patch`,
@@ -253,7 +172,7 @@ test('packaged NSH can generate turn ids on both HTTP LAN and secure origins', t
   }
 });
 
-test('NSH web paints native input text only once and leaves ordinary text runs intact', async t => {
+test('NSH web keeps native field values separate from ordinary text runs', async t => {
   if (!hasWebRuntime(false) || !hasWebRuntime(true)) {
     return t.skip('NSH web component is not installed');
   }
@@ -267,34 +186,243 @@ test('NSH web paints native input text only once and leaves ordinary text runs i
     // Exercise the staged mount operations without a WebAssembly engine or a graphics context.
     const prototype = runInNewContext(source.replace(/^export /gm, '').replaceAll('import.meta.url', '""') +
       '\nPlayer.prototype', { document, navigator, window, TextEncoder, TextDecoder });
+    // NSH 0.11 queues text runs only for text blocks, even after a resize (longbridge/nsh#5973).
+    const player = Object.assign(Object.create(prototype), {
+      views: new Map(), styleClass: () => '', placeRun() {}, contentChanged() {}, wireInput() {},
+      fieldStop() {}, inputScrolled() {}, linkStops() {}, linkRing() {},
+    });
+    player.op_c(['c', 1, 'text']);
+    player.op_c(['c', 2, 'input']);
+    const el = player.view(2);
+    el._props = { label: 'Field' };
+    player.op_t(['t', 1, 0, 0, 0, 0, [[0, 0, 'Caption', 0, 0]], []]);
     for (const config of [{}, { multiline: true }, { secure: true }]) {
-      for (const textFirst of [true, false]) {
-        const el = document.createElement('div');
-        el._animation = {};
-        el._props = { label: 'Field' };
-        const player = Object.assign(Object.create(prototype), {
-          view: () => el, styleClass: () => '', placeRun() {}, contentChanged() {}, wireInput() {},
-          fieldStop() {}, inputScrolled() {}, linkStops() {}, linkRing() {},
-        });
-        const paint = text => player.op_t(['t', 1, 0, 0, 0, 0, [[0, 0, text, 0, 0]], []]);
-        const placeholder = 'Example';
-        if (textFirst) {
-          paint(placeholder);
-          assert.equal(el.querySelector('.nsh-run').textContent, placeholder);
-        }
-        player.op_in(['in', 1, { ...config, placeholder, editable: true }]);
-        const field = el.querySelector(config.multiline ? 'textarea' : 'input');
-        assert.equal(field.placeholder, placeholder);
-        assert.equal(field.getAttribute('aria-label'), 'Field');
-        if (config.secure) assert.equal(field.type, 'password');
-        assert.equal(el.querySelector('.nsh-run'), null);
-        const text = config.multiline ? 'Line 1\n\u4e2d\u6587' : 'Sample \u4e2d\u6587';
-        player.op_iv(['iv', 1, text, 0]);
-        paint(text);
-        assert.equal(field.value, text);
-        assert.equal(el.textContent, '');
-        assert.equal(field.getAttribute('aria-label'), 'Field');
-      }
+      player.op_in(['in', 2, { ...config, placeholder: 'Example', editable: true }]);
+      const field = el.querySelector(config.multiline ? 'textarea' : 'input');
+      assert.equal(field.placeholder, 'Example');
+      assert.equal(el.querySelectorAll('.nsh-field').length, 1);
+      if (config.secure) assert.equal(field.type, 'password');
+      const text = config.multiline ? 'Line 1\n\u4e2d\u6587' : 'Sample \u4e2d\u6587';
+      player.op_iv(['iv', 2, text, 0]);
+      assert.equal(field.value, text);
+      assert.equal(field.getAttribute('aria-label'), 'Field');
+      assert.equal(el.textContent, '');
+      assert.equal(el.querySelector('.nsh-run'), null);
+      assert.equal(player.view(1).querySelector('.nsh-run').textContent, 'Caption');
     }
   }
+});
+
+test('NSH web preserves the encoded identity and depth axes in motion keyframes', async t => {
+  if (!hasWebRuntime(false)) return t.skip('NSH web component is not installed');
+  const { JSDOM } = await import('jsdom');
+  const { window } = new JSDOM();
+  t.after(() => window.close());
+  const { document, navigator } = window;
+  const staged = webRuntimeEnv(process.env, false).NSH_RUNTIME;
+  const source = readFileSync(path.join(staged, 'web', 'nsh.js'), 'utf8');
+  const prototype = runInNewContext(source.replace(/^export /gm, '').replaceAll('import.meta.url', '""') +
+    '\nPlayer.prototype', { document, navigator, window, TextEncoder, TextDecoder });
+
+  const view = document.createElement('div');
+  document.body.append(view);
+  view._animation = {};
+  const player = Object.assign(Object.create(prototype), {
+    view: () => view,
+  });
+  // NSH 0.11.1 drops zero depth rotations in the Rust encoder (#7996).
+  // A bound identity still overrides a static transform until unbound.
+  view._transform = 'rotateX(30deg)';
+  player.op_a(['a', 1, 'transform', 'rotate(0deg)']);
+  assert.equal(view.style.transform, 'rotate(0deg)');
+  player.op_a(['a', 1, 'transform', '']);
+  assert.equal(view.style.transform, view._transform);
+
+  let played;
+  view.animate = frames => { played = frames; return { cancel() {} }; };
+  player.op_w(['w', 1, 0, 100, [{ transform: 'rotateX(0deg) scale(1)' }, { transform: 'rotateX(0deg) scale(2)' }]]);
+  assert.deepEqual(Array.from(played, frame => frame.transform), ['rotateX(0deg) scale(1)', 'rotateX(0deg) scale(2)']);
+  player.op_w(['w', 1, 0, 100, [{ transform: 'rotateX(0deg)' }, { transform: 'rotateX(90deg)' }]]);
+  assert.deepEqual(Array.from(played, frame => frame.transform), ['rotateX(0deg)', 'rotateX(90deg)']);
+});
+
+test('NSH web repositions clipped bars after a slide, move or resize without a scroll', async t => {
+  if (!hasWebRuntime(false)) return t.skip('NSH web component is not installed');
+  const { JSDOM } = await import('jsdom');
+  const { window } = new JSDOM();
+  t.after(() => window.close());
+  const { document, navigator } = window;
+  const staged = webRuntimeEnv(process.env, false).NSH_RUNTIME;
+  const source = readFileSync(path.join(staged, 'web', 'nsh.js'), 'utf8');
+  const frames = [];
+  const prototype = runInNewContext(source.replace(/^export /gm, '').replaceAll('import.meta.url', '""') +
+    '\nPlayer.prototype', {
+      document, navigator, window, TextEncoder, TextDecoder,
+      requestAnimationFrame: fn => frames.push(fn),
+    });
+  const player = Object.assign(Object.create(prototype), {
+    root: document.body, views: new Map(), batchCount: 0, changedStacks: new Set(),
+    removals: [], appearing: [], disappearing: [],
+  });
+  const root = player.root;
+  root._clips = true;
+  root._id = 0;
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 200 });
+  player.op_c(['c', 1, 'view']);
+  player.op_c(['c', 2, 'scroll']);
+  player.op_c(['c', 3, 'view']);
+  const [pane, list, bar] = [1, 2, 3].map(id => player.view(id));
+  root.append(pane);
+  pane.append(list);
+  list.append(bar);
+  // Supply the geometry jsdom cannot lay out. Both axes move equally.
+  let position = 120;
+  let reads = 0;
+  Object.defineProperties(list, {
+    clientWidth: { get: () => list._frame[2] },
+    clientHeight: { get: () => list._frame[3] },
+  });
+  list.getBoundingClientRect = () => { reads++; return { left: position, top: position }; };
+  player.apply([
+    ['f', 1, 0, 0, 200, 200], ['f', 2, 0, 0, 200, 200], ['f', 3, 190, 0, 10, 200],
+    ['sticky', 2, [[3, 0, 2000, true]]], ['a', 1, 'transform', 'translate(120px,120px)'],
+  ]);
+  assert.equal(bar.style.translate, '-120px 0px');
+  assert.equal(reads, 1);
+  pane.animate = () => ({ playState: 'running', cancel() {} });
+  player.apply([['w', 1, 0, 160, [{ transform: 'translate(120px,120px)' }, { transform: 'none' }]]]);
+  position = 40;
+  frames.shift()();
+  assert.equal(bar.style.translate, '-40px 0px');
+  position = 0;
+  pane._handoff.onfinish();
+  frames.shift()();
+  assert.equal(frames.length, 0);
+  assert.equal(bar.style.translate, '');
+  position = 60;
+  player.apply([['f', 1, 60, 60, 200, 200]]);
+  assert.equal(bar.style.translate, '-60px 0px');
+  player.apply([['f', 2, 0, 0, 110, 110]]);
+  assert.equal(bar.style.translate, '');
+  list._horizontal = true;
+  player.apply([['f', 2, 0, 0, 200, 200]]);
+  assert.equal(bar.style.translate, '0px -60px');
+  position = 0;
+  player.apply([['a', 1, 'transform', '']]);
+  assert.equal(bar.style.translate, '');
+
+  // A hidden 0.11.1 screen skips layout. Its bars catch up when the screen wakes.
+  const beforeSleep = reads;
+  pane._asleep = true;
+  pane.classList.add('nsh-asleep');
+  position = 30;
+  player.apply([['f', 1, 30, 30, 200, 200]]);
+  player.scrolls.add(root);
+  assert.equal(player.readNestedBars(root), null);
+  assert.equal(reads, beforeSleep);
+  player.apply([['a', 1, 'opacity', '1']]);
+  assert.equal(reads, beforeSleep + 1);
+  assert.equal(bar.style.translate, '0px -30px');
+});
+
+test('NSH web snapshots only idle pixel-aligned icons and redraws them on zoom', async t => {
+  if (!hasWebRuntime(false)) return t.skip('NSH web component is not installed');
+  const { JSDOM } = await import('jsdom');
+  const { window } = new JSDOM();
+  t.after(() => window.close());
+  const { document, navigator } = window;
+  const staged = webRuntimeEnv(process.env, false).NSH_RUNTIME;
+  const source = readFileSync(path.join(staged, 'web', 'nsh.js'), 'utf8');
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const frames = [];
+  const reads = [];
+  class FileReader {
+    readAsDataURL(blob) {
+      assert.equal(blob.type, 'image/png');
+      this.result = 'data:image/png;base64,AAAA';
+      reads.push(this);
+    }
+  }
+  const prototype = runInNewContext(source.replace(/^export /gm, '').replaceAll('import.meta.url', '""') +
+    '\nPlayer.prototype', {
+    document, navigator, window, TextEncoder, TextDecoder, devicePixelRatio: 1.5,
+    FileReader, setTimeout, clearTimeout, performance: { now: () => now },
+    requestAnimationFrame: fn => frames.push(fn),
+  });
+  const player = Object.assign(Object.create(prototype), { root: document.body, replayCanvas() {} });
+  const layer = document.createElement('div');
+  const scroll = Object.assign(document.createElement('div'), {
+    _layer: layer, _zoom: 1, _behavior: { minZoom: 1, maxZoom: 3 },
+  });
+  document.body.append(scroll);
+  scroll.append(layer);
+  let encodes = 0;
+  const icon = (size, slots = []) => {
+    const el = document.createElement('div');
+    const canvas = document.createElement('canvas');
+    canvas.getContext = () => ({ setTransform() {}, clearRect() {} });
+    canvas.toBlob = done => { encodes++; done(new window.Blob([], { type: 'image/png' })); };
+    el.append(canvas);
+    layer.append(el);
+    return Object.assign(el, {
+      _id: layer.childElementCount, _canvas: canvas, _frame: [0, 0, size, size],
+      _ops: [['fillRect', 0, 0, 8, 8]], _slots: slots,
+    });
+  };
+  window.HTMLImageElement.prototype.decode = async () => {};
+  const advance = async ms => {
+    now += ms;
+    t.mock.timers.tick(ms);
+    for (const fn of frames.splice(0)) fn(now);
+    await new Promise(setImmediate);
+  };
+
+  const still = icon(14);
+  for (let i = 0; i < 4; i++) {
+    player.draw(still);
+    await advance(250);
+  }
+  assert.equal(encodes, 0, 'a drawing changing every 250 ms stays live');
+  await advance(250);
+  assert.equal(still.firstChild, still._canvas);
+  player.draw(still);
+  reads[0].onload();
+  await advance(500);
+  assert.equal(still.firstChild, still._canvas, 'a stale FileReader cannot overwrite a redraw');
+  reads[1].onload();
+  await advance(0);
+  assert.equal(still.firstChild.tagName, 'IMG');
+  assert.equal(still._canvas.width, 0);
+
+  scroll._zoom = 2;
+  player.zoomEnded(scroll, 0, 0);
+  await advance(16);
+  assert.equal(still.firstChild, still._canvas);
+  assert.equal(still.childElementCount, 1);
+  assert.equal(still._canvas.width, 42);
+  still.remove();
+  scroll._zoom = 1;
+  for (const el of [icon(14, [0.5]), icon(14.3), icon(15), icon(64)]) player.draw(el);
+  await advance(500);
+  assert.equal(encodes, 2, 'detached, animated, fractional and large drawings stay live');
+
+  // A GPU canvas can spend the whole frame budget inside toBlob before it returns.
+  const slow = icon(14);
+  const next = icon(14);
+  const encode = slow._canvas.toBlob;
+  slow._canvas.toBlob = done => { now += 9; encode(done); };
+  player.draw(slow);
+  player.draw(next);
+  await advance(500);
+  assert.equal(encodes, 3, 'a slow readback defers the next icon');
+  assert.equal(next.firstChild, next._canvas);
+  reads[2].onload();
+  await advance(16);
+  assert.equal(encodes, 4);
+  reads[3].onload();
+  await advance(16);
+  assert.equal(slow.firstChild.tagName, 'IMG');
+  assert.equal(next.firstChild.tagName, 'IMG');
 });

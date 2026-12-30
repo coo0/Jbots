@@ -9,7 +9,9 @@ mod tests;
 
 const UDP_SESSION_RESEND_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 const UDP_SESSION_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-const UDP_SESSION_QUEUE_CAPACITY: usize = 128;
+// OpenBitFun: sized for a 256 KiB userspace TCP burst plus 20% UDP FEC repair
+// packets without dropping datagrams in the local session ring buffer.
+const UDP_SESSION_QUEUE_CAPACITY: usize = 512;
 
 pub use layer::{UdpSessionDialer, UdpSessionLayer};
 pub use listener::{UdpSessionAcceptKind, UdpSessionSocketListener, accept_udp_session};

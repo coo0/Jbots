@@ -11,7 +11,7 @@
 //! - `MESH_ISSUER_KEY_FILE`: file holding the 32-byte derivation key as 64
 //!   hex characters (mode 0600). Never commit or log it.
 //! - `MESH_ISSUER_PEERS`: comma-separated EasyTier peer URLs, in preference order
-//! - `MESH_ISSUER_EASYTIER_VERSION` (default `2.7.1`, the OpenBitFun Link fork base)
+//! - `MESH_ISSUER_EASYTIER_VERSION` (default `2.7.2`, the OpenBitFun Link fork base)
 //!
 //! The Link join-token public key (for the relay node) is logged at start and
 //! served as `joinTokenPublicKey` by `/mesh/v1/info`.
@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
         .filter(|peer| !peer.is_empty())
         .collect();
     let easytier_version =
-        std::env::var("MESH_ISSUER_EASYTIER_VERSION").unwrap_or_else(|_| "2.7.1".to_string());
+        std::env::var("MESH_ISSUER_EASYTIER_VERSION").unwrap_or_else(|_| "2.7.2".to_string());
 
     let config = openbitfun_relay_service::mesh_issuer::MeshIssuerConfig {
         key: read_key(&key_file)?,

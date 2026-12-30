@@ -137,7 +137,6 @@ export function TextField(props: TextFieldProps) {
           autoFocus={autoFocus}
           keyboardType={props.content === "email" ? "email-address" : props.content ? "number-pad" : undefined}
           autoCapitalize={props.content ? "none" : undefined}
-          autoCorrect={props.content ? false : undefined}
           autoComplete={props.content === "number" ? undefined : props.content}
           accessibilityLabel={props.accessibilityLabel ?? props.label ?? props.placeholder}
           accessibilityDescription={props.accessibilityDescription}
@@ -286,7 +285,7 @@ export function SearchInput(props: SearchInputProps) {
   const inputLineHeight = () => inputFontSize() * sizeToken("type.label.md.lineHeight");
   const clearSize = () => props.compact ? fieldHeight() : sizeToken("control.iconButton.xsSize");
   const row = (isPanel: boolean) => (
-    <FieldSurface appearance={bare() ? "embedded" : "field"} shape={(props.pill ?? true) ? "pill" : "field"}
+    <FieldSurface appearance={bare() ? "embedded" : "field"} shape={props.pill ? "pill" : "field"}
       surfaceHeight={props.surfaceHeight}
       onPressPadding={props.surfaceHeight ? () => editor?.focus() : undefined}
       disabled={props.disabled} invalid={props.invalid}

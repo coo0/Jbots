@@ -2,12 +2,13 @@
 
 > 状态：Embedded interactive TUI direct-runtime 已交付；Shared App Server 仍是待评审提案。
 >
-> 基线日期：2026-08-13。
+> 基线日期：2026-08-13（于 2026-12 同步原生 NSH Desktop / OBP、私有 Runtime IPC v20 与已注册 App Server handler 现状）。
 >
 > 本文记录 Embedded direct-runtime 决策，以及需要连接边界时的 App Server 约束和 Shared transport 提案。具体 TUI 迁移阶段、接口盘点和当前缺口见
 > [`tui-app-server-decoupling-refactor-plan.md`](../plans/tui-app-server-decoupling-refactor-plan.md)；Agent Runtime 的进程、所有权和实例隔离见
 > [`agent-runtime-deployment-design.md`](agent-runtime-deployment-design.md)；产品 owner 与分层依赖见
-> [`product-architecture.md`](product-architecture.md)。Embedded TUI 当前调用路径以 direct-runtime composition 为准；Shared transport 未通过独立评审前继续使用 v17。
+> [`product-architecture.md`](product-architecture.md)；原生 NSH Desktop 与统一协议 OBP 架构见
+> [`unified-client-architecture.md`](unified-client-architecture.md)。Embedded TUI 当前调用路径以 direct-runtime composition 为准；Shared transport 未通过独立评审前继续使用私有 Runtime IPC v20（仅保留 v18 升级兼容）。
 
 ## 1. Decision and remaining proposal
 
@@ -29,9 +30,9 @@ wire。
   TUI 不复用其 implementation，也不以 App Server 兼容性作为重构验收条件。
 - Web UI / WebSocket Host 继续使用 App Server，因为它们需要连接、transport、
   认证、作用域和事件转发边界。
-- Shared TUI 继续使用 private Runtime IPC v17，直到 Shared App Server 通过
+- Shared TUI 继续使用 private Runtime IPC v20（仅保留 v18 升级兼容），直到 Shared App Server 通过
   独立的鉴权、controller/lease、恢复、取消、背压、限制、性能和回滚门槛；本次
-  Embedded 重构不自动替换或删除 v17。
+  Embedded 重构不自动替换或删除私有 Runtime IPC v20。
 - Headless CLI/CI、ACP、Peer Host 和公开 Agent SDK 继续使用各自经评审的
   adapter，不因 Rich Client 的 App Server 合同被强制改用 App Server。
 - App Server 仍是协议适配层，不接管 Agent Runtime、Service 或 Product Domain
@@ -47,16 +48,16 @@ Runtime owner、错误语义、事件语义和持久化规则。
 | --- | --- | --- | --- | --- |
 | A. App Server-first Rich Clients | Desktop、Web、Embedded/Shared TUI 复用一个 wire 与 typed client | 跨 Rich Client 合同和 fixture 最集中 | Embedded 编解码与 runtime/thread 成本；Shared 必须重新交付连接治理 | 仅适用于确实需要进程/网络边界的 Host；不再作为 Embedded 默认方案 |
 | B. Deployment-specific product adapters（Embedded 采用） | Embedded 直接调用 Runtime API；Web/Remote/Shared 按部署选择 transport adapter，共享 owner ports | 消除同进程编解码和 server task，保持 Host 生命周期简单 | DTO、错误、恢复和行为 fixture 可能分叉；需要统一行为合同 | Direct adapter 无 owner 复制，且通过跨入口行为等价测试 |
-| C. Shared Runtime use cases with separate wires（保留） | 提取稳定用例/结果，Embedded 使用 Rust adapter，Shared 保留 v17 或后继 wire，Web 使用 App Server | 业务语义集中，同时允许 deployment-specific framing、安全和性能 | 需要清晰区分 use-case DTO 与 wire DTO；client 不能假装同一协议 | Shared transport 只有通过独立门槛后才可替换 v17 |
+| C. Shared Runtime use cases with separate wires（保留） | 提取稳定用例/结果，Embedded 使用 Rust adapter，Shared 保留 v20 或后继 wire，Web 使用 App Server | 业务语义集中，同时允许 deployment-specific framing、安全和性能 | 需要清晰区分 use-case DTO 与 wire DTO；client 不能假装同一协议 | Shared transport 只有通过独立门槛后才可替换 v20 |
 
-Embedded 已选择 B/C 的受限组合，A 不再是 Embedded 默认方案。Shared 仍可选择经门槛验证的 App Server transport，或把 private v17/后继协议保留为部署专用 wire；已有 DTO 或 adapter 不能替代该评审。
+Embedded 已选择 B/C 的受限组合，A 不再是 Embedded 默认方案。Shared 仍可选择经门槛验证的 App Server transport，或把 private v20/后继协议保留为部署专用 wire；已有 DTO 或 adapter 不能替代该评审。
 
 ### 1.2 Costs of the preferred candidate
 
 - Embedded direct adapter 需要维护 Runtime typed API 与 TUI-facing contract 的映射；必须以行为 fixture 证明它没有复制 Session、Permission、Config 或 capability 状态。
 - 旧 Embedded App Server 仅保留为迁移历史基线；Phase 5 已切换到 direct-runtime 并删除旧路径，不保留回滚 adapter，也不能在 direct adapter 返回 unsupported 后静默回退。
-- Shared App Server 需要重新交付 v17 已有的 framing、方向性 limits、鉴权、实例身份、controller/lease、断连取消、未知结果和空闲退出，不能只复用 method/DTO。
-- Desktop 迁移必须划清 controller-local capability、Tauri 生命周期和工作区 Host capability；Web/Remote 扩展还需要独立的认证、授权和多租户资源治理。
+- Shared App Server 需要重新交付 v20 已有的 framing、方向性 limits、鉴权、实例身份、controller/lease、断连取消、未知结果和空闲退出，不能只复用 method/DTO。
+- Desktop 桌面端已切换为原生 NSH（`src/apps/desktop-nsh` 经 C ABI 加载 `src/apps/desktop`、共享 `src/nsh-ui`、经 OBP 与 `host://shell-request` 划清 controller-local capability 与工作区能力）；Web/Remote 扩展仍需要独立的认证、授权和多租户资源治理。
 
 ### 1.3 当前实现状态
 
@@ -65,16 +66,16 @@ Embedded 已选择 B/C 的受限组合，A 不再是 Embedded 默认方案。Sha
 | 范围 | 当前状态 | 目标 |
 | --- | --- | --- |
 | Embedded TUI | 已使用 `CliAgentRuntimeClient` 通过 Rust Runtime SDK typed facade 调用同进程 `AgentRuntime`；其他能力由 controller 直接调用已有 owner/service API | 保持 direct-runtime 为 Embedded 默认，不恢复 App Server client/server、in-memory transport、wire handshake、catch-all TUI client、surface service 或统一 TUI management 模块 |
-| Shared TUI | 仍通过私有 Runtime IPC v17 连接独立 Runtime Host | 保留 v17；是否迁入 Shared App Server 由可靠性、安全、性能和回滚证据决定 |
-| Desktop GUI | 主要仍使用 Tauri command 和桌面事件投影 | Embedded 时使用 direct Runtime adapter；需要连接边界时使用 App Server，Tauri 保留平台能力 |
+| Shared TUI | 仍通过私有 Runtime IPC v20（保留 v18 升级兼容）连接独立 Runtime Host | 保留 v20；是否迁入 Shared App Server 由可靠性、安全、性能和回滚证据决定 |
+| Desktop GUI | 已交付为原生 NSH 桌面端：`src/apps/desktop-nsh` 通过 `backend_protocol::ffi` C ABI 进程内加载 `src/apps/desktop`，共享 `src/nsh-ui`，统一走 OBP 与 `host://shell-request`（Tauri 桌面壳与 React `src/web-ui` 已退役，详见 [`unified-client-architecture.md`](unified-client-architecture.md)） | 保持原生 NSH + OBP 进程内/远端统一架构；App Server 不替代 OBP，仅面向独立 Web Host、`openbitfun server` stdio 与待评审的 Shared 候选场景 |
 | Web Host | 当前 Server 已组装 Embedded Runtime，WebSocket 直接承载 `OpenBitFunAppServer`；仅适用于 loopback 单用户模式 | 补齐连接身份、作用域绑定和 Host allowlist 后才能扩展部署范围 |
 | CLI stdio Server Host | `openbitfun server` 命令在 `src/apps/cli/src/server_host.rs` 独立装配 stdio `OpenBitFunAppServer`；该装配点是 CLI 唯一允许依赖 App Server implementation 的位置。Host 注入 canonical cwd workspace scope、显式 method allowlist、transport limits 与 stdin EOF disconnect 信号 | 保持独立 Host 表面：stdout 只承载 JSON-RPC line 流量，frame 超限 fail closed，断连后取消在途 Turn 并确定性退出；TUI/controller/Headless CLI 不依赖 App Server |
 | App Server protocol/client | 已拆为 behavior-light crate，已有版本、能力、限制、错误和部分事件恢复类型 | 补齐 Host 注入能力、可靠性语义及跨 transport 合同测试 |
-| App Server server | 已注册 app、agent、session、permission、TUI/workspace、git、config 和 i18n handler | 按真实 owner 和 Host 装配收窄能力，不以已存在 DTO 代替可用性证据 |
+| App Server server | 已注册 17 个 handler builder：`app`、`agent`、`account`、`session`、`permission`、`search`、`workspace`、`worktree`、`model`、`skill`、`subagent`、`mcp`、`external_source`、`hook`、`git`、`config` 和 `i18n` | 按真实 owner 和 Host 装配收窄能力，不以已存在 DTO 代替可用性证据 |
 
 Shared TUI 继续使用 Runtime IPC 是当前 compatibility boundary。Embedded direct-runtime
-迁移不改变该边界。只有 Shared App Server 通过替换门槛后，才评审迁移或删除 v17；候选
-B/C 允许将 private v17 或后继协议保留为受控的长期物理 wire。
+迁移不改变该边界。只有 Shared App Server 通过替换门槛后，才评审迁移或删除 v20；候选
+B/C 允许将 private v20 或后继协议保留为受控的长期物理 wire。
 
 ### 1.4 Migration and replacement gates
 
@@ -88,7 +89,7 @@ Embedded direct-runtime 的 Phase 5 验收合同如下；当前实现持续受�
 | 生命周期与性能 | 不创建 App Server client/server、in-memory transport 或额外 Runtime；订阅和任务可回收，并记录启动、延迟和内存对比 |
 | 迁移与删除 | 同一 TUI fixture 覆盖 direct 与旧 App Server；升级/降级读取兼容，旧路径仅作为迁移基线并在切换后删除 |
 
-Shared App Server 只有满足以下连接治理门槛后才可替换 v17：
+Shared App Server 只有满足以下连接治理门槛后才可替换 v20：
 
 | 门槛 | 必需证据 |
 | --- | --- |
@@ -99,16 +100,16 @@ Shared App Server 只有满足以下连接治理门槛后才可替换 v17：
 | 取消与未知结果 | disconnect/shutdown 取消、迟到响应、operation identity、`outcome_unknown` 查询/恢复和禁止盲重试 |
 | Host capability | Desktop local effect 与工作区 capability 边界、provider 注入、Remote unsupported 和 Web/Remote auth 已定稿 |
 | 生命周期与性能 | discovery、startup、idle exit、crash cleanup、延迟、吞吐和内存有预算与测量 |
-| 迁移与回滚 | 同一第一方 consumer 完成 opt-in 双栈 parity；升级/降级和 v17 rollback 可重复验证；删除条件有明确 owner 批准 |
+| 迁移与回滚 | 同一第一方 consumer 完成 opt-in 双栈 parity；升级/降级和 v20 rollback 可重复验证；删除条件有明确 owner 批准 |
 
 ## 2. 问题与目标
 
-GUI、Web 和 TUI 若分别围绕 Tauri command、WebSocket route、CLI/Core 直连维护产品接口，会产生以下问题：
+GUI、Web 和 TUI 若分别围绕私有桌面命令、WebSocket route、CLI/Core 直连维护产品接口，会产生以下问题：
 
 - 同一用例出现多套 DTO、错误码、默认值和字段归一化。
 - 某一入口完成权限、取消或远程工作区支持，其他入口仍静默缺失。
 - 事件被不同 Host 投影后丢失身份、顺序或恢复信息。
-- UI 组件与 Tauri、Core singleton 或私有 Runtime IPC 绑定，无法验证跨入口行为等价。
+- UI 组件与桌面宿主私有 API、Core singleton 或私有 Runtime IPC 绑定，无法验证跨入口行为等价。
 - “handler 已存在”“DTO 已生成”或“能力被硬编码为 available”被误当成端到端能力已交付。
 
 OpenBitFun 的目标是让 direct adapter 与连接型 App Server adapter 共享可验证的产品后端行为合同，同时保持业务 owner 平台无关。App Server 为需要连接边界的 Host 提供可版本化、可生成 client 的 wire；它不再是 Embedded 的统一 transport，也不统一 GUI/TUI renderer、布局、键位、窗口、终端或 controller-local effect。
@@ -120,7 +121,7 @@ OpenBitFun 的目标是让 direct adapter 与连接型 App Server adapter 共享
 - Rich Client 的请求、响应、notification、错误、取消和恢复合同。
 - Embedded direct adapter、Shared/WebSocket transport 与 Host 生命周期边界。
 - Host 能力、transport limit、身份和执行域的协商。
-- Desktop/Tauri、Web 和 TUI 的接入规则。
+- Native NSH Desktop（与 OBP 的边界）、Web 和 TUI 的接入规则。
 - App Server crate、Runtime owner 和产品装配之间的依赖方向。
 
 本文不负责：
@@ -177,8 +178,8 @@ capability/allowlist 和平台能力。App Server handler 负责 method 合同�
 持久化和权威状态仍由对应 owner 提交。
 
 图中的 Web 分支是当前 loopback WebSocket App Server 路径；Shared 分支仅表示 Phase 6
-candidate，不是当前或已批准的必经链路。当前 Shared TUI 仍只使用 private Runtime IPC v17，
-Web 也不经过 TUI backend composition。
+candidate，不是当前或已批准的必经链路。当前 Shared TUI 仍只使用 private Runtime IPC v20（保留 v18 升级兼容），
+Desktop GUI 走独立的原生 NSH + OBP 进程内 C ABI 路径（见第 8 节），Web 也不经过 TUI backend composition。
 
 ### 5.1 四层合同
 
@@ -187,7 +188,7 @@ Web 也不经过 TUI backend composition。
 | 行为合同 | 用例语义、状态转移、权限、幂等/重试、错误、事件和恢复条件 | transport framing、UI 展示 |
 | Wire 合同 | method、DTO、版本兼容、类型化错误和 notification envelope | Runtime 内部类型、Host 句柄 |
 | Host 合同 | transport、可用能力、限制、身份、作用域、生命周期和 controller-local provider | 复制业务规则或权威状态 |
-| Owner 合同 | Runtime/Service/Product Domain 的业务事实、校验和提交 | JSON-RPC、Tauri、WebSocket、Ratatui |
+| Owner 合同 | Runtime/Service/Product Domain 的业务事实、校验和提交 | JSON-RPC、OBP/NSH 宿主壳、WebSocket、Ratatui |
 
 行为合同是 Embedded direct-runtime 与 Shared wire 等价的核心；迁移前的 Embedded App Server
 仅作为 direct-runtime 切换前的历史基线，不构成迁移后的第三条运行路径。当前
@@ -198,8 +199,9 @@ Web 也不经过 TUI backend composition。
 
 ## 6. Phase 5 Embedded interactive TUI（已交付）
 
-本节定义交互式 TUI 已交付的 Phase 5 路径。它不描述 Desktop 或 Web 的迁移完成状态；
-Desktop direct Runtime 是独立的已批准迁移步骤，尚未实施。
+本节定义交互式 TUI 已交付的 Phase 5 路径。Desktop 桌面端已独立演进为原生 NSH 宿主
+（`src/apps/desktop-nsh` 进程内经 C ABI 加载 `src/apps/desktop`，经由 OBP 服务 `src/nsh-ui`，
+见第 8 节与 [`unified-client-architecture.md`](unified-client-architecture.md)），不经过 App Server；本节仅覆盖 TUI 路径。
 
 ```text
 Embedded interactive TUI
@@ -226,11 +228,11 @@ Embedded 可以省略只对跨进程多客户端有意义的机制：endpoint di
 
 迁移期间曾以旧 Embedded App Server 建立行为基线；当前生产源码已删除该路径，不保留可选的
 rollback adapter，也不得在 direct adapter 返回 unsupported 后静默回退。后续行为、性能和升级
-兼容回归以 direct-runtime 与 Shared v17 的 owner-level 合同为准，不恢复第三条 Embedded 路径。
+兼容回归以 direct-runtime 与 Shared v20 的 owner-level 合同为准，不恢复第三条 Embedded 路径。
 
 ## 7. Shared deployment
 
-当前 Shared deployment 由独立 Runtime Host 通过 private Runtime IPC v17 服务交互式 TUI，不运行 App Server。若后续采用 Shared App Server，则目标拓扑为一个本机 App Server Host 承载一个 Runtime owner，多个第一方 Rich Client 通过受控 Pipe、UDS 或等价私有 transport 连接：
+当前 Shared deployment 由独立 Runtime Host 通过 private Runtime IPC v20（仅保留 v18 升级兼容）服务交互式 TUI，不运行 App Server。若后续采用 Shared App Server，则目标拓扑为一个本机 App Server Host 承载一个 Runtime owner，多个第一方 Rich Client 通过受控 Pipe、UDS 或等价私有 transport 连接：
 
 ```mermaid
 flowchart LR
@@ -254,36 +256,35 @@ flowchart LR
 - 无客户端且无活动任务时的受控空闲退出。
 - 副作用请求在超时或断连后的 `outcome_unknown` 结果。
 
-当前 Runtime IPC v17 已具有 128 KiB request、8 MiB response/event、token、实例身份、controller/lease、断连取消、有界事件流、`outcome_unknown` 和空闲退出等合同。在 App Server Shared transport 逐项获得等价测试前，该 IPC 可以作为 Shared TUI 的兼容 adapter 保留；不得先切换 transport 再以功能回退换取表面统一。
+当前 Runtime IPC v20 已具有 128 KiB request、8 MiB response/event、token、实例身份、controller/lease、断连取消、有界事件流、`outcome_unknown` 和空闲退出等合同（同时保留 v18 升级兼容）。在 App Server Shared transport 逐项获得等价测试前，该 IPC 可以作为 Shared TUI 的兼容 adapter 保留；不得先切换 transport 再以功能回退换取表面统一。
 
-## 8. Desktop GUI 与 Tauri
+## 8. Desktop GUI（原生 NSH 桌面端与 OBP 边界）
 
-Desktop 的调用路径按部署选择：
+OpenBitFun 2.0 已退役 Tauri 桌面壳与 React `src/web-ui`，当前原生桌面端采用 NSH（`src/apps/desktop-nsh`）通过 C ABI（`backend_protocol::ffi`）进程内加载 `src/apps/desktop`，并由单一 NSH 前端（`src/nsh-ui`）经统一协议 OBP（`openbitfun-obp`）访问后端；完整设计见 [`unified-client-architecture.md`](unified-client-architecture.md)。
 
 ```text
-React UI
-  -> frontend infrastructure / generated App Server client
-  -> Desktop Host transport adapter
-  -> App Server（Web/Shared 或明确需要连接边界时）
-
-Embedded Desktop 的同进程产品请求可以走：
-
-React UI
-  -> frontend infrastructure
-  -> Desktop direct Runtime adapter
+NSH UI (src/nsh-ui)
+  -> BackendConnection (src/nsh-ui/src/bridge.ts)
+  -> Native NSH host in-process C ABI (src/apps/desktop-nsh -> backend_protocol::ffi)
+     / or OBP over WebSocket / Link（浏览器、手机、同账号设备远控）
+  -> Desktop BackendService (src/apps/desktop)
   -> Runtime API / owner ports
 ```
 
-Tauri 继续拥有窗口、菜单、系统托盘、文件选择器、剪贴板、通知和进程级生命周期。Session、Turn、Workspace、Permission、Config、MCP、Skill、Hook 等产品后端能力必须迁入既有 Runtime/owner；Embedded 时由 direct adapter 调用，需要连接边界时再由 App Server 做协议适配。
+窗口、菜单、系统托盘、文件选择器、剪贴板、通知和进程级生命周期由原生 NSH 宿主（`WindowShell` / `nsh/*`）提供；后端仅通过类型化 `host://shell-request` 请求本地宿主能力，并在无宿主提供时显式报错，绝不假定本地窗口存在。Session、Turn、Workspace、Permission、Config、MCP、Skill、Hook 等产品后端能力仍归共享 Runtime/owner 拥有。
 
-迁移规则：
+App Server 与 OBP 的实际边界：
 
-- UI 组件不得直接调用 Tauri API；调用进入前端 infrastructure/adapter。
-- Tauri command 若只承载产品后端用例，应由稳定 Runtime typed facade 或需要连接边界时的 App Server method 替代并逐步删除。
-- 必须由桌面原生 API 完成的 client-local capability 保留 Host-native 实现；需要与工作区或 Runtime 交互时拆成 direct/App Server 数据流和本地 effect 两段。
-- Tauri event bridge 只能投递 direct Runtime/App Server typed notification 或桌面专属事件，不能形成第二套 Runtime 事件语义。
-- Desktop Host 可在 direct Embedded 与 Shared/App Server 之间切换，但 UI 不包含部署分支；
-  route 选择留在 Host/infrastructure。
+- Desktop GUI、浏览器远控、手机端和 Peer Device Mode 统一使用 OBP（`BackendService` / `openbitfun-obp`），不经过 App Server。
+- App Server 的实际作用域是独立 WebSocket Host（`src/apps/server`）、CLI stdio Host（`openbitfun server`）以及待评审的 Shared transport 候选方案。
+- 两条协议面均为薄适配层，共享同一 Runtime API 与 owner ports，不复制业务规则或状态。
+
+原生桌面宿主必须遵守的约束：
+
+- `src/nsh-ui` 只能经 `BackendConnection`（OBP）调用后端、经 `WindowShell` / `nsh/*` 调用本地 OS chrome，不得直接访问文件系统、进程或后端内部结构。
+- `src/apps/desktop-nsh/native` 只保留薄 OS/transport 桥接（FFI、原生对话框、keystore、Link controller），不承载产品逻辑。
+- controller-local 能力通过 Product Operation Registry 的 `ControllerLocal` 约束与 `host://shell-request` 留在控制端，远程工作区不得静默回退本机。
+- OBP 事件流以有序 `{seq, event, payload}` 与 cursor 重放/re-hydration 投影既有 Runtime 事件，不形成第二套 Runtime 事件语义。
 
 ## 9. Web、stdio 与远程 Host
 
@@ -401,7 +402,7 @@ Embedded direct invocation 可以依赖同进程构造身份，但仍必须传�
 
 迁移按行为闭环推进，不按 method 数量推进：
 
- 1. **锁定 Runtime 行为合同**：按当前 Shared IPC v17 operation 集合约束
+ 1. **锁定 Runtime 行为合同**：按当前 Shared IPC v20 operation 集合约束
    `CliAgentRuntimeClient`，稳定 Runtime request/response/event 类型、错误、能力、取消和事件语义；
    为 direct Embedded 和 Shared 增加同一 Runtime 行为 fixture，迁移前可用旧 App Server 建立行为基线。
  2. **拆分 TUI composition**：Runtime 行为进入 `CliAgentRuntimeClient`；Startup 和 Chat controller
@@ -411,19 +412,19 @@ Embedded direct invocation 可以依赖同进程构造身份，但仍必须传�
    `AppServerTuiBackend` 移出；再移除 in-memory transport、Embedded `OpenBitFunAppServer`、
    server thread 和 TUI-facing App Server client 依赖。非 Runtime 能力保留按领域拆分的
    直调 owner/service，并在 controller-local 调用前执行 Remote workspace fail-closed 检查。
-4. **迁移 Desktop GUI**：Embedded 时使用 direct Runtime adapter；Web/Shared 或需要连接治理
-   的场景保留 App Server。Tauri 继续承载平台能力与生命周期。
+4. **对齐 Desktop 边界（已完成原生 NSH 切换）**：Desktop 桌面端已通过原生 NSH + 进程内 C ABI + OBP
+   （`src/apps/desktop-nsh` + `src/apps/desktop` + `src/nsh-ui`）退役 Tauri 壳，并与 App Server 共享同一 Runtime/owner 行为合同，不需要迁入 App Server。
 5. **补齐 Shared 语义**：把 authentication、instance identity、controller/lease、framing、
    背压、断连取消、idle exit、event recovery 和 `outcome_unknown` 纳入 App Server Host/transport。
 6. **评审 Shared TUI 迁移**：Shared App Server 只有通过 1.4 节门槛后才可替换 Runtime IPC
-   compatibility adapter；v17 是否删除由独立评审和验证证据决定。若选择 B/C，
-   记录 v17 的长期 owner、版本和删除条件。
+   compatibility adapter；v20 是否删除由独立评审和验证证据决定。若选择 B/C，
+   记录 v20 的长期 owner、版本和删除条件。
 7. **收紧 Web Host**：由 Host 注入 allowlist、作用域和真实 limits；完成安全绑定前保持 loopback
    单用户限制。
 8. **删除旁路**：移除 Rich Client 的重复 Runtime 事件投影、旧 Embedded App Server route 和
    无生产消费方的兼容代码。
 
-迁移期间不得在 App Server 返回 unsupported 后静默调用旧 Tauri/Core/IPC 路径。需要暂存旧路径时，必须由 Host 在启动时明确选择完整 adapter，且 UI 只看到一个 app-local client 或 frontend infrastructure 接口。
+迁移期间不得在 App Server 返回 unsupported 后静默调用旧桌面命令/Core/IPC 路径。需要暂存旧路径时，必须由 Host 在启动时明确选择完整 adapter，且 UI 只看到一个 app-local client 或 frontend infrastructure 接口。
 
 ## 16. 验证与完成标准
 
@@ -432,28 +433,28 @@ Embedded direct invocation 可以依赖同进程构造身份，但仍必须传�
 - protocol serialization、版本上下界、未知字段和类型化错误合同测试。
 - 同一用例在 Embedded direct-runtime、Shared process transport 和 WebSocket App Server（适用时）
   的行为等价测试；迁移前旧 Embedded App Server 仅用于建立基线，不作为持续测试路径。
-- `CliAgentRuntimeClient` coverage：当前 Shared IPC v17 的每个 Runtime operation 都有对应的
+- `CliAgentRuntimeClient` coverage：当前 Shared IPC v20 的每个 Runtime operation 都有对应的
   client 行为测试；CLI-local Host adapters 则单独验证 capability、权限、unsupported 和 Remote
   fail-closed，不以 Runtime client parity 代替管理面验证。
 - Host capability/provider/allowlist 组合测试，以及真实 transport limit 测试。
 - request identity、取消、断连、超时和 `outcome_unknown` 测试。
 - 事件顺序、lag、invalidated、cursor/snapshot resync 和慢 client 测试。
 - Shared authentication、instance identity、workspace/execution binding、controller/lease 和 idle exit 测试。
-- Desktop GUI 与 TUI 对 Session、Turn、Permission、Workspace 和配置能力的跨入口等价测试。
+- Desktop GUI（OBP）与 TUI 对 Session、Turn、Permission、Workspace 和配置能力的跨入口等价测试。
 - Cargo 依赖闭包和 `product-full` 禁止规则。
 - TypeScript/Rust client 生成结果与 schema 一致性检查。
 
 ### 16.2 TUI/App Server 解耦完成定义
 
-只有交互式 TUI 同时满足以下条件，TUI/App Server 解耦才算完成；这一定义不涵盖
-Desktop 的独立 direct Runtime 迁移：
+只有交互式 TUI 同时满足以下条件，TUI/App Server 解耦才算完成；Desktop 桌面端已独立走原生 NSH + OBP
+进程内 C ABI 路径，不在本节 TUI 解耦范围内：
 
 1. Embedded TUI 的 Runtime 请求和订阅经过 `CliAgentRuntimeClient`；其他能力由
    controller 直接调用对应 owner/service API，TUI view/reducer 不执行 backend I/O。
 2. Runtime client 只调用既有 Runtime API；controller 只调用 owner-owned service/API 或必要的终端
    DTO/投影辅助函数，不复制 Session、Permission、Config、capability 或事件权威状态，
    也不定义 catch-all TUI client、surface service、owner adapter 或统一 TUI management 模块。
-3. Embedded direct-runtime 与 Shared v17 的行为合同覆盖请求结果、事件顺序、
+3. Embedded direct-runtime 与 Shared v20 的行为合同覆盖请求结果、事件顺序、
    取消、权限、unsupported、断连和 unknown outcome。
 4. capability、作用域和 remote facts 来自真实 Host/Runtime 组装；Remote workspace 不存在
    controller-local fallback。
@@ -463,7 +464,7 @@ Desktop 的独立 direct Runtime 迁移：
    App Server parity 不属于 TUI 重构的验收条件。
 7. 旧 Embedded App Server 路径已删除且不再作为 rollback adapter；70 方法单体 `TuiBackend`
    不再作为稳定接口边界。
-8. Shared transport 若要替换 v17，仍需单独满足鉴权、lease、取消、背压、限制、失效和生命周期
+8. Shared transport 若要替换 v20，仍需单独满足鉴权、lease、取消、背压、限制、失效和生命周期
    等价门槛。
 9. 上述合同、行为、安全、依赖、升级兼容和跨入口测试全部通过。
 
@@ -486,10 +487,10 @@ Desktop 的独立 direct Runtime 迁移：
 - Shared transport 最终复用现有 Pipe/UDS framing，还是在相同可靠性合同上采用新的 framing adapter。
 - controller/observer/read-only client 的公开 capability 表达和转移 UX。
 - 事件 snapshot 的 owner、粒度、保留窗口和 cursor 持久化策略。
-- Desktop client-local capability 的请求方向：App Server 反向 request、Host provider port，或显式两段式工作流。
+- App Server 连接型客户端（Web/Shared）的 client-local capability 请求方向：App Server 反向 request、Host provider port，或显式两段式工作流（原生 NSH Desktop 已在 OBP 上采用 `host://shell-request`）。
 - Web/Remote 的认证凭据来源、刷新、撤销和多租户资源配额。
 
 这些待决项会影响 Shared transport 的选择，不能被实现默认值或迁移进度替代。Shared 评审结论必须记录
 所选 transport、拒绝其他方案的理由、门槛 owner、验证证据和回滚/删除条件。Embedded direct-runtime
-迁移完成后，旧 Embedded App Server 必须删除且不保留回滚路径；WebSocket App Server 与 Shared v17
+迁移完成后，旧 Embedded App Server 必须删除且不保留回滚路径；WebSocket App Server 与 Shared v20
 按各自部署合同继续有效。

@@ -123,9 +123,38 @@ fn allow_explicit_job_breakaway(job: &Job) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+/// A Stage application has no login-shell home. Keep child processes such as
+/// Git and plugin hosts in the same writable sandbox as the desktop runtime.
+/// This is a per-command overlay, so explicit tool settings still win.
+#[cfg(target_env = "ohos")]
+pub fn stage_child_env() -> impl Iterator<Item = (String, String)> {
+    crate::ohos::DIRECTORIES.get().into_iter().flat_map(|dirs| {
+        [
+            (
+                "HOME".to_string(),
+                dirs.files.to_string_lossy().into_owned(),
+            ),
+            (
+                "TMPDIR".to_string(),
+                dirs.temp.to_string_lossy().into_owned(),
+            ),
+        ]
+    })
+}
+
 /// Create synchronous Command (Windows automatically adds CREATE_NO_WINDOW)
 pub fn create_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     let cmd = Command::new(program.as_ref());
+
+    #[cfg(target_env = "ohos")]
+    let cmd = {
+        let mut cmd = cmd;
+        cmd.envs(stage_child_env());
+        if let Some(path) = cached_platform_path_env() {
+            cmd.env("PATH", path);
+        }
+        cmd
+    };
 
     #[cfg(windows)]
     {
@@ -143,8 +172,8 @@ pub fn create_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
 /// Windows adds `CREATE_NO_WINDOW`. macOS and Linux also apply the merged
 /// `PATH` described on [`apply_cached_platform_path`], because spawned tools
 /// (`npx`, `node`, `uvx`, hook scripts) must resolve the same way they do in a
-/// terminal. The synchronous [`create_command`] keeps the process `PATH`
-/// unchanged.
+/// terminal. Only HarmonyOS also needs the platform path for synchronous
+/// commands, as the Stage host may not inherit a shell environment at all.
 pub fn create_tokio_command<S: AsRef<std::ffi::OsStr>>(program: S) -> TokioCommand {
     let cmd = TokioCommand::new(program.as_ref());
 
@@ -152,6 +181,8 @@ pub fn create_tokio_command<S: AsRef<std::ffi::OsStr>>(program: S) -> TokioComma
     {
         let mut cmd = cmd;
         apply_cached_platform_path(&mut cmd);
+        #[cfg(target_env = "ohos")]
+        cmd.envs(stage_child_env());
         cmd
     }
 

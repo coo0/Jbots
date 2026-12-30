@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { showAllSessions, showDevices, createBackend, createDeviceBackend, type Backend, type BackendCall, type BackendOptions } from "./support";
+import { showAllSessions, showDevices, createBackend, createDeviceBackend, fleetDeviceRow, fleetObpHost, type Backend, type BackendCall, type BackendOptions } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 const STANDARD_TOOLS = ["Read", "Write", "Grep", "AgentSpawn"];
@@ -15,10 +15,18 @@ async function openLibraryTab(app: OpenApp, tab: "agents" | "skills"): Promise<v
 
 interface StudioMockOptions extends BackendOptions {
   skillConfigsShape?: "report" | "array";
-  marketShape?: "diagnostics" | "array";
+  marketShape?: "diagnostics" | "array" | "invalid";
+  marketItems?: Array<Record<string, unknown>>;
+  getMarketSettings?: () => unknown;
+  saveMarketSources?: () => unknown;
   initialDisabledSkills?: string[];
   includeShadowedSkill?: boolean;
 }
+
+const marketSettings = {
+  sources: [{ id: "skills-sh", name: "skills.sh", provider: "skills-sh", url: "https://skills.sh", enabled: true, hasToken: true, tokenRevision: "revision-1" }],
+  newSource: { name: "", provider: "skills-sh", url: "", enabled: true },
+};
 
 function createAgentsSkillsBackend(options: StudioMockOptions = {}) {
   const base: Backend = options.devices
@@ -203,7 +211,7 @@ function createAgentsSkillsBackend(options: StudioMockOptions = {}) {
 
   let disabledSkills = [...(options.initialDisabledSkills ?? [])];
 
-  const marketItems: Array<Record<string, unknown>> = [
+  const marketItems: Array<Record<string, unknown>> = options.marketItems ?? [
     {
       id: "skills-sh:https://skills.sh#team/skills/reviewer",
       name: "reviewer",
@@ -255,6 +263,8 @@ function createAgentsSkillsBackend(options: StudioMockOptions = {}) {
     "set_global_skill_disabled",
     "list_skill_market",
     "search_skill_market",
+    "get_skill_market_settings",
+    "set_skill_market_sources",
     "download_skill_market",
   ]);
 
@@ -553,10 +563,16 @@ function createAgentsSkillsBackend(options: StudioMockOptions = {}) {
         if (idx >= 0) skills.splice(idx, 1);
         return { handled: true, value: "Skill deleted successfully" };
       }
+      case "get_skill_market_settings":
+        return { handled: true, value: options.getMarketSettings?.() ?? marketSettings };
+      case "set_skill_market_sources":
+        return { handled: true, value: options.saveMarketSources?.() ?? { status: "saved", settings: marketSettings } };
       case "list_skill_market": {
+        if (options.marketShape === "invalid") return { handled: true, value: {} };
         if (options.marketShape === "array") {
           return { handled: true, value: [...marketItems] };
         }
+        if (!payload.includeDiagnostics) throw new Error("PrivateMarket: timeout");
         return {
           handled: true,
           value: {
@@ -573,11 +589,13 @@ function createAgentsSkillsBackend(options: StudioMockOptions = {}) {
         if (options.marketShape === "array") {
           return { handled: true, value: filtered };
         }
+        const diagnostic = "PrivateMarket: SkillHub request failed with status 503";
+        if (!payload.includeDiagnostics) throw new Error(diagnostic);
         return {
           handled: true,
           value: {
             skills: filtered,
-            sourceErrors: [],
+            sourceErrors: [diagnostic],
           },
         };
       }
@@ -1029,7 +1047,8 @@ test("AgentsScene creates, edits, configures, reloads, and deletes subagents", a
   await app.press("agents-create-bot");
   await app.press("builder-kind-subagent");
   await app.press("builder-level-project");
-  await app.type("builder-id-input", "qa-bot");
+  expect(app.shows("builder-id-input")).toBe(false);
+  await app.type("builder-name-input", "qa-bot");
   await app.type("builder-description-input", "Validates test suites.");
   await app.type("builder-prompt-input", "Check edge cases.");
   await app.waitFor("Default (no override)");
@@ -1223,7 +1242,7 @@ test("SkillsScene toggles global disabled, inspects SKILL.md, validates, install
     },
   });
 
-  // Inspect SKILL.md via read_file_content
+  // Inspect SKILL.md via read_file_content (user-level skills omit workspaceId so inspection works with remote workspaces)
   await app.press("id:skill-inspect-user::openbitfun::reviewer");
   await app.waitFor("Path: /skills/reviewer");
   await app.waitFor("Structured code review checklist.");
@@ -1231,17 +1250,19 @@ test("SkillsScene toggles global disabled, inspects SKILL.md, validates, install
   expect(mock.callFor("read_file_content")[0]).toMatchObject({
     raw: false,
     request: {
-      workspaceId: "workspace-1",
       filePath: "/skills/reviewer/SKILL.md",
     },
   });
+  expect(
+    (mock.callFor("read_file_content")[0]?.request as Record<string, unknown> | undefined)?.workspaceId,
+  ).toBeUndefined();
   await app.press("label:modal-close");
 
   // Install from Folder: invalid path -> Validate -> valid path -> Scope -> Install skill
   await app.press("skills-install-folder-toggle");
   await app.type("skill-folder-path-input", "/tmp/invalid-skill");
   await app.press("skill-folder-validate");
-  await app.waitFor("Directory is missing SKILL.md file");
+  await app.waitFor("The folder must contain a SKILL.md file.");
   expect(app.enabled("skill-folder-install")).toBe(false);
 
   await app.clear("skill-folder-path-input");
@@ -1375,6 +1396,12 @@ test("Skill Groups copy, edit, reorder and delete while preserving unavailable m
 
   await app.press("skill-group-create");
   await app.type("skill-group-editor-name", "Review Pack");
+  const anchor = app.layout("skill-group-editor-search")!.y;
+  const saveAnchor = app.layout("skill-group-editor-save")!.y;
+  await app.type("skill-group-editor-search", "Nothing matches this");
+  expect(app.layout("skill-group-editor-search")!.y).toBe(anchor);
+  expect(app.layout("skill-group-editor-save")!.y).toBe(saveAnchor);
+  await app.clear("skill-group-editor-search");
   await app.type("skill-group-editor-search", "Code Reviewer");
   await app.press(`id:skill-group-editor-member-${reviewer}`);
   await app.press("skill-group-editor-save");
@@ -1474,7 +1501,7 @@ test("SkillsScene marketplace lists, searches, shows Installed badge, downloads,
 
   expect(mock.callFor("list_skill_market")[0]).toMatchObject({
     raw: false,
-    request: { query: null, limit: 30, includeDiagnostics: false },
+    request: { query: null, limit: 30, includeDiagnostics: true },
   });
   expect(app.texts()).toContain("Installed");
 
@@ -1484,12 +1511,12 @@ test("SkillsScene marketplace lists, searches, shows Installed badge, downloads,
   await app.waitUntil(() => mock.callFor("search_skill_market").length > 0);
   expect(mock.callFor("search_skill_market")[0]).toMatchObject({
     raw: false,
-    request: { query: "testing", limit: 30, includeDiagnostics: false },
+    request: { query: "testing", limit: 30, includeDiagnostics: true },
   });
 
   // Download from marketplace
   await app.press("label:market-install-user-skills-sh:https://skills.sh#team/skills/testing");
-  await app.waitFor("Installed 'testing' (user) from marketplace.");
+  await app.waitFor("Installed 'testing' (User) from marketplace.");
 
   expect(mock.callFor("download_skill_market")[0]).toMatchObject({
     raw: false,
@@ -1501,23 +1528,44 @@ test("SkillsScene marketplace lists, searches, shows Installed badge, downloads,
     },
   });
 
-  // Switch to remote workspace and verify explicit degradation for local-only folder installs & custom agents
+  // Switch to remote workspace and verify host/user-level folder installs & custom agents stay available
+  // while project-level writes into the remote workspace stay clearly gated.
   // The place a session runs is where it was asked for: New session here on the remote workspace.
   await showDevices(app);
   await app.hover("id:sidebar-workspace-row-workspace-2");
   await app.press("sidebar-new-session-workspace-2");
   await openLibraryTab(app, "skills");
   await app.press("skills-tab-installed");
-  await app.waitFor("Remote workspace active: installing skills from a local folder path is unsupported.");
   await app.press("skills-install-folder-toggle");
-  expect(app.enabled("skill-folder-validate")).toBe(false);
-  expect(app.enabled("skill-folder-install")).toBe(false);
+  await app.waitFor("skills-folder-install-dialog");
+  await app.waitFor("Project-scope installation is unavailable for remote workspaces.");
+  await app.type("skill-folder-path-input", "/tmp/my-skill");
+  expect(app.enabled("skill-folder-validate")).toBe(true);
   await app.press("skill-folder-close");
   await app.waitFor("skills-folder-install-dialog", { state: "gone" });
 
   await openLibraryTab(app, "agents");
-  await app.waitFor("Remote workspace active: creating, editing, or deleting custom modes is unsupported on remote workspaces. You can still start sessions and inspect available modes.");
-  expect(app.enabled("agents-create-bot")).toBe(false);
+  expect(app.enabled("agents-create-bot")).toBe(true);
+});
+
+test("SkillsScene keeps matching packages from two accounts distinct and installs from the selected source", async () => {
+  const url = "https://team.example/hub";
+  const installId = `skillhub:${url}#team--review`;
+  const mock = createAgentsSkillsBackend({
+    marketItems: ["work", "personal"].map(sourceId => ({
+      id: installId, installId, sourceId, marketName: sourceId, source: url, name: "Review",
+    })),
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-tab-marketplace");
+  await app.waitFor(`work · ${url}`);
+  await app.waitFor(`personal · ${url}`);
+  await app.press(`label:market-install-user-personal:${installId}`);
+  await app.waitUntil(() => mock.callFor("download_skill_market").length === 1);
+  expect(mock.callFor("download_skill_market")[0].request).toMatchObject({
+    package: installId, sourceId: "personal", level: "user",
+  });
 });
 
 test("SkillsScene renders marketplace { skills, sourceErrors } object responses", async () => {
@@ -1531,6 +1579,180 @@ test("SkillsScene renders marketplace { skills, sourceErrors } object responses"
   await app.press("skills-tab-marketplace");
   await app.waitFor("testing");
   await app.waitFor("PrivateMarket: timeout");
+  await app.type("market-search-input", "testing");
+  await app.submit("market-search-input");
+  await app.waitUntil(() => mock.callFor("search_skill_market").length > 0);
+  await app.waitUntil(() => app.texts().some(text => text.includes("PrivateMarket: SkillHub request failed with status 503")));
+  await app.waitFor("testing");
+  const before = mock.callFor("search_skill_market").length;
+  await app.host.send("openbitfun.event", {
+    event: "account://records-applied", payload: { collection: "skills", ids: ["settings:market"] },
+  });
+  await app.waitUntil(() => mock.callFor("search_skill_market").length > before);
+  expect(mock.callFor("search_skill_market")[before].request).toMatchObject({ query: "testing" });
+});
+
+test("SkillsScene marketplace distinguishes invalid replies from an empty list", async () => {
+  const mock = createAgentsSkillsBackend({ marketShape: "invalid" });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-tab-marketplace");
+  await app.waitFor("The device returned an invalid marketplace response.");
+  expect(app.shows("No marketplace skills found")).toBe(false);
+});
+
+test("SkillsScene marketplace edits the source list and repeats the active query after saving", async () => {
+  const mock = createAgentsSkillsBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-tab-marketplace");
+  await app.waitFor("testing");
+  await app.type("market-search-input", "testing");
+  await app.submit("market-search-input");
+  await app.waitUntil(() => mock.callFor("search_skill_market").length > 0);
+  const previous = mock.callFor("search_skill_market").length;
+
+  await app.press("market-sources-open");
+  await app.waitFor("id:market-source-0");
+  expect(mock.callFor("get_skill_market_settings")[0]).toMatchObject({ raw: false, request: {} });
+  await app.press("market-source-enabled-0");
+  await app.press("market-source-add");
+  await app.press("id:market-source-1");
+  await app.type("market-source-name", "Team");
+  await app.press("market-provider-skillhub");
+  await app.type("market-source-url", "https://team.example/hub");
+  await app.type("market-source-token", "new-token");
+  await app.press("id:market-source-0");
+  expect(app.value("market-source-token")).toBe("");
+  await app.press("id:market-source-1");
+  expect(app.value("market-source-name")).toBe("Team");
+  await app.press("market-sources-save");
+  await app.waitFor("market-sources-dialog", { state: "gone" });
+  expect(mock.callFor("set_skill_market_sources")[0].request).toEqual({
+    expected: marketSettings.sources,
+    sources: [
+      { id: "skills-sh", name: "skills.sh", provider: "skills-sh", url: "https://skills.sh", enabled: false },
+      { name: "Team", provider: "skillhub", url: "https://team.example/hub", enabled: true, apiToken: "new-token" },
+    ],
+  });
+  await app.waitUntil(() => mock.callFor("search_skill_market").length > previous);
+  expect(mock.callFor("search_skill_market")[previous].request).toMatchObject({ query: "testing", includeDiagnostics: true });
+});
+
+test("SkillsScene marketplace can cancel or save removal of the last source", async () => {
+  const mock = createAgentsSkillsBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-tab-marketplace");
+  await app.press("market-sources-open");
+  await app.waitFor("market-source-remove-0");
+  await app.press("market-source-remove-0");
+  await app.waitFor("No sources. Save this list to stop all marketplace searches.");
+  await app.press("market-sources-cancel");
+  expect(mock.callFor("set_skill_market_sources").length).toBe(0);
+  await app.press("market-sources-open");
+  await app.waitFor("market-source-remove-0");
+  await app.press("market-source-remove-0");
+  await app.press("market-sources-save");
+  await app.waitUntil(() => mock.callFor("set_skill_market_sources").length === 1);
+  expect(mock.callFor("set_skill_market_sources")[0].request).toEqual({ expected: marketSettings.sources, sources: [] });
+});
+
+test("SkillsScene marketplace keeps failed edits and only clears a stored token explicitly", async () => {
+  let attempts = 0;
+  const mock = createAgentsSkillsBackend({
+    saveMarketSources() {
+      if (++attempts === 1) return { status: "confirmToken", index: 0 };
+      if (attempts === 2) return { status: "conflict" };
+      throw new Error("unexpected write");
+    },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-tab-marketplace");
+  await app.press("market-sources-open");
+  await app.waitFor("id:market-source-0");
+  await app.press("id:market-source-0");
+  await app.clear("market-source-url");
+  await app.type("market-source-url", "https://internal.example");
+  await app.press("id:market-source-0");
+  await app.press("market-sources-save");
+  await app.waitFor("The URL or API format changed. Enter a token for this endpoint or clear the saved token.");
+  expect(app.value("market-source-url")).toBe("https://internal.example");
+  await app.press("market-token-clear");
+  await app.press("market-sources-save");
+  await app.waitFor("Sources changed on the device. Reload to discard this draft and review the latest settings.");
+  expect(mock.callFor("set_skill_market_sources")[1].request).toMatchObject({
+    expected: [{ tokenRevision: "revision-1" }], sources: [{ apiToken: "" }],
+  });
+  await app.press("market-sources-reload");
+  await app.waitUntil(() => mock.callFor("get_skill_market_settings").length === 2);
+  await app.waitFor("id:market-source-1");
+  await app.press("id:market-source-1");
+  expect(app.value("market-source-url")).toBe("https://skills.sh");
+});
+
+test("SkillsScene marketplace still browses on older hosts without the source editor", async () => {
+  const mock = createAgentsSkillsBackend({
+    marketShape: "array",
+    getMarketSettings() { throw new Error("unknown command: get_skill_market_settings"); },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-tab-marketplace");
+  await app.waitFor("testing");
+  await app.press("market-sources-open");
+  await app.waitFor("This device is older than this window and cannot apply this change. Update OpenBitFun on it.");
+  expect(app.shows("market-sources-save")).toBe(false);
+  await app.press("market-sources-cancel");
+  await app.waitFor("testing");
+  expect(mock.callFor("set_skill_market_sources").length).toBe(0);
+});
+
+test("SkillsScene marketplace targets the selected CLI peer and gates edits on an older fleet device", async () => {
+  const installId = "skillhub:https://team.example/hub#testing";
+  const mock = createAgentsSkillsBackend({
+    marketItems: [{ id: installId, installId, sourceId: "team", name: "testing" }],
+    accountRecords: { skillMarketsNeedToken: ["skills-sh"] },
+    getMarketSettings: () => ({ ...marketSettings, sources: [{ ...marketSettings.sources[0], hasToken: false, tokenRevision: undefined }] }),
+  });
+  const host = fleetObpHost({ ...mock.base, handlers: mock.handlers }, {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "desktop" },
+    navigator: {
+      revision: 1, full: true, removedDeviceIds: [], totals: { running: 0, waiting: 0, unread: 0 },
+      devices: [
+        fleetDeviceRow("desktop", "Desktop", [], { isClientDevice: true }),
+        fleetDeviceRow("cli", "Builder", [], { hostKind: "cli", hostCapabilities: ["fleet_v1", "skill_market_settings_v1"] }),
+      ],
+    },
+  });
+  const app = await open("./fixtures/libraryApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.waitFor("On Desktop");
+  await app.press("library-tab-skills");
+  await app.press("skills-tab-marketplace");
+  await app.waitFor("testing");
+  await app.press("market-sources-open");
+  await app.waitFor("This device is older than this window and cannot apply this change. Update OpenBitFun on it.");
+  expect(mock.callFor("get_skill_market_settings").length).toBe(0);
+  await app.press("market-sources-cancel");
+  await app.press("library-scope-chip");
+  await app.press("library-scope-cli");
+  await app.waitFor("On Builder");
+  await app.press("market-sources-open");
+  await app.waitFor("This device needs a token");
+  await app.press("market-source-enabled-0");
+  await app.press("market-sources-save");
+  await app.waitFor("market-sources-dialog", { state: "gone" });
+  const targets = (command: string) => host.fleetCalls.filter(c => c.command === command).map(c => c.target);
+  expect(targets("get_skill_market_settings")).toEqual(["cli"]);
+  expect(targets("set_skill_market_sources")).toEqual(["cli"]);
+  expect(targets("list_skill_market")).toEqual(["desktop", "cli", "cli"]);
+  await app.waitFor("testing");
+  await app.press(`label:market-install-user-team:${installId}`);
+  await app.waitUntil(() => targets("download_skill_market").length > 0);
+  expect(targets("download_skill_market")).toEqual(["cli"]);
+  expect(mock.callFor("download_skill_market")[0].request).toMatchObject({ package: installId, sourceId: "team" });
+  expect(host.pageHostCalls).toEqual([]);
 });
 
 test("Agents and Skills load the user-level catalogue without a workspace, as the desktop does", async () => {

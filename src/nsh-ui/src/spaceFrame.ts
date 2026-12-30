@@ -246,6 +246,7 @@ export class SpaceFrameSession {
   private bindingGeneration = 0;
   private permissionTick = 0;
   private loaded = false;
+  private appearance?: { mode: string; vars: Record<string, string> };
   private capabilities: string[] = [];
   private actions: string[] = [];
   private readonly agentTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -358,9 +359,18 @@ export class SpaceFrameSession {
     }
   }
 
+  /** A cached app can have a different compiled theme or browser preference. */
+  setAppearance(mode: string, vars: Record<string, string>): void {
+    this.appearance = { mode, vars };
+    if (this.loaded) this.event("appearanceChange", this.appearance);
+  }
+
   /** The page finished loading: the view becomes the app's presentation. */
   async pageLoaded(): Promise<void> {
-    if (this.loaded || !this.bootstrap()) return;
+    if (!this.bootstrap()) return;
+    // Docking remounts a new document on the same ready view.
+    if (this.appearance) this.event("appearanceChange", this.appearance);
+    if (this.loaded) return;
     const generation = this.generation;
     this.loaded = true;
     try {
@@ -524,7 +534,9 @@ export class SpaceFrameSession {
         return;
       }
       if (method === "openbitfun/request-appearance") {
-        this.event("appearanceChange", { mode: boot?.appearanceMode ?? "dark", vars: {} });
+        const appearance = this.appearance ?? { mode: boot?.appearanceMode ?? "dark", vars: {} };
+        reply(appearance);
+        this.event("appearanceChange", appearance);
         return;
       }
       if (method === "openbitfun/request-chat-host-mode") {

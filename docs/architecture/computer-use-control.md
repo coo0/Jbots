@@ -75,8 +75,9 @@ before reading state and returns on a change or after five seconds. Active,
 starting and sharing-request states return immediately. The expanded active panel
 checks status every 450 ms, with a one-second gap when collapsed or idle.
 It requests an image only when needed and scopes pending responses to the active device.
-Legacy hosts use the existing immediate status read. Status waits use background
-transport capacity, while Stop uses the interactive request queue.
+Legacy hosts use the existing immediate status read. Both status waits and Stop
+currently travel over the uniform OBP command channel (`src/nsh-ui/src/bridge.ts`);
+separate background and interactive transport priority lanes are not implemented in OBP.
 
 ## Browser tool orchestration
 
@@ -171,9 +172,9 @@ This section details the split stated in
 | Owner | Owns | Must not |
 |---|---|---|
 | `tool-contracts` (`computer_use*` modules) | Portable DTOs, `AppInputAction` and its structural target validation, the shared action catalog (`ControlActionPolicy`), control and permission facts, `CaptureGeometry`, the settle decision and the `ComputerUseHost` port | Hold OS handles or make permission decisions |
-| `services/computer-use` | Native resources and platform adapters for Windows, macOS and Linux: capture, AX/UIA/AT-SPI, input, OS permission probes and requests, remembered grants, the control session and `NativeComputerUseHost`; `host_runtime` holds CLI graphical-session admission and the macOS main run loop | Import Core, Tauri or the CLI, or discover Core config |
+| `services/computer-use` | Native resources and platform adapters for Windows, macOS and Linux: capture, AX/UIA/AT-SPI, input, OS permission probes and requests, remembered grants, the control session and `NativeComputerUseHost`; `host_runtime` holds CLI graphical-session admission and the macOS main run loop | Import Core, Desktop (`desktop`/`desktop-nsh`), or the CLI, or discover Core config |
 | Core (Assembly) | The ComputerUse tool and its permission policy, the `computer_use_program` executor, the `ai.computer_use_enabled`, missing-provider and remote-workspace gates, and release of a turn's control through the port; its `computer_use_host` module only re-exports that port | Own OS APIs, native focus workarounds or concrete capture implementations |
-| Desktop | Provider injection and its diagnostic directory, the Tauri status, permission, sharing and preview commands, and the devtools-only full Tool fixtures | Reintroduce a native implementation |
+| Desktop | Provider injection and its diagnostic directory, the `@backend-command` / OBP status, permission, sharing and preview commands (`src/apps/desktop/src/api/computer_use_api.rs`, registered in `src/apps/desktop/src/lib.rs`), and the devtools-only full Tool fixtures | Reintroduce a native implementation |
 | CLI | Provider injection and its diagnostic directory for chat/exec inside a graphical login session, the main-thread run-loop adapter and the `computer-use` command | Reintroduce a native implementation, or infer a provider for Dispatch, ACP or the stdio server |
 
 Service paths below are relative to
@@ -202,11 +203,11 @@ runtime, build, test or filesystem dependency of OpenBitFun.
 
 | Area | Reference source | OpenBitFun owner and adaptation |
 |---|---|---|
-| Permission query/request | `src/native/permissions.rs`, native permission probes | `computer_use_permissions` contracts, native service `permissions.rs`, Web `ComputerUsePermissions.tsx`; four separate read-only probes and explicit request receipts; Windows capability/UIPI facts and Linux AT-SPI/session consent replace macOS-specific assumptions |
-| App sharing and control grants | `src/sharing.rs`, `src/grants.rs`, sharing controls in `src/gui.rs` | Admission state machine plus native service `sharing.rs`, `shared_preview.rs`, `process_identity.rs`, `grants.rs`, `share_grants.rs`; user-selected native window, observe first, separate revocable grant, executable-bound remembered preference, manual preview gestures |
-| Coordinate conversion | `CoordinateMap` in `src/sharing.rs` | Portable `CaptureGeometry` and Web `previewGeometry.ts`; image/content/global/preview round trips, aspect fit, negative origins, independent X/Y scales, strict padding rejection and immutable screenshot identity |
-| Virtual mouse | `src/cursor.rs`, GUI cursor rendering | Web `VirtualCursor.ts` ports the deterministic physical model, rendered by `PreviewCursor.tsx`; 63 Rust-generated reference samples cover movement, retargeting, immediate placement, resize and visibility. Existing passive native overlays remain platform adapters |
-| Background control | Native directed/semantic input and desktop-state comparison | Existing AX/UIA/AT-SPI and directed-input providers plus `background_guard.rs`; diagnostic focus/pointer/window-order evidence, explicit unsupported routes, no restore or replay. Concurrent human input does not revoke Agent control. The reference's implicit Command modifier is not copied because it changes the requested click |
+| Permission query/request | `src/native/permissions.rs`, native permission probes | `computer_use_permissions` contracts, native service `permissions.rs`, NSH `src/nsh-ui/src/computerUseStore.ts` and `src/nsh-ui/src/scenes/SettingsScene.tsx`; platform-scoped read-only probes (2 on macOS/Windows: `Accessibility` and `ScreenRecording`; 3 on Linux: `+ InputPosting`, while keeping the 4-variant contract for backward compatibility) and explicit request receipts; Windows capability/UIPI facts and Linux AT-SPI/session consent replace macOS-specific assumptions |
+| App sharing and control grants | `src/sharing.rs`, `src/grants.rs`, sharing controls in `src/gui.rs` | Admission state machine plus native service `control_session/sharing.rs`, `desktop_host/sharing.rs`, `desktop_host/shared_preview.rs`, `process_identity.rs`, `grants.rs`, `share_grants.rs`; user-selected native window, observe first, separate revocable grant, executable-bound remembered preference, manual preview gestures |
+| Coordinate conversion | `CoordinateMap` in `src/sharing.rs` | Portable `CaptureGeometry` (`tool-contracts::computer_use_geometry`) plus NSH `src/nsh-ui/src/computerUsePreview.ts` and `previewPointer` in `src/nsh-ui/src/ui/ComputerUsePreview.tsx`; image/content/global/preview round trips, aspect fit, negative origins, independent X/Y scales, strict padding rejection and immutable screenshot identity |
+| Virtual mouse | `src/cursor.rs`, GUI cursor rendering | Native passive overlays use the critically damped spring in `pointer_motion.h` on macOS/Windows, while NSH `src/nsh-ui/src/ui/ComputerUsePreview.tsx` renders the fitted preview pointer from host-published origin/span geometry (the earlier React `VirtualCursor`/`PreviewCursor` port was retired with `src/web-ui`) |
+| Background control | Native directed/semantic input and desktop-state comparison | Existing AX/UIA/AT-SPI and directed-input providers plus `desktop_host/background_guard.rs`; diagnostic focus/pointer/window-order evidence, explicit unsupported routes, no automatic restore or replay. Concurrent human input does not revoke Agent control. The reference's implicit Command modifier is not copied because it changes the requested click |
 
 ### Permissions and user sharing
 
@@ -263,12 +264,18 @@ The optional manual-sharing API uses `awaiting_share`, opaque process-bound
 choices, observe-first capture and a separate revocable input grant. Its scope
 does not apply to normal Agent tasks. Existing remembered preferences and manual
 clients remain readable; no stored user grants are deleted by this correction.
-Settings uses the established `ConfigPageRow` layout: desktop-control toggle and
-the two required macOS permissions, with setup actions only for missing grants.
-Input Monitoring, executable diagnostics and manual-sharing controls are not
-part of this settings page. The missing-permission setup button explicitly
-requests the corresponding OS permission on capable hosts before opening its
-system pane; older hosts retain their existing system-pane action.
+NSH Settings (`src/nsh-ui/src/scenes/SettingsScene.tsx`, backed by
+`src/nsh-ui/src/computerUseStore.ts`) renders the section using `SettingsGroup`,
+`FieldRow`, and `SettingsRow` (`ComputerPermissionRowView`): the desktop-control
+toggle and the host's platform-scoped permissions (Accessibility and Screen
+Recording on macOS/Windows; plus Input Posting on Linux), with actions only for
+missing grants. Input Monitoring, executable diagnostics and manual-sharing
+controls are not part of this settings page. On local macOS hosts where the
+permission guide window is available (`startPermissionGuide`), a missing
+Accessibility or Screen Recording grant shows a Grant button that opens the
+guided flow; otherwise (remote peers or hosts without the guide) separate
+`Request access` (when `requestable`) and `Open Settings` (when `settingsUrl` is
+present) buttons are shown.
 
 Remembering a grant is optional and never starts a share or selects a window.
 The preference binds the canonical executable path, full executable SHA-256,
@@ -329,8 +336,17 @@ can establish: `TARGET_APP_HIDDEN` for a hidden macOS application, and
 `TARGET_SURFACE_UNAVAILABLE` naming a minimized, cloaked or off-Space window.
 Windows reports display-affinity exclusion as `CAPTURE_TARGET_UNAVAILABLE`. The
 tool appends the process's other on-screen windows as exact selectors and a
-mode-aware recovery. Only a foreground `activate_app` recovers such a window,
-and only when it is minimized or its application hidden: the host unhides the
+mode-aware recovery.
+
+Hosts advertising `show-window-v1` (macOS and Windows) support the explicit
+`show_window` action in background mode as a non-activating restore path: it
+unhides a hidden application and/or un-minimizes the explicit, bound, or
+default/minimized window without activating it (macOS clears `AXMinimized` /
+unhides and restores prior frontmost focus if macOS shifted it; Windows calls
+`ShowWindowAsync(SW_SHOWNOACTIVATE)`), waits for the surface, settles, and
+returns an observation with `restored_window` and `non_activating: true`.
+Otherwise (or when foreground control is already selected), foreground
+`activate_app` recovers a minimized or hidden window: the host unhides the
 application and un-minimizes the explicit or bound window, else on macOS the
 window capture selects (the one the error named) and on Windows the process's
 first minimized window (macOS `AXMinimized`, Windows `SW_RESTORE`), within the
@@ -341,11 +357,11 @@ window on another Space or virtual desktop cannot be restored; once a restore
 found nothing to change, could not read the window's state, failed, or left no
 live surface, the recovery note says so instead of offering `activate_app`
 again. A failure after a successful restore says the window was already
-restored. Background actions never
-restore, unhide or activate a window, and no other window or desktop pixels are
-substituted. A `wait` whose target is unavailable still waits and reports that
-error as `observation_error` instead of observing another window; control and
-authorization failures fail the wait.
+restored. Passive background observation and input actions still never
+automatically restore, unhide or activate a window, and no other window or
+desktop pixels are substituted. A `wait` whose target is unavailable still waits
+and reports that error as `observation_error` instead of observing another
+window; control and authorization failures fail the wait.
 
 A `wait` that names `app`, or runs with a bound window, returns that window's
 observation after the duration, with the same `include_image` choice. A bare
@@ -692,14 +708,15 @@ replacement interrupts them immediately, including waits between batch steps.
 
 Window observations are taken at the window's logical size (macOS points,
 Windows physical pixels), so small text, icons and game tiles can be ambiguous.
-Hosts advertising `app-zoom-v1` (macOS and Windows) accept
+Hosts advertising `app-zoom-v1` (macOS, Windows, and Linux) accept
 `get_app_state` with `zoom: {screenshot_id, x, y, width, height}` in that
 screenshot's image pixels. The rectangle must lie inside the image content; the
 referenced screenshot must still match the bound window's size and projection.
 The host takes a fresh capture of the bound window at the most detail it offers
 (macOS 14+ `SCScreenshotManager` with the stream's desktop-independent window
 filter at the display's backing scale, the live stream frame on older macOS,
-the WGC frame on Windows), composites popups as in a full observation, crops
+the WGC frame on Windows, or a fresh frame from the already-authorized portal
+PipeWire stream on Linux), composites popups as in a full observation, crops
 the region snapped to whole source pixels, and enlarges it toward a legible
 size below the vision-model downscale limit (long edge 1024 to 1568 pixels, at
 most eight output pixels per window unit).
@@ -716,8 +733,9 @@ instead of being guessed; legacy global image-coordinate actions, which take
 no `screenshot_id`, keep addressing the latest image. Popups composited into the
 zoom are listed in its `auxiliary_windows`, clipped to the region. A zoom
 is vision-only, refreshes no AX tree or `observation_id`, never falls back to an
-accessibility-only read, and never captures outside the bound window. Linux and
-older hosts report the capability as unsupported.
+accessibility-only read, and never captures outside the bound window or
+consented Linux portal surface. Older hosts without `app-zoom-v1` report the
+capability as unsupported.
 
 ### Host clipboard text
 
@@ -850,9 +868,12 @@ control under the anchor.
 Directed pointer events use one `CGEventPostToPid` route and exact window/local
 coordinates. The existing dynamically resolved `CGEventSetWindowLocation`
 routing dependency is checked; its absence is an explicit error. Authenticated
-event delivery obtains the event record through `SLEventGetEventRecord` and
-copies it into an owned, aligned 248-byte record. It no longer guesses offsets
-inside an opaque CGEvent. The getter has a local no-input test; that test does
+event delivery queries `SLSEventRecordLength` dynamically at runtime (falling
+back to 248 bytes if the symbol is absent; macOS 27 uses 288 bytes, within a
+1024-byte aligned buffer capacity in `macos_skylight.rs`), obtains the event
+record through `SLEventGetEventRecord`, and copies it into an owned,
+16-byte-aligned record of that system length so SkyLight does not abort on
+mismatched record sizes. It no longer guesses offsets inside an opaque CGEvent. The getter has a local no-input test; that test does
 not establish delivery. The unused temporary foreground-menu activation helper
 is removed. No implicit
 Command modifier, global foreground activation or human-cursor warp is a substitute.
@@ -1072,15 +1093,30 @@ persisted sessions, settings or profiles to repair incompatibility. Internal Rus
 port cleanup does not authorize changing persisted or cross-version wire shapes.
 Local fixtures and unsupported-host unit tests are not remote end-to-end evidence.
 
-Window discovery filters, `opened_windows`, `restored_window`, the `wait`
-observation and `zoom` are additive tool fields. A host without `app-zoom-v1`
-gets an explicit unsupported error before any capture; a host provider without
-window restore keeps the original surface error. Older `list_windows` providers
-that omit `is_on_screen` are treated as on-screen, as before.
+Window discovery filters, `opened_windows`, `restored_window`, `show_window`
+(`show-window-v1`), the `wait` observation and `zoom` (`app-zoom-v1`) are
+additive tool fields/actions. A host without `app-zoom-v1` gets an explicit
+unsupported error before any capture; a host without `show-window-v1` returns
+`[SHOW_WINDOW_UNSUPPORTED]` for `show_window`; a host provider without window
+restore keeps the original surface error. Older `list_windows` providers that
+omit `is_on_screen` are treated as on-screen, as before.
 
 ## Verification and acceptance
 
+> **Historical verification & external snapshot notes.** The dated subsections
+> below (October 2026) preserve point-in-time local test logs and external
+> third-party binary reverse-engineering snapshots (including references to the
+> retired Tauri/React `src/web-ui` frontend that was active on those dates).
+> External third-party binaries, REA evidence IDs, Mach-O addresses, and manual
+> GUI app trials are not committed to this repository and cannot be re-verified
+> from repository contents alone.
+
 ### Background input evidence, 2026-10-17
+
+> **Historical external snapshot (2026-10-17):** The Codex 26.1013.31256 /
+> `@oai/sky` 0.7.8 binary hashes, Mach-O addresses, REA evidence IDs, and local
+> macOS application trial results below are archived external reference notes
+> recorded on 2026-10-17; no third-party artifacts are stored in this repository.
 
 REA inspected the installed Codex 26.1013.31256 artifact and its `@oai/sky`
 0.7.8 macOS client. The native `SkyComputerUseService` SHA-256 is
@@ -1208,6 +1244,11 @@ before capture teardown, while native Stop
 acceptance exercises ordinary cleanup.
 
 ### Latency design evidence, 2026-10-13
+
+> **Historical external snapshot (2026-10-13):** The `openai-codex-electron`
+> 26.1007.30912 static analysis, REA evidence IDs, and local development-build
+> timing samples below are archived point-in-time notes recorded on 2026-10-13;
+> third-party binaries are not stored in this repository.
 
 The installed `openai-codex-electron` 26.1007.30912 artifact (`@oai/cua` 0.2.6,
 `@oai/sky` 0.7.6) informed the interaction policy. Focused REA static analysis

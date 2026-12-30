@@ -1,7 +1,10 @@
 import { signal } from "nsh";
 import { isRetiredVoiceDestination, type ControlDestination, type ControlSurfaceTarget } from "./controlPresenter";
+import { controllerPort } from "./controller/controllerPort";
 import type { SearchItem } from "./globalSearchStore";
-import { currentLocale } from "./i18n";
+import { currentLocale, tr } from "./i18n";
+import { hasProductPolicy, productService } from "./productLinks";
+import { remoteDesktopUiAvailable } from "./remoteDesktopStore";
 
 interface Titles {
   titleZh: string;
@@ -29,16 +32,38 @@ function fieldsFor(values: string[]) {
 }
 
 function buildIndex(capabilities: CatalogEntry[]) {
+  const desktopHidden = !remoteDesktopUiAvailable();
+  // A NAS controller without a desktop policy must not inherit upstream service defaults.
+  const nasOnly = Boolean(controllerPort()?.bindNas) && !hasProductPolicy();
+  const independent = hasProductPolicy() || nasOnly;
   return capabilities.flatMap(entry => {
+    if (independent && entry.id === "feature.pages") return [];
+    const devices = desktopHidden && entry.id === "feature.remote-connect";
     const destination = isRetiredVoiceDestination(entry.destination) ? undefined : entry.destination;
-    const available = entry.items.filter(item => !isRetiredVoiceDestination(item.destination ?? entry.destination));
+    const available = entry.items.filter(item => {
+      if (isRetiredVoiceDestination(item.destination ?? entry.destination)) return false;
+      if (devices) return ["device-control-permission", "devices", "peer-device"].includes(item.id);
+      if (desktopHidden && entry.id === "feature.cli-tui") return item.id !== "daemon-dispatch-server";
+      if (entry.id === "feature.skills" && item.id.startsWith("market")) return !nasOnly && productService("skills");
+      if (entry.id === "feature.miniapps") {
+        if (item.id === "market") return !nasOnly && productService("market");
+        if (["market-account", "agent-market-submit", "publishing"].includes(item.id)) {
+          return !nasOnly && productService("market") && productService("account");
+        }
+      }
+      return true;
+    });
     if (!destination && available.length === 0) return [];
-    // Input and Pet also contain supported options. Index those options and
-    // the page title without the shared catalog's voice-related terms or summary.
-    const hasRetiredOptions = !destination || available.length !== entry.items.length;
-    const titleTerms = [entry.titleZh, entry.titleEn];
+    // Mixed entries also advertise unavailable services in their terms and summaries.
+    const hasRetiredOptions = !destination || available.length !== entry.items.length
+      || (independent && ["feature.fleet", "feature.miniapps"].includes(entry.id));
+    const titleTerms = devices
+      ? ["设备管理", "裝置管理", "会话远控", "工作階段遠端控制", "远程控制", "多设备互控",
+        "Remote Connect", "Device management", "Remote session control", "Session remote control"]
+      : [entry.titleZh, entry.titleEn];
     return [{
       entry,
+      devices,
       destination,
       hasRetiredOptions,
       fields: fieldsFor(hasRetiredOptions
@@ -103,9 +128,10 @@ export function capabilitySearchItems(
   }
   const hits: Array<{ item: SearchItem; score: number; titleScore: number; itemScore: number }> = [];
 
-  for (const { entry, destination: page, hasRetiredOptions, fields, titles, items } of indexed) {
+  for (const { entry, devices, destination: page, hasRetiredOptions, fields, titles, items } of indexed) {
     const score = scoreFields(query, tokens, fields);
-    if (!score) continue;
+    // Do not match only “Remote” or “Skill” in a disabled multi-word service.
+    if (!score || (hasRetiredOptions && entry.kind === "feature" && tokens.length > 1 && score < 72)) continue;
     const titleScore = scoreFields(query, tokens, titles);
     let best: CatalogEntry["items"][number] | undefined;
     let itemScore = 0;
@@ -127,8 +153,9 @@ export function capabilitySearchItems(
       item: {
         id: `capability:${entry.id}`,
         kind: entry.kind === "setting" ? "setting" : "capability",
-        label: title(entry),
-        detail: best ? title(best) : hasRetiredOptions ? "" : chinese ? entry.summaryZh : entry.summaryEn,
+        label: devices ? tr("nav.devices") : title(entry),
+        detail: best ? title(best) : devices ? tr("search.cmdDevicesDetail")
+          : hasRetiredOptions ? "" : chinese ? entry.summaryZh : entry.summaryEn,
         target: entry.id,
         controlDestination: destination,
       },

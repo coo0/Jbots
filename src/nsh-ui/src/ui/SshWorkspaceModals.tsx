@@ -9,6 +9,7 @@
 // `tr()` call lives inside reactive JSX expressions or callbacks.
 
 import {
+  cleanup,
   Clipboard,
   effect,
   List,
@@ -23,8 +24,6 @@ import type { WorkspaceRecord } from "../api";
 import { formatBytes, formatPlural } from "../format";
 // wave24-replica: account SSH profiles that still need a secret here.
 import { loadAccountRecords, sshSecretNote } from "../accountRecordsStore";
-import { fleetActive } from "../bridge";
-import { fleetDeviceById } from "../fleetStore";
 import { localizeHostError, tr } from "../i18n";
 import { phoneUiError } from "./phone/phoneUiError";
 import {
@@ -78,7 +77,6 @@ import {
   confirmRemoteWorkspaceRebind,
   connectionStatusOf,
   connectionTestReport,
-  createAssistantFromNewWorkspace,
   createRemoteDirectory,
   DEFAULT_PROJECT_SUBDIRECTORY,
   deleteSavedSshConnection,
@@ -102,6 +100,7 @@ import {
   loadSavedConnections,
   loadSshConfigHosts,
   loadWslDistributions,
+  newWorkspaceAssistantName,
   newWorkspaceBusy,
   newWorkspaceConnectedRemote,
   newWorkspaceDeviceId,
@@ -114,6 +113,7 @@ import {
   newWorkspaceLocalPathInput,
   newWorkspaceModalOpen,
   newWorkspaceName,
+  newWorkspaceProjectError,
   newWorkspaceSelectedEnvId,
   newWorkspaceSelectedHostId,
   newWorkspaceShowAssistantChoice,
@@ -201,7 +201,8 @@ import {
   resolvedConnectionIdOf,
   retryRemoteWorkspace,
 } from "../sshRemoteStore";
-import { activeWorkspace, deviceContext } from "../state";
+import { activeWorkspace } from "../state";
+import { deviceSubtitle, isDeviceOnThisMachine } from "../shared/deviceScope";
 import { createContextMenuTrigger } from "./touchInteraction";
 import {
   compactLayout,
@@ -329,23 +330,11 @@ function FieldSection(props: {
 // ============================================================================
 // 1. New Workspace Modal
 //
-// One form, no pre-step: where it runs (This machine / Remote), the folder to
-// open, or — with no folder — the name of a new project to create. Hosts,
-// containers and new connections live inside their own fields, so the form
-// never grows extra rows of buttons. The assistant is a quiet footer action.
+// Tabs choose the task. Only the footer or a submitted field executes it.
+// Folder and project tasks share the execution target, with independent drafts.
 // ============================================================================
 
 const NEW_CONNECTION_OPTION = "__new_connection__";
-
-function deviceSubtitle(deviceId: string): string | undefined {
-  if (fleetActive()) {
-    const dev = fleetDeviceById(deviceId);
-    if (dev?.name && (!dev.isClientDevice || deviceId !== deviceContext())) {
-      return tr("ssh.deviceWorkspaceSubtitle", { device: dev.name });
-    }
-  }
-  return undefined;
-}
 
 /** A field-shaped button that shows a chosen path or invites choosing one. */
 function PathPickerField(props: {
@@ -431,6 +420,7 @@ function PathPickerField(props: {
           iconSize={11}
           tooltip={props.clearLabel}
           accessibilityLabel={`${props.accessibilityLabel}-clear`}
+          disabled={inactive()}
           onPress={props.onClear}
         />
       </If>
@@ -441,6 +431,7 @@ function PathPickerField(props: {
 function DockerHostCredentials(props: {
   host: SavedConnection;
   scan: typeof workspaceDockerScan;
+  disabled?: boolean;
   onDiscover: () => void;
   onEdit?: () => void;
 }) {
@@ -455,6 +446,7 @@ function DockerHostCredentials(props: {
           label={tr("ssh.username")}
           value={props.scan.credentials(props.host).username}
           accessibilityLabel="docker-host-username"
+          disabled={props.disabled}
           onChange={value => edit("username", value)}
         />
       </If>
@@ -466,6 +458,7 @@ function DockerHostCredentials(props: {
           leadingIcon="key"
           value={props.scan.credentials(props.host).password}
           accessibilityLabel="docker-host-password"
+          disabled={props.disabled}
           onChange={value => edit("password", value)}
           onSubmit={props.onDiscover}
         />
@@ -501,6 +494,7 @@ function NewWorkspaceModal() {
   // Consent is specific to the host, environment and path in the submitted draft.
   effect(() => {
     if (!newWorkspaceModalOpen() || remoteFileBrowserOpen()) return;
+    newWorkspaceStep();
     newWorkspaceSource();
     newWorkspaceSelectedHostId();
     newWorkspaceSelectedEnvId();
@@ -509,6 +503,9 @@ function NewWorkspaceModal() {
     cancelRemoteWorkspaceRebind();
   });
   const source = () => newWorkspaceSource();
+  // An outstanding connection and its folder picker belong to the target
+  // that launched them. The parent form stays locked until both have closed.
+  const targetLocked = () => newWorkspaceBusy() || remoteFileBrowserOpen() || sshConnectionModalOpen() || authPromptOpen();
   const location = () => workspaceSourceCoordinates(source()).location;
   const isRemoteHostSource = () =>
     source() === "ssh" || source() === "remoteDocker" || source() === "containerSshd";
@@ -518,14 +515,14 @@ function NewWorkspaceModal() {
   const locationOptions = () => [
     {
       value: "current" as WorkspaceLocation,
-      label: tr("ssh.thisMachine"),
-      icon: "laptop" as IconName,
+      label: isDeviceOnThisMachine(newWorkspaceDeviceId()) ? tr("ssh.thisMachine") : tr("ssh.targetDevice"),
+      icon: compactLayout() ? undefined : "laptop" as IconName,
       accessibilityLabel: "new-workspace-location-current",
     },
     {
       value: "other" as WorkspaceLocation,
       label: tr("ssh.otherHostSsh"),
-      icon: "server" as IconName,
+      icon: compactLayout() ? undefined : "server" as IconName,
       accessibilityLabel: "new-workspace-location-other",
     },
   ];
@@ -616,7 +613,7 @@ function NewWorkspaceModal() {
           connectionName: cfg.name,
           sshHost: cfg.host,
         });
-        void browseFolderForNewWorkspace();
+        if (newWorkspaceStep() === "open") void browseFolderForNewWorkspace();
       },
     });
   };
@@ -637,21 +634,37 @@ function NewWorkspaceModal() {
     return Boolean(newWorkspaceSelectedEnvId());
   };
 
+  const tasks = () => [
+    { value: "open" as const, label: tr("ssh.taskOpen"), accessibilityLabel: "new-workspace-choice-open" },
+    { value: "project" as const, label: tr("ssh.taskProject"), accessibilityLabel: "new-workspace-choice-project" },
+    ...(newWorkspaceShowAssistantChoice() ? [
+      { value: "assistant" as const, label: tr("ssh.personalAssistant"), accessibilityLabel: "new-workspace-choice-assistant" },
+    ] : []),
+  ];
+
   const canConfirm = (): boolean => {
-    if (newWorkspaceBusy() || browserPendingRebind()) return false;
-    if (source() !== "host" && newWorkspaceFolders().length > 0) return true;
-    if (!sourceReady()) return false;
-    return hasFolderTarget() || newWorkspaceName().trim() !== "";
+    if (targetLocked() || browserPendingRebind()) return false;
+    switch (newWorkspaceStep()) {
+      case "assistant": return newWorkspaceShowAssistantChoice();
+      case "open": return hasFolderTarget();
+      case "project": return sourceReady() && newWorkspaceName().trim() !== "" && !newWorkspaceProjectError();
+    }
   };
 
   const primaryLabel = (): string => {
-    if (newWorkspaceBusy()) {
-      return hasFolderTarget() ? tr("ssh.openingEllipsis") : tr("ssh.creating");
+    switch (newWorkspaceStep()) {
+      case "assistant": return newWorkspaceBusy() ? tr("assistants.creating") : tr("assistants.createAssistant");
+      case "open": return newWorkspaceBusy() ? tr("ssh.openingEllipsis") : tr("common.open");
+      case "project": return newWorkspaceBusy() ? tr("ssh.creating") : tr("ssh.createProject");
     }
-    return hasFolderTarget() ? tr("common.open") : tr("ssh.createWorkspace");
+  };
+
+  const submit = () => {
+    if (canConfirm()) void confirmNewWorkspace();
   };
 
   const selectEnvironmentMode = (env: WorkspaceEnvironment) => {
+    if (targetLocked() || env === workspaceSourceCoordinates(source()).environment) return;
     newWorkspaceError.set("");
     newWorkspaceFolders.set([]);
     setNewWorkspaceSource(workspaceSourceFor(location(), env));
@@ -667,24 +680,16 @@ function NewWorkspaceModal() {
       closeOnBackdropPress={!newWorkspaceBusy()}
       closeOnEscape={!newWorkspaceBusy()}
       onClose={closeNewWorkspaceModal}
-      footer={
-        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <If when={newWorkspaceShowAssistantChoice()}>
-            <View style={{ marginLeft: -space.sm }}>
-              <Button
-                label={tr("ssh.personalAssistant")}
-                variant="ghost"
-                size="sm"
-                leadingIcon="sparkles"
-                disabled={newWorkspaceBusy()}
-                tooltip={tr("ssh.personalAssistantDesc")}
-                accessibilityLabel="new-workspace-choice-assistant"
-                style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
-                onPress={() => void createAssistantFromNewWorkspace()}
-              />
-            </View>
-          </If>
-          <View style={{ flex: 1 }} />
+      footer={browserPendingRebind() && !remoteFileBrowserOpen() ? <WorkspaceRebindPrompt /> :
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Button
+            label={tr("common.cancel")}
+            variant="ghost"
+            size="sm"
+            disabled={newWorkspaceBusy()}
+            accessibilityLabel="new-workspace-cancel"
+            onPress={closeNewWorkspaceModal}
+          />
           <Button
             label={primaryLabel()}
             variant="primary"
@@ -692,209 +697,238 @@ function NewWorkspaceModal() {
             loading={newWorkspaceBusy()}
             disabled={!canConfirm()}
             accessibilityLabel="new-workspace-confirm"
-            style={[
-              { minWidth: 88 },
-              compactLayout() ? { minHeight: layout.touchTarget } : undefined,
-            ]}
-            onPress={() => void confirmNewWorkspace()}
+            style={{ minWidth: 88 }}
+            onPress={submit}
           />
         </View>
       }
     >
-      <ModalAlertBanner
-        message={newWorkspaceError()}
-        onDismiss={() => newWorkspaceError.set("")}
+      <UnderlineTabs
+        options={tasks()}
+        value={newWorkspaceStep()}
+        size={compactLayout() ? "sm" : "md"}
+        onChange={task => {
+          if (targetLocked() || task === newWorkspaceStep()) return;
+          newWorkspaceError.set("");
+          newWorkspaceStep.set(task);
+        }}
       />
-      <If when={!remoteFileBrowserOpen()}>
-        <WorkspaceRebindPrompt />
+      <If when={newWorkspaceStep() !== "project" ? newWorkspaceError() : ""}>
+        {message => <InlineBanner tone="danger" message={localizeHostError(message(), "ssh")}
+          onDismiss={() => newWorkspaceError.set("")} />}
       </If>
-
-      {/* Where it runs, with the environment as a quiet qualifier on the same line. */}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minWidth: 0 }}>
-        <SegmentedTabs
-          size="md"
-          options={locationOptions()}
-          value={location()}
-          onChange={loc => {
-            newWorkspaceError.set("");
-            newWorkspaceFolders.set([]);
-            const env = workspaceSourceCoordinates(source()).environment;
-            const nextEnv: WorkspaceEnvironment = loc === "other" && env === "wsl" ? "system" : env;
-            setNewWorkspaceSource(workspaceSourceFor(loc, nextEnv));
-          }}
-        />
-        <View style={{ flex: 1 }} />
-        <View style={{ marginRight: -space.sm }}>
-          <SelectDropdown
-            variant="ghost"
-            size="md"
-            align="end"
-            accessibilityLabel="new-workspace-env-mode"
-            options={environmentOptions()}
-            value={workspaceSourceCoordinates(source()).environment}
-            onChange={selectEnvironmentMode}
-          />
-        </View>
-      </View>
-
-      <View style={{ gap: space.lg }}>
-        {/* Host (remote) */}
-        <If when={isRemoteHostSource()}>
-          <FieldSection label={tr("ssh.host")}>
-            <SelectDropdown
-              fullWidth
-              size="md"
-              searchable={newWorkspaceHostOptions().length > 6}
-              searchPlaceholder={tr("ssh.filterHosts")}
-              placeholder={tr("ssh.chooseHostPlaceholder")}
-              accessibilityLabel="new-workspace-host-select"
-              options={hostSelectOptions()}
-              value={newWorkspaceSelectedHostId()}
-              onChange={id => {
-                if (id === NEW_CONNECTION_OPTION) {
-                  startNewConnection(source() === "containerSshd" ? "containerSshd" : "ssh");
-                  return;
-                }
-                newWorkspaceFolders.set([]);
-                selectNewWorkspaceHostOption(id);
-              }}
-            />
-          </FieldSection>
-        </If>
-
-        {/* Container / WSL distribution */}
-        <If when={source() === "remoteDocker" ? newWorkspaceDockerHost() : undefined}>
-          {host => (
-            <DockerHostCredentials
-              host={host()}
-              scan={workspaceDockerScan}
-              onEdit={() => {
-                newWorkspaceSelectedEnvId.set(null);
-                newWorkspaceConnectedRemote.set(null);
-                newWorkspaceFolders.set([]);
-              }}
-              onDiscover={() => void loadNewWorkspaceEnvironmentContainers("remoteDocker")}
-            />
-          )}
-        </If>
-        <If when={isEnvSource()}>
-          <FieldSection
-            label={source() === "wsl" ? tr("ssh.wslDistribution") : tr("ssh.container")}
-            hint={source() === "wsl" ? localizeHostError(wslError(), "ssh") : workspaceDockerScan.hint()}
-            right={source() === "localDocker" || (source() === "remoteDocker" && newWorkspaceDockerHost()) ? (
-              <Button
-                label={tr("ssh.discover")}
-                variant="ghost"
-                size="xs"
-                leadingIcon="refresh"
-                loading={workspaceDockerScan.loading()}
-                accessibilityLabel="new-workspace-discover-containers"
-                onPress={() => void loadNewWorkspaceEnvironmentContainers(source() === "localDocker" ? "localDocker" : "remoteDocker")}
-              />
-            ) : undefined}
-          >
-            <SelectDropdown
-              fullWidth
-              size="md"
-              searchable={newWorkspaceEnvOptions().length > 6}
-              disabled={source() === "remoteDocker" && !newWorkspaceSelectedHostId()}
-              placeholder={
-                (source() === "wsl" ? wslLoading() : workspaceDockerScan.loading())
-                  ? tr("ssh.scanning")
-                  : source() === "wsl"
-                    ? tr("ssh.selectWslPlaceholder")
-                    : tr("ssh.selectContainerPlaceholder")
-              }
-              accessibilityLabel="new-workspace-env-select"
-              options={envSelectOptions()}
-              value={newWorkspaceSelectedEnvId()}
-              onChange={id => {
-                if (id === NEW_CONNECTION_OPTION) {
-                  startNewConnection(source() as WorkspaceConnectionTarget);
-                  return;
-                }
-                newWorkspaceFolders.set([]);
-                newWorkspaceConnectedRemote.set(null);
-                newWorkspaceSelectedEnvId.set(id);
-              }}
-            />
-          </FieldSection>
-        </If>
-
-        {/* Folder to open */}
-        <FieldSection label={tr("ssh.folder")}>
-          <If
-            when={source() === "host"}
-            else={
-              <PathPickerField
-                path={remoteFolder()?.path ?? ""}
-                placeholder={tr("ssh.browseRemote")}
-                busy={newWorkspaceBusy() && !remoteFolder()}
-                disabled={!sourceReady() && !remoteFolder()}
-                clearLabel={tr("common.clear")}
-                accessibilityLabel="new-workspace-browse-remote"
-                onPress={() => void browseFolderForNewWorkspace()}
-                onClear={() => newWorkspaceFolders.set([])}
-              />
-            }
-          >
-            <InputBox
-              size="md"
-              variant="soft"
-              leadingIcon="folder"
-              clearable
-              value={newWorkspaceLocalPathInput()}
-              placeholder={tr("ssh.pathPlaceholder")}
-              accessibilityLabel="new-workspace-local-path"
-              trailing={
-                <Button
-                  label={tr("common.browse")}
-                  variant="secondary"
-                  size="xs"
-                  disabled={newWorkspaceBusy()}
-                  accessibilityLabel="new-workspace-browse-local"
-                  onPress={() => void pickLocalFolderForNewWorkspace(tr("ssh.localFolderPath"))}
-                />
-              }
-              onChange={v => {
-                newWorkspaceLocalPathInput.set(v);
-                newWorkspaceError.set("");
-              }}
-              onSubmit={() => {
-                if (canConfirm()) void confirmNewWorkspace();
-              }}
-            />
-          </If>
-        </FieldSection>
-
-        {/* Or a new, empty project — only while no folder is chosen. */}
-        <If when={!hasFolderTarget()}>
-          <FieldSection label={tr("ssh.orCreateProject")}>
+      <If when={newWorkspaceStep() === "assistant"}>
+        <FieldSection label={tr("assistants.displayNameLabel")} hint={tr("ssh.personalAssistantDesc")}>
           <InputBox
             size="md"
             variant="soft"
-            value={newWorkspaceName()}
-            placeholder={tr("ssh.enterProjectName")}
-            hint={
-              newWorkspaceName().trim()
-                ? tr("ssh.willCreateFolder", {
-                    dir: DEFAULT_PROJECT_SUBDIRECTORY,
-                    name: newWorkspaceName().trim(),
-                  })
-                : undefined
-            }
-            accessibilityLabel="new-workspace-name"
-            onChange={v => {
-              newWorkspaceName.set(v);
+            leadingIcon="sparkles"
+            disabled={targetLocked()}
+            value={newWorkspaceAssistantName()}
+            placeholder={tr("assistants.displayNamePlaceholder")}
+            accessibilityLabel="new-workspace-assistant-name"
+            onChange={name => {
+              newWorkspaceAssistantName.set(name);
               newWorkspaceError.set("");
             }}
-            onSubmit={() => {
-              if (canConfirm()) void confirmNewWorkspace();
+            onSubmit={submit}
+          />
+        </FieldSection>
+      </If>
+      <If when={newWorkspaceStep() !== "assistant"}>
+        {/* Where it runs, with the environment as a quiet qualifier on the same line. */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minWidth: 0 }}>
+          <SegmentedTabs
+            size="md"
+            disabled={targetLocked()}
+            options={locationOptions()}
+            value={location()}
+            onChange={loc => {
+              if (targetLocked() || loc === location()) return;
+              newWorkspaceError.set("");
+              newWorkspaceFolders.set([]);
+              const env = workspaceSourceCoordinates(source()).environment;
+              const nextEnv: WorkspaceEnvironment = loc === "other" && env === "wsl" ? "system" : env;
+              setNewWorkspaceSource(workspaceSourceFor(loc, nextEnv));
             }}
           />
-          </FieldSection>
-        </If>
-      </View>
+          <View style={{ flex: 1, minWidth: 0, alignItems: "flex-end" }}>
+            <SelectDropdown
+              minWidth={0}
+              style={{ width: 160 }}
+              disabled={targetLocked()}
+              size="sm"
+              align="end"
+              accessibilityLabel="new-workspace-env-mode"
+              options={environmentOptions()}
+              value={workspaceSourceCoordinates(source()).environment}
+              onChange={selectEnvironmentMode}
+            />
+          </View>
+        </View>
+
+        <View style={{ gap: space.lg }}>
+          {/* Host (remote) */}
+          <If when={isRemoteHostSource()}>
+            <FieldSection label={tr("ssh.host")}>
+              <SelectDropdown
+                fullWidth
+                size="md"
+                searchable={newWorkspaceHostOptions().length > 6}
+                searchPlaceholder={tr("ssh.filterHosts")}
+                placeholder={tr("ssh.chooseHostPlaceholder")}
+                accessibilityLabel="new-workspace-host-select"
+                disabled={targetLocked()}
+                options={hostSelectOptions()}
+                value={newWorkspaceSelectedHostId()}
+                onChange={id => {
+                  if (targetLocked() || id === newWorkspaceSelectedHostId()) return;
+                  if (id === NEW_CONNECTION_OPTION) {
+                    startNewConnection(source() === "containerSshd" ? "containerSshd" : "ssh");
+                    return;
+                  }
+                  newWorkspaceFolders.set([]);
+                  selectNewWorkspaceHostOption(id);
+                }}
+              />
+            </FieldSection>
+          </If>
+
+          {/* Container / WSL distribution */}
+          <If when={source() === "remoteDocker" ? newWorkspaceDockerHost() : undefined}>
+            {host => (
+              <DockerHostCredentials
+                host={host()}
+                scan={workspaceDockerScan}
+                disabled={targetLocked()}
+                onEdit={() => {
+                  newWorkspaceSelectedEnvId.set(null);
+                  newWorkspaceConnectedRemote.set(null);
+                  newWorkspaceFolders.set([]);
+                }}
+                onDiscover={() => void loadNewWorkspaceEnvironmentContainers("remoteDocker")}
+              />
+            )}
+          </If>
+          <If when={isEnvSource()}>
+            <FieldSection
+              label={source() === "wsl" ? tr("ssh.wslDistribution") : tr("ssh.container")}
+              hint={source() === "wsl" ? localizeHostError(wslError(), "ssh") : workspaceDockerScan.hint()}
+              right={source() === "localDocker" || (source() === "remoteDocker" && newWorkspaceDockerHost()) ? (
+                <Button
+                  label={tr("ssh.discover")}
+                  variant="ghost"
+                  size="xs"
+                  leadingIcon="refresh"
+                  loading={workspaceDockerScan.loading()}
+                  disabled={targetLocked()}
+                  accessibilityLabel="new-workspace-discover-containers"
+                  onPress={() => void loadNewWorkspaceEnvironmentContainers(source() === "localDocker" ? "localDocker" : "remoteDocker")}
+                />
+              ) : undefined}
+            >
+              <SelectDropdown
+                fullWidth
+                size="md"
+                searchable={newWorkspaceEnvOptions().length > 6}
+                disabled={targetLocked() || (source() === "remoteDocker" && !newWorkspaceSelectedHostId())}
+                placeholder={
+                  (source() === "wsl" ? wslLoading() : workspaceDockerScan.loading())
+                    ? tr("ssh.scanning")
+                    : source() === "wsl"
+                      ? tr("ssh.selectWslPlaceholder")
+                      : tr("ssh.selectContainerPlaceholder")
+                }
+                accessibilityLabel="new-workspace-env-select"
+                options={envSelectOptions()}
+                value={newWorkspaceSelectedEnvId()}
+                onChange={id => {
+                  if (targetLocked() || id === newWorkspaceSelectedEnvId()) return;
+                  if (id === NEW_CONNECTION_OPTION) {
+                    startNewConnection(source() as WorkspaceConnectionTarget);
+                    return;
+                  }
+                  newWorkspaceFolders.set([]);
+                  newWorkspaceConnectedRemote.set(null);
+                  newWorkspaceSelectedEnvId.set(id);
+                }}
+              />
+            </FieldSection>
+          </If>
+
+          <If when={newWorkspaceStep() === "open"}>
+            <FieldSection label={tr("ssh.folderPath")}>
+              <If
+                when={source() === "host"}
+                else={
+                  <PathPickerField
+                    path={remoteFolder()?.path ?? ""}
+                    placeholder={tr("ssh.browseRemote")}
+                    busy={newWorkspaceBusy() && !remoteFolder()}
+                    disabled={targetLocked() || (!sourceReady() && !remoteFolder())}
+                    clearLabel={tr("common.clear")}
+                    accessibilityLabel="new-workspace-browse-remote"
+                    onPress={() => void browseFolderForNewWorkspace()}
+                    onClear={() => newWorkspaceFolders.set([])}
+                  />
+                }
+              >
+                <InputBox
+                  size="md"
+                  variant="soft"
+                  leadingIcon="folder"
+                  clearable
+                  disabled={targetLocked()}
+                  value={newWorkspaceLocalPathInput()}
+                  placeholder={tr("ssh.folderPathHint")}
+                  accessibilityLabel="new-workspace-local-path"
+                  trailing={
+                    <Button
+                      label={tr("common.browse")}
+                      variant="secondary"
+                      size="sm"
+                      disabled={targetLocked()}
+                      accessibilityLabel="new-workspace-browse-local"
+                      onPress={() => void pickLocalFolderForNewWorkspace(tr("ssh.folderPath"))}
+                    />
+                  }
+                  onChange={v => {
+                    newWorkspaceLocalPathInput.set(v);
+                    newWorkspaceError.set("");
+                  }}
+                  onSubmit={submit}
+                />
+              </If>
+            </FieldSection>
+          </If>
+          <If when={newWorkspaceStep() === "project"}>
+            <FieldSection label={tr("ssh.enterProjectName")}>
+              <InputBox
+                size="md"
+                variant="soft"
+                disabled={targetLocked()}
+                value={newWorkspaceName()}
+                error={newWorkspaceProjectError() || (newWorkspaceError() ? localizeHostError(newWorkspaceError(), "ssh") : "")}
+                placeholder={tr("ssh.projectNameHint")}
+                hint={
+                  newWorkspaceName().trim()
+                    ? tr("ssh.willCreateFolder", {
+                        dir: DEFAULT_PROJECT_SUBDIRECTORY,
+                        name: newWorkspaceName().trim(),
+                      })
+                    : undefined
+                }
+                accessibilityLabel="new-workspace-name"
+                onChange={v => {
+                  newWorkspaceName.set(v);
+                  newWorkspaceError.set("");
+                }}
+                onSubmit={submit}
+              />
+            </FieldSection>
+          </If>
+        </View>
+      </If>
     </ModalDialog>
   );
 }
@@ -3047,6 +3081,7 @@ function RemoteFileBrowserModal() {
 // ============================================================================
 
 function PortForwardModal() {
+  cleanup(closePortForwardModal);
   return (
     <ModalDialog
       open={portForwardModalOpen()}

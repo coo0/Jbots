@@ -32,7 +32,40 @@ pub struct RemoteTerminalSession {
     pub cols: u16,
     pub rows: u16,
     pub source: SessionSource,
+    pub opened_at: std::time::Instant,
     pub replay: terminal_core::session::TerminalReplayHistory,
+}
+
+impl RemoteTerminalSession {
+    /// The session without its retained output, which can be megabytes.
+    fn summary(&self) -> Self {
+        Self {
+            workspace_id: self.workspace_id.clone(),
+            id: self.id.clone(),
+            name: self.name.clone(),
+            connection_id: self.connection_id.clone(),
+            cwd: self.cwd.clone(),
+            pid: self.pid,
+            status: self.status.clone(),
+            cols: self.cols,
+            rows: self.rows,
+            source: self.source.clone(),
+            opened_at: self.opened_at,
+            replay: Default::default(),
+        }
+    }
+}
+
+/// Open sessions, oldest first.
+fn listed_sessions<'a>(
+    sessions: impl Iterator<Item = &'a RemoteTerminalSession>,
+) -> Vec<RemoteTerminalSession> {
+    let mut listed: Vec<_> = sessions
+        .filter(|session| session.status != SessionStatus::Closed)
+        .map(RemoteTerminalSession::summary)
+        .collect();
+    listed.sort_by(|left, right| (left.opened_at, &left.id).cmp(&(right.opened_at, &right.id)));
+    listed
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,6 +247,7 @@ impl RemoteTerminalManager {
             cols,
             rows,
             source: source.unwrap_or_default(),
+            opened_at: std::time::Instant::now(),
             replay: Default::default(),
         };
 
@@ -389,6 +423,7 @@ impl RemoteTerminalManager {
             cols,
             rows,
             source,
+            opened_at: std::time::Instant::now(),
             replay: Default::default(),
         };
         self.sessions
@@ -454,8 +489,18 @@ impl RemoteTerminalManager {
         }
     }
 
+    /// Every terminal write asks this first, so it reads nothing else.
+    pub async fn has_session(&self, session_id: &str) -> bool {
+        self.sessions.read().await.contains_key(session_id)
+    }
+
+    /// The session without its retained output (`replay_page` has it).
     pub async fn get_session(&self, session_id: &str) -> Option<RemoteTerminalSession> {
-        self.sessions.read().await.get(session_id).cloned()
+        self.sessions
+            .read()
+            .await
+            .get(session_id)
+            .map(RemoteTerminalSession::summary)
     }
 
     pub async fn replay_cursor(&self, session_id: &str) -> Option<u64> {
@@ -480,13 +525,7 @@ impl RemoteTerminalManager {
     }
 
     pub async fn list_sessions(&self) -> Vec<RemoteTerminalSession> {
-        self.sessions
-            .read()
-            .await
-            .values()
-            .filter(|s| s.status != SessionStatus::Closed)
-            .cloned()
-            .collect()
+        listed_sessions(self.sessions.read().await.values())
     }
 
     pub async fn write(&self, session_id: &str, data: &[u8]) -> anyhow::Result<()> {
@@ -623,5 +662,50 @@ impl Clone for RemoteTerminalManager {
             ssh_manager: self.ssh_manager.clone(),
             handles: self.handles.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{listed_sessions, RemoteTerminalSession, SessionSource, SessionStatus};
+    use std::time::{Duration, Instant};
+
+    fn session(id: &str, opened_at: Instant, status: SessionStatus) -> RemoteTerminalSession {
+        let mut session = RemoteTerminalSession {
+            workspace_id: Some("workspace".to_string()),
+            id: id.to_string(),
+            name: id.to_string(),
+            connection_id: "connection".to_string(),
+            cwd: "/srv".to_string(),
+            pid: None,
+            status,
+            cols: 80,
+            rows: 24,
+            source: SessionSource::default(),
+            opened_at,
+            replay: Default::default(),
+        };
+        session.replay.record_output(80, 24, "retained output");
+        session
+    }
+
+    #[test]
+    fn open_sessions_are_oldest_first_and_leave_their_output_behind() {
+        let first = Instant::now();
+        let later = first + Duration::from_secs(5);
+        let sessions = [
+            session("b", later, SessionStatus::Active),
+            session("closed", first, SessionStatus::Closed),
+            session("a", later, SessionStatus::Inactive),
+            session("oldest", first, SessionStatus::Active),
+        ];
+
+        let listed = listed_sessions(sessions.iter());
+        let ids: Vec<_> = listed.iter().map(|session| session.id.as_str()).collect();
+        assert_eq!(ids, ["oldest", "a", "b"]);
+        assert!(listed
+            .iter()
+            .all(|session| session.replay.size_bytes() == 0));
+        assert_eq!(listed[0].workspace_id.as_deref(), Some("workspace"));
     }
 }

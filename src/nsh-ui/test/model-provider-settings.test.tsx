@@ -1,6 +1,6 @@
 import { localizeHostError, tr } from "../src/i18n";
 import { expect, open, test } from "nsh/test";
-import { createBackend } from "./support";
+import { createBackend, fleetObpHost } from "./support";
 import catalog from "../../shared/ai-provider-catalog/providers.json";
 
 test("authentication and access errors identify the service that rejected the request", () => {
@@ -25,11 +25,8 @@ test("disabling one model names it and retires only its pending connection test"
   let models = [model, { ...model, id: "b", model_name: "model-beta" }];
   const view = () => ({ models, providers: [{ sourceId: "a", name: "Lab", modelIds: ["a", "b"],
     enabledCount: models.filter(m => m.enabled).length }] });
-  let finishTest!: () => void;
-  let markTesting!: () => void;
-  const testing = new Promise<void>(resolve => { markTesting = resolve; });
   let tests = 0;
-  const handlers = { ...backend.handlers, "openbitfun.invoke": (data: unknown) => {
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
     const { action, request } = data as { action: string; request: { models: { id: string; enabled: boolean }[] } };
     if (action === "get_ai_model_settings") return { ok: true, value: view(), transport: "dev" };
     if (action === "ai_model_upsert") {
@@ -38,14 +35,24 @@ test("disabling one model names it and retires only its pending connection test"
       return { ok: true, value: view(), transport: "dev" };
     }
     if (action === "test_ai_config_connection") {
-      const reply = { ok: true, value: { success: true, response_time_ms: ++tests }, transport: "dev" };
-      if (tests === 2) return new Promise(resolve => { finishTest = () => resolve(reply); markTesting(); });
-      return reply;
+      return { ok: true, value: { success: true, response_time_ms: ++tests }, transport: "dev" };
     }
     return invoke(data);
-  } };
-  const app = await open("../App.tsx", { width: 1440, height: 1000, platform: "macos",
-    storage: { "openbitfun.nsh.locale.v1": "zh-CN" }, host: { handlers } });
+  };
+  // Hold only the second probe's response so the test and toggle presses
+  // can run in order while the model still shows a pending connection.
+  const host = fleetObpHost(backend, { fleet: null });
+  const send = host.handlers["openbitfun.obpSend"];
+  let delayed: string[] = [];
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frame = JSON.parse((data as { frame: string }).frame);
+    const replies = send(data) as string[];
+    if (frame.params?.command !== "test_ai_config_connection" || tests !== 2) return replies;
+    delayed = replies;
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { width: 1440, height: 1000, platform: "macos",
+    storage: { "openbitfun.nsh.locale.v1": "zh-CN" }, host: { handlers: host.handlers, params: { viewer: "desktop" } } });
   await app.press("设置");
   await app.press("nav-settings-page-models");
   await app.press("provider-group-toggle-a");
@@ -53,18 +60,14 @@ test("disabling one model names it and retires only its pending connection test"
   await app.press("model-test-b");
   await app.waitFor("已连接 · 1 毫秒");
   await app.press("model-actions-a");
-  const pending = app.press("model-test-a");
-  await Promise.race([testing, pending]);
+  await app.press("model-test-a");
   await app.waitFor("测试中…");
-  const toggle = app.press("model-enabled-a");
-  try {
-    await app.waitFor("已禁用模型 model-alpha");
-    expect(app.shows("测试中…")).toBe(false);
-  } finally {
-    // A slow or older host can still answer after the disabled row has rendered.
-    finishTest();
-    await Promise.all([pending, toggle]);
-  }
+  expect(delayed).toHaveLength(1);
+  await app.press("model-enabled-a");
+  await app.waitFor("已禁用模型 model-alpha");
+  expect(app.shows("测试中…")).toBe(false);
+  // A slow or older host can still answer after the disabled row has rendered.
+  await app.host.send("openbitfun.obpFrames", delayed);
   expect(app.shows("已连接 · 2 毫秒")).toBe(false);
   expect(app.shows("已连接 · 1 毫秒")).toBe(true);
   await app.press("model-actions-a");
@@ -362,4 +365,135 @@ test("adding offers the provider's catalog when the endpoint lists nothing, and 
   await app.waitFor("model-editor-modal", { state: "gone" });
   expect(deletes).toEqual(["one", "two"]);
   expect(app.shows("model-actions-two")).toBe(false);
+});
+
+test("OpenCode Go switches protocol bases and keeps saved aliases usable offline", async () => {
+  const openai = "https://opencode.ai/inference/go/openai/v1";
+  const anthropic = "https://opencode.ai/inference/go/anthropic";
+  const legacy = "https://opencode.ai/zen/go/v1";
+  const provider = { id: "opencode-go", name: "OpenCode Go", models: [{ id: "go-offline" }],
+    endpoints: [{ base_url: openai, api_format: "openai", trusted_aliases: [legacy],
+      protocol_base_urls: { openai, responses: openai, anthropic } }] };
+  const backend = createBackend({ modelCatalog: { provider_catalog: { providers: [provider] } } });
+  const invoke = backend.handlers["openbitfun.invoke"];
+  const model = { id: "old", name: provider.name, provider: "openai", model_name: "existing",
+    base_url: legacy + "/", request_url: legacy + "/chat/completions", enabled: true };
+  let probe: unknown;
+  const handlers = { ...backend.handlers, "openbitfun.invoke": (data: unknown) => {
+    const { action, request } = data as { action: string; request: { config: unknown } };
+    if (action === "get_ai_model_settings") return { ok: true, transport: "dev", value: {
+      models: [model], providers: [{ sourceId: model.id, name: model.name, modelIds: [model.id], enabledCount: 1 }],
+    } };
+    if (action === "list_ai_models_by_config") return { ok: false, error: "Offline", transport: "dev" };
+    if (action === "test_ai_config_connection") {
+      probe = request.config;
+      return { ok: true, value: { success: true }, transport: "dev" };
+    }
+    return invoke(data);
+  } };
+  const app = await open("../App.tsx", { width: 1440, height: 1000, platform: "macos", host: { handlers } });
+  await app.press("Settings");
+  await app.press("nav-settings-page-models");
+  await app.press("provider-add-model-old");
+  await app.waitFor("model-discovery-option-go-offline");
+  await app.press("model-editor-cancel");
+  await app.press("add-model");
+  await app.press("model-catalog-provider-opencode-go");
+  await app.press("model-format-anthropic");
+  expect(app.value("model-base-url")).toBe(anthropic);
+  await app.press("model-format-responses");
+  expect(app.value("model-base-url")).toBe(openai);
+  await app.press("model-format-anthropic");
+  await app.press("save-model");
+  await app.press("model-discovery-option-go-offline");
+  await app.press("model-draft-test");
+  expect(probe).toMatchObject({ provider: "anthropic", base_url: anthropic });
+  await app.press("model-provider-back");
+  await app.clear("model-base-url");
+  await app.type("model-base-url", "https://proxy.example/v1");
+  await app.press("model-format-openai");
+  expect(app.value("model-base-url")).toBe("https://proxy.example/v1");
+});
+
+test("a preset without a key previews its catalog until the user requests discovery", async () => {
+  const provider = { id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-chat" }],
+    endpoints: [{ base_url: "https://example.test/v1", api_format: "openai" }] };
+  const backend = createBackend({ modelCatalog: { provider_catalog: { providers: [provider] } } });
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let discoveryCalls = 0;
+  const tests: Array<{ category: string; imageOnly: boolean }> = [];
+  const handlers = { ...backend.handlers, "openbitfun.invoke": (data: unknown) => {
+    const { action, request } = data as { action: string; request: { imageOnly?: boolean; config: { category: string } } };
+    if (action === "test_ai_config_connection") {
+      tests.push({ category: request.config.category, imageOnly: request.imageOnly === true });
+      return { ok: true, transport: "dev", value: request.imageOnly ? { success: true, image_input_success: true } :
+        { success: false, image_input_success: false, message_code: "image_input_check_failed" } };
+    }
+    if (action === "get_ai_model_settings") return { ok: true, value: { models: [], providers: [] }, transport: "dev" };
+    if (action === "list_ai_models_by_config") {
+      discoveryCalls++;
+      return { ok: false, error: "HTTP 401", transport: "dev" };
+    }
+    return invoke(data);
+  } };
+  const app = await open("../App.tsx", { width: 1440, height: 1000, platform: "macos", host: { handlers } });
+  await app.press("Settings");
+  await app.press("nav-settings-page-models");
+  await app.press("add-model");
+  await app.press("model-catalog-provider-deepseek");
+  expect(app.texts().some(value => value.includes("Without an API key"))).toBe(true);
+  await app.press("save-model");
+  await app.waitFor("model-discovery-option-deepseek-chat");
+  expect(discoveryCalls).toBe(0);
+  await app.press("model-discovery-option-deepseek-chat");
+  await app.press("model-draft-test");
+  await app.waitFor("model-draft-retry-image");
+  await app.press("model-draft-retry-image");
+  await app.waitFor("Connected · Generation passed · Image check passed");
+  expect(tests).toEqual([{ category: "multimodal", imageOnly: false }, { category: "multimodal", imageOnly: true }]);
+  await app.press("model-discovery-refresh");
+  expect(discoveryCalls).toBe(1);
+});
+
+test("failed image probes keep the connection result visible and retry only image input", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  const model = { id: "vision", name: "Lab", provider: "openai", model_name: "model-vision", base_url: "https://lab.example/v1",
+    enabled: true, category: "multimodal", capabilities: ["text_chat", "image_understanding"] };
+  const probes: boolean[] = [];
+  const handlers = { ...backend.handlers, "openbitfun.invoke": (data: unknown) => {
+    const { action, request } = data as { action: string; request: { imageOnly?: boolean } };
+    if (action === "get_ai_model_settings") return { ok: true, transport: "dev", value: {
+      models: [model], providers: [{ sourceId: model.id, name: model.name, modelIds: [model.id], enabledCount: 1 }],
+    } };
+    if (action === "test_ai_config_connection") {
+      probes.push(request.imageOnly ?? false);
+      if (probes.length === 1) return { ok: true, transport: "dev", value: {
+        success: false, message_code: "image_input_check_failed",
+      } };
+      return { ok: true, transport: "dev", value: request.imageOnly ? { success: true, image_input_success: true } :
+        { success: false, image_input_success: false, message_code: "image_input_check_failed" } };
+    }
+    return invoke(data);
+  } };
+  const app = await open("../App.tsx", { width: 1440, height: 1000, platform: "macos", host: { handlers } });
+  await app.press("Settings");
+  await app.press("nav-settings-page-models");
+  await app.press("provider-group-toggle-vision");
+  await app.press("model-actions-vision");
+  await app.press("model-test-vision");
+  await app.waitFor("Connected · Generation passed · Image check failed");
+  expect(app.shows("model-retry-image-vision")).toBe(false);
+  await app.press("model-retry-connection-vision");
+  await app.press("model-retry-image-vision");
+  await app.waitFor("Connected · Generation passed · Image check passed");
+  expect(probes).toEqual([false, false, true]);
+  expect(app.shows("model-retry-image-vision")).toBe(false);
+  await app.press("models-tab-pools");
+  await app.press("add-pool");
+  await app.press("pool-add-members");
+  await app.press("pool-toggle-vision");
+  await app.press("pool-member-picker-done");
+  await app.waitFor("text:Untested in pool");
+  expect(app.texts().some(value => value.includes("Pool health reflects requests"))).toBe(true);
 });

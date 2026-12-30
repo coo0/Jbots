@@ -400,11 +400,14 @@ impl Drop for CallGuard {
     }
 }
 
+pub(crate) const JBOTS_USAGE_CAPABILITY: &str = "jbots_usage_v1";
+
 /// The caller of a link's current connection, with its running calls.
 #[derive(Clone)]
 struct LinkCaller {
     caller: MeshCaller,
     in_flight: Arc<InFlight>,
+    jbots_usage: bool,
 }
 
 struct LinkShared {
@@ -544,10 +547,15 @@ impl LinkShared {
             }
         }
         *lock(&self.filter_here) = interest == LinkInterest::Index && !filter_applied(&hello);
+        let jbots_usage = hello["capabilities"].as_array().is_some_and(|keys| {
+            keys.iter()
+                .any(|key| key.as_str() == Some(JBOTS_USAGE_CAPABILITY))
+        });
         *lock(&self.hello) = hello;
         *lock(&self.caller) = Some(LinkCaller {
             caller: connection.caller(),
             in_flight: Arc::new(InFlight::default()),
+            jbots_usage,
         });
         self.set_connected_adopted();
     }
@@ -1166,8 +1174,14 @@ impl PeerLinks {
         let current = lock(&shared.caller)
             .as_ref()
             .filter(|current| !current.caller.is_closed())
-            .map(|current| (current.caller.clone(), current.in_flight.enter()));
-        let Some((caller, _running)) = current else {
+            .map(|current| {
+                (
+                    current.caller.clone(),
+                    current.in_flight.enter(),
+                    current.jbots_usage,
+                )
+            });
+        let Some((caller, _running, jbots_usage)) = current else {
             let (state, error) = shared.state();
             return Err(transport(match state {
                 LinkState::Closed => {
@@ -1178,6 +1192,13 @@ impl PeerLinks {
                 }),
             }));
         };
+        if command == "jbots_usage_list" && !jbots_usage {
+            return Err(MeshCallError {
+                code: -32000,
+                message: format!("unsupported_in_native_host: {command}"),
+                data: Some(json!({ "kind": "unsupported", "command": command })),
+            });
+        }
         caller.call(command, args).await.map_err(|error| {
             if error.code == 0 {
                 MeshCallError {

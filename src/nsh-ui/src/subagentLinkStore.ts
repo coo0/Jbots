@@ -5,11 +5,11 @@
 // backend state across desktop, remote workspaces, fleet peers, browser, and mobile.
 
 import { batch, signal, untracked } from "nsh";
-import { getSessionLineage, type SessionLineageEntry } from "./api";
+import { getSessionLineage, getSessionTranscriptView, type SessionLineageEntry } from "./api";
 import { fleetActive } from "./bridge";
 import { pendingPermissions } from "./permissionStore";
 import { failedAt } from "./sessionStatusStore";
-import { runningTurns, sessionKey } from "./state";
+import { activeWorkspaceId, deviceIdOfKey, runningTurns, secondarySessionKey, secondaryWorkspaceId, sessionIdOfKey, sessionKey } from "./state";
 import { questionPrompts } from "./userQuestionStore";
 
 export interface LinkedSubagentRecord {
@@ -26,6 +26,7 @@ export interface LinkedSubagentRecord {
 
 export interface SubagentChildRuntime {
   status: "running" | "completed" | "failed" | "cancelled";
+  turnId?: string;
   startedAt?: number;
   finishedAt?: number;
   durationMs?: number;
@@ -114,17 +115,18 @@ export function linkSubagentSession(payload: {
 }
 
 /** Records a live `dialog-turn-started` event for any session (tracks child subagent start time). */
-export function recordSubagentTurnStarted(childSessionKey: string): void {
+export function recordSubagentTurnStarted(childSessionKey: string, turnId?: string): void {
   if (!childSessionKey) return;
   const now = Date.now();
   childRuntimeByKey.update(current => {
     const existing = current[childSessionKey];
-    if (existing?.status === "running" && existing.startedAt) return current;
+    if (existing?.status === "running" && existing.turnId === turnId) return current;
     return {
       ...current,
       [childSessionKey]: {
         status: "running",
-        startedAt: existing?.startedAt ?? now,
+        turnId,
+        startedAt: existing?.status === "running" && !existing.turnId ? existing.startedAt : now,
       },
     };
   });
@@ -134,18 +136,21 @@ export function recordSubagentTurnStarted(childSessionKey: string): void {
 export function recordSubagentTurnEnded(
   childSessionKey: string,
   kind: "completed" | "failed" | "cancelled" | "interrupted",
+  turnId?: string,
 ): void {
   if (!childSessionKey) return;
   const now = Date.now();
   const status = kind === "completed" ? "completed" : kind === "failed" ? "failed" : "cancelled";
   childRuntimeByKey.update(current => {
     const existing = current[childSessionKey];
+    if (turnId && existing?.turnId && existing.turnId !== turnId) return current;
     const startedAt = existing?.startedAt;
     const durationMs = typeof startedAt === "number" && startedAt > 0 ? Math.max(0, now - startedAt) : existing?.durationMs;
     return {
       ...current,
       [childSessionKey]: {
         status,
+        turnId: turnId ?? existing?.turnId,
         ...(startedAt ? { startedAt } : {}),
         finishedAt: now,
         ...(durationMs !== undefined ? { durationMs } : {}),
@@ -186,6 +191,16 @@ export function invalidateSessionLineage(parentSessionKey: string): void {
   lineageLoadedKeys.delete(parentSessionKey);
 }
 
+/** Refresh known parents without scanning workspace history on every ordinary turn. */
+export function refreshSubagentActivity(parentKey: string, workspaceId: string | null): void {
+  if (!workspaceId) return;
+  const known = lineageLoadedKeys.has(parentKey) || untracked(lineageByParentKey)[parentKey]
+    || Object.values(untracked(linksByParentTool)).some(link => link.parentSessionKey === parentKey);
+  if (!known) return;
+  invalidateSessionLineage(parentKey);
+  ensureSessionLineageLoaded(parentKey, sessionIdOfKey(parentKey), deviceIdOfKey(parentKey), workspaceId);
+}
+
 /**
  * Hydrates `get_session_lineage` once per parent session when subagent calls
  * are displayed. Gracefully no-ops if the host does not support lineage or
@@ -201,6 +216,7 @@ export function ensureSessionLineageLoaded(
   if (lineageLoadedKeys.has(parentSessionKey) || lineageInFlight.has(parentSessionKey)) return;
   lineageInFlight.add(parentSessionKey);
   const device = normalizedDevice(deviceId);
+  const before = untracked(childRuntimeByKey);
   void getSessionLineage(parentSessionId, workspaceId, device ? { target: device } : undefined)
     .then(snapshot => {
       lineageLoadedKeys.add(parentSessionKey);
@@ -212,6 +228,21 @@ export function ensureSessionLineageLoaded(
       for (const entry of list) {
         if (!entry || typeof entry.sessionId !== "string" || !entry.sessionId.trim()) continue;
         bySessionId[entry.sessionId] = entry;
+        const key = sessionKey(entry.sessionId, device);
+        const child = before[key];
+        // A live event received during this read is newer than the snapshot.
+        if (entry.parentSessionId && untracked(childRuntimeByKey)[key] === child) {
+          const turnId = entry.activeTurnId;
+          if (turnId && turnId !== child?.turnId) {
+            // Replace a missed turn handoff so the event filter accepts its end.
+            if (child?.turnId && untracked(runningTurns)[key] === child.turnId) {
+              runningTurns.update(current => ({ ...current, [key]: turnId }));
+            }
+            recordSubagentTurnStarted(key, turnId);
+          } else if (!turnId && child?.status === "running" && child.turnId && workspaceId) {
+            void confirmSubagentEnd(key, child.turnId, workspaceId);
+          }
+        }
         if (entry.parentSessionId === parentSessionId && entry.agentId) {
           byAgentId.set(entry.agentId, entry);
         }
@@ -232,6 +263,64 @@ export function ensureSessionLineageLoaded(
     .finally(() => {
       lineageInFlight.delete(parentSessionKey);
     });
+}
+
+/** Include active descendants even after their parent turn has finished. */
+export function runningSubagents(target: { sessionId: string; deviceId: string } | null) {
+  if (!target) return [];
+  const device = target.deviceId;
+  const parentKey = sessionKey(target.sessionId, device);
+  const workspace = parentKey === secondarySessionKey() ? secondaryWorkspaceId() : activeWorkspaceId();
+  const entries = lineageByParentKey()[parentKey]?.bySessionId;
+  const parents = new Map<string, string>();
+  const launches = new Map<string, LinkedSubagentRecord>();
+  for (const entry of Object.values(entries ?? {})) {
+    if (entry.parentSessionId) parents.set(sessionKey(entry.sessionId, device), sessionKey(entry.parentSessionId, device));
+  }
+  for (const link of Object.values(linksByParentTool())) {
+    if (link.deviceId !== device) continue;
+    const key = sessionKey(link.childSessionId, device);
+    parents.set(key, link.parentSessionKey);
+    // A follow-up can link the same child again. Keep the original launch card's name.
+    if (!launches.has(key)) launches.set(key, link);
+  }
+  const tasks = [];
+  for (const [key, parent] of parents) {
+    const child = childRuntimeByKey()[key];
+    if (child?.status !== "running" || !child.turnId) continue;
+    let ancestor = parent;
+    for (let depth = 0; ancestor && depth < parents.size; depth++) {
+      if (ancestor === parentKey) {
+        const entry = entries?.[sessionIdOfKey(key)];
+        const launch = launches.get(key);
+        const launchId = launch?.parentToolCallId || entry?.parentToolCallId || sessionIdOfKey(key);
+        tasks.push({ key, turnId: child.turnId, launchId, agentType: launch?.agentType, entry, workspace: entry?.workspaceId || workspace });
+        break;
+      }
+      ancestor = parents.get(ancestor) ?? "";
+    }
+  }
+  return tasks;
+}
+
+/** An accepted stop can precede the terminal event. Only a settled turn confirms it. */
+export async function confirmSubagentEnd(key: string, turnId: string, workspaceId: string) {
+  const child = untracked(childRuntimeByKey)[key];
+  if (child?.status !== "running" || child.turnId !== turnId) return true;
+  const device = deviceIdOfKey(key);
+  const view = await getSessionTranscriptView(sessionIdOfKey(key), workspaceId, 1, undefined, undefined,
+    device ? { target: device } : undefined).catch(() => null);
+  if (untracked(childRuntimeByKey)[key] !== child) return true;
+  const turn = view?.turns.find(item => item.turnId === turnId);
+  if (!turn?.settled) return false;
+  runningTurns.update(current => {
+    if (current[key] !== turnId) return current;
+    const next = { ...current };
+    delete next[key];
+    return next;
+  });
+  recordSubagentTurnEnded(key, turn.status === "done" ? "completed" : turn.status === "failed" ? "failed" : "cancelled", turnId);
+  return true;
 }
 
 /** Reactive read of the linked subagent record for a parent tool call. */

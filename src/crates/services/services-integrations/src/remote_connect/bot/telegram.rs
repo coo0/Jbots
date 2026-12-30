@@ -181,25 +181,24 @@ impl TelegramBotApi {
     /// backoff (honouring `retry_after`); on final failure the error is a
     /// [`super::delivery::UndeliveredText`] holding the unsent parts.
     pub async fn send_message(&self, chat_id: i64, text: &str) -> Result<()> {
-        let client = crate::reqwest_client();
-        let url = self.api_url("sendMessage");
         super::delivery::send_chunks(
             chunk_text_for_telegram(text),
             &super::delivery::RetryPolicy::default(),
-            |chunk| {
-                let request = client.post(&url).json(&serde_json::json!({
-                    "chat_id": chat_id,
-                    "text": chunk,
-                }));
-                async move {
-                    let resp = request.send().await?;
-                    check_telegram_response(resp, "sendMessage").await
-                }
-            },
+            |chunk| async move { self.send_message_once(chat_id, &chunk).await },
         )
         .await?;
         debug!("Telegram message sent to chat {chat_id}");
         Ok(())
+    }
+
+    /// Submit one message without splitting or retrying it.
+    pub async fn send_message_once(&self, chat_id: i64, text: &str) -> Result<()> {
+        let resp = crate::reqwest_client()
+            .post(self.api_url("sendMessage"))
+            .json(&serde_json::json!({ "chat_id": chat_id, "text": text }))
+            .send()
+            .await?;
+        check_telegram_response(resp, "sendMessage").await
     }
 
     /// Send a message with Telegram inline keyboard buttons.

@@ -265,9 +265,9 @@ impl TokenUsageService {
 
         stats.total_input += record.input_tokens as u64;
         stats.total_output += record.output_tokens as u64;
-        stats.total_cached += record.cached_tokens as u64;
         stats.total_cache_write += record.cache_write_tokens as u64;
         if record.cached_tokens_available {
+            stats.total_cached += record.cached_tokens as u64;
             stats.cache_reported_input_tokens += record.input_tokens as u64;
         }
         stats.total_tokens += record.total_tokens as u64;
@@ -305,14 +305,18 @@ impl TokenUsageService {
                 last_updated: record.timestamp,
             });
 
-        stats.total_input += record.input_tokens;
-        stats.total_output += record.output_tokens;
-        stats.total_cached += record.cached_tokens;
-        stats.total_cache_write += record.cache_write_tokens;
+        stats.total_input = stats.total_input.saturating_add(record.input_tokens);
+        stats.total_output = stats.total_output.saturating_add(record.output_tokens);
+        stats.total_cache_write = stats
+            .total_cache_write
+            .saturating_add(record.cache_write_tokens);
         if record.cached_tokens_available {
-            stats.cache_reported_input_tokens += record.input_tokens;
+            stats.total_cached = stats.total_cached.saturating_add(record.cached_tokens);
+            stats.cache_reported_input_tokens = stats
+                .cache_reported_input_tokens
+                .saturating_add(record.input_tokens);
         }
-        stats.total_tokens += record.total_tokens;
+        stats.total_tokens = stats.total_tokens.saturating_add(record.total_tokens);
         stats.request_count += 1;
         stats.last_updated = record.timestamp;
 
@@ -513,9 +517,9 @@ impl TokenUsageService {
         for record in &records {
             stats.total_input += record.input_tokens as u64;
             stats.total_output += record.output_tokens as u64;
-            stats.total_cached += record.cached_tokens as u64;
             stats.total_cache_write += record.cache_write_tokens as u64;
             if record.cached_tokens_available {
+                stats.total_cached += record.cached_tokens as u64;
                 stats.cache_reported_input_tokens += record.input_tokens as u64;
             }
             stats.total_tokens += record.total_tokens as u64;
@@ -776,9 +780,9 @@ impl TokenUsageService {
         for record in &records {
             total_input += record.input_tokens as u64;
             total_output += record.output_tokens as u64;
-            total_cached += record.cached_tokens as u64;
             total_cache_write += record.cache_write_tokens as u64;
             if record.cached_tokens_available {
+                total_cached += record.cached_tokens as u64;
                 cache_reported_input_tokens += record.input_tokens as u64;
             }
             total_tokens += record.total_tokens as u64;
@@ -792,9 +796,9 @@ impl TokenUsageService {
 
             model_stats.total_input += record.input_tokens as u64;
             model_stats.total_output += record.output_tokens as u64;
-            model_stats.total_cached += record.cached_tokens as u64;
             model_stats.total_cache_write += record.cache_write_tokens as u64;
             if record.cached_tokens_available {
+                model_stats.total_cached += record.cached_tokens as u64;
                 model_stats.cache_reported_input_tokens += record.input_tokens as u64;
             }
             model_stats.total_tokens += record.total_tokens as u64;
@@ -824,14 +828,19 @@ impl TokenUsageService {
                     last_updated: record.timestamp,
                 });
 
-            session_stats.total_input += record.input_tokens;
-            session_stats.total_output += record.output_tokens;
-            session_stats.total_cached += record.cached_tokens;
-            session_stats.total_cache_write += record.cache_write_tokens;
+            session_stats.total_input = session_stats.total_input.saturating_add(record.input_tokens);
+            session_stats.total_output = session_stats.total_output.saturating_add(record.output_tokens);
+            session_stats.total_cache_write = session_stats
+                .total_cache_write
+                .saturating_add(record.cache_write_tokens);
             if record.cached_tokens_available {
-                session_stats.cache_reported_input_tokens += record.input_tokens;
+                session_stats.total_cached =
+                    session_stats.total_cached.saturating_add(record.cached_tokens);
+                session_stats.cache_reported_input_tokens = session_stats
+                    .cache_reported_input_tokens
+                    .saturating_add(record.input_tokens);
             }
-            session_stats.total_tokens += record.total_tokens;
+            session_stats.total_tokens = session_stats.total_tokens.saturating_add(record.total_tokens);
             session_stats.request_count += 1;
 
             if record.timestamp < session_stats.created_at {

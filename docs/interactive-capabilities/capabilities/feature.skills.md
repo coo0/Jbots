@@ -19,8 +19,8 @@ Turn domain know-how, team conventions, debugging playbooks, and helper scripts 
 
 - 把团队的 API 命名规范、数据库迁移检查单写成项目级 Skill（放在 .openbitfun/skills），全组同学拉下仓库就能让 AI 按统一标准写代码
   - Check team API guidelines or release checklists into .openbitfun/skills so everyone on the repo gets consistent AI behavior automatically
-- 想给客户端换一套独特主题？在聊天里调用内置的 openbitfun-skin-designer 技能并附上一张参考图，让 AI 自动生成并校验完整视觉皮肤包
-  - Drop a reference artwork into chat and invoke the built-in openbitfun-skin-designer Skill to craft a custom Visual Skin Pack
+- 想在对话中直接输出交互式性能火焰图、对比图表或把方案画成可编辑架构白板？直接点名内置 `visualize` 或 `whiteboard` 技能，AI 会在回复中生成验证过的交互组件或白板提案。
+  - Need an interactive flame graph, chart, or editable architecture board right inside your session? Invoke the built-in `visualize` or `whiteboard` Skill for validated interactive views and board patches.
 - 从外部 AI 工具（如 Claude Code、Codex）迁移过来时，把原有技能一键导入并在不同工作模式中按需启用
   - Install specialized testing or documentation workflows from the Skill Market and scope them only to the modes that need them
 
@@ -34,6 +34,10 @@ Turn domain know-how, team conventions, debugging playbooks, and helper scripts 
   - Explore, search, and refresh community workflows in the Skill Market
   - 说明：按关键词查找现成的开发、写作、设计与自动化工作流，点击即可预览技能详情与使用说明。
   - Why & how: Search by keyword to discover ready-made coding, writing, design, and automation workflows before installing.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 配置技能市场源
+  - Configure Skill marketplace sources
+  - 说明：在「资源库 → 技能 → 市场 → 市场源」添加、编辑、停用或删除 skills.sh 兼容源和 SkillHub 源。每个源可单独设置地址和令牌。
+  - Why & how: In Library → Skills → Market → Marketplace sources, add, edit, disable or remove skills.sh-compatible and SkillHub sources. Each source has its own URL and optional token.
 - **智能体可直接控制 / Direct Agent control** · 将市场中的 Skill 一键安装到个人全局或当前项目
   - Install a Marketplace Skill to your user profile or active project
   - 说明：通用效率技能装到「用户级」所有项目都能用；团队协作规范装到「项目级」方便随 Git 提交共享。
@@ -65,16 +69,16 @@ Turn domain know-how, team conventions, debugging playbooks, and helper scripts 
 
 ## 怎么用 / How to use it
 
-1. 在左侧边栏点击「首页」滑到「技能」区域点击「已安装技能」或「搜索更多技能」（或按 ⌘K / Ctrl+K 搜索「打开技能」），在「已安装技能」与「技能市场」页签间切换
-   From Home, click Installed Skills or Find More Skills (or press ⌘K / Ctrl+K → Open skills) to switch between the Installed Skills and Marketplace tabs
-2. 从市场搜索并下载喜欢的 Skill（可选安装到个人全局或当前项目），或点击「添加技能」选择本地包含 SKILL.md 的目录
-   Download a Skill from the Market to user or project scope, or click Add Skill to validate and link a local SKILL.md folder
-3. 按需开启/停用单个 Skill，或在「智能体」管理页按模式配置可见的技能组
-   Toggle individual Skills on or off globally, or customize per-mode Skill selection in Agents
-4. 在会话中直接描述任务让 AI 自动匹配加载，或输入 $技能名（以及 @ → 技能）显式指定按该技能执行
-   Describe your task naturally so the agent loads matching Skills on demand, or type $skill-name (or @ → Skills) in chat to invoke one explicitly
+1. 在左侧导航栏打开「资源库 → 技能」（或从「首页 → 技能」进入，亦或按 ⌘K / Ctrl+K 搜索「打开技能」），在「已安装技能」与「技能市场」间切换
+   Open Library → Skills in the left sidebar (or Home → Skills, or ⌘K / Ctrl+K → Open skills) to switch between Installed and Marketplace
+2. 在市场搜索安装 Skill（可选个人全局或当前项目），如需对接团队私有源可在市场设置中添加自定义市场源并绑定凭据，或导入本地含 `SKILL.md` 的文件夹
+   Install Skills to your user profile or active project, optionally add custom marketplace sources with per-source credentials, or import a local `SKILL.md` folder
+3. 按需开启/停用单个 Skill，或在「资源库 → 智能体」中按模式分配可见技能组
+   Enable or disable Skills globally, or assign Skill groups per Agent mode under Library → Agents
+4. 在会话中直接描述任务让 AI 按需加载，或输入 `$技能名`（以及 `@ → 技能`）显式指定按该技能执行
+   Describe your goal so the agent loads matching Skills automatically, or call one explicitly with `$skill-name` or `@`
 
-入口 / Entry: 左侧边栏「首页」→ 已安装技能 / 搜索更多技能，或按 ⌘K / Ctrl+K → 打开技能（项目级技能也可在项目旁「项目资源」管理） / Home → Installed Skills / Find More Skills, or press ⌘K / Ctrl+K → Open skills (project-scoped Skills also live in Project Resources) (`⌘K / Ctrl+K`)
+入口 / Entry: 左侧导航栏「资源库 → 技能」或「首页 → 技能」（也可按 ⌘K / Ctrl+K 搜索「打开技能」；项目级技能亦可在「项目资源」管理） / Left Sidebar → Library → Skills or Home → Skills (or press ⌘K / Ctrl+K for Open skills; project-scoped Skills also live in Project Resources) (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -95,8 +99,8 @@ Turn domain know-how, team conventions, debugging playbooks, and helper scripts 
 
 ## 可以直接对智能体说 / Try saying
 
-- “用 openbitfun-skin-designer 技能参考这张图片帮我设计一套深色视觉皮肤”
-  - “Use the openbitfun-skin-designer Skill to create a dark visual skin inspired by this image”
+- “帮我打开技能市场，搜一下代码审查和文档生成相关的 Skill”
+  - “Open the Skill Market and search for code review and documentation Skills”
 - “看看当前项目有哪些可用的 Skills，按发版检查技能帮我过一遍改动”
   - “Check which Skills are available in this project and run our release-checklist workflow”
 - “打开技能管理页面，我想去技能市场逛逛”
@@ -108,8 +112,8 @@ Turn domain know-how, team conventions, debugging playbooks, and helper scripts 
   - Project overrides user scope: when a project defines a Skill with the same name as a user-level Skill, the project version wins automatically and the UI marks the shadowed entry clearly.
 - 装得多也不费 Token：平时对话上下文只携带可见技能的简短名称与描述，只有真正调用某个 Skill 时才会按需读取完整指南与脚本。
   - Token-friendly by design: idle Skills only expose compact metadata—full SKILL.md instructions load on demand when a task actually uses them.
-- 固定到侧边栏：经常开关或调试自写 Skill 的话，可在「设置 → 应用与界面 → 外观 → 左侧导航栏」把「技能」固定到主导航。
-  - Pin to sidebar: if you author or switch Skills often, pin Skills or Discover skills in Settings → Application & Interface → Appearance → Left sidebar.
+- 固定到侧边栏与自定义源：经常开关或调试自写 Skill 时，可在「设置 → 偏好设置 → 外观 → 左侧导航栏」把「技能」固定到主导航；团队私有技能库可在技能市场源设置中绑定独立凭据。
+  - Pin & custom sources: pin Skills in Settings → Preferences → Appearance → Left sidebar for one-click access, and configure private team registries with per-source credentials in Skill Marketplace source settings.
 
 关联条目 / Related: `feature.agents`, `feature.projects`, `feature.ecosystem-compatibility`, `setting.application.appearance`
 

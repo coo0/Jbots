@@ -45,6 +45,27 @@ test("selecting part of a message quotes just that text and keeps the main draft
   expect(app.shows("side-question-answer")).toBe(false);
 });
 
+test("the quote toolbar follows selected text when the conversation column moves or resizes", async () => {
+  const app = await open("./fixtures/composerApp.tsx", desktop);
+  await openSession(app, "NSH skeleton");
+  const reply = "Planned, then edited.";
+  await app.waitFor(reply);
+  await app.drag(reply, { x: 35 - app.layout(reply)!.width / 2 });
+  await app.waitFor("Quote");
+  const offset = app.layout("Quote")!.x - app.layout(reply)!.x;
+  for (const width of [1150, 1600]) {
+    const previousX = app.layout(reply)!.x;
+    await app.setViewport(width, desktop.height);
+    await app.waitUntil(() => {
+      const message = app.layout(reply);
+      const toolbar = app.layout("Quote");
+      return !!message && !!toolbar && message.x !== previousX && Math.abs(toolbar.x - message.x - offset) < 1;
+    });
+  }
+  await app.press("Quote");
+  expect(composerValue(app)?.startsWith("> ")).toBe(true);
+});
+
 test("the saved preference controls the toolbar on user text, including a synced change", async () => {
   const backend = createBackend({ configs: { "app.flow_chat.auto_show_selection_toolbar": false } });
   const app = await open("../App.tsx", { ...desktop, host: { handlers: backend.handlers } });

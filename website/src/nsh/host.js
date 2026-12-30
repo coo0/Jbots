@@ -73,7 +73,11 @@ export function createHost(player) {
           document.documentElement.dataset.colorScheme = args.scheme === "dark" ? "dark" : "light";
           document.documentElement.style.colorScheme = args.scheme === "dark" ? "dark" : "light";
           const themeColor = getComputedStyle(document.documentElement).getPropertyValue("--openbitfun-color-surface-canvas").trim();
-          if (themeColor) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor);
+          if (themeColor) {
+            for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+              meta.setAttribute("content", themeColor);
+            }
+          }
           if (typeof args.title === "string") document.title = args.title;
           save("localStorage", languageKey, args.language);
           save("localStorage", themeKey, args.theme);

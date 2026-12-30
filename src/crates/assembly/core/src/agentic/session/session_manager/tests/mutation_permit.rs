@@ -144,6 +144,7 @@ async fn compression_update_waits_for_the_same_session_mutation_permit() {
                 CompressionState {
                     last_compression_at: None,
                     compression_count: 1,
+                    omit_replayed_uploads: false,
                 },
             )
             .await

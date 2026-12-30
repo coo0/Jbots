@@ -4,7 +4,8 @@
 // turn settlement on its new pane.
 
 import { expect, open, test } from "nsh/test";
-import { createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession } from "./support";
+import { resolveSubagentAvatarId, resolveSubagentName } from "../src/subagentIdentity";
+import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 const PRIMARY = "id:primary-session-pane";
@@ -72,7 +73,7 @@ function withTurns(backend: ReturnType<typeof createBackend>, turnsBySession: Re
   };
 }
 
-test("cross-device fleet swap preserves both loaded transcripts and keeps live streaming uninterrupted", async () => {
+async function openFleetSplit() {
   const backend = createBackend();
   const turnsBySession: Record<string, unknown[]> = {
     "s-a1": [
@@ -126,6 +127,34 @@ test("cross-device fleet swap preserves both loaded transcripts and keeps live s
     app.host.send("openbitfun.obpFrames", [
       JSON.stringify({ jsonrpc: "2.0", method: "event", params: { seq: seq++, origin, event, payload } }),
     ]);
+  return { app, host, emit, turnsBySession };
+}
+
+test("typing and Escape target only the active peer session while both panes are running", async () => {
+  const { app, host, emit } = await openFleetSplit();
+  await emit("dev-a", "agentic://dialog-turn-started", { sessionId: "s-a1", turnId: "turn-a2" });
+  await emit("dev-b", "agentic://dialog-turn-started", { sessionId: "s-b1", turnId: "turn-b2" });
+  await app.waitFor(`${PRIMARY} >> label:Stop`);
+  await app.waitFor("secondary-stop-turn");
+  expect(app.accessibility("secondary-pane-focus")?.selected).toBe(true);
+
+  await app.keyboard.press("b");
+  expect(composerValue(app, "secondary-composer")).toBe("b");
+  expect(composerValue(app)).toBe("");
+
+  const stops = () => host.fleetCalls.filter(call => call.command === "stop_dialog_turn");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => stops().length > 0);
+  expect(stops()).toEqual([{
+    target: "dev-b", command: "stop_dialog_turn",
+    args: { request: { sessionId: "s-b1", dialogTurnId: "turn-b2" } },
+  }]);
+  expect(composerValue(app, "secondary-composer")).toBe("b");
+  expect(app.shows(`${PRIMARY} >> label:Stop`)).toBe(true);
+});
+
+test("cross-device fleet swap preserves both loaded transcripts and keeps live streaming uninterrupted", async () => {
+  const { app, host, emit, turnsBySession } = await openFleetSplit();
 
   // Start a live streaming turn on Device B (currently in Pane 1).
   await emit("dev-b", "agentic://dialog-turn-started", {
@@ -419,6 +448,12 @@ test("agent tool cards open their child in the right pane on the parent's device
   await app.waitFor("permission-mode-ask");
   await app.keyboard.press("escape");
   await app.waitFor("label:subagent-card-followup >> text:GeneralPurpose");
+  // This older host only connects the launch's child id to the follow-up alias through lineage.
+  for (const call of ["spawn", "followup"]) {
+    const card = "label:subagent-card-" + call;
+    expect(app.shows(card + " >> text:" + resolveSubagentName("spawn"))).toBe(true);
+    expect(app.shows(card + " >> id:subagent-avatar-" + resolveSubagentAvatarId("spawn"))).toBe(true);
+  }
   await app.press("label:subagent-card-followup");
   await app.waitFor(`${SECONDARY} >> text:Spawned child transcript`);
   await app.waitFor("label:secondary-agent-picker >> text:GeneralPurpose");

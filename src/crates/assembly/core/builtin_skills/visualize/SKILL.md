@@ -5,9 +5,11 @@ description: "Show a visual or an interactive tool in the conversation. Use for 
 
 # Visual answers in FlowChat
 
+Reuse these instructions for follow-up requests while they remain visible. If the instructions have been removed or truncated by context compaction, load this skill again. Follow the current request when choosing the output format.
+
 ## Output contract
 
-Use the current artifact and reference formats in every new response. Write figures under `openbitfun://current-session/artifacts/visualizations/v2/`. Put an inline reference on its own line only as `visualize{"path":"openbitfun://current-session/artifacts/visualizations/v2/<slug>.html"}`. Do not use the legacy `visualizations/v1/` namespace, and do not emit a fenced `visualize{"path":...}` line. Existing v1 figures remain readable when a user asks to revise or reuse one, but new writes and new references must use v2.
+Use the current artifact and reference formats in every new response. Write figures under the session-relative path `artifacts/visualizations/v2/<slug>.html`. Put an inline reference on its own line as `visualize{"path":"artifacts/visualizations/v2/<slug>.html"}`. Do not construct internal runtime URLs or use the legacy `visualizations/v1/` namespace. Existing v1 figures remain readable when a user asks to revise or reuse one, but new writes and new references must use v2.
 
 Choose the format from what the reader needs to see or do:
 
@@ -17,7 +19,7 @@ Choose the format from what the reader needs to see or do:
   - `version: 2, kind: "tabs"` — illustrated introduction with flow `nodes` (built-in isometric icons or custom `drawing` SVG paths), selectable `variants`, editorial milestone `outline`, tables, progress indicators, and form controls.
   - `version: 2, kind: "calendar"` — day/week/month schedule with tone-coded events.
   - Standard chart configurations & specialist widgets (`bar`, `line`, `area`, `pie`, `scatter`, `stackedBar`, `stackedArea`, `heatmap`, `sankey`, `boxPlot`, `waterfall`, `funnel`, `histogram`, `sparkline`, `simulation`, `request-waterfall`, `flame-chart`, `stack-trace`). Simple charts render natively; advanced charts and traces render through the built-in offline renderer automatically.
-- **Native OpenUI figure (`kind: "openui-lang"`)**: default for custom interactive layouts, KPI strips, dashboards, timelines (`List(..., true)`), responsive card grids (`Grid(..., 240)`), forms, pickers, tables, maps, and custom `Svg` schematics. Desktop and mobile readers evaluate OpenUI directly into native NSH components with native theme, layout, and accessibility.
+- **Native OpenUI figure (`kind: "openui-lang"`)**: default for custom interactive layouts, KPI strips, dashboards, timelines (`List(..., true)`), responsive card grids (`Grid(..., 240)`), forms, pickers, tables, maps, and custom `Svg` schematics. Desktop and mobile readers evaluate OpenUI directly into native NSH components with native theme, layout, and accessibility. For diagrams, put shapes first in `Svg([shapes], "0 0 600 300")` and `G([shapes], "translate(10 10)")`. Use the positional signatures and example in `references/components.md`.
 - **Explicit WebView escape hatch**: use only for free-form content that needs a browser runtime — pendulums, particle/physics simulations, mini-games, complex `requestAnimationFrame` animations, interactive `<canvas>`, or custom DOM/SVG scripting. Emit a self-contained offline HTML fragment with `data-openbitfun-renderer="webview"` (or wrap it in OpenUI `HtmlView(...)`). Never use WebView as a fallback for standard UI.
 - **Fenced `mermaid`**: use only when the user explicitly asks for Mermaid or when a plain text diagram is the complete requested deliverable.
 - **Standalone webpage**: when explicitly requested, implement it in the workspace and link the entry file.
@@ -48,4 +50,4 @@ See `references/components.md` for full schemas and examples of:
 2. Interactive declarative figures v1/v2 (`layers`, illustrated `tabs`, `calendar`, `request-waterfall`, `flame-chart`, `stack-trace`, `simulation`, and standard chart configurations), and
 3. Explicit WebView escape hatch (`data-openbitfun-renderer="webview"` and `window.openai` APIs).
 
-Write the complete artifact with one `Write` payload whose first line is `+++` followed by its v2 URI (`+++ openbitfun://current-session/artifacts/visualizations/v2/<slug>.html`). Read the receipt; if publication fails, repair the same URI before replying. FlowChat attaches the published figure automatically.
+Write the complete artifact with one `Write` payload whose first line is `+++` followed by its session-relative v2 path (`+++ artifacts/visualizations/v2/<slug>.html`). Read the receipt; if publication fails, repair the same path before replying. FlowChat attaches the published figure automatically.

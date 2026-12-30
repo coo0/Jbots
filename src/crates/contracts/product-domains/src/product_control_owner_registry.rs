@@ -861,6 +861,7 @@ pub fn owner_definitions() -> Vec<ProductControlOwnerDefinition> {
             Execute,
             json!({"type": "object", "properties": {
                 "package": {"type": "string", "minLength": 1, "maxLength": 512},
+                "sourceId": {"type": "string", "minLength": 1, "description": "Source ID returned with the chosen marketplace result."},
                 "level": {"type": "string", "enum": ["user", "project"]},
                 "workspaceId": {"type": "string", "minLength": 1, "maxLength": 256},
                 "workspacePath": {"type": "string", "minLength": 1, "maxLength": 4096}

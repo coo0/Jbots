@@ -11,7 +11,7 @@ TARGET="$1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TEST_ROOT="$(mktemp -d)"
-# install_bundle uses pwd -P. Match its mv source even when /var is a symlink.
+# install.sh resolves the physical directory, including /var -> /private/var.
 TEST_ROOT="$(cd "$TEST_ROOT" && pwd -P)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
@@ -21,6 +21,15 @@ export CARGO_HOME="${CARGO_HOME:-${ORIGINAL_HOME}/.cargo}"
 export HOME="${TEST_ROOT}/home"
 export OPENBITFUN_CLI_BIN_DIR="${TEST_ROOT}/bin"
 export CARGO_BUILD_TARGET="$TARGET"
+export OPENBITFUN_CLI_REMOTE_DESKTOP="${OPENBITFUN_CLI_REMOTE_DESKTOP:-1}"
+if [ "$OPENBITFUN_CLI_REMOTE_DESKTOP" = 0 ]; then
+  # package-unix.sh also picks up a sidecar restored from the build cache.
+  release="$REPO_ROOT/target/$TARGET/release"
+  if [ -f "$release/openbitfun-rustdesk" ] || [ -f "$release/rustdesk/openbitfun-rustdesk" ]; then
+    echo 'Unexpected remote desktop sidecar in the release directory' >&2
+    exit 1
+  fi
+fi
 mkdir -p "$HOME"
 
 hash_file() {
@@ -36,6 +45,13 @@ bash "${REPO_ROOT}/src/apps/cli/install.sh"
 
 "${OPENBITFUN_CLI_BIN_DIR}/openbitfun" --version >/dev/null
 [ -f "${OPENBITFUN_CLI_BIN_DIR}/resources/ext-host/extension-host.js" ]
+verify_media() {
+  if [ -d "${OPENBITFUN_CLI_BIN_DIR}/resources/openbitfun-rustdesk" ]; then
+    [ -x "${OPENBITFUN_CLI_BIN_DIR}/resources/openbitfun-rustdesk/openbitfun-rustdesk" ]
+    node "$SCRIPT_DIR/stage-remote-desktop.mjs" --verify "${OPENBITFUN_CLI_BIN_DIR}/resources/openbitfun-rustdesk" --probe
+  fi
+}
+verify_media
 
 for rc_file in "$HOME/.bashrc" "$HOME/.zshrc"; do
   [ "$(grep -Fc '# >>> OpenBitFun CLI PATH (managed by src/apps/cli/install.sh) >>>' "$rc_file")" -eq 1 ]
@@ -64,3 +80,4 @@ if PATH="${SHIM_DIR}:$PATH" \
 fi
 
 [ "$(hash_file "${OPENBITFUN_CLI_BIN_DIR}/openbitfun")" = "$PRIMARY_HASH" ]
+verify_media

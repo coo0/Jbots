@@ -179,6 +179,22 @@ pub async fn handle_anthropic_stream(
                 }
                 if let Some(message_usage) = message_start.message.usage {
                     usage.update(&message_usage);
+                    if !usage.is_empty() {
+                        // Emit initial prompt/cache usage right away so mid-stream
+                        // cancellation or error still preserves billed input/cache
+                        // metrics from `message_start`.
+                        emit_normalized_response(
+                            &mut inline_think_parser,
+                            &mut timeout_controller,
+                            &tx_event,
+                            &mut stats,
+                            UnifiedResponse {
+                                response_model: response_model.clone(),
+                                usage: Some(usage.clone().into()),
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
             }
             "content_block_start" => {

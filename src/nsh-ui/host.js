@@ -1900,12 +1900,29 @@ const DEV_FIXTURES = {
     DEV_SESSION_TURNS[sessionId] = [];
     return created;
   },
-  save_session_metadata: args => {
-    const req = payloadOf(args);
-    const id = req.session_id || req.sessionId;
-    const found = devSessions.find(s => s.sessionId === id);
-    if (found && typeof req.session_name === "string") found.sessionName = req.session_name;
-    return null;
+  update_session_title: args => {
+    const { sessionId, title } = payloadOf(args);
+    const found = devSessions.find(s => s.sessionId === sessionId);
+    if (!found) throw new Error(`Session not found: ${sessionId}`);
+    found.sessionName = title.trim();
+    return found.sessionName;
+  },
+  list_device_archived_sessions: args => {
+    const { filter_workspace_id: workspace, query } = payloadOf(args);
+    const term = (query || "").trim().toLowerCase();
+    const workspaces = devWorkspaces.map(w => ({ workspaceId: w.id, name: w.name, location: w.rootPath }));
+    const sessions = devSessions.filter(row => {
+      if ((row.persistedStatus || row.status) !== "archived" || (workspace && row.workspaceId !== workspace)) return false;
+      const project = workspaces.find(item => item.workspaceId === row.workspaceId);
+      return [row.sessionName, row.sessionId, project?.name].some(text => text?.toLowerCase().includes(term));
+    });
+    return { workspaces, sessions, errors: [] };
+  },
+  delete_all_archived_sessions: args => {
+    const workspace = payloadOf(args).workspace_id;
+    const before = devSessions.length;
+    devSessions = devSessions.filter(row => row.workspaceId !== workspace || (row.persistedStatus || row.status) !== "archived");
+    return before - devSessions.length;
   },
   archive_session: args => {
     const req = payloadOf(args);
@@ -1917,14 +1934,14 @@ const DEV_FIXTURES = {
   unarchive_session: args => {
     const req = payloadOf(args);
     const id = req.session_id || req.sessionId;
-    const found = devSessions.find(s => s.sessionId === id);
+    const found = devSessions.find(s => s.sessionId === id && (!req.workspace_id || req.workspace_id === s.workspaceId));
     if (found) found.persistedStatus = "active";
     return null;
   },
   delete_persisted_session: args => {
     const req = payloadOf(args);
     const id = req.session_id || req.sessionId;
-    devSessions = devSessions.filter(s => s.sessionId !== id);
+    devSessions = devSessions.filter(s => s.sessionId !== id || (req.workspace_id && s.workspaceId !== req.workspace_id));
     return null;
   },
   fork_session: args => {
@@ -4514,9 +4531,6 @@ Object.assign(DEV_FIXTURES, {
 //   host.call("openbitfun.controller.close", { id, code, reason })
 //   player event "openbitfun.controller.socket"             -> { id, type: open|message|close, ... }
 
-const CONTROLLER_DB = "openbitfun-controller";
-const CONTROLLER_STORE = "keys";
-const CONTROLLER_KEY_ID = "device";
 const E2E_MAGIC = "OBPE2E1\n";
 const E2E_FINGERPRINT_PREFIX = "obp-e2e-v1:";
 const E2E_KEYS_INFO = "obp-e2e-v1 keys";
@@ -4586,73 +4600,147 @@ function controllerSubtle() {
   return subtle;
 }
 
-function openControllerDb() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(CONTROLLER_DB, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(CONTROLLER_STORE);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("IndexedDB is unavailable"));
-  });
+// BEGIN shared controller key storage
+function controllerKeyProtection(record) {
+  return {
+    name: "AES-GCM",
+    iv: record.iv,
+    additionalData: new TextEncoder().encode(JSON.stringify(["device-wrapped-v1", record.deviceId, record.publicKey])),
+  };
 }
 
-async function controllerDbRun(mode, run) {
-  const db = await openControllerDb();
-  try {
-    return await new Promise((resolve, reject) => {
-      const transaction = db.transaction(CONTROLLER_STORE, mode);
-      const request = run(transaction.objectStore(CONTROLLER_STORE));
-      transaction.oncomplete = () => resolve(request ? request.result : undefined);
-      transaction.onerror = () => reject(transaction.error || new Error("IndexedDB transaction failed"));
-      transaction.onabort = () => reject(transaction.error || new Error("IndexedDB transaction aborted"));
+async function restoreControllerKey(subtle, record) {
+  if (!record?.deviceId || !record.publicKey || record.wrappingKey?.extractable !== false) throw new Error("This browser could not store its device key.");
+  const privateKey = await subtle.unwrapKey(
+    "pkcs8", record.wrapped, record.wrappingKey, controllerKeyProtection(record), { name: "X25519" }, false, ["deriveBits"],
+  );
+  return { deviceId: record.deviceId, publicKey: record.publicKey, createdAt: record.createdAt, privateKey, wrapped: true };
+}
+// END shared controller key reader
+
+// Shared with the sign-in launcher by build-web-controller.mjs. Keep this
+// factory self-contained: NSH ships host.js verbatim, without module imports.
+export function createControllerKeyStore(scope, unsupported) {
+  const database = "openbitfun-controller";
+  const storeName = "keys";
+  const nativeId = "device";
+  const wrappedId = "device-wrapped-v1";
+  const x25519 = { name: "X25519" };
+  const storageFailure = () => unsupported("This browser could not store its device key.");
+  let pending = null;
+
+  async function run(mode, operation) {
+    const db = await new Promise((resolve, reject) => {
+      const request = scope.indexedDB.open(database, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
     });
-  } finally {
-    db.close();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, mode);
+        const request = operation(tx.objectStore(storeName));
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error || storageFailure());
+      });
+    } finally {
+      db.close();
+    }
   }
-}
 
-let controllerKeyPromise = null;
+  const read = id => run("readonly", store => store.get(id));
 
-/** This browser's device key: created once, kept non-extractable in IndexedDB. */
-function controllerDeviceKey() {
-  if (!controllerKeyPromise) {
-    controllerKeyPromise = (async () => {
-      const subtle = controllerSubtle();
-      const stored = await controllerDbRun("readonly", store => store.get(CONTROLLER_KEY_ID));
-      if (stored && stored.privateKey && stored.publicKey && stored.deviceId) return stored;
-      let pair;
-      try {
-        pair = await subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]);
-      } catch {
-        throw new Error("controller_unsupported: this browser has no X25519 key support; update it");
-      }
-      const id = new Uint8Array(16);
-      crypto.getRandomValues(id);
-      const record = {
-        deviceId: `web-${Array.from(id, byte => byte.toString(16).padStart(2, "0")).join("")}`,
-        privateKey: pair.privateKey,
-        publicKey: bytesToBase64(new Uint8Array(await subtle.exportKey("raw", pair.publicKey))),
+  // An add may race another tab. Never replace a winner, even on recovery.
+  async function insert(id, value) {
+    try {
+      await run("readwrite", store => store.add(value, id));
+    } catch (error) {
+      if (error.name === "DataCloneError" && id === nativeId) return null;
+      if (error.name !== "ConstraintError") throw error;
+    }
+    return read(id);
+  }
+
+  function identity(pair) {
+    return scope.crypto.subtle.exportKey("raw", pair.publicKey).then(raw => {
+      const id = scope.crypto.getRandomValues(new Uint8Array(16));
+      return {
+        deviceId: `web-${Array.from(id, b => b.toString(16).padStart(2, "0")).join("")}`,
+        publicKey: scope.btoa(String.fromCharCode(...new Uint8Array(raw))),
         createdAt: Date.now(),
       };
-      try {
-        // `add` refuses when another tab stored its key first; that one wins.
-        await controllerDbRun("readwrite", store => store.add(record, CONTROLLER_KEY_ID));
-        return record;
-      } catch {
-        const winner = await controllerDbRun("readonly", store => store.get(CONTROLLER_KEY_ID));
-        if (winner && winner.privateKey) return winner;
-        throw new Error("controller_unsupported: this browser could not store its device key");
-      }
-    })();
-    controllerKeyPromise.catch(() => {
-      controllerKeyPromise = null;
     });
   }
-  return controllerKeyPromise;
+
+  async function createWrapped() {
+    // WebKit 312279: successful writes of X25519 CryptoKeys can read back
+    // as null. Wrap once inside WebCrypto. Only a non-extractable AES key
+    // and ciphertext reach disk. Always re-open the committed record.
+    const subtle = scope.crypto.subtle;
+    const wrappingKey = await subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["wrapKey", "unwrapKey"]);
+    const pair = await subtle.generateKey(x25519, true, ["deriveBits"]);
+    const record = { ...await identity(pair), wrappingKey, iv: scope.crypto.getRandomValues(new Uint8Array(12)) };
+    record.wrapped = await subtle.wrapKey("pkcs8", pair.privateKey, wrappingKey, controllerKeyProtection(record));
+    return restoreControllerKey(subtle, await insert(wrappedId, record));
+  }
+
+  async function load(create) {
+    const saved = await read(wrappedId);
+    if (saved !== undefined) return restoreControllerKey(scope.crypto.subtle, saved);
+    let key = await read(nativeId);
+    if (key === undefined && create) {
+      let pair;
+      try {
+        pair = await scope.crypto.subtle.generateKey(x25519, false, ["deriveBits"]);
+      } catch {
+        throw unsupported("This browser has no X25519 key support; update it.");
+      }
+      key = await insert(nativeId, { ...await identity(pair), privateKey: pair.privateKey });
+    }
+    if (key == null) return create ? createWrapped() : null;
+    if (!key.deviceId || !key.publicKey || key.privateKey?.type !== "private" ||
+        key.privateKey.extractable !== false || key.privateKey.algorithm?.name !== "X25519") throw storageFailure();
+    return key;
+  }
+
+  return {
+    get() {
+      if (!pending) {
+        pending = load(true);
+        const current = pending;
+        current.catch(() => { if (pending === current) pending = null; });
+      }
+      return pending;
+    },
+    async existing() {
+      // Another tab may have signed out or enrolled a different key.
+      const previous = pending;
+      const key = await load(false);
+      if (pending === previous) pending = key ? Promise.resolve(key) : null;
+      return key;
+    },
+    async forget() {
+      const current = pending;
+      pending = null;
+      if (current) await current.catch(() => {});
+      await run("readwrite", store => {
+        store.delete(wrappedId);
+        return store.delete(nativeId);
+      });
+    },
+  };
+}
+// END shared controller key storage
+
+const controllerKeys = createControllerKeyStore(globalThis, message => new Error(`controller_unsupported: ${message}`));
+
+function controllerDeviceKey() {
+  controllerSubtle();
+  return controllerKeys.get();
 }
 
 async function forgetControllerKey() {
-  controllerKeyPromise = null;
-  await controllerDbRun("readwrite", store => store.delete(CONTROLLER_KEY_ID));
+  await controllerKeys.forget();
 }
 
 async function hmacSha256(subtle, key, message) {
@@ -4839,8 +4927,7 @@ function failBundlePage(page, reason, file) {
 /**
  * Hands the NSH runtime a realm iframe the UI loader controls (device UI pages only).
  *
- * The coupling, in one place: NSH 0.6.1, `browser.<hash>/runtime.js`,
- * `createBrowserHost().run()` makes its app realm with
+ * In NSH's `browser.<hash>/runtime.js`, `createBrowserHost().run()` makes its app realm with
  * `document.createElement("iframe")`, appends it with
  * `(document.body ?? document.documentElement).append(frame)`, then reads
  * `frame.contentWindow.document` at once and loads `bootstrap.js` into it.
@@ -5095,7 +5182,11 @@ function launchUiBundle(args) {
   } catch {
     throw new Error("controller_unsupported: this browser cannot hand the device over to its interface (sessionStorage is off)");
   }
-  const target = new URL(`b/${bundleId}/index.html`, launcherUrl());
+  // Keep the loader's compatibility entry when applying a bundle update.
+  const controllerPage = location.pathname.endsWith("/.obf-controller.html");
+  const entry = controllerPage ? ".obf-controller.html" : "index.html";
+  const target = new URL(`b/${bundleId}/${entry}`, launcherUrl());
+  if (controllerPage && new URLSearchParams(location.search).get("wrapped") === "1") target.searchParams.set("wrapped", "1");
   target.hash = `device=${encodeURIComponent(deviceId)}`;
   // The launcher steps aside: Back from the device's UI leaves OpenBitFun.
   location.replace(target.href);

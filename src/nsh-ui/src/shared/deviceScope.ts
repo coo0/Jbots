@@ -6,6 +6,7 @@
 import { entryDeviceId, fleetActive, windowShellId } from "../bridge";
 import { controllerPort } from "../controller/controllerPort";
 import { fleetDeviceById } from "../fleetStore";
+import { tr } from "../i18n";
 import { deviceContext } from "../state";
 
 /**
@@ -35,6 +36,32 @@ export function isDesktopLocalShell(): boolean {
   if (controllerPort() !== null) return false;
   const shellId = windowShellId();
   return shellId === "nsh-desktop" || shellId === "host-page";
+}
+
+/**
+ * Whether to call a device "this device". The host flags its own row
+ * (`isClientDevice`) for every viewer, but only its native desktop window runs
+ * on that machine: in a browser or on a phone the row is just another device.
+ */
+export function isViewerMachine(isClientDevice: boolean): boolean {
+  return isClientDevice && isDesktopLocalShell();
+}
+
+/** Stands in for the name of the connected host while none is known. */
+export function unnamedHostLabel(): string {
+  return tr(isDesktopLocalShell() ? "device.thisDevice" : "device.connectedDevice");
+}
+
+/** {@link unnamedHostLabel} inside a sentence. */
+export function unnamedHostInline(): string {
+  return tr(isDesktopLocalShell() ? "cards.thisDevice" : "device.connectedDeviceInline");
+}
+
+/** Name the runtime whose directories are being shown to another client. */
+export function deviceSubtitle(deviceId: string): string | undefined {
+  if (isDeviceOnThisMachine(deviceId)) return undefined;
+  const device = fleetActive() ? fleetDeviceById(deviceId)?.name : undefined;
+  return tr("ssh.deviceWorkspaceSubtitle", { device: device || tr("device.connectedDeviceInline") });
 }
 
 /** Stable device-scope prefix for per-device store caches and watch keys. */

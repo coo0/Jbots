@@ -26,7 +26,7 @@ export interface WorkspaceRecord {
   connectionName?: string;
   sshHost?: string;
   iconGlyph?: string;
-  identity?: { avatar?: string | null } | null;
+  identity?: { name?: string | null; avatar?: string | null } | null;
   directoryUnavailable?: boolean;
   lastAccessed?: number;
 }
@@ -150,6 +150,7 @@ export const getOpenedWorkspaces = () => invokeCommand<WorkspaceRecord[]>("get_o
  * nothing opened (`none`, with the recent workspace to reopen).
  */
 export interface WorkspaceNavigatorView {
+  supportsWorkspaceSort?: boolean;
   opened: WorkspaceRecord[];
   recent: WorkspaceRecord[];
   selectedId: string | null;
@@ -157,8 +158,11 @@ export interface WorkspaceNavigatorView {
   reopenCandidateId?: string;
 }
 
-export const getWorkspaceNavigator = (selectedId: string | null) =>
-  invokeCommand<WorkspaceNavigatorView>("get_workspace_navigator", selectedId ? { selectedId } : {});
+export const getWorkspaceNavigator = (selectedId: string | null, workspaceSort: import("./fleetStore").WorkspaceSort) =>
+  invokeCommand<WorkspaceNavigatorView>("get_workspace_navigator", {
+    ...(selectedId ? { selectedId } : {}),
+    ...(workspaceSort === "recent" ? {} : { workspaceSort }),
+  });
 
 export const openWorkspace = (rootPath: string, route?: InvokeCommandOptions) =>
   invokeCommand<WorkspaceRecord>("open_workspace", { path: rootPath }, route);
@@ -254,6 +258,7 @@ export interface TranscriptToolView {
   detailOmitted?: boolean;
   /** Lines an edit or write changes, counted by the host when `input` is a preview. */
   diffStats?: { added: number; removed: number };
+  snapshotPath?: string;
   durationMs?: number;
   startMs?: number;
   plan?: { file_path?: string; filePath?: string; name: string; overview?: string };
@@ -275,6 +280,8 @@ export interface TranscriptTurnFileChange {
   /** `create`, `modify`, `delete`, or `rename`. */
   changeKind: string;
   operationId?: string;
+  firstOperationId?: string;
+  statsUnavailable?: boolean;
 }
 
 export interface TranscriptPublishedFigure {
@@ -445,8 +452,10 @@ export const getSessionLineage = (
 
 export interface OperationDiffResult {
   filePath: string;
-  originalContent: string;
-  modifiedContent: string;
+  /** Hosts supporting recorded ranges send a bounded-context patch on demand. */
+  patch?: string;
+  originalContent?: string;
+  modifiedContent?: string;
   anchorLine?: number;
 }
 
@@ -454,16 +463,18 @@ export const getOperationDiff = (params: {
   sessionId: string;
   filePath: string;
   operationId?: string;
+  firstOperationId?: string;
   workspaceId?: string;
   workspacePath?: string;
-}) =>
+}, options?: InvokeCommandOptions) =>
   invokeCommand<OperationDiffResult>("get_operation_diff", {
     sessionId: params.sessionId,
     filePath: params.filePath,
     ...(params.operationId ? { operationId: params.operationId } : {}),
+    ...(params.firstOperationId ? { firstOperationId: params.firstOperationId } : {}),
     ...(params.workspaceId ? { workspace_id: params.workspaceId } : {}),
     ...(params.workspacePath ? { workspace_path: params.workspacePath } : {}),
-  });
+  }, options);
 
 export const getConfigs = (paths: string[]) => invokeCommand<Record<string, unknown>>("get_configs", { paths });
 
@@ -584,6 +595,12 @@ export const deleteWorkspaceDirectory = (workspaceId: string, path: string, recu
 export const renameWorkspaceFile = (workspaceId: string, oldPath: string, newPath: string, route?: InvokeCommandOptions) =>
   invokeCommand<unknown>("rename_file", { workspaceId, oldPath, newPath }, route);
 
+export interface PasteFilesResult {
+  successCount: number;
+  failedFiles: Array<{ path: string; error: string }>;
+  directoryCount?: number;
+}
+
 /** A native clipboard intent always enters through the captured controller. */
 export function pasteWorkspaceFiles(
   connection: ReturnType<typeof backendConnection>,
@@ -592,12 +609,45 @@ export function pasteWorkspaceFiles(
   targetDirectory: string,
   destination: { transfer: boolean; targetDeviceId?: string; transferId?: string },
 ) {
-  return invokeDesktopPaste<{ successCount: number; failedFiles: Array<{ path: string; error: string }> }>(
+  return invokeDesktopPaste<PasteFilesResult>(
     connection,
     destination.transfer ? "paste_controller_files" : "paste_files",
     destination.transfer
       ? { workspaceId, sourcePaths, targetDirectory, targetDeviceId: destination.targetDeviceId, transferId: destination.transferId }
       : { workspaceId, sourcePaths, targetDirectory, isCut: false, controllerLocal: false },
+  );
+}
+
+/**
+ * Pastes workspace files/folders on the target workspace owner. When `sourceDeviceId`
+ * belongs to another fleet device, the target runtime streams the source files and nested
+ * directories directly from that peer over EasyTier Link in a single hop.
+ */
+export function pasteFleetWorkspaceFiles(
+  workspaceId: string,
+  sourcePaths: string[],
+  targetDirectory: string,
+  options: {
+    sourceDeviceId?: string;
+    sourceWorkspaceId?: string;
+    transferId?: string;
+    isCut?: boolean;
+  },
+  route?: InvokeCommandOptions,
+) {
+  return invokeCommand<PasteFilesResult>(
+    "paste_files",
+    {
+      workspaceId,
+      sourcePaths,
+      targetDirectory,
+      isCut: Boolean(options.isCut),
+      controllerLocal: false,
+      ...(options.sourceDeviceId ? { sourceDeviceId: options.sourceDeviceId } : {}),
+      ...(options.sourceWorkspaceId ? { sourceWorkspaceId: options.sourceWorkspaceId } : {}),
+      ...(options.transferId ? { transferId: options.transferId } : {}),
+    },
+    route,
   );
 }
 
@@ -662,6 +712,7 @@ export const searchWorkspaceFiles = (
   pattern: string,
   options: {
     searchContent?: boolean;
+    searchId?: string;
     caseSensitive?: boolean;
     useRegex?: boolean;
     wholeWord?: boolean;
@@ -673,7 +724,7 @@ export const searchWorkspaceFiles = (
     workspaceId,
     pattern,
     searchContent: options.searchContent === true,
-    searchId: `nsh-files-${Date.now()}`,
+    searchId: options.searchId ?? `nsh-files-${Date.now()}`,
     caseSensitive: options.caseSensitive === true,
     useRegex: options.useRegex === true,
     wholeWord: options.wholeWord === true,
@@ -683,7 +734,7 @@ export const searchWorkspaceFiles = (
 
 export const readFileContent = (workspaceId: string, filePath: string, encoding?: string, route?: InvokeCommandOptions) =>
   invokeCommand<string>("read_file_content", {
-    workspaceId,
+    ...(workspaceId ? { workspaceId } : {}),
     filePath,
     ...(encoding ? { encoding } : {}),
   }, route);
@@ -696,6 +747,7 @@ export interface GitFileStatus {
 }
 
 export interface GitStatus {
+  changed_file_count?: number;
   staged: GitFileStatus[];
   unstaged: GitFileStatus[];
   untracked: string[];
@@ -1041,6 +1093,23 @@ export const respondPermission = (request: {
 export const archiveSession = (sessionId: string, workspaceId: string, route?: InvokeCommandOptions) =>
   invokeCommand<unknown>("archive_session", { session_id: sessionId, workspace_id: workspaceId }, route);
 
+export interface ArchivedSession {
+  workspaceId: string;
+  sessionId: string;
+  sessionName: string;
+}
+
+export interface DeviceArchive {
+  workspaces: { workspaceId: string; name: string; location: string }[];
+  sessions: ArchivedSession[];
+  errors: string[];
+}
+
+export const listDeviceArchivedSessions = (workspace: string, query: string, route?: InvokeCommandOptions) =>
+  invokeCommand<DeviceArchive>("list_device_archived_sessions", {
+    filter_workspace_id: workspace || null, query,
+  }, route);
+
 export const unarchiveSession = (sessionId: string, workspaceId: string, route?: InvokeCommandOptions) =>
   invokeCommand<unknown>("unarchive_session", { session_id: sessionId, workspace_id: workspaceId }, route);
 
@@ -1061,41 +1130,6 @@ export const forkSession = (
     ...(options?.targetAgentType ? { target_agent_type: options.targetAgentType } : {}),
   }, route);
 
-/**
- * The whole `SessionMetadata` a `save_session_metadata` request carries, built
- * from the catalogue row with every field the host stored kept as it was (the
- * desktop sends its full record too). A row this surface only knows from an event
- * may lack required fields; those get neutral values, which the host never
- * writes because it merges only the named `fields`.
- */
-export function sessionMetadataForSave(
-  row: (SessionSummary & Record<string, unknown>) | null | undefined,
-  patch: { sessionId: string; sessionName: string; agentType?: string },
-): Record<string, unknown> {
-  const now = Date.now();
-  const source: Record<string, unknown> = { ...(row ?? {}) };
-  // Fields this surface adds while normalizing are not part of the host record.
-  delete source.persistedStatus;
-  delete source.lastUpdated;
-  const num = (value: unknown, fallback: number) =>
-    typeof value === "number" && Number.isFinite(value) ? value : fallback;
-  const status = source.status === "archived" || source.status === "completed" ? source.status : "active";
-  return {
-    ...source,
-    sessionId: patch.sessionId,
-    sessionName: patch.sessionName,
-    agentType:
-      typeof source.agentType === "string" && source.agentType ? source.agentType : patch.agentType ?? "Standard",
-    modelName: typeof source.modelName === "string" ? source.modelName : "",
-    createdAt: num(source.createdAt, now),
-    lastActiveAt: num(source.lastActiveAt, num(row?.lastUpdated, now)),
-    turnCount: num(source.turnCount, 0),
-    messageCount: num(source.messageCount, 0),
-    toolCallCount: num(source.toolCallCount, 0),
-    status,
-  };
-}
-
 /** `copy_session` answers `SessionLineageCopyResult` in camelCase. */
 export interface CopiedSession {
   sessionId?: string;
@@ -1107,20 +1141,6 @@ export interface CopiedSession {
 export const copySession = (sourceSessionId: string, workspaceId: string, route?: InvokeCommandOptions) =>
   invokeCommand<CopiedSession>("copy_session", {
     source_session_id: sourceSessionId,
-    workspace_id: workspaceId,
-  }, route);
-
-/**
- * Persists the display name; the host merges the fields it is told changed.
- * `metadata` must deserialize as a whole Rust `SessionMetadata` (agentType,
- * modelName, createdAt, lastActiveAt, turnCount, messageCount, toolCallCount and
- * status are required), even though only `fields` are merged — use
- * `sessionMetadataForSave` to build it from the catalogue row.
- */
-export const saveSessionName = (metadata: Record<string, unknown>, workspaceId: string, route?: InvokeCommandOptions) =>
-  invokeCommand<unknown>("save_session_metadata", {
-    metadata,
-    fields: ["sessionName"],
     workspace_id: workspaceId,
   }, route);
 

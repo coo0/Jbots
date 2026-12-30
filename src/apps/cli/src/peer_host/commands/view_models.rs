@@ -57,6 +57,21 @@ pub(crate) async fn get_workspace_navigator(
         .map(|info| info.id);
     let mut opened_infos = service.get_opened_workspaces().await;
     order_workspaces_for_navigator(&mut opened_infos, primary_assistant_id.as_deref());
+    let sort: openbitfun_product_domains::fleet::WorkspaceSort = request_value(args)
+        .get("workspaceSort")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    sort.apply(&mut opened_infos, |w| {
+        (
+            w.workspace_kind
+                == openbitfun_services_core::workspace_records::WorkspaceKind::Assistant,
+            &w.name,
+            Some(w.opened_at.timestamp_millis()),
+        )
+    });
     let opened: Vec<Value> = opened_infos.iter().map(workspace_info_to_json).collect();
     let recent: Vec<Value> = service
         .get_recent_workspaces()

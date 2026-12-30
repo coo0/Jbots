@@ -126,6 +126,8 @@ pub enum ProductCapabilityOpRequest {
     },
     InstallMarketSkill {
         package: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_id: Option<String>,
         #[serde(default)]
         level: Option<String>,
         #[serde(default)]
@@ -1304,10 +1306,8 @@ impl ProductCapabilityOpRequest {
                 workspace_id,
                 period,
                 ..
-            } => {
-                if workspace_id.trim().is_empty() || period.trim().is_empty() {
-                    return Err("clean-snapshot-storage requires workspaceId and period".into());
-                }
+            } if workspace_id.trim().is_empty() || period.trim().is_empty() => {
+                return Err("clean-snapshot-storage requires workspaceId and period".into());
             }
             _ => {}
         }

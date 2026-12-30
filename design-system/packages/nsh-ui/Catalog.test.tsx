@@ -65,6 +65,27 @@ test("modal stays centered when resized and dismisses on backdrop press", async 
   await app.waitFor(title, { state: "gone" });
 });
 
+test("control corners follow size and preserve split seams, explicit pills and circles", async () => {
+  const app = await open("ControlShapes.fixture.tsx", { width: 390, height: 820, platform: "ios", reducedMotion: true });
+  const corners = (selector: string) => app.viewStyle(selector)?.cornerRadii;
+  for (const selector of ["Save", "Touch", "id:search", "Find", "Modes", "Scope", "Files"]) {
+    expect(corners(selector)).toEqual([8, 8, 8, 8]);
+  }
+  for (const selector of ["Small", "One", "All", "Status"]) {
+    expect(corners(selector)).toEqual([6, 6, 6, 6]);
+  }
+  expect(corners("Count")).toEqual([4, 4, 4, 4]);
+  expect(corners("Compact")).toEqual([4, 4, 4, 4]);
+  expect(corners("Split")).toEqual([8, 0, 0, 8]);
+  expect(corners("Action")).toEqual([0, 8, 8, 0]);
+  for (const selector of ["Explicit", "Legacy", "Circle", "Online", "Profile"]) {
+    const height = app.layout(selector)!.height;
+    expect(corners(selector)?.every(radius => radius >= height / 2)).toBe(true);
+  }
+  expect(app.layout("Touch")!.height).toBeGreaterThanOrEqual(44);
+  expect(app.layout("Small")!.height).toBeGreaterThanOrEqual(44);
+});
+
 test("inline delete confirm keeps the delete button style and geometry", async () => {
   const app = await openSpecimen("InlineDeleteConfirm");
   const idleButton = "role:button[Remove workspace]";
@@ -84,6 +105,9 @@ test("inline delete confirm keeps the delete button style and geometry", async (
   expect(confirmLayout.height).toBe(idleLayout.height);
   expect(cancelLayout.height).toBe(idleLayout.height);
   expect(groupStyle.backgroundColor ?? null).toBeNull();
+  expect(idleStyle.cornerRadii).toEqual([8, 8, 8, 8]);
+  expect(confirmStyle.cornerRadii).toEqual(idleStyle.cornerRadii);
+  expect(cancelStyle.cornerRadii).toEqual(idleStyle.cornerRadii);
   expect(confirmStyle.backgroundColor).toBe(idleStyle.backgroundColor);
   expect(cancelStyle.backgroundColor ?? null).toBeNull();
 
@@ -102,6 +126,7 @@ test("the native action menu stays near its trigger and confirms in place", asyn
   await app.waitFor("role:menuitem[Rename]");
   const firstRow = app.layout("role:menuitem[Rename]");
   expect(firstRow).not.toBeNull();
+  expect(app.viewStyle("role:menuitem[Rename]")?.cornerRadii).toEqual([8, 8, 8, 8]);
   expect(Math.abs(firstRow!.x - trigger!.x)).toBeLessThan(32);
   await app.press("role:menuitem[Remove workspace]");
   await app.waitFor("remove-inline-confirm");

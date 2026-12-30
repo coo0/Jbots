@@ -1,5 +1,6 @@
 //! Scheduled job service.
 
+use super::preview::expired_once_issue;
 use super::schedule::{
     compute_initial_next_run_at_ms, compute_next_run_after_ms, validate_schedule,
 };
@@ -214,10 +215,12 @@ impl CronService {
         }
     }
 
+    /// Every job, oldest first.
     pub async fn list_jobs(&self) -> Vec<CronJob> {
         self.refresh_from_store_when_standby().await;
-        let jobs = self.jobs.read().await;
-        jobs.values().cloned().collect::<Vec<_>>()
+        let mut jobs: Vec<_> = self.jobs.read().await.values().cloned().collect();
+        sort_jobs_oldest_first(&mut jobs);
+        jobs
     }
 
     /// Re-runs the one-time legacy workspace-ID upgrade for loaded jobs whose
@@ -368,6 +371,9 @@ impl CronService {
 
         validate_request_fields(&request.name, &request.payload, &target)?;
         validate_schedule(&schedule, current_ms)?;
+        if let Some(issue) = expired_once_issue(&schedule, current_ms) {
+            return Err(OpenBitFunError::validation(issue.message));
+        }
 
         let mut job = CronJob {
             id: generate_cron_job_id(&jobs),
@@ -417,6 +423,12 @@ impl CronService {
         })?;
         let previous_schedule = job.schedule.clone();
         let was_enabled = job.enabled;
+        let schedule = request.schedule.as_ref().unwrap_or(&job.schedule);
+        if schedule != &job.schedule || (!was_enabled && request.enabled == Some(true)) {
+            if let Some(issue) = expired_once_issue(schedule, current_ms) {
+                return Err(OpenBitFunError::validation(issue.message));
+            }
+        }
 
         if let Some(name) = request.name {
             job.name = name.trim().to_string();
@@ -553,8 +565,23 @@ impl CronService {
         turn_id: &str,
         duration_ms: u64,
     ) -> OpenBitFunResult<()> {
+        self.handle_turn_completion(turn_id, duration_ms, None)
+            .await
+    }
+
+    pub(super) async fn handle_turn_completion(
+        &self,
+        turn_id: &str,
+        duration_ms: u64,
+        failure: Option<&str>,
+    ) -> OpenBitFunResult<()> {
         self.handle_turn_state_change(turn_id, |job, now_ms| {
-            job.state.mark_turn_completed(now_ms, duration_ms);
+            if let Some(reason) = failure {
+                job.state.mark_turn_failed(now_ms, reason.to_owned());
+                job.state.last_duration_ms = Some(duration_ms);
+            } else {
+                job.state.mark_turn_completed(now_ms, duration_ms);
+            }
             job.updated_at_ms = now_ms;
         })
         .await
@@ -1425,6 +1452,13 @@ fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
+/// The store is a hash map: without this a list would come back in another order after a restart.
+fn sort_jobs_oldest_first(jobs: &mut [CronJob]) {
+    jobs.sort_by(|left, right| {
+        (left.created_at_ms, &left.id).cmp(&(right.created_at_ms, &right.id))
+    });
+}
+
 fn generate_cron_job_id(jobs: &HashMap<String, CronJob>) -> String {
     loop {
         let uuid = Uuid::new_v4().simple().to_string();
@@ -1506,6 +1540,25 @@ mod tests {
             state: CronJobState::default(),
             report_policy: Default::default(),
         }
+    }
+
+    #[test]
+    fn listed_jobs_are_oldest_first_with_a_stable_tie_break() {
+        let mut jobs: Vec<_> = [("b", 5), ("newest", 9), ("a", 5), ("oldest", 1)]
+            .into_iter()
+            .map(|(id, created_at_ms)| {
+                let mut job = sample_job(CronSchedule::Every {
+                    every_ms: 60_000,
+                    anchor_ms: None,
+                });
+                job.id = id.to_string();
+                job.created_at_ms = created_at_ms;
+                job
+            })
+            .collect();
+        sort_jobs_oldest_first(&mut jobs);
+        let ids: Vec<_> = jobs.iter().map(|job| job.id.as_str()).collect();
+        assert_eq!(ids, ["oldest", "a", "b", "newest"]);
     }
 
     #[test]
@@ -2015,6 +2068,67 @@ mod tests {
         ));
         let scheduler = DialogScheduler::new(coordinator.clone(), session_manager);
         (coordinator, scheduler)
+    }
+
+    #[tokio::test]
+    async fn turn_completion_records_unsuccessful_runs_without_rescheduling() {
+        use crate::agentic::events::{AgenticEvent, EventSubscriber};
+        use crate::service::cron::CronEventSubscriber;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = Arc::new(PathManager::with_user_root_for_tests(
+            root.path().join("user-root"),
+        ));
+        let (coordinator, scheduler) = test_cron_dependencies(paths.clone(), root.path());
+        let service = CronService::new(paths, coordinator, scheduler)
+            .await
+            .unwrap();
+        let subscriber = CronEventSubscriber::new(service.clone());
+        for (success, reason, expected_error) in [
+            (Some(false), Some("max_rounds"), Some("max_rounds")),
+            (Some(false), None, Some("unsuccessful_completion")),
+            (Some(true), Some("background_quiet"), None),
+            (None, None, None),
+        ] {
+            let mut job = sample_job(CronSchedule::Every {
+                every_ms: 60_000,
+                anchor_ms: None,
+            });
+            job.state.next_run_at_ms = Some(60_000);
+            job.state.mark_enqueued("turn".to_owned(), 100, false);
+            job.state.mark_turn_started(150);
+            service.jobs.write().await.insert(job.id.clone(), job);
+            let event = AgenticEvent::DialogTurnCompleted {
+                session_id: "session_1".to_owned(),
+                turn_id: "turn".to_owned(),
+                total_rounds: 1,
+                total_tools: 0,
+                duration_ms: 42,
+                partial_recovery_reason: None,
+                success,
+                finish_reason: reason.map(str::to_owned),
+                has_final_response: success.map(|_| reason != Some("background_quiet")),
+                background_delivery: None,
+            };
+            subscriber.on_event(&event).await.unwrap();
+            subscriber.on_event(&event).await.unwrap();
+            let state = service.store.load().await.unwrap().jobs.remove(0).state;
+            assert_eq!(state.last_error.as_deref(), expected_error);
+            let expected_status = if expected_error.is_some() {
+                CronJobRunStatus::Error
+            } else {
+                CronJobRunStatus::Ok
+            };
+            assert_eq!(state.last_run_status, Some(expected_status));
+            assert_eq!(
+                state.consecutive_failures,
+                u32::from(expected_error.is_some())
+            );
+            assert_eq!(state.last_duration_ms, Some(42));
+            assert_eq!(state.active_turn_id, None);
+            assert_eq!(state.next_run_at_ms, Some(60_000));
+            assert_eq!(state.retry_at_ms, None);
+        }
     }
 
     #[tokio::test]

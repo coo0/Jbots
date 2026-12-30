@@ -3,6 +3,15 @@ use super::*;
 use crate::nas;
 use openbitfun_product_domains::account::is_device_group_account_id;
 
+impl account::DirectoryLogin {
+    pub(super) fn check_nas_token(&self) -> Result<(), String> {
+        if self.token.trim().is_empty() {
+            return Err("unavailable: NAS returned an empty directory token".into());
+        }
+        Ok(())
+    }
+}
+
 // Inventory has no routing fields and never contributes to Link discovery.
 fn management_rows(own: &str, full: bool, devices: &[account::DirectoryDevice]) -> Vec<Value> {
     let mut seen = std::collections::HashSet::new();
@@ -140,6 +149,7 @@ impl Controller {
         if record.account.is_some() {
             return Err("unavailable: sign out before rebinding".into());
         }
+        self.finish_nas_cleanup(&mut record)?;
         // Check Keystore before consuming a one-time binding. Keep the same device key
         // across a lost registration reply, without retaining a password or ticket.
         let registration = record
@@ -166,7 +176,8 @@ impl Controller {
                 &registration.request_id,
             )
             .await?;
-        if login.user_id != me.user.account_id || login.token.is_empty() {
+        login.check_nas_token()?;
+        if login.user_id != me.user.account_id {
             return Err("unavailable: NAS directory identity mismatch".into());
         }
         let account = AccountRecord {
@@ -188,7 +199,6 @@ impl Controller {
         self.save(&next).await?;
         *record = next;
         *lock(&self.pin) = Some(endpoint);
-        *lock(&self.discovery) = Arc::default();
         self.close_all();
         drop(record);
         self.start_link();
@@ -226,18 +236,41 @@ impl Controller {
         Ok(view)
     }
 
+    // Only retry an explicit sign-out, never rotate keys for a fresh registration.
+    fn finish_nas_cleanup(&self, record: &mut Record) -> Result<(), String> {
+        if !record.cleanup_pending {
+            return Ok(());
+        }
+        // Persist the signed-out state before key rotation. Even if storage is
+        // full, still attempt revocation and removal of the old binding.
+        let pending = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+        if self.store.save(&pending).is_err() {
+            log::warn!("Could not persist pending NAS sign-out cleanup");
+        }
+        let mut clean = record.clone();
+        clean.cleanup_pending = false;
+        let bytes = serde_json::to_vec(&clean).map_err(|e| e.to_string())?;
+        if let Err(error) = self.store.save_signed_out(&bytes) {
+            // Removal may have succeeded while key rotation failed.
+            if self.store.save(&pending).is_err() {
+                log::warn!("Could not restore pending NAS sign-out cleanup");
+            }
+            return Err(error);
+        }
+        record.cleanup_pending = false;
+        Ok(())
+    }
+
     pub(crate) async fn sign_out(&self) -> Result<(), String> {
         let _session = self.pending.lock().await;
         let mut record = self.record.lock().await;
         let Some(account) = record.account.take() else {
-            return Ok(());
+            return self.finish_nas_cleanup(&mut record);
         };
         *lock(&self.pin) = None;
-        *lock(&self.discovery) = Arc::default();
         self.close_all();
-        let saved = serde_json::to_vec(&*record)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| self.store.save_signed_out(&bytes));
+        record.cleanup_pending = true;
+        let saved = self.finish_nas_cleanup(&mut record);
         drop(record);
         // A new binding must never inherit a previous group's node or relay-only fallback.
         let previous = lock(&self.link).take();
@@ -245,13 +278,15 @@ impl Controller {
             link.shutdown().await;
         }
         *lock(&self.joined_at) = None;
-        saved?;
-        let (auth, directory) = Self::nas_clients(&account)?;
         let revoked = tokio::time::timeout(Duration::from_secs(8), async {
+            let Ok((auth, directory)) = Self::nas_clients(&account) else {
+                return false;
+            };
             let directory_ok = directory.logout(&account.directory_token).await;
             auth.logout(&account.tokens.access_token).await && directory_ok
         })
         .await;
+        saved?;
         if !matches!(revoked, Ok(true)) {
             return Err("network: NAS remote revocation unconfirmed".into());
         }
@@ -262,6 +297,17 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nas_rejects_empty_directory_tokens() {
+        for token in ["", " \t", "valid"] {
+            let login = account::DirectoryLogin {
+                token: token.into(),
+                user_id: "device-group".into(),
+            };
+            assert_eq!(login.check_nas_token().is_ok(), token == "valid");
+        }
+    }
 
     #[test]
     fn nas_inventory_distinguishes_presence_from_permissions() {
@@ -291,8 +337,8 @@ mod tests {
             vec![rows[2].clone()]
         );
     }
-    #[derive(Clone)]
-    struct Memory(Arc<Mutex<Vec<u8>>>);
+    #[derive(Clone, Default)]
+    struct Memory(Arc<Mutex<Vec<u8>>>, Arc<std::sync::atomic::AtomicBool>);
     impl SecretStore for Memory {
         fn load(&self) -> Result<Option<Vec<u8>>, String> {
             Ok(Some(lock(&self.0).clone()))
@@ -300,6 +346,16 @@ mod tests {
         fn save(&self, bytes: &[u8]) -> Result<(), String> {
             *lock(&self.0) = bytes.to_vec();
             Ok(())
+        }
+        fn save_signed_out(&self, bytes: &[u8]) -> Result<(), String> {
+            if self.1.load(Ordering::Relaxed) {
+                let pending: Value = serde_json::from_slice(&lock(&self.0)).unwrap();
+                assert!(pending["account"].is_null());
+                assert_eq!(pending["cleanupPending"], true);
+                lock(&self.0).clear();
+                return Err("cleanup failed".into());
+            }
+            self.save(bytes)
         }
         fn kind(&self) -> &'static str {
             "memory"
@@ -311,7 +367,7 @@ mod tests {
         openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
         let cfg = Config::from_environment(PathBuf::new());
         assert!(cfg.auth_url.is_empty() && cfg.directory_url.is_empty());
-        let store = Memory(Arc::default());
+        let store = Memory::default();
         let load = || Controller::load(cfg.clone(), Box::new(store.clone()));
         let mut record = json!({"deviceId":crypto::new_device_id(), "account":{
             "userId":format!("jbots-{}", crypto::new_device_id()),"login":"JBots-test",
@@ -335,10 +391,24 @@ mod tests {
         store.save(&serde_json::to_vec(&record).unwrap()).unwrap();
         let phone = load().unwrap();
         assert!(phone.start_github().await.is_err());
-        let session = LinkSession(Arc::downgrade(&phone));
+        let session = LinkSession::new(&phone);
+        assert!(phone
+            .open_tcp_tunnel(crypto::new_device_id(), 48011)
+            .await
+            .unwrap_err()
+            .starts_with("unsupported:"));
         assert_eq!(session.pinned_nas(), Some(pin));
         assert!(!session.allow_file_cache());
+        let identity = session.identity().await.unwrap();
+        session.access_token().await.unwrap();
+        let stale = session.credentials_rejected(&identity);
+        let previous = lock(&phone.discovery).clone();
+        session.credentials_rejected(&identity).await;
+        assert!(phone.ensure_current(&previous).is_err());
         let discovery = lock(&phone.discovery).clone();
+        session.access_token().await.unwrap();
+        stale.await;
+        phone.ensure_current(&discovery).unwrap();
         let view = phone.restore().await;
         assert_eq!(view["accountId"], record["account"]["userId"]);
         assert_eq!(view["nasOrigin"], record["account"]["nas"]["origin"]);
@@ -374,5 +444,23 @@ mod tests {
         let saved: Value = serde_json::from_slice(&lock(&store.0)).unwrap();
         assert_eq!(saved["deviceId"], record["deviceId"]);
         assert!(saved["account"].is_null());
+
+        store.save(&serde_json::to_vec(&record).unwrap()).unwrap();
+        let retry = load().unwrap();
+        store.1.store(true, Ordering::Relaxed);
+        for _ in 0..2 {
+            assert_eq!(retry.sign_out().await.unwrap_err(), "cleanup failed");
+            assert!(retry.restore().await.is_null());
+        }
+        assert_eq!(retry.bind_nas("", "").await.unwrap_err(), "cleanup failed");
+        let retry = load().unwrap();
+        assert!(retry.restore().await.is_null());
+        assert_eq!(retry.bind_nas("", "").await.unwrap_err(), "cleanup failed");
+        store.1.store(false, Ordering::Relaxed);
+        retry.sign_out().await.unwrap();
+        let saved: Value = serde_json::from_slice(&lock(&store.0)).unwrap();
+        assert_eq!(saved["deviceId"], record["deviceId"]);
+        assert!(saved.get("cleanupPending").is_none());
+        assert!(load().unwrap().restore().await.is_null());
     }
 }

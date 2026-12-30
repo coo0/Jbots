@@ -21,8 +21,8 @@ Browse and edit code right beside your chat, review or roll back AI changes by f
   - The Agent touched eight files and you want to verify two critical ones line by line: click the modified-files bar in chat to inspect side-by-side diffs, accept good changes, and reject or roll back anything unwanted to an earlier turn.
 - 写学术论文或技术方案时：直接在工作区打开 `.tex` 文件编译预览 PDF，或在 PDF 阅读器里圈选段落打高亮与回复批注，批注以标准 PDF 注释保存，发给同事用其他阅读器也能直接看到。
   - Drafting a paper or spec? Edit `.tex` files with workspace LaTeX compilation, or mark up PDFs with standard Highlight, comment, and Ink annotations that round-trip cleanly in external PDF readers.
-- 界面报错截了张图想让智能体帮忙定位样式文件：直接在桌面本地会话按 Ctrl+V / ⌘V 粘贴截图，或把日志与文件夹拖进聊天框即可立刻分析。
-  - Debugging a visual glitch? Paste a clipboard screenshot right into a local Desktop session or drag files and folders onto the chat input.
+- 界面报错截了张图，或想把本机日志、设计稿直接传进远程 SSH / 对端工作区：在会话框按 ⌘V / Ctrl+V 粘贴截图，或直接把文件拖进聊天框与文件树，系统会自动分块暂存并安全交付给目标主机。
+  - Need to share an error screenshot or drop local logs into a local or remote SSH/peer workspace? Paste with ⌘V / Ctrl+V or drag files directly into chat or the file tree—chunked cross-device staging transfers them safely.
 
 ## 完整功能清单 / Everything included
 
@@ -54,14 +54,14 @@ Browse and edit code right beside your chat, review or roll back AI changes by f
   - Search the workspace by filename globs, plain text, or regular expressions with streaming context previews
   - 说明：无论是你自己按关键词搜代码，还是智能体在后台定位调用链，都会直接运行在当前本地或远程工作区数据面上，绝不会把远程工作区误搜成本机目录。
   - Why & how: Stream filename and regex content matches across local or remote workspaces without ever falling back to local files when working remotely.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 启用本地工作区加速搜索索引，实现毫秒级大仓库内容检索
-  - Maintain accelerated local workspace search indexes for instant large-repo lookups
-  - 说明：针对大型本地代码库可开启加速索引提升检索速度；连接远程工作区时会自动隐藏不适用的本地索引项。
-  - Why & how: Speeds up searches across large local repositories while automatically scoping out local-only index controls on remote workspaces.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在本地桌面会话中直接粘贴剪贴板截图，或把本机文件与文件夹拖进聊天框
-  - Paste clipboard images or drag local files and folders straight into Desktop sessions
-  - 说明：拖入文件时会显示直观的类型预览卡片，方便你在提问前核对挂载了哪些材料。
-  - Why & how: Drag files, folders, or screenshots onto the session view with live drop-preview cards before sending your prompt.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在本地与远程 SSH 工作区启用 FlashGrep 加速搜索索引，查看进度并管理磁盘预算
+  - Enable FlashGrep accelerated search indexes on local and remote SSH workspaces with progress and budget controls
+  - 说明：在「设置 → 设备 → 工作区与 Git」启用加速搜索后，本地和装有兼容 CLI 的远程 SSH 工作区均可使用 FlashGrep 加速检索，支持实时查看构建进度、磁盘占用与手动构建/重建/清理。
+  - Why & how: Enable accelerated search in Settings → Device → Workspaces and Git to speed up both local repos and remote SSH workspaces (with compatible CLI), complete with live indexing progress, storage budget, and Build/Rebuild/Clear actions.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 跨设备粘贴剪贴板截图，或将文件与文件夹拖放进本地及远程工作区
+  - Paste clipboard screenshots or drag files and folders into both local and remote workspaces
+  - 说明：支持直接按 ⌘V / Ctrl+V 粘贴截图，或把控制端文件/文件夹拖放进本地、SSH 远程及对端设备会话与文件树，通过分块传输与后端上下文物化安全读取。
+  - Why & how: Paste screenshots with ⌘V / Ctrl+V or drag controller files and folders into local, remote SSH, or peer-device sessions and file trees using chunked staging and backend file-context materialization.
 - **由专用智能体工具控制 / Delegated Agent tool** · `view_image` · 让智能体直接查看并深度分析工作区配图、UI 截图、报错图或架构草图
   - Let the agent inspect and analyze UI screenshots, error captures, diagrams, and workspace images
   - 说明：主对话模型支持视觉时直接读取图片像素（包括跨设备 Fleet 模型）；使用纯文本模型时自动回退到已配置的识图模型或本机多模态主力/快速模型完成视觉分析。
@@ -81,16 +81,16 @@ Browse and edit code right beside your chat, review or roll back AI changes by f
 
 ## 怎么用 / How to use it
 
-1. 在左侧边栏悬停项目行并点击「文件夹」图标，左侧导航会切换为该项目的「工作区资源」（上方文件树、下方终端列表）
-   Hover a project in the left sidebar and click its folder icon to switch into Workspace Resources (file tree on top, terminals below)
-2. 点击任意文件即可在当前会话另一侧的分栏画布中打开；按 ⌘F / Ctrl+F 在文件内搜索，按 ⌘\ / Ctrl+\ 拆出并排编辑视图
-   Click any file to open it in the pane opposite your active chat; use ⌘F / Ctrl+F to find in file and ⌘\ / Ctrl+\ to split editors
+1. 在左侧工作区展开文件树或按 ⌘K / Ctrl+K 打开文件；点击任意文件即可在会话旁的辅助面板打开
+   Open the workspace file tree or press ⌘K / Ctrl+K for Open files; click any file to view or edit it beside your chat
+2. 使用 ⌘F / Ctrl+F 在文件内搜索、⌃G / Ctrl+G 跳转到指定行、⌘S / Ctrl+S 保存，按 ⌘J / Ctrl+J 随时收放侧边面板
+   Use ⌘F / Ctrl+F to find in file, ⌃G / Ctrl+G to go to line, ⌘S / Ctrl+S to save, and ⌘J / Ctrl+J to toggle the side pane
 3. 智能体改完代码后，点击对话中的文件卡片或底部改动汇总条对比 Diff，按文件或操作点「接受 / 拒绝」
-   After the Agent edits code, click a file card or the modified-files bar to inspect diffs and Accept or Reject changes selectively
+   After AI edits, open a file card or the turn-changes bar to review diffs and accept or reject by file or operation
 4. 若想推翻最近几轮尝试，在对应历史轮次菜单中选择「回滚到此轮」即可一键恢复快照
-   Need a clean do-over? Use Roll back to turn on any earlier message to restore your files from pre-edit snapshots
+   To undo an entire exploration, choose Roll back to this turn from the turn menu to restore its automatic snapshot
 
-入口 / Entry: 点击左侧边栏项目行的「文件夹」图标展开「工作区资源」，或在会话右侧空白分栏点「浏览文件」（也可按 ⌘K / Ctrl+K → 打开文件） / Click the folder icon on any project row in the sidebar to open Workspace Resources, click Browse files in the right pane, or press ⌘K / Ctrl+K → Open files (`⌘F / Ctrl+F（文件内查找） · ⌘\ / Ctrl+\（分屏）`)
+入口 / Entry: 点击工作区文件标签或悬停项目行打开文件树，也可按 ⌘K / Ctrl+K 搜索「打开文件」（编辑器内 ⌘F / Ctrl+F 查找、⌘S / Ctrl+S 保存、⌃G / Ctrl+G 跳转行） / Open the Files panel in your workspace or press ⌘K / Ctrl+K → Open files (in editor: ⌘F / Ctrl+F Find, ⌘S / Ctrl+S Save, ⌃G / Ctrl+G Go to line) (`⌘F / Ctrl+F`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -117,12 +117,12 @@ Browse and edit code right beside your chat, review or roll back AI changes by f
 
 ## 实用贴士 / Good to know
 
-- 在「工作区资源」里浏览其他项目的文件树时，不会强制打断或切换你当前正在聊的会话——想边参考老项目代码边在新项目提问非常顺手。
-  - Browsing another repo’s files in Workspace Resources does not hijack your active chat session — handy when referencing code from a second project.
-- 刚关掉一个正在看的代码标签？在右侧画布按 ⌘Shift+T / Ctrl+Shift+T 就能立刻重新打开它。
-  - Accidentally closed an editor tab? Press ⌘Shift+T / Ctrl+Shift+T inside the canvas to reopen it immediately.
-- 想调整编辑器字号、Tab 缩进、小地图（Minimap）或保存自动格式化，可前往「设置 → 编程与开发 → 编辑器」。
-  - Customize font size, tab width, minimap, and format-on-save in Settings → Programming & Development → Editor.
+- 在文件树浏览其他项目时不会强行打断你当前正在聊的会话，方便边对照参考代码边在新项目里提问。
+  - Browsing another workspace’s file tree does not interrupt your active conversation—ideal for referencing another repo while chatting.
+- 编辑器支持 ⌘F / Ctrl+F 文件内查找、⌃G / Ctrl+G 跳转行、⌘S / Ctrl+S 保存与 ⌘W / Ctrl+W（网页端 Alt+W）关闭标签页。
+  - Handy editor shortcuts: ⌘F / Ctrl+F to find, ⌃G / Ctrl+G to go to line, ⌘S / Ctrl+S to save, and ⌘W / Ctrl+W (Alt+W on web) to close tabs.
+- 想调整编辑器字体、字号、Tab 缩进、自动换行或保存自动格式化，请前往「设置 → 设备 → 编辑器」（注：缩略图 Minimap 目前在原生 NSH 编辑器中不可用）。
+  - Tune font, size, indentation, word wrap, and format-on-save in Settings → Device → Editor (note: Minimap is currently unavailable in the native NSH editor).
 
 关联条目 / Related: `setting.application.development`, `feature.git`, `feature.code-review`, `setting.workspace.session`
 

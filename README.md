@@ -9,8 +9,8 @@
 <h3>Built to keep going.</h3>
 
 <p>
-  <b>An open-source Agent workspace built for native speed.</b><br />
-  Fast, light, and synced in real time across your desktop, phone, and browser.
+  <b>OpenBitFun is an open-source AI agent workspace for software development.</b><br />
+  Use the desktop app or CLI to edit code, run tests, and review changes. Follow the same session from your phone or browser.
 </p>
 
 <p>
@@ -31,6 +31,7 @@
   <a href="https://openbitfun.com/"><b>Website</b></a> &nbsp;·&nbsp;
   <a href="https://openbitfun.com/download"><b>Download 2.0</b></a> &nbsp;·&nbsp;
   <a href="https://market.openbitfun.com/miniapp/"><b>Mini App Marketplace</b></a> &nbsp;·&nbsp;
+  <a href="https://docs.openbitfun.com/"><b>Docs</b></a> &nbsp;·&nbsp;
   <a href="#join-the-community"><b>Community</b></a> &nbsp;·&nbsp;
   <a href="./CONTRIBUTING.md"><b>Contribute</b></a>
 </p>
@@ -80,7 +81,7 @@ Everything you loved from 1.x—rebuilt on the **native NSH framework** and a ne
 
 Sign in on your home laptop, office workstation, and servers to connect them automatically. Click any machine and its files, terminals, and live sessions are right there—responsive like local, with zero screen streaming.
 
-Step away from your desk and keep going from your phone, browser ([super.openbitfun.com](https://super.openbitfun.com/)), or WeChat / Feishu / Telegram. Close the app anytime—tasks keep running on your machine until they finish.
+Check progress and answer approval requests from your phone, [browser](https://super.openbitfun.com/), WeChat, Feishu, or Telegram. You can disconnect your phone or browser while the task runs. Keep the host computer online with OpenBitFun Desktop or the CLI daemon running. A task that needs approval will wait for your reply.
 
 <div align="center">
   <img src="./png/openbitfun-multi-device.png" alt="Switching between connected computers and controlling them from a phone" width="100%" />
@@ -90,7 +91,7 @@ Step away from your desk and keep going from your phone, browser ([super.openbit
 <summary>Connection details, remote workspaces, and privacy</summary>
 
 - **Zero setup**: Sign in with the same account on each device to connect automatically over OpenBitFun Link (direct P2P on the same network, hole-punched or relayed elsewhere)—no server to deploy. See the [connection FAQ](./src/apps/relay-server/FAQ.md) and [self-hosting guide](./src/apps/relay-server/README.md#for-community-developers-and-forks).
-- **Remote workspaces & offline dispatch**: Work directly over SSH, Docker, or WSL, dispatch long jobs to an always-on machine, or share configured models across your online devices. See [remote workspaces](./docs/features/remote-workspaces.md).
+- **Remote workspaces, dispatch &amp; remote desktop**: Work directly over SSH, Docker, or WSL ([remote workspaces](./docs/features/remote-workspaces.md)), dispatch long jobs to an always-on machine ([detached dispatch](./docs/architecture/detached-task-dispatch.md)), share configured models across online devices, or opt into OS-authenticated remote desktop over Link when you need full screen control.
 - **End-to-end encrypted**: Control traffic is encrypted end to end, sessions and files stay on your own machines, and synced settings never leak secrets. See [privacy boundaries](./src/apps/relay-server/FAQ.md#what-can-the-services-see) and [architecture](./docs/architecture/unified-client-architecture.md).
 
 </details>
@@ -106,7 +107,7 @@ Step away from your desk and keep going from your phone, browser ([super.openbit
 | **Ultimate** | Break down hard problems with multiple agents |
 | **Creative** | Build a Mini App or customize OpenBitFun itself |
 
-<sub>Also includes specialist modes for Deep Research, Computer Use, and Personal Assistants, plus <code>/goal</code> for sustained multi-turn runs and session forking.</sub>
+<sub>Also includes specialist modes for Deep Review, Deep Research, Computer Use, and Personal Assistants, plus <code>/goal</code> for sustained multi-turn runs and session forking.</sub>
 
 ## Turn an idea into a Mini App in one prompt
 
@@ -130,7 +131,7 @@ Explore or share tools on the [Mini App Marketplace](https://market.openbitfun.c
   <tr>
     <td width="50%" valign="top">
       <b>Works with Your Ecosystem</b><br />
-      Use Claude Code, Codex, and OpenCode side by side—and import existing configs and sessions in one click.
+      Use Claude Code, Codex, OpenCode, Cursor, DeepSeek Harness, Pi, and Zcode side by side—discovered Skills work out of the box alongside one-click MCP, Hook, and session import.
     </td>
     <td width="50%" valign="top">
       <b>Built to Modify Itself</b><br />
@@ -139,7 +140,7 @@ Explore or share tools on the [Mini App Marketplace](https://market.openbitfun.c
   </tr>
 </table>
 
-<sub>Learn more: <a href="./docs/interactive-capabilities/capabilities/feature.agents.md">Agent management</a> · <a href="./docs/features/agent-hooks.md">Hooks</a> · <a href="./docs/architecture/product-architecture.md">Architecture</a></sub>
+<sub>Learn more: <a href="./docs/interactive-capabilities/capabilities/feature.agents.md">Agent management</a> · <a href="./docs/architecture/deep-review.md">Deep Review</a> · <a href="./docs/features/agent-hooks.md">Hooks</a> · <a href="./docs/features/remote-workspaces.md">Remote Workspaces</a> · <a href="./docs/architecture/product-architecture.md">Architecture</a></sub>
 
 ## Built to run long and stay steady
 
@@ -176,13 +177,24 @@ In **DeepSWE v1.1**: **GLM-5.3-Flash** reached **64.6%** pass rate (42.9 min P50
 <summary><b>Download and run from source (Desktop · CLI · Mobile)</b></summary>
 
 - **Download**: Grab the macOS, Windows, or Linux package from the [download page](https://openbitfun.com/download) or [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases) ([user guide](https://playbook.openbitfun.com) · [verify downloads](./docs/verify-downloads.md)).
-- **Desktop from source**: Requires Node.js 22.12+, pnpm 12.26.0, and Rust 1.97+ (Linux also needs GTK4, libadwaita, and WebKitGTK 6.0 dev packages). `pnpm install` automatically fetches the pinned NSH CLI (`v0.10.0`):
+- **Desktop from source**: Requires Node.js 22.12+, pnpm 12.26.0, and Rust 1.97+ (Linux also needs GTK4, libadwaita, and WebKitGTK 6.0 dev packages). `pnpm install` automatically fetches the pinned NSH CLI (`v0.11.1`); run `pnpm run check:build-prereqs` to verify your toolchain, and pass `-- --isolated-data` to keep dev data separate from your daily install:
   ```bash
   pnpm install
   pnpm run desktop:dev
+  # or keep checkout-local test data:
+  pnpm run desktop:dev -- --isolated-data
   ```
-- **CLI / TUI**: Run `pnpm run cli:install` — see the [CLI guide](./src/apps/cli/README.md).
+- **CLI / TUI &amp; Web access**: Run `pnpm run cli:install` (see the [CLI guide](./src/apps/cli/README.md)); run `openbitfun web` for local/LAN browser access or connect E2E-encrypted via [super.openbitfun.com](https://super.openbitfun.com/).
 - **2.0 Native Mobile (iOS / Android / HarmonyOS)**: Shares the same NSH UI as desktop — see the [mobile guide](./src/apps/mobile-nsh/README.md) (legacy 1.x mobile clients remain in [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)).
+
+</details>
+
+<details>
+<summary><b>Architecture &amp; developer docs</b></summary>
+
+- **Repository guide**: [`AGENTS.md`](./AGENTS.md) ([中文](./AGENTS-CN.md)) · [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- **Core architecture**: [Product Architecture](./docs/architecture/product-architecture.md) · [Unified Client &amp; OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [NSH Native Frontend](./docs/architecture/nsh-frontend.md) · [Rust Build &amp; Dependency Boundaries](./docs/architecture/rust-build-dependency-boundaries.md)
+- **Capabilities &amp; workflows**: [Deep Review](./docs/architecture/deep-review.md) · [Computer Use](./docs/architecture/computer-use-control.md) · [Remote Workspaces](./docs/features/remote-workspaces.md) · [Detached Task Dispatch](./docs/architecture/detached-task-dispatch.md) · [Agent Hooks](./docs/features/agent-hooks.md) · [External AI Work Sources](./docs/architecture/extensions/external-ai-work-sources-design.md)
 
 </details>
 
@@ -205,9 +217,9 @@ In **DeepSWE v1.1**: **GLM-5.3-Flash** reached **64.6%** pass rate (42.9 min P50
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=gcwing%2Fopenbitfun&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=openBitFun%2FOpenBitFun&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=gcwing/openbitfun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
-    <img alt="OpenBitFun Star History Chart" src="https://api.star-history.com/chart?repos=gcwing/openbitfun&amp;type=date&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
+    <img alt="OpenBitFun Star History Chart" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>

@@ -85,7 +85,6 @@ export function InlineConfirmBar(props: InlineConfirmBarProps) {
           label={props.cancelLabel}
           variant="ghost"
           size="sm"
-          pill
           hitSlop={touchSlop("sm", props.compact)}
           onPress={props.onCancel}
         />
@@ -153,12 +152,6 @@ export function InlineDeleteConfirm(props: InlineDeleteConfirmProps) {
     const base = idleVariant();
     return base === "text" ? "ghost" : base;
   };
-  const resolvedPill = (): boolean => {
-    if (props.pill !== undefined) return props.pill;
-    if (isIconOnly()) return false;
-    const base = idleVariant();
-    return base !== "quiet" && base !== "ghost" && base !== "field-save" && base !== "text";
-  };
   const iconRadiusStyle = (): ViewStyle | undefined =>
     isIconOnly() && iconButtonSize() === "xs" ? { borderRadius: sizeToken("radius.sm") } : undefined;
   const cancelStyle = (): StyleProp<ViewStyle> => [
@@ -185,7 +178,7 @@ export function InlineDeleteConfirm(props: InlineDeleteConfirmProps) {
             tone={idleTone()}
             size={buttonSize()}
             surfaceHeight={surfaceHeight()}
-            pill={resolvedPill()}
+            pill={props.pill}
             hitSlop={hitSlop()}
             disabled={props.disabled}
             loading={props.loading}
@@ -229,7 +222,7 @@ export function InlineDeleteConfirm(props: InlineDeleteConfirmProps) {
           variant="ghost"
           size={buttonSize()}
           surfaceHeight={surfaceHeight()}
-          pill={resolvedPill()}
+          pill={props.pill}
           hitSlop={hitSlop()}
           disabled={Boolean(props.disabled || props.loading)}
           style={cancelStyle()}
@@ -245,7 +238,7 @@ export function InlineDeleteConfirm(props: InlineDeleteConfirmProps) {
           tone="danger"
           size={buttonSize()}
           surfaceHeight={surfaceHeight()}
-          pill={resolvedPill()}
+          pill={props.pill}
           hitSlop={hitSlop()}
           disabled={props.disabled}
           loading={props.loading}

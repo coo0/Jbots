@@ -604,7 +604,8 @@ function runSubprocess(command, args, repositoryRoot) {
     cwd: repositoryRoot,
     encoding: 'utf8',
     env: process.env,
-    maxBuffer: 64 * 1024 * 1024
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
   });
 }
 

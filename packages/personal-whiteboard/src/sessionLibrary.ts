@@ -4,13 +4,20 @@ import { newId } from "./id";
 type Reply = { id: string; content?: string | null; revision?: string; error?: string };
 
 export function sessionLibrary(post: (type: string, payload: Record<string, unknown>) => void) {
-  // A reload creates a new guest. Late replies, including a cancelled file picker,
-  // must never complete a request issued by the replacement editor.
+  // Excalidraw serializes library work across editors in the same frame.
+  // Settle even cancelled requests so the replacement editor can load.
+  let disposed = false;
+  const cancelled = new DOMException("Editor closed", "AbortError");
   const pending = new Map<string, (reply: Reply) => void>();
   function request(action: string, fields: Record<string, unknown> = {}) {
+    if (disposed) return Promise.reject<Reply>(cancelled);
     const id = newId();
     return new Promise<Reply>((resolve, reject) => {
-      pending.set(id, reply => reply.error ? reject(new Error(reply.error)) : resolve(reply));
+      pending.set(id, reply => {
+        if (disposed) reject(cancelled);
+        else if (reply.error) reject(new Error(reply.error));
+        else resolve(reply);
+      });
       post("library", { id, action, ...fields });
     });
   }
@@ -20,6 +27,12 @@ export function sessionLibrary(post: (type: string, payload: Record<string, unkn
       const finish = pending.get(reply.id);
       pending.delete(reply.id);
       finish?.(reply);
+    },
+    dispose() {
+      disposed = true;
+      for (const [id, finish] of pending) finish({ id });
+      pending.clear();
+      revision = undefined;
     },
     adapter: {
       async load({ source }: { source: "load" | "save" }) {
@@ -34,7 +47,7 @@ export function sessionLibrary(post: (type: string, payload: Record<string, unkn
           return data as { libraryItems: LibraryItems } | null;
         } catch (error) {
           if (source === "save") throw error;
-          post("libraryLoadFailed", {});
+          if (!disposed) post("libraryLoadFailed", {});
           return null;
         }
       },

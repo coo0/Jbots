@@ -11,18 +11,18 @@ title_en: "AI sessions & multi-mode collaboration"
 
 > 功能 / Feature
 
-围绕项目开展持久对话：按任务挑选「标准 / 极致 / 深度研究 / 论文写作 / 电脑操作 / 创造」等模式，用 @ 挂载文件与历史会话、用 /goal 持续推进目标，还能直接生成图片与 Office 文档。
+围绕项目开展持久对话：在「极简 / 标准 / 极致 / 创造」四种核心模式及「深度审查 / 深度研究 / 论文写作 / 电脑操作 / 个人助理」专项模式间切换，用 @ 挂载上下文、/goal 持续推进目标，并配合会话白板（Excalidraw）协作画图或直接生成图片与 Office 文档。
 
-Collaborate in durable project sessions: switch between Standard, Ultimate, Deep Research, Paper Writing, Computer Use, or Creative modes, attach files and past sessions with @, drive multi-turn goals with /goal, and generate images or Office files.
+Collaborate in durable project sessions across four core modes (Minimal, Standard, Ultimate, Creative) plus specialist modes (Deep Review, Deep Research, Paper Writing, Computer Use, Personal Assistants), attach context with @, drive multi-turn goals with /goal, sketch on the Excalidraw Whiteboard, and generate images or Office files.
 
 ## 适用场景 / When to use it
 
-- 不确定该选哪个模式？日常写代码、修 Bug、整理文档选「标准」最均衡；跨模块重构或疑难杂症选「极致」；只想快速问答不需要调工具选「极简」；日常办公自动化与多设备调度选「助理」；调研文献写论文选「深度研究 / 论文写作」；跨桌面软件点击操作选「电脑操作」；想给 OpenBitFun 自己改界面加小功能就选「创造」。
-  - Wondering which mode to pick? Choose Standard for everyday coding and documents, Ultimate for deep multi-file architecture work, Minimal for fast tool-free Q&A, Assistant (Claw) for daily office work and multi-device automation, Deep Research or Paper Writing for synthesis and papers, Computer Use for desktop GUI tasks, or Creative to customize OpenBitFun’s own live UI.
-- 智能体写完一长段方案，你有五处细节想让它一起改：直接用鼠标划选对应句子点「添加批注」，写完 5 条批注后一次性提交，比来回追问五轮省心得多。
-  - Have five small tweaks on a long AI design doc? Highlight each phrase, click Annotate to attach numbered notes, and submit the whole batch in a single turn.
-- 想让智能体「把所有失败单测修到全绿为止」：输入 `/goal 修复当前模块全部失败单测并通过验证`，智能体会自己跨多轮持续执行，直到目标真正达成。
-  - Need the agent to keep iterating until tests actually pass? Start with `/goal Fix the failing tests in this package and verify they pass` so it continues across turns until done.
+- 不确定选哪个模式？快速问答与边聊边改选「极简」；日常规划编码与自动核验选「标准」；跨模块攻坚与多 Agent 协作选「极致」；一句话做 Mini App 或改造工作台选「创造」；查文献写论文选「深度研究 / 论文写作」；跨软件点按选「电脑操作」。
+  - Not sure which mode to pick? Choose Minimal for fast back-and-forth, Standard for everyday plan-and-verify coding, Ultimate for hard multi-agent tasks, Creative for building Mini Apps, Deep Research / Paper Writing for literature and LaTeX papers, or Computer Use for desktop GUI tasks.
+- 和智能体讨论系统架构时纯文字说不清：打开会话侧栏「白板」（或让智能体调用 `whiteboard` 技能），AI 可以生成 Mermaid 并转为可编辑 Excalidraw 节点，或直接提一份白板改动提案，你预览满意后一键应用。
+  - Need to align on system architecture visually? Open the session Whiteboard (or ask the agent with the `whiteboard` skill) to convert Mermaid diagrams into editable Excalidraw shapes or propose structured board edits you preview and apply in one click.
+- 想让智能体「把所有失败单测修到全绿为止」：输入 `/goal 修复当前模块全部失败单测并通过验证`，智能体会跨多轮持续推进，直到达标。
+  - Want the agent to keep working until tests are green? Prefix your request with `/goal Fix all failing tests in this module and verify` for sustained multi-turn execution.
 
 ## 完整功能清单 / Everything included
 
@@ -32,8 +32,8 @@ Collaborate in durable project sessions: switch between Standard, Ultimate, Deep
   - Why & how: Start a fresh conversation scoped to your active project, an isolated Git worktree, or a personal assistant, each in its own tab.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 筛选、重命名、复制、从任意轮次分叉（Fork）、归档恢复与导出会话记录
   - Filter, rename, duplicate, fork from any turn, archive, restore, and export sessions
-  - 说明：侧边栏会话支持按「未读 / 需要处理 / 运行中 / Worktree / 远程环境 / 外部来源」筛选；遇到两种实现路线想对比时，可从指定消息「分叉会话」保留共同上下文并独立推进，也可将对话导出为 Markdown 或图片分享。
-  - Why & how: Filter sidebar sessions by Unread, Needs attention, Running, Worktree, or Environment; fork a conversation from any turn to explore an alternative approach safely, or export transcripts.
+  - 说明：侧边栏会话支持按「未读 / 需要处理 / 运行中 / Worktree / 远程环境 / 外部来源」筛选；遇到两种实现路线想对比时，可从指定消息「分叉会话」保留共同上下文并独立推进，也可将对话导出为 Markdown 或离线 HTML 分享。
+  - Why & how: Filter sidebar sessions by Unread, Needs attention, Running, Worktree, or Environment; fork a conversation from any turn to explore an alternative approach safely, or export transcripts as Markdown or offline HTML.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 按会话自由切换模型、思考强度、内置工作模式、记忆开关与审批模式
   - Switch the model, reasoning effort, work mode, memory toggle, and approval mode per session
   - 说明：在聊天输入框底部随时切换「标准 / 极致 / 极简 / 深度研究 / 论文写作 / 电脑操作 / 创造」等模式，调整推理强度（Reasoning Effort），或把当前会话临时设为自动审批。
@@ -56,12 +56,12 @@ Collaborate in durable project sessions: switch between Standard, Ultimate, Deep
   - Why & how: Redirect an active run without starting over by sending a steering message (or queue follow-ups and reorder them), press Esc to stop immediately, or resume an interrupted turn.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 审阅工具与命令权限请求：支持允许一次、记住项目范围、批量放行或附理由拒绝
   - Answer tool and command permission prompts once, remember scoped project grants, batch-approve, or reject with feedback
-  - 说明：当智能体准备执行敏感命令或改写受保护范围时，你可以选「允许一次」「始终允许此范围 / 此精确命令」，或输入修改意见点「附理由拒绝」让它换一种安全做法；远控手机也能同步收到并审批。
-  - Why & how: Approve once, remember exact command or path grants for the current project, approve all pending requests in a batch, or reject with a reason so the Agent adjusts course — locally or from Mobile Web.
-- **由专用智能体工具控制 / Delegated Agent tool** · `list_scenes` / `get_scene` / `search_scene_content` / `get_scene_content` / `edit_scene_content` / `read_freeform_format` / `read_diagram_format` / `read_presentation_format` / `create_mermaid_diagram` / `create_diagram` / `get_diagram` / `create_sticky_notes` / `transform_elements` / `create_chart` / `create_table` / `add_image` / `check_scene_layout` / `take_screenshot` / `list_slides` / `create_slide` / `compose_slide` / `compose_slides` / `update_slide` / `duplicate_slide` / `delete_slide` / `set_slide_animations` / `ProposeWhiteboardChanges` · 在会话中编辑白板
-  - Edit a conversation whiteboard
-  - 说明：让智能体查看当前白板，绘制图表、便签或幻灯片，再审阅并应用修改。
-  - Why & how: Ask the agent to inspect the attached board, draw diagrams or build slides, then review and apply the changes.
+  - 说明：支持单次允许、记住当前项目的精确命令或路径授权、批量全部放行，或附带修改理由拒绝让智能体换路线——桌面端、2.0 手机应用、浏览器（super.openbitfun.com）与聊天机器人实时同步。
+  - Why & how: Approve once, remember exact command or path grants for the current project, approve all pending requests in a batch, or reject with feedback—synced live across desktop, the phone app, browser (super.openbitfun.com), and chat bots.
+- **由专用智能体工具控制 / Delegated Agent tool** · `list_scenes` / `get_scene` / `search_scene_content` / `get_scene_content` / `edit_scene_content` / `read_freeform_format` / `read_diagram_format` / `read_presentation_format` / `create_mermaid_diagram` / `create_diagram` / `get_diagram` / `create_sticky_notes` / `transform_elements` / `create_chart` / `create_table` / `add_image` / `check_scene_layout` / `take_screenshot` / `list_slides` / `create_slide` / `compose_slide` / `compose_slides` / `update_slide` / `duplicate_slide` / `delete_slide` / `set_slide_animations` / `ProposeWhiteboardChanges` · 在会话白板（Excalidraw）中自由绘草图、转换 Mermaid 并预览应用 AI 白板提案
+  - Sketch on the Excalidraw Whiteboard, convert Mermaid diagrams, and preview/apply AI board patches
+  - 说明：每个会话自带独立 `.excalidraw` 白板，支持在侧边面板手绘、将回复中的 Mermaid 图导入白板编辑，或让智能体（配合内置 `whiteboard` 技能）生成结构化增删改提案，先预览再一键落盘。
+  - Why & how: Each session carries its own `.excalidraw` board in the side pane: sketch freely, convert Mermaid diagrams into editable shapes, or let the agent (via the built-in `whiteboard` skill) propose structured board patches you preview and apply in one click.
 - **由专用智能体工具控制 / Delegated Agent tool** · `get_goal` / `create_goal` / `update_goal` · 用 /goal 创建跨轮次持久会话目标，让智能体自主推进直到真正达成
   - Set a persistent multi-turn session goal with /goal so the agent keeps driving until completion
   - 说明：适合「全量测试修绿」「逐模块迁移接口」等长线任务：智能体会围绕目标自动衔接后续轮次，直到验证达标标记完成，或遇到真实外部阻碍时清晰汇报。
@@ -74,8 +74,8 @@ Collaborate in durable project sessions: switch between Standard, Ultimate, Deep
   - Let the agent write .openbitfun/plans specs and ask clarifying questions when choices matter
   - 说明：面对复杂特性，智能体会先阅读代码库并把结构化方案保存到 `.openbitfun/plans` 供你在专属计划视图中审阅，只在仓库里查不到、需要你拍板的设计取舍上弹出单选/多选卡片。
   - Why & how: For complex work, the Agent reads the codebase first, saves structured plans under .openbitfun/plans for review, and asks concise multiple-choice questions only when a product decision is needed.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 用 /btw（或 Ctrl+Alt+B）随手发起临时「侧问」，以及在代码编辑器中使用内联 AI
-  - Ask quick ephemeral side questions with /btw (or Ctrl+Alt+B) and invoke inline AI inside the code editor
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 用 /btw 随手发起临时「侧问」，以及在代码编辑器中使用内联 AI
+  - Ask quick ephemeral side questions with /btw and invoke inline AI inside the code editor
   - 说明：正在跑大重构时突然想查个语法或正则？输入 `/btw 这个问题` 会开启一个继承当前上下文、不调工具、关掉即焚的轻量侧问，完全不打断也不撑爆主对话；写代码时也可直接在编辑器内呼出内联 AI。
   - Why & how: Need a quick syntax check mid-task? `/btw your question` opens a lightweight, tool-free side chat that inherits context without cluttering or saving to your main transcript; inline AI is also available right inside the editor.
 - **由专用智能体工具控制 / Delegated Agent tool** · `generate_image` · 通过已配置的默认图像模型在对话中直接生成配图与素材
@@ -113,16 +113,16 @@ Collaborate in durable project sessions: switch between Standard, Ultimate, Deep
 
 ## 怎么用 / How to use it
 
-1. 在侧边栏项目名旁点「新建会话」（或按 ⌘Shift+A / Ctrl+Shift+A 进入会话后按 ⌘N / Ctrl+N）
-   Click New session beside your project in the sidebar (or press ⌘Shift+A / Ctrl+Shift+A, then ⌘N / Ctrl+N)
-2. 在输入框下方选择适合当前任务的模式（如日常开发与文档选「标准」，深度攻关选「极致」）与模型
-   Pick the mode that fits your task in the composer bar (Standard for daily coding and documents, Ultimate for deep problem-solving) and choose a model
-3. 输入 @ 添加相关文件、目录或过往会话作为上下文，描述你想达成的效果；长任务可在开头加 `/goal `
-   Type @ to attach relevant files, folders, or past sessions, then describe what you need — prefix with `/goal ` for persistent multi-turn objectives
-4. 运行过程中可随时发送新消息引导方向、审批权限卡片，或划选回复内容添加批注与侧边提问
-   While running, send follow-ups to steer, approve permission prompts, or highlight reply text to add batch annotations or ask a side question
+1. 在侧边栏项目名旁点击「新建会话」，或直接按 ⌘N / Ctrl+N（网页端按 Alt+N）开启新对话
+   Click New session beside a project in the sidebar, or press ⌘N / Ctrl+N (Alt+N on web) to start a fresh conversation
+2. 在输入框下方选择适合当前任务的模式（极简 / 标准 / 极致 / 创造或专项模式）与模型；空白会话发送首条消息前可自由切换
+   Choose a mode (Minimal, Standard, Ultimate, Creative, or a specialist mode) and model below the composer before sending the first message
+3. 输入 @ 挂载相关文件、目录、Skills 或历史会话；长任务可在开头输入 `/goal `；需要画架构或流程图时点开侧栏「白板」或直接让智能体编辑白板
+   Type @ to attach files, folders, Skills, or past sessions, start multi-turn runs with `/goal `, or open the side-pane Whiteboard to sketch and collaborate on diagrams
+4. 执行过程中可随时插话引导、审批权限卡片、用 `/btw` 随手侧问，或划选回复文字批量添加批注一并提交
+   While running, steer mid-flight, answer permission cards, ask side questions with `/btw`, or highlight text to submit batched annotations
 
-入口 / Entry: 左侧边栏「会话」列表点击项目旁的「新建会话」，或按 ⌘Shift+A / Ctrl+Shift+A 切回会话（聊天内按 ⌘N / Ctrl+N 新建） / Click New session beside any project in the sidebar, press ⌘Shift+A / Ctrl+Shift+A to open Session, or press ⌘N / Ctrl+N inside chat (`⌘Shift+A / Ctrl+Shift+A`)
+入口 / Entry: 在左侧边栏项目行点击「新建会话」，或按 ⌘N / Ctrl+N（网页端 Alt+N）直接发起新会话 / Click New session beside any project in the sidebar, or press ⌘N / Ctrl+N (Alt+N on web) to start a new session (`⌘N / Ctrl+N`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -149,12 +149,12 @@ Collaborate in durable project sessions: switch between Standard, Ultimate, Deep
 
 ## 实用贴士 / Good to know
 
-- 在聊天框按 Enter 默认直接发送，按 Ctrl+Enter（或 Shift+Enter）换行；如果你习惯智能体运行时发的消息先排队而不是立即插话引导，可在「设置 → 应用与界面 → 输入与交互」中调整「消息发送」策略。
-  - In the composer, Enter sends and Ctrl+Enter / Shift+Enter inserts a newline; to queue messages instead of steering active runs immediately, change Message sending under Settings → Application & Interface → Input & Interaction.
-- 切换到了「极简（Minimal）」模式却找不到 @MCP？这是刻意设计的轻量无工具打扰模式，切回「标准」或「极致」就能看到已连接的 MCP 服务了。
-  - Can’t see @MCP in Minimal mode? Minimal intentionally strips extra tool overhead — switch to Standard, Ultimate, or Creative to pick MCP servers.
-- 仓库根目录放一份 `AGENTS.md`（可用 `/init` 自动生成初稿）写明构建与测试命令，所有会话和子智能体都会自动遵守，省去每次重复交代。
-  - Run `/init` once in a new repo to generate an `AGENTS.md` file with your build and test rules so every future session follows your team’s conventions automatically.
+- 在聊天框按 Enter 默认直接发送，按 Shift+Enter 换行；想把运行中发送的消息改为排队等待而不是立即纠偏，可在「设置 → 偏好设置 → 输入」调整消息发送策略。
+  - Press Enter to send and Shift+Enter for a newline; to queue follow-up messages during active turns instead of steering immediately, adjust Message sending in Settings → Preferences → Input.
+- 想为 `/btw` 临时侧问单独指定低延迟轻量模型，或配置关闭侧问前的确认提示，分别前往「设置 → 设备 → 会话与记忆（任务模型）」和「设置 → 偏好设置 → 输入」。
+  - Pick a dedicated lightweight model for `/btw` side questions in Settings → Device → Sessions and memory (Task models), and toggle close confirmation in Settings → Preferences → Input.
+- 在仓库根目录放一份 `AGENTS.md`（可用 `/init` 自动生成初稿）写明构建与测试约定，所有会话与子智能体都会自动遵循。
+  - Keep an `AGENTS.md` file at your repo root (or generate a draft with `/init`) so every session and subagent automatically follows your build and test rules.
 
 关联条目 / Related: `feature.agents`, `setting.ai.models`, `setting.ai.permissions`, `setting.ai.memory`
 

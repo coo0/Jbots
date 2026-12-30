@@ -274,92 +274,55 @@ const DIFF_NEW_TEXT_KEYS: &[&str] = &[
     "replace",
 ];
 const WRITE_CONTENT_KEYS: &[&str] = &["content", "contents", "file_text", "text"];
-/// Past this many UTF-16 units in total, line counts stand in for a line match.
-const MAX_EXACT_DIFF_STATS_UNITS: usize = 100_000;
-
-fn first_input_string<'a>(
-    input: &'a serde_json::Map<String, serde_json::Value>,
-    keys: &[&str],
-    non_blank: bool,
-) -> Option<&'a str> {
-    keys.iter().find_map(|key| {
-        let text = input.get(*key)?.as_str()?;
-        let present = if non_blank {
-            !text.trim().is_empty()
-        } else {
-            !text.is_empty()
-        };
-        present.then_some(text)
-    })
-}
-
-fn count_lines(text: &str) -> usize {
-    if text.is_empty() {
-        0
-    } else {
-        text.bytes().filter(|byte| *byte == b'\n').count() + 1
-    }
-}
-
-/// Counts what an edit or a write changes, exactly as the UI's `diffStatsOf`
-/// does from a whole input, so a summary read can ship previews instead.
+/// Legacy records may have only a patch or a pair of edit fragments. Bound
+/// work during pagination and omit ambiguous counts instead of guessing them.
 pub fn diff_stats_of(input: &serde_json::Value) -> Option<TranscriptDiffStats> {
     let input = input.as_object()?;
-    if let Some(patch) = DIFF_PATCH_KEYS
-        .iter()
-        .find_map(|key| input.get(*key)?.as_str().filter(|text| text.contains("@@")))
-    {
+    let text = |keys: &[&str]| keys.iter().find_map(|key| input.get(*key)?.as_str());
+    if let Some(patch) = text(DIFF_PATCH_KEYS) {
+        let mut in_hunk = false;
+        let mut found = false;
         let (mut added, mut removed) = (0, 0);
-        for line in patch.split('\n') {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                added += 1;
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                removed += 1;
+        for line in patch.lines() {
+            if line.starts_with("@@ ") {
+                in_hunk = true;
+                found = true;
+            } else if in_hunk {
+                match line.as_bytes().first() {
+                    Some(b'+') => added += 1,
+                    Some(b'-') => removed += 1,
+                    Some(b' ' | b'\\') => {}
+                    _ => in_hunk = false,
+                }
             }
         }
-        return Some(TranscriptDiffStats { added, removed });
+        if found {
+            return Some(TranscriptDiffStats { added, removed });
+        }
     }
-    if let (Some(old_text), Some(new_text)) = (
-        first_input_string(input, DIFF_OLD_TEXT_KEYS, false),
-        first_input_string(input, DIFF_NEW_TEXT_KEYS, false),
-    ) {
-        // UTF-8 byte length bounds the number of UTF-16 units from above.
-        // Only count when necessary, and stop as soon as the limit is exceeded.
-        if old_text.len() + new_text.len() > MAX_EXACT_DIFF_STATS_UNITS
-            && old_text
-                .encode_utf16()
-                .chain(new_text.encode_utf16())
-                .nth(MAX_EXACT_DIFF_STATS_UNITS)
-                .is_some()
+    if let (Some(old), Some(new)) = (text(DIFF_OLD_TEXT_KEYS), text(DIFF_NEW_TEXT_KEYS)) {
+        if input
+            .get("replace_all")
+            .or_else(|| input.get("replaceAll"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+            || old.len() + new.len() > 512 * 1024
         {
-            let (old_count, new_count) = (count_lines(old_text), count_lines(new_text));
-            return Some(TranscriptDiffStats {
-                added: new_count.saturating_sub(old_count),
-                removed: old_count.saturating_sub(new_count),
-            });
+            return None;
         }
-        let mut remaining: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        let mut removed = 0;
-        for line in old_text.split('\n') {
-            *remaining.entry(line).or_default() += 1;
-            removed += 1;
-        }
-        let mut added = 0;
-        for line in new_text.split('\n') {
-            if let Some(count) = remaining.get_mut(line).filter(|count| **count > 0) {
-                *count -= 1;
-                removed -= 1;
-            } else {
-                added += 1;
-            }
-        }
+        let (added, removed) = openbitfun_services_core::diff::DiffService::line_counts(
+            old,
+            new,
+            std::time::Duration::from_millis(25),
+        )?;
         return Some(TranscriptDiffStats { added, removed });
     }
-    first_input_string(input, WRITE_CONTENT_KEYS, true).map(|content| TranscriptDiffStats {
-        added: count_lines(content),
-        removed: 0,
-    })
+    text(WRITE_CONTENT_KEYS)
+        .filter(|s| !s.trim().is_empty())
+        .map(|content| TranscriptDiffStats {
+            added: content.lines().count(),
+            removed: 0,
+        })
 }
 
 fn summarize_tool(tool: &mut TranscriptToolView) {
@@ -371,7 +334,11 @@ fn summarize_tool(tool: &mut TranscriptToolView) {
     if summary_keeps_tool_result(tool) {
         return;
     }
-    tool.diff_stats = diff_stats_of(&tool.input);
+    // Legacy and imported records may lack snapshot evidence. Never replace
+    // a measured result (including unavailable counts) with an input estimate.
+    if tool.snapshot_path.is_none() && tool.diff_stats.is_none() {
+        tool.diff_stats = diff_stats_of(&tool.input);
+    }
     tool.detail_omitted |= shorten_input_strings(&mut tool.input, 0);
     let mut budget = SUMMARY_RESULT_TOTAL_BYTES;
     if let Some(result) = tool.result.as_mut() {
@@ -553,9 +520,10 @@ pub struct TranscriptToolView {
     /// without `toolDetail` answers them whole. Only set when the client asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detail_omitted: bool,
-    /// Lines an edit or a write adds and removes, counted from the whole input
-    /// by a summary read (whose input strings are previews). Absent otherwise:
-    /// a client counts from the input it holds.
+    /// Recorded path for lazy review, scoped to this tool ID and session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_path: Option<String>,
+    /// Recorded counts, or an input estimate for old summary payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_stats: Option<TranscriptDiffStats>,
     /// Tool dispatches inside RunCode. Older records have only the wrapper.
@@ -635,6 +603,11 @@ pub struct TranscriptTurnFileChange {
     pub change_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// Present when the host supports review of a recorded operation range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stats_unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1041,6 +1014,7 @@ fn transcript_turn_view(turn: RemoteChatHistoryTurn) -> TranscriptTurnView {
                         result_for_assistant: bounded_result_for_assistant,
                         detail_omitted: false,
                         diff_stats: None,
+                        snapshot_path: None,
                         ptc_tool_counts,
                         duration_ms: item.duration_ms,
                         start_ms: item.start_ms,
@@ -2075,6 +2049,7 @@ mod tests {
                     result_for_assistant: assistant.map(str::to_string),
                     detail_omitted: false,
                     diff_stats: None,
+                    snapshot_path: None,
                     ptc_tool_counts: None,
                     duration_ms: None,
                     start_ms: 1,
@@ -2213,47 +2188,36 @@ mod tests {
     }
 
     #[test]
-    fn diff_stats_count_like_the_ui_from_the_whole_input() {
+    fn legacy_diff_stats_respect_order_and_only_count_patch_hunks() {
         let stats = |input: serde_json::Value| diff_stats_of(&input).map(|s| (s.added, s.removed));
         // A unified patch: +/- lines, file headers skipped.
         let patch = "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n";
         assert_eq!(stats(serde_json::json!({ "patch": patch })), Some((2, 1)));
         // Without hunks a "diff" key is not a patch.
         assert_eq!(stats(serde_json::json!({ "diff": "+x" })), None);
-        // Before/after texts: a line multiset match, as `diffStatsOf` does.
         assert_eq!(
-            stats(serde_json::json!({ "old_string": "a\nb\nb\nc", "new_string": "b\nc\nd\nd\ne" })),
-            Some((3, 2))
-        );
-        assert_eq!(
-            stats(serde_json::json!({ "oldString": "", "newString": "x" })),
-            None
-        );
-        assert_eq!(
-            stats(serde_json::json!({ "old_text": "same", "new_text": "same" })),
-            Some((0, 0))
-        );
-        // Multi-byte inputs at the UTF-16 limit still use exact counts.
-        let old = "中".repeat(50_000);
-        let new = "🌱".repeat(25_000);
-        assert_eq!(
-            stats(serde_json::json!({ "old_text": old, "new_text": new })),
+            stats(serde_json::json!({ "patch": "@@ -1 +1 @@\n---old\n+++new\n" })),
             Some((1, 1))
         );
         assert_eq!(
-            stats(serde_json::json!({ "old_text": old, "new_text": new + "x" })),
-            Some((0, 0))
+            stats(serde_json::json!({ "old_text": "a\nb\n", "new_text": "b\na\n" })),
+            Some((1, 1))
         );
-        // Over 100k UTF-16 units: line counts only.
-        let big_old = "\u{4E2D}\n".repeat(30_000);
-        let big_new = "\u{4E2D}\n".repeat(80_000);
         assert_eq!(
-            stats(serde_json::json!({ "old_string": big_old, "new_string": big_new })),
-            Some((50_000, 0))
+            stats(serde_json::json!({ "oldString": "x", "newString": "" })),
+            Some((0, 1))
+        );
+        assert_eq!(
+            stats(serde_json::json!({ "old_string": "x", "new_string": "y", "replace_all": true })),
+            None
+        );
+        assert_eq!(
+            stats(serde_json::json!({ "old_text": "x".repeat(530_000), "new_text": "y" })),
+            None
         );
         // A write counts its content's lines; blank content counts nothing.
         assert_eq!(
-            stats(serde_json::json!({ "file_path": "a", "content": "1\n2\n3" })),
+            stats(serde_json::json!({ "file_path": "a", "content": "1\n2\n3\n" })),
             Some((3, 0))
         );
         assert_eq!(stats(serde_json::json!({ "content": "   " })), None);
@@ -2271,7 +2235,7 @@ mod tests {
             name: "Edit".into(),
             input: serde_json::json!({
                 "file_path": "/repo/src/main.rs",
-                "old_string": "line 0",
+                "old_string": "line 0\n",
                 "new_string": new_text,
             }),
             input_preview: None,
@@ -2282,6 +2246,7 @@ mod tests {
             result_for_assistant: None,
             detail_omitted: false,
             diff_stats: None,
+            snapshot_path: None,
             ptc_tool_counts: None,
             duration_ms: None,
             start_ms: 1,
@@ -2302,14 +2267,33 @@ mod tests {
         );
         assert!(tool.detail_omitted);
         assert_eq!(tool.input["file_path"], "/repo/src/main.rs");
-        assert_eq!(tool.input["old_string"], "line 0");
+        assert_eq!(tool.input["old_string"], "line 0\n");
         assert!(tool.input["new_string"].as_str().unwrap().len() < 300);
         let wire = serde_json::to_value(&tool).unwrap();
         assert_eq!(
             wire["diffStats"],
             serde_json::json!({ "added": 199, "removed": 0 })
         );
-        // A whole read keeps the input and leaves the counting to the client.
+        // A measured edit takes precedence over the input, including when
+        // the comparison was unavailable (e.g. a binary file).
+        let mut recorded = edit.clone();
+        recorded.snapshot_path = Some("/repo/src/main.rs".into());
+        recorded.diff_stats = Some(TranscriptDiffStats {
+            added: 3,
+            removed: 3,
+        });
+        summarize_tool(&mut recorded);
+        assert_eq!(
+            recorded.diff_stats,
+            Some(TranscriptDiffStats {
+                added: 3,
+                removed: 3
+            })
+        );
+        recorded.diff_stats = None;
+        summarize_tool(&mut recorded);
+        assert_eq!(recorded.diff_stats, None);
+        // Unenriched whole reads preserve their original wire shape.
         assert_eq!(serde_json::to_value(&edit).unwrap().get("diffStats"), None);
     }
 

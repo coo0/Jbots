@@ -1,12 +1,30 @@
 # Session Projection
 
 What a client shows for a Session is a **projection of an ordered stream**. This
-document is the contract that projection obeys, and the migration that brings
-the existing writers under it.
+document records the backend projection and journal contracts active in
+OpenBitFun 2.0 alongside the historical 1.x React frontend (`src/web-ui`)
+migration that preceded the native NSH UI (`src/nsh-ui`).
 
-Read [`peer-device-mode.md`](peer-device-mode.md) for how a controller reaches
-another device. This document is about what happens to the data once it
-arrives, and applies identically on the local surface.
+> **2.0 NSH UI projection summary:** The React desktop UI (`src/web-ui`) and its
+> client-side `SessionStream` / `sessionNavStatusService` / 7-writer machinery
+> were retired with Tauri. In OpenBitFun 2.0, `src/nsh-ui` reads settled turns
+> and any active turn from **`get_session_transcript_view`** (`src/nsh-ui/src/api.ts`,
+> backed by `src/apps/desktop/src/api/transcript_view_api.rs`): settled history
+> uses `tool_detail: "summary"` and expands individual tool results on demand
+> via `src/nsh-ui/src/toolDetailStore.ts`, while `runningTurn` carries the
+> host's `SessionEventJournal` snapshot (`running_turn_event_snapshot`) so the
+> UI replays live `agentic://*` events coalesced per frame by
+> `src/nsh-ui/src/textChunkCoalescer.ts` (dropping events at or below the
+> snapshot cursor). Blocking interactions are hydrated via
+> `get_session_interaction_mailbox`, and every session is keyed by
+> `(deviceId, sessionId)` (`sessionKey` in `src/nsh-ui/src/state.ts`). See
+> [`unified-client-architecture.md`](unified-client-architecture.md#display-only-frontend-logic-migration).
+
+Read [`peer-device-mode.md`](peer-device-mode.md) for the historical 1.x peer
+transport and [`unified-client-architecture.md`](unified-client-architecture.md#fleet-every-runtime-of-the-account-in-one-surface)
+for how 2.0 frontends reach any runtime of the account over Fleet / OBP. This
+document is about what happens to session data once it arrives, and applies
+identically on the local surface.
 
 ## Interaction and attempt ownership
 
@@ -27,22 +45,26 @@ does not prove that FlowChat can display it.
 
 ## Read lifecycle and multi-session isolation
 
-`SessionStream` owns both the read fence and whether a read is in flight. A read
-ends exactly once; completion, abandonment, supersession, and attachment disposal
-must make its old handle unable to affect a subsequent read. Returning to a
-healthy projection wakes pending-message consumers even when the terminal state
-was replayed while the fence blocked submission. Those wakeups are coalesced and
-bound to the rendered surface epoch.
+In OpenBitFun 2.0, `src/nsh-ui` isolates sessions by `(deviceId, sessionId)`
+(`sessionKey` in `src/nsh-ui/src/state.ts`) over Fleet's per-origin OBP event
+streams (`origin`, `originInstance`, `seq`). Reopening or reconnecting a session
+reads `get_session_transcript_view` — whose `runningTurn` snapshot carries
+`(streamId, cursor, events)` from `SessionEventJournal` — replays those events,
+and drops subsequent live `agentic://*` events at or below that cursor
+(`src/nsh-ui/src/textChunkCoalescer.ts` preserves per-part cursor spans across
+coalesced chunks). An `instanceId` change or `backend://events-dropped`
+triggers re-hydration (`src/nsh-ui/src/backendResync.ts`) without clearing
+events for other sessions.
 
-Replayed lifecycle events establish Turn ownership before newer held events are
-released. Changing Runtime process resets old ownership; a same-process snapshot
-behind the applied position cannot clear a delivery gap. A discarded queue keeps
-the original surface stale for replay rather than delivering to another device.
-The transport also checks the captured surface epoch and surviving subscriptions
-at delayed delivery time; replacement listeners cannot receive old events.
-
-A Session restore fences only that Session. Events buffered for other Sessions
-during the read must be flushed, never cleared with the restored projection.
+*Retired 1.x React frontend (`src/web-ui`) record:* In the retired React UI,
+`SessionStream` owned both the read fence and whether a read was in flight. A
+read ended exactly once so completion, abandonment, supersession, and attachment
+disposal made its old handle unable to affect a subsequent read. Returning to a
+healthy projection woke pending-message consumers coalesced to the rendered
+surface epoch; replayed lifecycle events established Turn ownership before newer
+held events were released; changing Runtime process reset old ownership; and a
+Session restore fenced only that Session so buffered events for other Sessions
+were flushed rather than cleared.
 
 ### ACP execution authority
 
@@ -66,7 +88,7 @@ ordinary ACP turns. Legacy turns and other session types keep their existing
 checkpoint rules. Peer views observe the executing host's state. CLI Peer hosts
 continue to report unsupported ACP client operations explicitly.
 
-Switching views and reloading the WebView read the host's live metadata snapshot
+Switching views and reopening or reconnecting a client view read the host's live metadata snapshot
 or the saved options. The last confirmed model and conversation are available
 with the agent offline. Opening a session that has never saved agent options
 attaches it once to obtain them, even if the user never opens the model picker.
@@ -98,11 +120,12 @@ agent, including while the agent starts or the saved session loads. Releasing
 a session waits for a load already in progress, so no replay writes history
 after the session is deleted.
 
-## The problem this replaces
+## Historical problem replaced by the 2.0 projection (retired 1.x `src/web-ui`)
 
-Seven independent writers currently produce a Session's on-screen state:
+In the retired 1.x React desktop UI (`src/web-ui`, deleted with the Tauri
+shell), seven independent writers produced a Session's on-screen state:
 
-| # | Writer | Entry point |
+| # | Retired 1.x writer | Entry point |
 |---|---|---|
 | 1 | Live agentic events | `AgenticEventListener` → `eventBatcher` |
 | 2 | Disk hydrate | `loadSessionHistory` → `restore_session_view` |
@@ -112,20 +135,21 @@ Seven independent writers currently produce a Session's on-screen state:
 | 6 | Interaction mailbox | `reconcilePendingUserQuestions` |
 | 7 | Backfill delta | `load_session_event_backfill` |
 
-None of them carries a position that the others can compare against, so every
-pair needs its own conflict rule. Those rules are the fourteen invariants in
-the retired React desktop UI's `src/web-ui/src/infrastructure/peer-device/README.md`
-(removed with that UI; see Git history),
-and they are written in terms of painted content rather than ordering:
-`snapshotDropsProjectedTurnContent` decides whether a write is safe by counting
-rounds and progress entries; `runtimeProjectionCaughtUp` decides whether a
-cursor may be trusted by looking for tool cards on screen.
+None of them carried a position that the others could compare against, so every
+pair needed its own conflict rule — the fourteen invariants formerly kept in
+`src/web-ui/src/infrastructure/peer-device/README.md` (removed with that UI; see
+Git history), written in terms of painted content rather than ordering
+(`snapshotDropsProjectedTurnContent` counted rounds and progress entries;
+`runtimeProjectionCaughtUp` looked for tool cards on screen). Adding writer 7
+required new pairwise rules (7↔1, 7↔6) and showed why client-side multi-writer
+heuristics do not scale.
 
-Counting pixels to decide whether a write is safe is what a missing position
-looks like. The rule table also grows quadratically: adding writer 7 required
-two new pairwise rules (7↔1, 7↔6), and shipping without them produced exactly
-two defects — the live stream stalled behind writer 7's fence, and a blocking
-interaction came back unanswerable because writer 6 never ran.
+In OpenBitFun 2.0, all seven React writer classes were deleted with `src/web-ui`.
+`src/nsh-ui` never calls `restore_session_view`, `load_session_turn_window`, or
+`load_session_event_backfill`; it reads projected state from
+`get_session_transcript_view` (settled turns + `runningTurn` from
+`SessionEventJournal`) and `get_session_interaction_mailbox`, and applies live
+`agentic://*` events coalesced by `src/nsh-ui/src/textChunkCoalescer.ts`.
 
 ## Contract
 
@@ -190,34 +214,30 @@ to older hosts likewise retain a more complete live aggregate when adopting the
 settled record. Unknown cache telemetry stays unknown. This does not change the
 output-rate denominator or backfill historical Turns on read.
 
-A client can miss the terminal event entirely, for example while the window
-renders another device surface. Its stream then still believes the Turn is
-executing. A host read that reports the Host's own state resolves this: the
-Runtime commits the terminal record before leaving the processing state, so a
-terminal record for a Turn the Host is not executing is the settled Turn. The
-client hands that Turn to the persisted record (`adoptHostSettledTurn`) instead
-of letting its stale ownership veto the read. The remaining content guard is
-shape-neutral: it refuses a read that misses a painted round, tool, tool result
-or text, but not one that differs only in attempt metadata, newline coalescing
-or segment boundaries.
+A client can miss the terminal event entirely, for example while disconnected or
+rendering another device's sessions. A host read resolves this: the Runtime
+commits the terminal record before leaving the processing state, so in 2.0
+`get_session_transcript_view` marks the committed turn `settled: true` and omits
+any stale `runningTurn` for that turn ID. (In the retired 1.x React UI,
+`adoptHostSettledTurn` performed the equivalent client-side handoff with a
+shape-neutral content guard.)
 
 After the terminal record is committed, `SessionHistoryChanged` is the durable
-fence. Local and Peer Device surfaces re-read the affected tail Turn. Remote
+fence. Local and remote surfaces re-read the affected tail Turn. Remote
 Connect polling sends an optional authoritative `message_snapshot`, because an
 already-counted assistant message can grow from a streamed prefix to its full
 persisted content without changing message count. New clients accept the
 snapshot; older clients continue to use the existing additive fields.
 
-### 3. Identity is `(surface, session)` by construction
+### 3. Identity is `(device, session)` by construction
 
-One `SessionStream` object owns the position, the pending queue, and the
-projection for one `(DeviceSurfaceId, SessionId)`. Workspace paths and session
-ids repeat across machines, so surface is part of identity, not an extra
-argument each feature remembers to thread through.
-
-Any state that is per-Session is reached through its stream. A feature cannot
-hold Session state that is not surface-scoped, because there is nowhere to
-put it.
+Workspace paths and session ids repeat across machines, so device/origin
+identity is part of session identity rather than an extra argument each feature
+remembers to thread through. In OpenBitFun 2.0, `src/nsh-ui` keys every session,
+running turn, status mark, and composer draft by `(deviceId, sessionId)`
+(`sessionKey` in `src/nsh-ui/src/state.ts`) over Fleet's per-origin event
+streams. (In the retired 1.x React UI, one `SessionStream` object owned the
+position, pending queue, and projection per `(DeviceSurfaceId, SessionId)`.)
 
 ## Desktop UI selection and scene lifetime
 
@@ -232,13 +252,18 @@ or change the runtime state machine and remote wire contracts.
 
 ## Navigation activity and result receipts
 
-The sidebar consumes an application-lifetime summary projection, independent of
-opening a Session scene. `sessionNavStatusService` owns one set of lifecycle,
-permission, state-machine and dispatch subscriptions; rows subscribe only to
-their cached `(kind, pendingCount)` value. Token streaming does not trigger
-network reconciliation, and repeated `processing` phase events do not invalidate
-an already running summary. Permission changes reconcile only their Session owners
-and delegated parents, rather than every row in the sidebar.
+In OpenBitFun 2.0, the NSH UI sidebar drives device, workspace, and session
+activity from backend projections — `fleet_navigator` (fed by each runtime's
+`FleetDigest`) and `list_persisted_sessions_page` — combined with live events
+and host queue state in `src/nsh-ui/src/sessionStatusStore.ts`. Opening a
+session acknowledges host-recorded unread receipts through `mark_session_seen`
+rather than keeping client-local unread state. (The retired 1.x React UI's
+`sessionNavStatusService` — which managed client-side 100 ms invalidation
+coalescing and 15 s / 60 s liveness timers per surface — was deleted with
+`src/web-ui`.)
+
+The backend activity projection and metadata contract below remains active on
+both Desktop and CLI hosts:
 
 `list_persisted_sessions_page` has an additive `activities` response extension.
 The normal page includes the activity of its rows. An optional `session_ids`
@@ -267,41 +292,32 @@ hydrated Turn.
 
 Legacy rows lacking a latest-Turn fact (or the recovery fact for cancellation)
 remain immediately listable. Their activities are omitted from the initial page
-so the existing application synchronizer schedules a targeted batch. Only that
-batch lazily reads backward to the latest user-Turn file, skipping maintenance
-Turns. It decodes identity/outcome fields without materializing message/tool
-payloads, never loads runtime state and has two process-wide repair slots. The
-existing per-Session writer locks fence metadata re-reading and repair, so a
-concurrent result, acknowledgement, rename or deletion wins. Repair writes only
-the missing summary and preserves unread state and timestamps; subsequent reads
-use the index. It never recreates unread notifications for old results. Staged
-revert projections are not persisted over the physical history. Unreadable
-entries keep their Session data and are omitted individually, using the existing
-missing-activity retry/backoff path instead of claiming an idle outcome.
+so the application synchronizer can schedule a targeted batch. Only that batch
+lazily reads backward to the latest user-Turn file, skipping maintenance Turns.
+It decodes identity/outcome fields without materializing message/tool payloads,
+never loads runtime state and has two process-wide repair slots
+(`SESSION_ACTIVITY_REPAIR_SLOTS`). The existing per-Session writer locks fence
+metadata re-reading and repair, so a concurrent result, acknowledgement, rename
+or deletion wins. Repair writes only the missing summary and preserves unread
+state and timestamps; subsequent reads use the index. It never recreates unread
+notifications for old results. Staged revert projections are not persisted over
+the physical history. Unreadable entries keep their Session data and are omitted
+individually, using the existing missing-activity retry/backoff path instead of
+claiming an idle outcome.
 
-The frontend coalesces invalidations for 100 ms, groups by owning workspace and
-remote identity, and permits two concurrent batches. A single liveness timer
-reconciles subscribed busy rows after 15 seconds and settled rows after 60 seconds;
-hidden windows skip those probes. Focus, visibility, online and surface activation
-trigger a new read. Failed requests back off to 60 seconds. In-flight reads are
-fenced by surface activation, per-Session event version and request sequence;
-switching devices also cancels queued old-host batches. An older host omitting
-`activities` retains the event/metadata path, with unknown status shown explicitly
-and no repeated unsupported batch requests. There is no local transport fallback.
-
-Completion unread state belongs to a specific result. Main and Btw viewports
-acknowledge only after the final projected item of that result is actually visible
-in a focused, foreground, settled viewport; selection and overscan are not read
-receipts. A Turn stopped before producing any output uses its visible input
-boundary; an existing result or error notice must itself be visible. Maintenance
-and local-command Turns do not replace the latest user result or its receipt.
-A newer summary cannot be acknowledged by an older transcript still on
-screen. Local acknowledgements survive overlapping summary reads, and persisted
-acknowledgements compare Turn, generation, outcome and the known recovery fact
-(with a finish-time compatibility guard for older clients). Notification saves send only their two owned metadata fields,
-without loading the metadata record first. CLI Peer Host accepts these notification
-fields through the existing `save_session_metadata` command; other metadata edits
-still return an explicit unsupported response.
+Completion unread state belongs to a specific result. Viewports acknowledge
+unread state only when the latest result is actually observed on the active
+session; maintenance and local-command Turns do not replace the latest user
+result or its receipt. A newer summary cannot be acknowledged by an older
+transcript still on screen. Local acknowledgements survive overlapping summary
+reads, and persisted acknowledgements compare Turn, generation, outcome and the
+known recovery fact (with a finish-time compatibility guard for older clients).
+Notification saves send only their owned metadata fields without loading the
+metadata record first. CLI Peer Host's `save_session_metadata`
+(`src/apps/cli/src/peer_host/commands/session.rs`) accepts notification fields
+(`unreadCompletion`, `needsUserAttention`) as well as `titleMetadata`, and
+returns `"CLI Peer Host supports only session notification and title metadata updates"`
+for other fields.
 
 Remote workspace scope stays with the existing host storage resolver. Remote
 Connect/bot-started native Turns feed the same runtime events and persisted
@@ -313,26 +329,35 @@ remote hosts or native visual acceptance.
 
 ## Sources are not writers
 
-Every source above becomes a way of **obtaining positioned events**, applied
-through one path:
+Every source becomes a way of **obtaining positioned data**, applied through one
+path:
 
-| Source | Produces |
-|---|---|
-| Live DeviceEvent / local emit | events at `(streamId, cursor)` |
-| `load_session_event_backfill` | events after a position, or `snapshotRequired` |
-| `restore_session_view` runtime snapshot | a compacted prefix ending at a position |
-| `restore_session_view` turns / `load_session_turn_window` | settled Turns at history positions |
-| Interaction mailbox | revisioned state of an executing Turn, applied at its position |
+| Source | Used by | Produces |
+|---|---|---|
+| `get_session_transcript_view` | Primary 2.0 NSH UI read (`src/nsh-ui/src/api.ts`) | Settled Turns (with `tool_detail: "summary"`, expanded on demand via `toolDetailStore.ts`) plus `runningTurn` (`streamId`, `cursor`, journaled `agentic://*` events) |
+| Live `agentic://*` events over OBP | 2.0 NSH UI (`textChunkCoalescer.ts`) and other OBP clients | Ordered events at `(origin, originInstance, seq)` / runtime `(streamId, cursor)` |
+| `get_session_interaction_mailbox` | 2.0 NSH UI (`userQuestionStore.ts`) and other clients | Revisioned state of pending questions and permissions for an executing Turn |
+| `restore_session_view` / `load_session_turn_window` / `load_session_event_backfill` | Retained host commands (not called by `src/nsh-ui`) | Persisted turns, compacted runtime prefix, and positioned event backfill (`snapshotRequired` when contiguity cannot be proven) |
 
 A snapshot is a prefix. A delta is a suffix. History is the older part of the
 same order. None of them is a distinct kind of write.
 
-## What this deletes
+## Retired 1.x React (`src/web-ui`) migration record
 
-Each item disappears when its writer migrates. This list is the acceptance
-criteria — a migration step that does not remove its entry has not finished.
+> **Historical record only:** The sections below documented the incremental
+> migration of the 1.x React desktop UI (`src/web-ui`) onto `SessionStream`.
+> That entire React UI — including `SessionStream`, `replaceRunningSnapshot`,
+> `runtimeProjectionCaughtUp`, `prepareRuntimeTurnReplay`, `asRuntimeReplayTurn`,
+> `markRuntimeSessionProjectionStale`, `beginRuntimeSessionAttachment`,
+> `snapshotDropsProjectedTurnContent`, `isRunningSnapshotForwardProgress`,
+> `persistedReadMayReplaceTurn`, and
+> `src/web-ui/src/infrastructure/peer-device/README.md` — was deleted when
+> `src/web-ui` was retired in OpenBitFun 2.0 and replaced by the NSH UI's
+> backend-projected `get_session_transcript_view` path.
 
-| Removed | Replaced by |
+### What the 1.x migration deleted
+
+| Removed 1.x heuristic | Replaced by |
 |---|---|
 | `replaceRunningSnapshot` | there is no replace operation (contract 1) |
 | `runtimeProjectionCaughtUp` | the applied position is the answer (contract 1) |
@@ -341,66 +366,42 @@ criteria — a migration step that does not remove its entry has not finished.
 | `beginRuntimeSessionAttachment` fence | the stream's own queue (contract 3) |
 | manual `(DeviceSurfaceId, …)` threading | stream identity (contract 3) |
 
-The 3s poll is **not** on this list. Events that never arrive advance no
-cursor, so no discontinuity is observable; the poll remains the liveness probe
-that notices a stream has gone quiet. It stops being a repair mechanism.
+### Historical 1.x gaps and migration steps
 
-### Two gaps the contract does not yet close
-
-Both were found by deleting a heuristic and watching a behavioural test fail.
-They are why `snapshotDropsProjectedTurnContent` and
-`isRunningSnapshotForwardProgress` survive, inside
-`persistedReadMayReplaceTurn`, as the last content comparison in the merge:
-
-- **A Host that serves no runtime projection.** Contract 2 hands an executing
-  Turn to the runtime stream, but an older Host has no such stream. Its
-  persisted checkpoint is the only progress that exists, so forward progress
-  from it is still admitted when `runtimeEventSnapshot` is absent.
-- **A partial history read.** History positions are turn ordinals, and a
-  windowed or not-yet-checkpointed read can name a Turn while carrying none of
-  its work. Such a read holds no position for the content it omitted, so
-  writing the Turn from it is lossy rather than advancing. Closing this needs
-  the read to report its own completeness; until then "would this write lose
-  content" is the only question available. The comparison includes content
-  prefix progress and completed tool results, not only round or item counts.
-
-Deleting either guard without first closing its gap reintroduces a real defect,
-not just a test failure.
-
-## Migration
-
-Ordered so that each step is separately verifiable and deletes its own rules.
-
-1. **Position algebra + `SessionStream`** — the contract as a tested module,
-   with no writer on it yet.
-2. **Runtime-stream writers (1, 5, 7)** — live events, snapshot replay, and
-   backfill are already positioned; move them onto the stream and delete the
-   fence, `hasGap`, and `runtimeProjectionCaughtUp`.
-3. **Snapshot reconcile (4)** — becomes "apply a prefix"; deletes
-   `replaceRunningSnapshot` and `snapshotDropsProjectedTurnContent`.
-4. **Interaction mailbox (6)** — applied at the executing Turn's position
-   rather than as a separate reconcile pass.
-5. **History (2, 3)** — settled Turns at history positions; deletes the
-   executing/settled overlap rules and `prepareRuntimeTurnReplay`.
-
-Steps 2–5 each remove entries from the peer-device README's invariant list.
-That list shrinking is the measure of progress; if it is not shrinking, the
-step reintroduced a pairwise rule instead of removing one.
+In the 1.x React UI, `snapshotDropsProjectedTurnContent` and
+`isRunningSnapshotForwardProgress` (inside `persistedReadMayReplaceTurn`) were
+retained temporarily to cover hosts without a runtime projection and partial
+windowed history reads while writers 1–7 migrated in five stages (position
+algebra + `SessionStream`, runtime-stream writers, snapshot reconcile,
+interaction mailbox, and settled history). In 2.0, `get_session_transcript_view`
+projects settled turns and `runningTurn` on the host, retiring those client-side
+merge heuristics altogether.
 
 ## Host contract
 
-Hosts expose exactly two reads over a Session's stream, both already present:
+Backend hosts expose three reads over a Session's persisted history and runtime
+event stream:
 
-- `restore_session_view` — a prefix (compacted projection + settled Turns +
-  mailbox), ending at a position.
-- `load_session_event_backfill` — the suffix after a position, or
+- **`get_session_transcript_view`** (`src/apps/desktop/src/api/transcript_view_api.rs`,
+  primary 2.0 read used by `src/nsh-ui`) — projects settled turns once on the
+  host (supporting `tool_detail: "summary"` with `detailOmitted` expanded on
+  demand by `src/nsh-ui/src/toolDetailStore.ts`, plus `cursor` / `before_turn_index`
+  paging) and attaches `runningTurn` built from `SessionEventJournal` via
+  `running_turn_event_snapshot`, which `src/nsh-ui` replays and deduplicates
+  against live `agentic://*` events (`src/nsh-ui/src/textChunkCoalescer.ts`).
+- **`restore_session_view`** (retained host read; not called by `src/nsh-ui`) —
+  returns persisted turns together with a compacted runtime projection and
+  mailbox ending at a position.
+- **`load_session_event_backfill`** (retained host read; not called by
+  `src/nsh-ui`) — returns the append-only suffix after a position, or
   `snapshotRequired` when contiguity cannot be proven.
 
-`SessionEventJournal` owns both. The compacted projection answers "what does
-this Turn look like now"; the append-only tail answers "what came after
-position N". Neither is allowed to answer the other's question — that
-conflation is what made a gap something to infer.
+`SessionEventJournal` backs the running-turn snapshot and backfill reads. The
+compacted projection answers "what does this Turn look like now"; the
+append-only tail answers "what came after position N". Neither is allowed to
+answer the other's question — that conflation is what made a gap something to
+infer.
 
 Peer ownership is a cancellation and bookkeeping boundary and never filters
-either read. A Turn started in a Host's own TUI is part of the Session every
+these reads. A Turn started in a Host's own TUI is part of the Session every
 attached surface projects.

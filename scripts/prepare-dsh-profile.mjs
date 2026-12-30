@@ -199,6 +199,7 @@ function run(command, args) {
     shell: process.platform === 'win32',
     stdio: 'inherit',
     env: process.env,
+    windowsHide: true,
   });
   return result.status ?? 1;
 }

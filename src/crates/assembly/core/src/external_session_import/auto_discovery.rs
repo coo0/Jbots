@@ -195,8 +195,37 @@ async fn discovery_for_storage_path(storage_path: &Path, refresh: bool) -> Disco
     let workspaces = service.list_workspace_infos().await;
     let runtime =
         crate::service::WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc());
+    discover_workspaces(
+        workspaces_for_storage_path(storage_path, &workspaces, &runtime),
+        refresh,
+    )
+    .await
+}
+
+/// A digest already knows the project id of each local storage directory.
+/// Group its registered sources once, including closed linked worktrees.
+/// Remote storage mirrors never refer to local history.
+pub(crate) fn group_local_projects(
+    workspaces: Vec<WorkspaceInfo>,
+) -> HashMap<String, Vec<WorkspaceInfo>> {
+    let mut projects = HashMap::<String, Vec<WorkspaceInfo>>::new();
+    for workspace in workspaces {
+        if workspace.workspace_kind != WorkspaceKind::Remote {
+            if let Ok(id) = workspace.project_workspace_id() {
+                projects.entry(id.to_owned()).or_default().push(workspace);
+            }
+        }
+    }
+    projects.retain(|id, members| members.iter().any(|member| &member.id == id));
+    projects
+}
+
+pub(crate) async fn discover_workspaces<'a>(
+    workspaces: impl IntoIterator<Item = &'a WorkspaceInfo>,
+    refresh: bool,
+) -> DiscoverySnapshot {
     let mut snapshot = DiscoverySnapshot::default();
-    for workspace in workspaces_for_storage_path(storage_path, &workspaces, &runtime) {
+    for workspace in workspaces {
         let mut discovery = discover_workspace(workspace, refresh).await;
         if refresh && discovery.pending {
             let key = format!("{}:{}", workspace.id, normalized_path(&workspace.root_path));
@@ -954,6 +983,15 @@ pub(super) mod tests {
             .context_for_remote_workspace("host", "/project")
             .sessions_dir;
         assert!(workspaces_for_storage_path(&mirror, &rows, &runtime).is_empty());
+        let projects = group_local_projects(rows);
+        assert_eq!(projects.len(), 1);
+        assert_eq!(
+            projects["project"]
+                .iter()
+                .map(|w| w.id.as_str())
+                .collect::<Vec<_>>(),
+            ["project", "tree"]
+        );
     }
 
     #[tokio::test]

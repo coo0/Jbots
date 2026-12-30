@@ -42,6 +42,7 @@ for (const batch of buildBatches(changedFiles, 6000)) {
   const result = spawnSync('rustfmt', commandArgs, {
     cwd: repoRoot,
     stdio: 'inherit',
+    windowsHide: true,
   });
 
   if (result.error) {
@@ -151,6 +152,7 @@ function restoreCollateralRustFiles(targetFiles) {
     const result = spawnSync('git', ['restore', '--worktree', '--', ...batch], {
       cwd: repoRoot,
       stdio: 'inherit',
+      windowsHide: true,
     });
 
     if (result.error) {
@@ -171,6 +173,7 @@ function runGit(commandArgs) {
   const result = spawnSync('git', commandArgs, {
     cwd: repoRoot,
     encoding: 'utf8',
+    windowsHide: true,
   });
 
   if (result.error) {

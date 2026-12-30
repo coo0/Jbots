@@ -385,19 +385,14 @@ pub enum ProductCapabilityItemControl {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProductControlOpenReason {
     ExternalAuth,
     SecretEntry,
     VisualSelection,
+    #[default]
     UnstructuredInteraction,
-}
-
-impl Default for ProductControlOpenReason {
-    fn default() -> Self {
-        Self::UnstructuredInteraction
-    }
 }
 
 impl ProductCapabilityItemControl {
@@ -784,7 +779,7 @@ fn compact_capability(capability: &ProductCapability, query: &str) -> Value {
             })
             .collect()
     };
-    matched_items.sort_by(|left, right| right.1.cmp(&left.1));
+    matched_items.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
     let matched_items: Vec<Value> = matched_items
         .into_iter()
         .take(5)
@@ -843,13 +838,11 @@ fn compact_capability(capability: &ProductCapability, query: &str) -> Value {
 
 fn control_priority(capability: &ProductCapability) -> u32 {
     let direct = (capability.operations.len() + capability.options.len()).min(8) as u32;
-    let delegated = capability
+    let delegates = capability
         .items
         .iter()
-        .any(|item| matches!(&item.control, ProductCapabilityItemControl::Delegate { .. }))
-        .then_some(4)
-        .unwrap_or_default();
-    direct + delegated
+        .any(|item| matches!(&item.control, ProductCapabilityItemControl::Delegate { .. }));
+    direct + if delegates { 4 } else { 0 }
 }
 
 pub fn discover(request: &ProductControlRequest) -> Result<Value, String> {

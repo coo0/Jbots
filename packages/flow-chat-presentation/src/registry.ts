@@ -91,6 +91,7 @@ export const genericToolNames: ReadonlySet<string> = new Set([
   'GenOfficeFile',
   'ListWorkspaces',
   'MiniAppBrowser',
+  'NotifyUser',
 ]);
 
 export const dedicatedToolNames: ReadonlySet<string> = new Set(Object.keys(toolPresentationRegistry));

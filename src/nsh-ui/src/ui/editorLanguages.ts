@@ -1,5 +1,5 @@
-// The installed NSH 0.7 editor's built-in LanguageConfig names and indentation
-// defaults. Its TypeScript Editor API accepts these names but does not list them.
+// Built-in names and indentation defaults from nsh-base/src/editor/language.rs.
+// The TypeScript Editor API accepts these names but does not enumerate them.
 export const editorLanguages = [
   "Plain Text", "C", "C#", "C++", "Clojure", "CMake", "CSS", "Dart", "Diff", "Dockerfile", "Elixir",
   "Erlang", "F#", "Fish", "Go", "GraphQL", "Haskell", "HTML", "INI", "Java", "JavaScript", "JSON",

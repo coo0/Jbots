@@ -236,6 +236,8 @@ pub struct PortForwardConfig {
     pub dst_port: u32,
     #[prost(string, tag = "5")]
     pub proto: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "6")]
+    pub comment: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MyNodeInfo {

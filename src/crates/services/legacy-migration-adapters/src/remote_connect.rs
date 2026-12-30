@@ -1395,6 +1395,7 @@ mod tests {
                 chat_state: BotChatStateRecord {
                     chat_id: "chat-1".to_string(),
                     paired: true,
+                    last_inbound_ms: None,
                     current_workspace: workspace.map(|path| owner::BotWorkspaceRefRecord {
                         workspace_id: None,
                         path: path.to_string(),

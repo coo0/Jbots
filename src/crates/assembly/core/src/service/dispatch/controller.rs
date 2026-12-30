@@ -224,32 +224,24 @@ pub async fn list_targets(
     manager: &SSHConnectionManager,
     _request: DispatchListTargetsRequest,
 ) -> anyhow::Result<Vec<DispatchTargetOption>> {
-    let mut targets = vec![DispatchTargetOption {
-        kind: "local".to_string(),
-        connection_id: None,
-        device_id: None,
-        display_name: "Local".to_string(),
-        description: None,
-        online: None,
-    }];
-    targets.extend(
-        manager
-            .get_saved_connections()
-            .await
-            .into_iter()
-            .map(|connection| DispatchTargetOption {
-                kind: "ssh".to_string(),
-                connection_id: Some(connection.id),
-                device_id: None,
-                display_name: connection.name,
-                description: Some(format!(
-                    "{}@{}:{}",
-                    connection.username, connection.host, connection.port
-                )),
-                online: None,
-            }),
-    );
-    Ok(targets)
+    // Local sessions have no detached submit/probe handler. Only advertise
+    // runnable targets here; the desktop also appends same-account devices.
+    Ok(manager
+        .get_saved_connections()
+        .await
+        .into_iter()
+        .map(|connection| DispatchTargetOption {
+            kind: "ssh".to_string(),
+            connection_id: Some(connection.id),
+            device_id: None,
+            display_name: connection.name,
+            description: Some(format!(
+                "{}@{}:{}",
+                connection.username, connection.host, connection.port
+            )),
+            online: None,
+        })
+        .collect())
 }
 
 pub async fn probe_target(

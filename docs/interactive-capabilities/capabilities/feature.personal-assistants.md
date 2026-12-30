@@ -57,8 +57,8 @@ Create long-lived AI companions with their own workspace, memory, and Markdown p
 
 ## 怎么用 / How to use it
 
-1. 从左侧「首页」的「智能体」分区点击助理卡片或「创建助理」进入（也可点侧边栏「会话」旁的「+」直接新建个人助理，或在外观设置中把「助理」固定到左侧边栏）
-   From Home, look under the Agents section to open an assistant or click Create assistant (or click + beside Sessions in the sidebar, or pin Assistant to the left sidebar in Appearance settings)
+1. 从左侧导航栏打开「资源库 → 助理」（或从「首页 → 助理」点击进入，也可点侧边栏「+」直接新建个人助理）
+   Open Library → Assistants in the left sidebar (or Home → Assistants, or click + in the sidebar to create a new Personal Assistant)
 2. 选择现有的主助理，或点击「创建助理」生成一位新伙伴
    Select your Primary Assistant or click Create assistant to add a new specialized companion
 3. 修改昵称、头像和气质，按需在 IDENTITY.md / SOUL.md / USER.md 中补充它的说话风格与你的个人背景（自动保存）
@@ -66,7 +66,7 @@ Create long-lived AI companions with their own workspace, memory, and Markdown p
 4. 在页面顶部输入框直接发消息开聊，或切换到定时任务区给它安排每日早报/提醒
    Send a message right from the quick input box at the top, or add a recurring briefing under its Scheduled Jobs section
 
-入口 / Entry: 左侧「首页 → 智能体」分区的助理入口（创建助理），或点击侧边栏「会话」旁的「+」新建个人助理（也可按 ⌘K / Ctrl+K 搜索「助理」，或在外观设置中将「助理」固定到左侧边栏） / Home → Agents section (Create assistant), click + beside Sessions in the sidebar, press ⌘K / Ctrl+K for Assistant, or pin Assistant to the left sidebar (`⌘K → 个人助理`)
+入口 / Entry: 左侧导航栏「资源库 → 助理」或「首页 → 助理」（也可点侧边栏「+」新建个人助理，或在「偏好设置 → 外观 → 左侧导航栏」固定入口） / Left Sidebar → Library → Assistants or Home → Assistants (or click + in the sidebar to create one, or pin Assistants in Preferences → Appearance → Left sidebar)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
@@ -100,8 +100,8 @@ Create long-lived AI companions with their own workspace, memory, and Markdown p
   - Personal Assistants vs. Agents: Agents are task roles and subagents used inside project sessions, whereas each Personal Assistant owns its own persistent workspace, memory, and SOUL.md persona across days and weeks.
 - 不知道 `USER.md` 写什么？你可以直接在和助理聊天时告诉它你的职业、常用技术栈和偏好，让它帮你整理更新即可。
   - Not sure what to put in USER.md? Just tell your assistant about your role, habits, and formatting preferences in chat and ask it to update your profile notes.
-- 手机端通过 Remote Connect 连接电脑后，同样可以在侧边栏直接切换到你的个人助理发消息！
-  - When connected via Mobile Web or IM bots, your Personal Assistants appear right alongside your code workspaces so you can message them on the go.
+- 手机应用（iOS / Android / 鸿蒙）、浏览器（super.openbitfun.com）或聊天机器人经 OpenBitFun Link 连上电脑后，个人助理会与你的代码工作区一起出现，随时随地都能接着聊。
+  - When connected over OpenBitFun Link via the phone app (iOS / Android / HarmonyOS), browser (super.openbitfun.com), or chat bots, your Personal Assistants appear right alongside your code workspaces.
 
 关联条目 / Related: `feature.ai-assistant`, `feature.tasks-automation`, `setting.ai.memory`, `feature.remote-connect`
 

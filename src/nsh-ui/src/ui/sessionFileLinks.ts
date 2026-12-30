@@ -8,6 +8,7 @@ import {
   canUseLocalFileActions, openFileExternally, openSessionFileLink, revealFileInManager,
   type OpenSessionFileLinkOptions,
 } from "../fileOpenAction";
+import { downloadWorkspaceFile, fileDownloadMode } from "../fileStore";
 import { currentLocale, localizeHostError, tr, type AppLocale } from "../i18n";
 import { resolveWorkspaceFilePath } from "../shared/workspaceUtils";
 import { resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "./markdown";
@@ -20,31 +21,37 @@ export interface SessionLinkContext extends WorkspaceKey {
   pane: 0 | 1;
 }
 
-// linkSchemes is a desktop-only TextView extension in the pinned NSH patch.
-// An empty scheme includes relative paths and Windows drive letters.
-type LinkMenuItem = TextViewMenuItem & { linkSchemes?: string[] };
-const fileSchemes = ["", "file", "computer", "openbitfun"];
+// "path" is NSH's name for links without a scheme: relative paths and Windows drive letters.
+const fileSchemes = ["path", "file", "computer", "openbitfun"];
 
 // Keep the native TextView prop stable while replies stream. No paths or
 // workspace identifiers live in the menu. Selection resolves the clicked URL.
-type MenuKind = "links" | "paths" | "local";
-const menus = new Map<MenuKind, { locale: AppLocale; items: LinkMenuItem[] }>();
+const menus = new Map<string, { locale: AppLocale; items: TextViewMenuItem[] }>();
 
-export function sessionLinkMenu(context: SessionLinkContext | null): LinkMenuItem[] {
+export function sessionLinkMenu(context: SessionLinkContext | null): TextViewMenuItem[] {
   const kind = !desktopMenusAvailable || !context ? "links" : canUseLocalFileActions(context) ? "local" : "paths";
+  const downloadMode = kind !== "links" ? fileDownloadMode() : null;
+  const cacheKey = `${kind}:${downloadMode ?? "none"}`;
   const locale = currentLocale();
-  const cached = menus.get(kind);
+  const cached = menus.get(cacheKey);
   if (cached?.locale === locale) return cached.items;
-  const items: LinkMenuItem[] = [{ id: "openLink", label: tr("files.openLink") }];
+  const items: TextViewMenuItem[] = [{ id: "openLink", label: tr("files.openLink") }];
   if (kind === "local") {
     items.push(
       { id: "revealFile", label: tr("files.revealInFinder"), linkSchemes: fileSchemes },
       { id: "openExternal", label: tr("files.openInDefaultApp"), linkSchemes: fileSchemes },
     );
   }
+  if (downloadMode !== null) {
+    items.push({
+      id: "downloadFile",
+      label: tr(downloadMode === "share" ? "files.share" : "files.download"),
+      linkSchemes: fileSchemes,
+    });
+  }
   if (kind !== "links") items.push({ id: "copyPath", label: tr("files.copyPath"), linkSchemes: fileSchemes });
   items.push({ id: "copyLink", label: tr("files.copyLink") });
-  menus.set(kind, { locale, items });
+  menus.set(cacheKey, { locale, items });
   return items;
 }
 
@@ -75,6 +82,12 @@ export function handleSessionLink(
     case "press": void openSessionFileLink(target); break;
     case "revealFile": void revealFileInManager(target); break;
     case "openExternal": void openFileExternally(target); break;
+    case "downloadFile":
+      void downloadWorkspaceFile(target.path, {
+        workspaceId: target.workspaceId,
+        deviceId: target.deviceId,
+      });
+      break;
     case "copyPath": void copyPath(target.path); break;
   }
 }
@@ -93,9 +106,17 @@ export function sessionFileTarget(context: SessionLinkContext | null, path: stri
 export function showSessionFileMenu(event: ContextMenuEvent, target: OpenSessionFileLinkOptions | null): void {
   if (!desktopMenusAvailable || !target) return;
   const local = canUseLocalFileActions(target);
+  const downloadMode = fileDownloadMode();
   void Menu.popup([
     local && { label: tr("files.revealInFinder"), onSelect: () => void revealFileInManager(target) },
     local && { label: tr("files.openInDefaultApp"), onSelect: () => void openFileExternally(target) },
+    downloadMode !== null && {
+      label: tr(downloadMode === "share" ? "files.share" : "files.download"),
+      onSelect: () => void downloadWorkspaceFile(target.path, {
+        workspaceId: target.workspaceId,
+        deviceId: target.deviceId,
+      }),
+    },
     { label: tr("files.copyPath"), onSelect: () => void copyPath(target.path) },
   ], event.pagePosition);
 }

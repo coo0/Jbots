@@ -10,6 +10,7 @@ import { Spinner } from "./spinner";
 
 import { Icon, type LibraryIconName } from "./icon";
 import { controlPaintTransition, iconButtonPaint, textButtonPaint } from "./controlPaint";
+import { resolveTooltipElement } from "./tooltipBubble";
 import { ControlBackground, FieldInput, FieldSurface } from "./fieldSurface";
 import { overlayFrameStyle } from "./surfaces";
 import { useFieldLabel, useFieldSurface } from "./formLayout";
@@ -93,11 +94,11 @@ export function Button(props: PressProps & {
   const face = () => props.surfaceHeight ?? (props.touch ? height() : undefined);
   const corner = () => {
     if (isText()) return 0;
-    return sizeToken((props.pill ?? (!quiet() && !fieldSave())) ? "radius.pill" : "radius.md");
+    return sizeToken(props.pill ? "radius.pill" : size() === "xs" ? "radius.sm" : "radius.md");
   };
   const lineHeight = () => fieldSave() ? Math.round(fontSize() * 1.5) : fontSize() * sizeToken("type.label.md.lineHeight");
   return <NativeButton ref={node => props.buttonRef?.(node)} testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label}
-    tooltip={props.tooltip} hitSlop={props.hitSlop} selected={props.selected}
+    tooltip={resolveTooltipElement(props.tooltip)} hitSlop={props.hitSlop} selected={props.selected}
     accessibilityState={{ pressed: props.selected, expanded: props.expanded }} disabled={disabled()} focusable={props.focusable}
     busy={props.busy || props.loading} onPress={props.onPress} onPressDown={props.onPressDown} onPressUp={props.onPressUp}
     onMouseEnter={needsHoverJs() ? (() => hovered.set(true)) : undefined}
@@ -183,7 +184,7 @@ export function IconButton(props: PressProps & {
   const color = () => (!disabled() ? props.iconColor : undefined) ??
     (needsHoverJs() && hovered() ? paint().hoverContent : undefined) ?? paint().content;
   return <NativeButton ref={node => props.buttonRef?.(node)} testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label}
-    tooltip={props.tooltip} hitSlop={props.hitSlop} selected={props.selected}
+    tooltip={resolveTooltipElement(props.tooltip)} hitSlop={props.hitSlop} selected={props.selected}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }} disabled={disabled()} focusable={props.focusable}
     busy={props.loading} onPress={props.onPress}
     onMouseEnter={needsHoverJs() ? (() => hovered.set(true)) : undefined}
@@ -476,6 +477,11 @@ export function TabGroup<T extends string>(props: {
   const plain = () => surface() || quiet() || underline();
   const metric = (key: string) => sizeToken(`control.tabGroup.${key}`);
   const itemMetric = (key: string) => metric(`${key}${small() ? "Sm" : ""}`);
+  const itemRadius = () => {
+    if (underline()) return 0;
+    if (pill()) return sizeToken("radius.pill");
+    return plain() ? metric("itemRadius") : sizeToken("control.segmentedControl.segmentRadius");
+  };
   const labelSize = () => {
     const base = underline() || (touch() && small()) ? sizeToken("type.label.sm.fontSize") : plain() ? sizeToken("type.label.md.fontSize")
       : compact() ? 11 : pill() || small() ? 12 : 13;
@@ -486,7 +492,8 @@ export function TabGroup<T extends string>(props: {
       position: props.selectionIndicator ? "relative" : undefined,
       flexDirection: "row", alignItems: "center", flexWrap: (props.wrap ?? !plain()) ? "wrap" : "nowrap",
       gap: plain() ? metric("gap") : bare() ? space(2) : 2, alignSelf: plain() ? undefined : "flex-start",
-      padding: bare() ? 0 : compact() ? 3 : 4, borderRadius: compact() ? 100 : 12, borderWidth: bare() ? 0 : 1,
+      padding: bare() ? 0 : compact() ? 3 : 4, borderRadius: sizeToken("control.segmentedControl.radius"),
+      borderCurve: "continuous", borderWidth: bare() ? 0 : 1,
       borderColor: token("color.border.default"), backgroundColor: bare() ? "transparent" : token("color.surface.panel"),
     }, props.style]}>
       {props.selectionIndicator?.view}
@@ -515,7 +522,7 @@ export function TabGroup<T extends string>(props: {
                 width: props.iconOnly ? 28 : undefined,
                 paddingHorizontal: underline() ? 0 : props.iconOnly ? 4 : touch() ? space(1) : quiet() ? space(2) : surface() ? itemMetric("itemPaddingInline")
                   : pill() ? 12 : compact() ? 9 : 14,
-                borderRadius: underline() ? 0 : plain() ? quiet() ? sizeToken("radius.base") : metric("itemRadius") : bare() || compact() ? 100 : 8,
+                borderRadius: itemRadius(),
                 borderCurve: "continuous", borderWidth: pill() || plain() ? sizeToken("border.width.default") : 0,
                 borderColor: underline() ? "transparent" : plain() ? active() ? "transparent" : paint().resting.border
                   : token(active() ? "color.accent.border" : "color.border.default"),

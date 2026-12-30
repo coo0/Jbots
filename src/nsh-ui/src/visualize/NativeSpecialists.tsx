@@ -85,6 +85,7 @@ function SearchBox(props: { value: () => string; onChange: (next: string) => voi
     <Input
       value={props.value()}
       placeholder={props.placeholder ?? tr("common.search")}
+      autoCorrect={false}
       style={{
         width: 160,
         maxWidth: "100%",

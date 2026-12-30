@@ -94,6 +94,13 @@ pub(crate) fn is_current_daemon_process() -> bool {
         == Some(std::process::id())
 }
 
+/// The process id of a running daemon, when its pid file names a live process.
+#[cfg(target_os = "macos")]
+pub(crate) fn running_daemon_pid() -> Option<u32> {
+    let pid = read_pid_file_from(&default_pid_file_path().ok()?)?;
+    process_alive(pid).then_some(pid)
+}
+
 /// Whether a daemon process recorded in the pid file is alive right now.
 pub(crate) fn is_daemon_running() -> bool {
     if super::control::owner_is_running() {

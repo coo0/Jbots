@@ -112,9 +112,11 @@ impl NativeComputerUseHost {
             activated
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        Err(OpenBitFunError::tool(
-            "[ACTIVATION_UNSUPPORTED] Native-window activation is unavailable. Use the consented Linux portal surface, observe it, and verify focus before seat input; AT-SPI PID selection is separate.",
-        ))
+        Err(OpenBitFunError::tool(if cfg!(target_env = "ohos") {
+            "[ACTIVATION_UNSUPPORTED] Activate the application on the shared HarmonyOS desktop before using foreground input."
+        } else {
+            "[ACTIVATION_UNSUPPORTED] Native-window activation is unavailable. Use the consented Linux portal surface, observe it, and verify focus before seat input; AT-SPI PID selection is separate."
+        }))
     }
 }
 

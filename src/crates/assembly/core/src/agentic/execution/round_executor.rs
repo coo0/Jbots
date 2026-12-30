@@ -3,7 +3,7 @@
 //! Executes a single model round: calls AI, processes streaming responses, executes tools
 
 use super::model_exchange_trace::prepare_model_exchange_trace;
-use super::model_requests::{ModelRequests, ProductModelRequests};
+use super::model_requests::{is_context_limit, is_refusal, ModelRequests, ProductModelRequests};
 use super::stream_processor::{
     StreamProcessError, StreamProcessOptions, StreamProcessor, StreamResult,
 };
@@ -18,7 +18,7 @@ use crate::agentic::memories::{
     strip_openbitfun_memory_citations,
 };
 use crate::agentic::permission_policy::{
-    permission_mode_from_context, resolve_effective_permission_policy,
+    permission_approval_strategy, permission_mode_from_context, resolve_effective_permission_policy,
 };
 use crate::agentic::session::SessionManager;
 use crate::agentic::tools::computer_use_host::ComputerUseHostRef;
@@ -116,12 +116,24 @@ fn normalize_deferred_tool_calls_for_replay(tool_calls: &mut [ToolCall]) {
         let Ok(parsed) = parse_call_deferred_tool_input(&tool_call.arguments) else {
             continue;
         };
-        let Ok(canonical_raw_arguments) = parsed.canonical_wire_json() else {
-            continue;
-        };
+        let canonical_arguments = parsed.canonical_wire_arguments();
+        // Keep the model's verbatim `raw_arguments` when it already parses to
+        // the canonical `{tool_name, args}` wire shape. Re-serializing through
+        // `serde_json::Value` (`BTreeMap`) would alphabetically re-sort keys
+        // inside `args` and strip whitespace, mutating the assistant tokens
+        // just emitted and breaking KV-cache prefix reuse on the next round.
+        let raw_matches_canonical = tool_call
+            .raw_arguments
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .is_some_and(|raw_value| raw_value == canonical_arguments);
 
-        tool_call.arguments = parsed.canonical_wire_arguments();
-        tool_call.raw_arguments = Some(canonical_raw_arguments);
+        tool_call.arguments = canonical_arguments;
+        if !raw_matches_canonical {
+            if let Ok(canonical_raw_arguments) = parsed.canonical_wire_json() {
+                tool_call.raw_arguments = Some(canonical_raw_arguments);
+            }
+        }
     }
 }
 
@@ -1445,6 +1457,9 @@ impl RoundExecutor {
                     });
                     let reasoning_token_limit_truncated =
                         result.is_reasoning_only_token_limit_truncation();
+                    let refused =
+                        is_refusal(result.finish_reason.as_deref(), result.tool_call_completion);
+                    let context_limit = is_context_limit(result.finish_reason.as_deref());
                     let disposition = attempts.resolve_stream(
                         lifecycle,
                         StreamObservation {
@@ -1457,22 +1472,6 @@ impl RoundExecutor {
                             invalid_calls: result.tool_calls.iter().any(|call| !call.is_valid()),
                         },
                     );
-                    usage_context.response_model = result.response_model.clone();
-                    self.record_attempt_usage(
-                        &context,
-                        &usage_context,
-                        result.usage.as_ref(),
-                        if result.partial_recovery_reason.is_some()
-                            || reasoning_token_limit_truncated
-                        {
-                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed
-                        } else {
-                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Completed
-                        },
-                        context_window,
-                        is_subagent,
-                    )
-                    .await;
                     let structured_stream_error = if context
                         .model_request_context
                         .output_schema
@@ -1488,6 +1487,69 @@ impl RoundExecutor {
                     } else {
                         None
                     };
+                    usage_context.response_model = result.response_model.clone();
+                    self.record_attempt_usage(
+                        &context,
+                        &usage_context,
+                        result.usage.as_ref(),
+                        if refused
+                            || context_limit
+                            || structured_stream_error.is_some()
+                            || !matches!(disposition, StreamDisposition::Accept)
+                            || result.partial_recovery_reason.is_some()
+                            || reasoning_token_limit_truncated
+                        {
+                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed
+                        } else {
+                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Completed
+                        },
+                        context_window,
+                        is_subagent,
+                    )
+                    .await;
+                    // A refusal or context limit invalidates the entire response, including
+                    // any tool calls. Keep their arguments out of diagnostics.
+                    if refused || context_limit {
+                        let (kind, message, category) = if refused {
+                            (
+                                "refusal",
+                                "The model declined this request. Disregard any partial response.",
+                                ErrorCategory::ContentPolicy,
+                            )
+                        } else {
+                            (
+                                "context_limit",
+                                "The model reached its context limit before completing the response.",
+                                ErrorCategory::ContextOverflow,
+                            )
+                        };
+                        lifecycle.finish_model();
+                        if result.has_effective_output || !result.tool_calls.is_empty() {
+                            self.record_retry_diagnostic(
+                                &context,
+                                &round_id,
+                                attempt_id.clone(),
+                                attempt_number,
+                                kind,
+                                None,
+                                &[],
+                            )
+                            .await;
+                        }
+                        Self::complete_model_exchange_trace(
+                            trace_config.as_ref(),
+                            trace_handle.as_ref(),
+                            Self::error_trace_response(kind, message.to_owned()),
+                        )
+                        .await;
+                        let error = AiProviderError::classified(message.to_owned(), category);
+                        // Existing smaller-plan recovery is only safe before visible output.
+                        if !refused && !result.has_effective_output && result.tool_calls.is_empty()
+                        {
+                            return Err(OpenBitFunError::RecoverableContextOverflow(error));
+                        }
+                        return Err(OpenBitFunError::AIProvider(error));
+                    }
                     match disposition {
                         // Report this round's usage before failing, without replaying the model
                         // request or dispatching even well-formed tool calls from it.
@@ -2146,30 +2208,8 @@ impl RoundExecutor {
             );
             let permission_mode =
                 Self::resolve_permission_mode(global_config, &context.context_vars);
-            let context_approval_strategy = context
-                .context_vars
-                .get(openbitfun_agent_runtime::permission::PERMISSION_APPROVAL_STRATEGY_CONTEXT_KEY)
-                .and_then(|value| match value.trim().to_ascii_lowercase().as_str() {
-                    "interactive" => Some(PermissionApprovalStrategy::Interactive),
-                    "immediate_allow" => Some(PermissionApprovalStrategy::ImmediateAllow),
-                    "model" => Some(PermissionApprovalStrategy::Model),
-                    _ => None,
-                });
-            let context_approval_override = context_approval_strategy.is_some();
-            let legacy_auto_approval = global_config.tool_permissions.interaction.auto_approve_ask;
-            let permission_approval_strategy = context_approval_strategy
-                .or_else(|| {
-                    context
-                        .context_vars
-                        .get(openbitfun_agent_runtime::permission::PERMISSION_MODE_CONTEXT_KEY)
-                        .and_then(|value| openbitfun_runtime_ports::PermissionMode::parse(value))
-                        .and_then(|mode| {
-                            (mode == openbitfun_runtime_ports::PermissionMode::AutoApprove)
-                                .then_some(PermissionApprovalStrategy::Model)
-                        })
-                })
-                .or_else(|| legacy_auto_approval.then_some(PermissionApprovalStrategy::Model))
-                .unwrap_or(global_config.tool_permissions.approval.strategy);
+            let permission_approval_strategy =
+                permission_approval_strategy(global_config, &context.context_vars, permission_mode);
             let approval_config_validation = global_config.tool_permissions.approval.validate();
             let approval_config_valid = approval_config_validation.is_ok();
             let auto_approve_ask =
@@ -2185,11 +2225,10 @@ impl RoundExecutor {
                 .and_then(|value| value.parse::<bool>().ok())
                 .unwrap_or(true);
             debug!(
-                "Resolved permission approval strategy: round_id={}, strategy={:?}, context_override={}, persisted_auto_approve={}, config_valid={}, user_input_available={}",
+                "Resolved permission approval strategy: round_id={}, mode={:?}, strategy={:?}, config_valid={}, user_input_available={}",
                 round_id,
+                permission_mode,
                 permission_approval_strategy,
-                context_approval_override,
-                legacy_auto_approval,
                 approval_config_valid,
                 permission_user_input_available
             );
@@ -2249,6 +2288,14 @@ impl RoundExecutor {
             // Create tool execution options (use configured timeout values)
             let tool_options = ToolExecutionOptions {
                 native_call: native_call.clone(),
+                visible_skills: if tool_calls
+                    .iter()
+                    .any(|call| matches!(call.tool_name.as_str(), "Skill" | "RunCode"))
+                {
+                    crate::agentic::tools::implementations::skills::core_skills::VisibleSkillContents::from_messages(ai_messages)
+                } else {
+                    Default::default()
+                },
                 timeout_secs: tool_execution_timeout,
                 subagent_batch_execution_policy,
                 permission_policy,
@@ -2870,7 +2917,7 @@ impl RoundExecutor {
     }
 }
 
-fn token_details_from_usage(
+pub(super) fn token_details_from_usage(
     usage: &crate::util::types::ai::GeminiUsage,
 ) -> Option<serde_json::Value> {
     let mut details = serde_json::Map::new();
@@ -3110,6 +3157,32 @@ pub(super) mod tests {
         assert_eq!(
             tool_calls[0].raw_arguments.as_deref(),
             Some(r##"{"tool_name":"CreatePlan","args":{"overview":"inside","plan":"# Plan"}}"##)
+        );
+    }
+
+    #[test]
+    fn deferred_tool_replay_preserves_verbatim_raw_arguments_key_order() {
+        let raw = r#"{"tool_name":"mcp__demo__echo","args":{"zeta":2,"alpha":1}}"#;
+        let mut tool_calls = vec![ToolCall {
+            tool_id: "call-verbatim".to_string(),
+            tool_name: openbitfun_agent_tools::CALL_DEFERRED_TOOL_NAME.to_string(),
+            arguments: json!({
+                "tool_name": "mcp__demo__echo",
+                "args": { "alpha": 1, "zeta": 2 }
+            }),
+            raw_arguments: Some(raw.to_string()),
+            is_error: false,
+            parse_error: None,
+            recovered_from_truncation: false,
+            repair_kind: Default::default(),
+        }];
+
+        normalize_deferred_tool_calls_for_replay(&mut tool_calls);
+
+        assert_eq!(
+            tool_calls[0].raw_arguments.as_deref(),
+            Some(raw),
+            "already-canonical deferred tool call must keep verbatim key order for KV cache reuse"
         );
     }
 
@@ -5527,6 +5600,310 @@ pub(super) mod tests {
         }
     }
 
+    pub(in crate::agentic::execution) fn anthropic_reply(
+        blocks: Vec<serde_json::Value>,
+        reason: Option<&str>,
+    ) -> (u16, String) {
+        let mut events = vec![json!({"type":"message_start", "message":{
+            "model":"reported-claude", "usage":{"input_tokens":12,"output_tokens":0}}})];
+        events.extend(blocks);
+        events.push(
+            json!({"type":"message_delta","delta":{"stop_reason":reason},
+            "usage":{"output_tokens":3}}),
+        );
+        events.push(json!({"type":"message_stop"}));
+        let body = events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect();
+        (200, body)
+    }
+
+    impl RetryTestServer {
+        pub(in crate::agentic::execution) fn anthropic_client(
+            &self,
+        ) -> Arc<crate::infrastructure::ai::AIClient> {
+            let mut config = self.client().config.clone();
+            config.format = "anthropic".into();
+            config.model = "claude-fable-5-2".into();
+            Arc::new(crate::infrastructure::ai::AIClient::new(config))
+        }
+    }
+
+    fn anthropic_text_blocks() -> Vec<serde_json::Value> {
+        vec![
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}),
+            json!({"type":"content_block_stop","index":0}),
+        ]
+    }
+
+    #[tokio::test]
+    async fn anthropic_context_limit_never_commits_partial_text() {
+        for partial in [false, true] {
+            let blocks = if partial {
+                anthropic_text_blocks()
+            } else {
+                vec![]
+            };
+            let server = RetryTestServer::new(vec![anthropic_reply(
+                blocks,
+                Some("model_context_window_exceeded"),
+            )]);
+            let executor = test_round_executor();
+            let error = executor
+                .execute_round(
+                    server.anthropic_client(),
+                    test_round_context(),
+                    vec![super::AIMessage::user("Request".into())],
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("incomplete answer must not be committed");
+            assert_eq!(error.error_category(), ErrorCategory::ContextOverflow);
+            assert_eq!(error.is_recoverable_context_overflow(), !partial);
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            assert!(!executor
+                .event_queue
+                .dequeue_batch(64)
+                .await
+                .iter()
+                .any(|e| matches!(e.event, AgenticEvent::ModelRoundCompleted { .. })));
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_retry_and_final_answer_have_distinct_usage_outcomes() {
+        use openbitfun_services_core::token_usage::types::{
+            model_request_context, ModelRequestOutcome,
+        };
+        let server = RetryTestServer::new(vec![
+            anthropic_reply(vec![], Some("end_turn")),
+            anthropic_reply(anthropic_text_blocks(), Some("end_turn")),
+        ]);
+        let executor = test_round_executor();
+        executor
+            .execute_round(
+                server.anthropic_client(),
+                test_round_context(),
+                vec![super::AIMessage::user("Request".into())],
+                None,
+                None,
+            )
+            .await
+            .expect("second attempt returns text");
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        let outcomes: Vec<_> = executor
+            .event_queue
+            .dequeue_batch(64)
+            .await
+            .iter()
+            .filter_map(|e| match &e.event {
+                AgenticEvent::TokenUsageUpdated { token_details, .. } => {
+                    model_request_context(token_details.as_ref())
+                        .unwrap()
+                        .map(|c| c.outcome)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [ModelRequestOutcome::Failed, ModelRequestOutcome::Completed]
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_refusal_stops_before_retry_pool_switch_or_tool_execution() {
+        for blocks in [
+            vec![],
+            anthropic_text_blocks(),
+            vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"Read","input":{}}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"unused\"}"}}),
+                json!({"type":"content_block_stop","index":0}),
+            ],
+        ] {
+            let streamed_content = !blocks.is_empty();
+            let server = RetryTestServer::new(vec![
+                anthropic_reply(blocks, Some("refusal")),
+                anthropic_reply(vec![], Some("end_turn")),
+            ]);
+            let executor = test_round_executor();
+            let mut lifecycle = ModelRoundLifecycle::new();
+            let dir = tempfile::tempdir().unwrap();
+            let attempt = crate::agentic::execution::model_pool::test_attempt(
+                Arc::new(std::sync::Mutex::new(Default::default())),
+                dir.path().join("pool-state.json"),
+            );
+            let error = executor
+                .execute_round_with_lifecycle(
+                    server.anthropic_client(),
+                    test_round_context(),
+                    vec![super::AIMessage::user("Test refusal".into())],
+                    None,
+                    None,
+                    &mut lifecycle,
+                    None,
+                    Some(&attempt),
+                )
+                .await
+                .expect_err("refusal must not be committed");
+            assert_eq!(error.error_category(), ErrorCategory::ContentPolicy);
+            assert!(!RoundExecutor::allows_pool_failover(&lifecycle, &error));
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            let events = executor.event_queue.dequeue_batch(100).await;
+            assert_eq!(
+                events.iter().any(|e| matches!(&e.event,
+                    AgenticEvent::ModelRoundAttemptSuperseded { diagnostic, .. }
+                        if diagnostic.category == "refusal" && diagnostic.tool_calls.is_empty()
+                )),
+                streamed_content
+            );
+            assert!(!events.iter().any(|e| matches!(
+                e.event,
+                AgenticEvent::ModelRoundCompleted { .. }
+                    | AgenticEvent::ToolEvent {
+                        tool_event: super::ToolEventData::Queued { .. }
+                            | super::ToolEventData::Started { .. }
+                            | super::ToolEventData::Completed { .. },
+                        ..
+                    }
+            )));
+            use openbitfun_services_core::token_usage::types::{
+                model_request_context, ModelRequestOutcome,
+            };
+            let attempts: Vec<_> = events
+                .iter()
+                .filter_map(|e| match &e.event {
+                    AgenticEvent::TokenUsageUpdated { token_details, .. } => {
+                        model_request_context(token_details.as_ref()).unwrap()
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].outcome, ModelRequestOutcome::Failed);
+            assert_eq!(
+                attempts[0].response_model.as_deref(),
+                Some("reported-claude")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_refusal_after_tool_delta_stops_without_a_finish_reason() {
+        let tool = json!({"object":"chat.completion.chunk", "choices":[{"delta":{
+            "tool_calls":[{"index":0, "id":"call-1", "type":"function",
+                "function":{"name":"Read", "arguments":"{\"file_path\":\"unused\"}"}}]
+        }}]});
+        let refusal =
+            json!({"object":"chat.completion.chunk", "choices":[{"delta":{"refusal":"blocked"}}]});
+        for trailer in ["data: [DONE]\n\n", ""] {
+            let server = RetryTestServer::new(vec![
+                (200, format!("data: {tool}\n\ndata: {refusal}\n\n{trailer}")),
+                retry_test_success(),
+            ]);
+            let executor = test_round_executor();
+            let error = executor
+                .execute_round(
+                    server.client(),
+                    test_round_context(),
+                    vec![super::AIMessage::user("Request".into())],
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("refusal must invalidate the streamed tool call");
+            assert_eq!(error.error_category(), ErrorCategory::ContentPolicy);
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            assert!(!executor
+                .event_queue
+                .dequeue_batch(64)
+                .await
+                .iter()
+                .any(|e| matches!(
+                    e.event,
+                    AgenticEvent::ModelRoundCompleted { .. }
+                        | AgenticEvent::ToolEvent {
+                            tool_event: super::ToolEventData::Queued { .. }
+                                | super::ToolEventData::Started { .. }
+                                | super::ToolEventData::Completed { .. },
+                            ..
+                        }
+                )));
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_safety_refusal_stops_before_retry_pool_switch_or_tool_execution() {
+        for payload in [
+            json!({"candidates":[{"content":{"role":"model","parts":[
+                {"text":"partial"},
+                {"functionCall":{"id":"call-1","name":"Read","args":{"file_path":"unused"}}}
+            ]},"finishReason":"SAFETY"}]}),
+            json!({"candidates":[{"content":{"role":"model","parts":[
+                {"functionCall":{"id":"call-2","name":"Read","args":{"file_path":"unused"}}}
+            ]},"finishReason":"BLOCKLIST"}]}),
+            json!({"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}),
+        ] {
+            let server = RetryTestServer::new(vec![
+                (200, format!("data: {payload}\n\n")),
+                (
+                    200,
+                    format!(
+                        "data: {}\n\n",
+                        json!({"candidates":[{"content":{"role":"model","parts":[{"text":"Recovered"}]},"finishReason":"STOP"}]})
+                    ),
+                ),
+            ]);
+            let mut config = (*server.client()).clone();
+            config.config.format = "gemini".into();
+            config.config.model = "gemini-3-pro".into();
+            let client = Arc::new(config);
+            let executor = test_round_executor();
+            let mut lifecycle = ModelRoundLifecycle::new();
+            let dir = tempfile::tempdir().unwrap();
+            let attempt = crate::agentic::execution::model_pool::test_attempt(
+                Arc::new(std::sync::Mutex::new(Default::default())),
+                dir.path().join("pool-state.json"),
+            );
+            let error = executor
+                .execute_round_with_lifecycle(
+                    client,
+                    test_round_context(),
+                    vec![super::AIMessage::user("Test refusal".into())],
+                    None,
+                    None,
+                    &mut lifecycle,
+                    None,
+                    Some(&attempt),
+                )
+                .await
+                .expect_err("safety refusal must not be committed");
+            assert_eq!(error.error_category(), ErrorCategory::ContentPolicy);
+            assert!(!RoundExecutor::allows_pool_failover(&lifecycle, &error));
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            let events = executor.event_queue.dequeue_batch(100).await;
+            assert!(!events.iter().any(|e| matches!(
+                e.event,
+                AgenticEvent::ModelRoundCompleted { .. }
+                    | AgenticEvent::ToolEvent {
+                        tool_event: super::ToolEventData::Queued { .. }
+                            | super::ToolEventData::Started { .. }
+                            | super::ToolEventData::Completed { .. },
+                        ..
+                    }
+            )));
+        }
+    }
+
     #[tokio::test]
     async fn provider_rejections_stop_after_one_request_for_http_and_stream_errors() {
         for (status, code, category) in [
@@ -5951,6 +6328,7 @@ pub(super) mod tests {
             first_visible_output_ms: None,
             partial_recovery_reason: Some("tool arguments invalid".to_string()),
             finish_reason: Some("tool_calls".to_string()),
+            tool_call_completion: None,
         };
 
         let trace = RoundExecutor::error_trace_response_from_stream_result(

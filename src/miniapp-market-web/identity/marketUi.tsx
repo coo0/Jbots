@@ -1,5 +1,5 @@
-import { host, Image, signal, View, windowSize, type JSX, type ViewStyle } from "nsh";
-import { Alert, Button, cardFrameStyle, Icon, Link, miniAppIconPaths, StatusPill, TextLabel, token, type LibraryIconName } from "@openbitfun/nsh-ui";
+import { cleanup, host, Image, signal, View, windowSize, type JSX, type ViewStyle } from "nsh";
+import { Alert, Button, cardFrameStyle, Icon, Link, miniAppIconPaths, Spinner, StatusPill, TextLabel, token, type LibraryIconName } from "@openbitfun/nsh-ui";
 import type { Locale, MessageKey } from "../src/i18n";
 import { OPENBITFUN_DOWNLOAD_URL } from "../src/links";
 import type { MarketAction, MarketFailure, MarketResponse } from "./marketContracts";
@@ -33,6 +33,15 @@ export function errorText(error: MarketFailure, t: Translate) {
 
 export function toMarketFailure(error: unknown): MarketFailure {
   return { code: "", message: error instanceof Error ? error.message : String(error) };
+}
+
+export function MarketLoading(props: { t: Translate; debounceMs?: number }) {
+  const visible = signal(false);
+  const timer = setTimeout(() => visible.set(true), (props.debounceMs ?? 0) + 180);
+  cleanup(() => clearTimeout(timer));
+  return <View accessibilityLiveRegion="polite" style={{ minHeight: 32, alignItems: "center", justifyContent: "center" }}>
+    <If when={visible()}><Spinner variant="ring" size={16} label={props.t("loading")} /></If>
+  </View>;
 }
 
 export function MarketNotice(props: { message: string; tone?: "danger" | "success" }) {

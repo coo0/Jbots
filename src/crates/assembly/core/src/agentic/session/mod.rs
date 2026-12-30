@@ -6,6 +6,8 @@ pub mod compression;
 pub mod context_store;
 mod context_usage;
 pub mod evidence_ledger;
+#[cfg(feature = "session-html-export")]
+pub mod html_export;
 pub mod prompt_cache;
 pub(crate) mod revert;
 pub mod review_read_receipt;

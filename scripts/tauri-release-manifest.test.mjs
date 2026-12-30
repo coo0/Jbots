@@ -205,30 +205,6 @@ test('requested native keys use the signed Windows Installer and Linux archives'
   assert.equal(verified.status, 0, verified.stderr);
 });
 
-test('2.0 Beta advertises separate signed Windows portable and installer packages', (t) => {
-  const version = '2.0.0-beta.5';
-  const release = nativeRelease(t, version);
-  assert.equal(collect(release, version).status, 0);
-  const keys = `${NATIVE_UPDATER_PLATFORMS},windows-x86_64-nsh,linux-x86_64-nsh,linux-aarch64-nsh`;
-  const args = ['--required-platforms', keys];
-  assert.match(generate(release, version, args).stderr, /Missing signed Windows setup or portable update/);
-  const zip = path.join(release.assets, 'windows-x64', `OpenBitFun-nsh_${version}_x64-windows.zip`);
-  writeSigned(zip, 'portable zip');
-  const generated = generate(release, version, args);
-  assert.equal(generated.status, 0, generated.stderr);
-  const manifest = JSON.parse(fs.readFileSync(release.out, 'utf8'));
-  const windows = manifest.platforms['windows-x86_64-nsh'];
-  assert.equal(path.basename(windows.url), `OpenBitFun-Desktop-${version}-windows-x64.zip`);
-  assert.equal(windows.signature, `signature of ${path.basename(zip)}`);
-  assert.equal(windows.setup.url, manifest.manual_installers['windows-x86_64'].url);
-  assert.match(windows.setup.url, /-windows-x64\.exe$/);
-  assert.notEqual(windows.signature, windows.setup.signature);
-  const verified = run('scripts/verify-tauri-latest-json.mjs', [
-    '--manifest', release.out, '--version', version, '--required-platforms', keys,
-  ]);
-  assert.equal(verified.status, 0, verified.stderr);
-});
-
 test('a Windows-only feed ignores old ZIP assets and keeps the setup field for installed clients', (t) => {
   const version = '2.0.0';
   const release = nativeRelease(t, version);
@@ -355,12 +331,12 @@ test('stages GitHub release assets in a flat directory', () => {
 });
 
 test('the download table and the updater point to the same signed, staged release', (t) => {
-  const version = '2.0.0-preview';
+  const version = '2.0.0-preview.2';
   const release = nativeRelease(t, version);
   const tag = `v${version}`;
   const repo = 'GCWing/OpenBitFun';
   const base = `https://github.com/${repo}/releases/download/${tag}`;
-  writeSigned(path.join(release.assets, 'windows-x64', `OpenBitFun-nsh_${version}_x64-windows.zip`), 'portable');
+  writeSigned(path.join(release.assets, 'windows-x64', `OpenBitFun-Desktop-${version}-windows-x64.zip`), 'portable');
   assert.equal(collect(release, version).status, 0);
   const keys = `${NATIVE_UPDATER_PLATFORMS},windows-x86_64-nsh,linux-x86_64-nsh,linux-aarch64-nsh`;
   const legacy = ['windows-x64-from-v1.exe',
@@ -538,3 +514,17 @@ function run(script, args) {
     windowsHide: true,
   });
 }
+
+test('Android download appears only for the matching APK and preserves the HarmonyOS PC row', () => {
+  const options = { repo: 'openBitFun/OpenBitFun', version: '2.0.0-preview.2', tag: 'v2.0.0-preview.2', partial: true };
+  const assets = ['OpenBitFun-PC-2.0.0-preview.2-arm64-signed.app.zip', 'OpenBitFun-Mobile-1.0.0-android.apk'];
+  const initial = releaseNotes({ ...options, assets, body: '## Changes' });
+  assert.doesNotMatch(initial, /\.apk|Beta\.1/);
+  assets.push('OpenBitFun-Mobile-2.0.0-preview.2-android.apk');
+  const updated = releaseNotes({ ...options, assets, body: initial });
+  assert.match(updated, /\/v2\.0\.0-preview\.2\/OpenBitFun-Mobile-2\.0\.0-preview\.2-android\.apk/);
+  assert.match(updated, /uninstalling Beta\.1/);
+  assert.match(updated, /HarmonyOS PC/);
+  assert.match(updated, /## Changes/);
+  assert.equal(releaseNotes({ ...options, assets, body: updated }), updated);
+});

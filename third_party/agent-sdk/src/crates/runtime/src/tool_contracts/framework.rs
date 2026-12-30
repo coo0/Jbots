@@ -848,7 +848,17 @@ pub fn tool_manifest_sort_rank(tool_name: &str) -> usize {
 }
 
 pub fn sort_tool_manifest_definitions(tool_definitions: &mut [ToolManifestDefinition]) {
-    tool_definitions.sort_by_key(|tool| tool_manifest_sort_rank(&tool.name));
+    tool_definitions.sort_by(|left, right| {
+        let left_rank = tool_manifest_sort_rank(&left.name);
+        let right_rank = tool_manifest_sort_rank(&right.name);
+        left_rank.cmp(&right_rank).then_with(|| {
+            if left_rank >= 100 {
+                left.name.cmp(&right.name)
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
 }
 
 pub fn build_prompt_visible_tool_manifest_definitions(
@@ -3544,6 +3554,28 @@ mod tests {
         assert!(
             miniapp_agent_run_tool_restrictions(Some(&other_surface), None)
                 .is_tool_allowed("Write")
+        );
+    }
+
+    #[test]
+    fn sort_tool_manifest_definitions_orders_rank_100_tools_alphabetically() {
+        let make = |name: &str| ToolManifestDefinition {
+            name: name.to_string(),
+            description: String::new(),
+            parameters: json!({ "type": "object" }),
+        };
+        let mut defs = vec![
+            make("acp_zeta"),
+            make("Read"),
+            make("acp_alpha"),
+            make("mcp__srv__b"),
+            make("mcp__srv__a"),
+        ];
+        sort_tool_manifest_definitions(&mut defs);
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Read", "acp_alpha", "acp_zeta", "mcp__srv__a", "mcp__srv__b"]
         );
     }
 }

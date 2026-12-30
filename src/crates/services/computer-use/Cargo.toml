@@ -95,6 +95,8 @@ screenshots = { workspace = true }
 enigo = { workspace = true, features = ["x11rb"] }
 x11rb = { workspace = true, features = ["randr"] }
 libc = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 atspi = { workspace = true, features = ["zbus"] }
 futures = { workspace = true }
 

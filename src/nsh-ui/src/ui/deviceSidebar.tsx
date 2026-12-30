@@ -70,6 +70,7 @@ import { externalSessionSourceLabel } from "../externalSession";
 import { sessionMenuItems } from "./sessionActions";
 import { AssistantAvatar, assistantAvatarPreset, DEFAULT_ASSISTANT_AVATAR } from "./studio";
 import { defaultWorkspaceIcon, workspaceGlyphIcon, workspaceMenuItems } from "./workspaceActions";
+import { isViewerMachine } from "../shared/deviceScope";
 
 type TreeWorkspace = DeviceTreeNode["workspaces"][number];
 type TreeSession = TreeWorkspace["sessions"][number];
@@ -809,8 +810,9 @@ function devRouteText(node: DeviceTreeNode): string {
         : kind === "relayed_server" || kind === "relayed_peer"
           ? (nas ? tr("devices.path.relayed") : "Relay")
           : "";
+  // 0 is a path not measured yet (older hosts still send it), never "1ms".
   const latency =
-    typeof node.routeLatencyMs === "number" && Number.isFinite(node.routeLatencyMs) && node.routeLatencyMs >= 0
+    typeof node.routeLatencyMs === "number" && Number.isFinite(node.routeLatencyMs) && node.routeLatencyMs > 0
       ? `${Math.max(1, Math.round(node.routeLatencyMs))}ms`
       : "";
   if (mode && latency) return `${mode} · ${latency}`;
@@ -969,7 +971,7 @@ function DeviceSection(props: { node: DeviceTreeNode; onNavigate?: () => void })
             {props.node.name}
           </Text>
           <DeviceUpdateControl node={props.node} />
-          <If when={props.node.isClient}>
+          <If when={isViewerMachine(props.node.isClient)}>
             <SidebarCapsule
               testID={`sidebar-device-this-device-${id()}`}
               label={tr("device.thisDevice")}

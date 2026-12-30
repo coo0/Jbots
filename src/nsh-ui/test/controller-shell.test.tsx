@@ -13,13 +13,13 @@ import { backendConnection, installBackendConnection } from "../src/bridge";
 import { deviceStatus } from "../src/controller/ControllerShell";
 import { tr } from "../src/i18n";
 import {
-  ControllerError, controllerPort, installControllerPort, isValidGitHubAuthUrl, readGitHubChallenge, type ControllerDevice,
+  ControllerError, controllerPort, installControllerPort, isValidGitHubAuthUrl, readGitHubChallenge, type ControllerDevice, type ControllerPort,
 } from "../src/controller/controllerPort";
 import { forgetSessionHint, readSessionHint, rememberSessionHint } from "../src/controller/sessionHint";
 import {
   bindControllerNas, connectControllerDevice, controllerAccount, controllerDevice, controllerDevices,
   controllerFailure, controllerPhase, createIdleConnection, leaveControllerDevice, nasTransitionPending,
-  pickUiSourceDevice, signOutController,
+  pickUiSourceDevice, signOutController, startController,
 } from "../src/controller/controllerStore";
 import {
   compareManifestVersions,
@@ -595,6 +595,56 @@ test("a device's own UI page: the handoff names the device and it runs in place"
   await until(app, "label:controller-switch-device", "gone");
 });
 
+test("a phone uses one startup snapshot, keeps the legacy path, and never redials a refused account", async () => {
+  const saved = controllerPort();
+  const calls: string[] = [];
+  const legacy = {
+    kind: "native",
+    restore: async () => ({ accountId: "test", identity: null, deviceId: "phone" }),
+    listDevices: async () => {
+      calls.push("list");
+      return [STUDIO_MAC];
+    },
+    entryCandidates: async () => {
+      calls.push("rank");
+      return ["desk-1"];
+    },
+    connect: async (id: string) => {
+      calls.push(id);
+      throw new ControllerError("signed_out", "Session expired");
+    },
+  } as unknown as ControllerPort;
+  try {
+    installControllerPort({
+      ...legacy,
+      openingDevices: async () => {
+        calls.push("snapshot");
+        return { devices: [STUDIO_MAC, BUILD_BOX] as ControllerDevice[], entryCandidates: ["cli-3", "desk-1"] };
+      },
+    });
+    await startController();
+    expect(calls).toEqual(["snapshot", "cli-3"]);
+    expect(controllerPhase()).toBe("email");
+    calls.length = 0;
+    installControllerPort(legacy);
+    await startController();
+    expect(calls).toEqual(["list", "rank", "desk-1"]);
+    calls.length = 0;
+    installControllerPort({
+      ...legacy,
+      openingDevices: async () => {
+        calls.push("refused");
+        throw new ControllerError("signed_out", "Session expired");
+      },
+    });
+    await startController();
+    expect(calls).toEqual(["refused"]);
+    expect(controllerPhase()).toBe("email");
+  } finally {
+    installControllerPort(saved);
+  }
+});
+
 test("pickUiSourceDevice: usable full devices, the newest build first, then the closest route", () => {
   const device = (deviceId: string, extra: Partial<ControllerDevice>): ControllerDevice => ({
     ...(STUDIO_MAC as ControllerDevice),
@@ -636,6 +686,11 @@ test("JBots keeps the group on entry change, closes the old wire and permits exp
   installControllerPort({
     kind: "native",
     bindNas: async () => account,
+    openingDevices: async () => {
+      actions.push("snapshot");
+      const denied = { ...next, selectable: false, remoteControlAllowed: false };
+      return { devices: [first, denied], entryCandidates: [denied.deviceId, first.deviceId] };
+    },
     restore: async () => null,
     requestCode: unsupported,
     verifyCode: unsupported,
@@ -695,7 +750,7 @@ test("JBots keeps the group on entry change, closes the old wire and permits exp
     await signOutController();
     expect(controllerPhase()).toBe("email");
     expect(controllerAccount()).toBe(null);
-    expect(actions).toEqual(["open:desk-1", "close:desk-1", "open:second", "close:second", "sign-out"]);
+    expect(actions).toEqual(["snapshot", "open:desk-1", "close:desk-1", "open:second", "close:second", "sign-out"]);
   } finally {
     installControllerPort(previousPort);
     installBackendConnection(previousConnection);

@@ -5,8 +5,83 @@ import {
 } from "nsh";
 import { sizeToken } from "./appearance";
 
-/** Layout, native animations and paint transitions use the same time scale. */
+/** Color and opacity fades, and endless loops: nothing travels, so nothing needs to decelerate. */
 export const MOTION_LINEAR = "linear" as const;
+
+/** One-shot travel (entrances, exits, press): most of the distance is covered in the first frames. */
+export const MOTION_EASE_OUT_BEZIER: [number, number, number, number] = [0.22, 1, 0.36, 1];
+/** `MOTION_EASE_OUT_BEZIER` for `transitionTimingFunction`. */
+export const MOTION_EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)" as const;
+
+/**
+ * Critically damped springs for motion that can be retargeted or handed over
+ * by a finger: they keep the current velocity and never overshoot.
+ *
+ * NSH rests a spring at 0.001 value units, so drive them on normalized values
+ * (0..1 progress, or px over `MOTION_SPRING_UNIT_PX`), never on raw pixels.
+ */
+export const MOTION_SPRING = {
+  /** A highlight that chases the pointer or arrow keys. */
+  pointer: { stiffness: 2400, damping: 98, mass: 1 },
+  /** Selection thumbs and capsules. */
+  control: { stiffness: 1400, damping: 75, mass: 1 },
+  /** Desktop dialogs, drawers and shared elements. */
+  surface: { stiffness: 1000, damping: 64, mass: 1 },
+  /** The same surfaces on a phone, where they cross most of the screen. */
+  surfaceCompact: { stiffness: 700, damping: 53, mass: 1 },
+  /** Heights that open and close, and what they push. */
+  reveal: { stiffness: 620, damping: 50, mass: 1 },
+} as const;
+
+/** Pixels per spring unit: the rest threshold then lands at 0.2 px. */
+export const MOTION_SPRING_UNIT_PX = 200;
+
+const STAGGER_DELAYS = [0, 24, 44, 60, 72, 80] as const;
+
+/** Entrance delay (ms) of the `index`th sibling: shrinking gaps, capped so a long list never waits. */
+export function staggerDelay(index: number): number {
+  if (motionReduced()) return 0;
+  return STAGGER_DELAYS[Math.max(0, Math.min(STAGGER_DELAYS.length - 1, Math.floor(index)))]!;
+}
+
+/** Progress past the edge for a drag of `overPx`: gives at first, then resists, up to `limit`. */
+export function rubberBand(overPx: number, span: number, limit = 0.12): number {
+  if (overPx <= 0 || span <= 0) return 0;
+  return (1 - 1 / ((overPx * 0.55) / (span * limit) + 1)) * limit;
+}
+
+/** A finger still for longer than this (ms) before it lifts has let go of its speed. */
+const RELEASE_REST_MS = 60;
+
+/**
+ * The speed a finger lets go with. A gesture's velocity is that of its last
+ * move, so a finger that stopped and then lifted would still seem to throw.
+ */
+export function createReleaseVelocity() {
+  let movedAt: number | null = null;
+  return {
+    start: () => { movedAt = null; },
+    /** `timestamp` of each move. */
+    move: (timestamp: number) => { movedAt = timestamp; },
+    /** Points per second at the lift. */
+    read: (timestamp: number, state: { vx: number; vy: number }): { vx: number; vy: number } =>
+      movedAt !== null && timestamp - movedAt > RELEASE_REST_MS ? { vx: 0, vy: 0 } : { vx: state.vx, vy: state.vy },
+  };
+}
+
+/** A press older than this did not cause what opens now. */
+const PRESS_CAUSE_MS = 800;
+let lastPress: { x: number; y: number; at: number } | null = null;
+
+/** The app root reports every press (window points), so that what it opens can come from there. */
+export function notePress(x: number, y: number): void {
+  lastPress = { x, y, at: Date.now() };
+}
+
+/** Where the press that caused the current change went down; null for keys and background events. */
+export function recentPress(): { x: number; y: number } | null {
+  return lastPress && Date.now() - lastPress.at <= PRESS_CAUSE_MS ? lastPress : null;
+}
 
 /** Duration (ms) for calm opacity-only transitions under OS Reduce Motion. */
 export const REDUCED_MOTION_FADE_MS = 75;
@@ -32,29 +107,33 @@ export function motionReduced(): boolean {
   return reduceMotion();
 }
 
-/** Shared duration scale in milliseconds across desktop and mobile surfaces. */
+/**
+ * Shared duration scale in milliseconds across desktop and mobile surfaces.
+ * Travel uses `MOTION_EASE_OUT`, which is 90% done by the middle of its
+ * duration; the rest is a settle the eye reads as weight, not as waiting.
+ */
 export const MOTION_DURATION = {
   instant: 40,
   fast: 70,
   reducedFade: REDUCED_MOTION_FADE_MS,
-  popover: 100,
-  menuIn: 80,
-  menuInMobile: 95,
-  menuOut: 55,
-  drawerOut: 90,
+  popover: 140,
+  menuIn: 120,
+  menuInMobile: 140,
+  menuOut: 70,
+  drawerOut: 140,
   base: 100,
   contentSwap: 100,
-  drawerIn: 120,
-  sheetInDesktop: 100,
-  sheetOutDesktop: 70,
-  sheetInMobile: 140,
-  sheetOutMobile: 95,
+  drawerIn: 180,
+  sheetInDesktop: 160,
+  sheetOutDesktop: 90,
+  sheetInMobile: 220,
+  sheetOutMobile: 160,
   capsuleDesktop: 90,
   capsuleMobile: 105,
   lightboxDesktop: 140,
   lightboxMobile: 210,
   lightboxOut: 95,
-  toast: 110,
+  toast: 180,
   slow: 180,
   loop: 680,
 } as const;
@@ -92,7 +171,7 @@ export function pressTransition(
   return {
     transitionProperty: "transform, background-color, border-color, color, opacity",
     transitionDuration: Math.max(0, ms),
-    transitionTimingFunction: MOTION_LINEAR,
+    transitionTimingFunction: MOTION_EASE_OUT,
   };
 }
 
@@ -125,7 +204,7 @@ export function createPopupFade(
     const fade = Animated.timing(fadeValue(), {
       toValue: opening ? 1 : 0,
       duration: reduced ? REDUCED_MOTION_FADE_MS : opening ? enterMs : exitMs,
-      easing: MOTION_LINEAR,
+      easing: reduced ? MOTION_LINEAR : MOTION_EASE_OUT_BEZIER,
     });
     void fade.start(({ finished }) => {
       if (finished && !opening && !isOpen()) present.set(false);
@@ -207,8 +286,7 @@ export function SlidingRowHighlight(props: {
   radius?: number;
   instant?: boolean;
 }) {
-  // Store Y in 200px units so NSH's fixed 0.001 rest threshold lands at 0.2px
-  // instead of burning ~60 invisible frames chasing 0.001px on every hover move.
+  // In spring units, not px: see `MOTION_SPRING`.
   const pillY = createAnimatedValue(0);
   const pillOpacity = createAnimatedValue(0);
   const pillHeight = signal(0);
@@ -244,23 +322,19 @@ export function SlidingRowHighlight(props: {
     if (!hadVisible || instant) {
       activeMove?.stop();
       activeFade?.stop();
-      pillY.set(rect.y);
+      pillY.set(rect.y / MOTION_SPRING_UNIT_PX);
       pillHeight.set(rect.height);
       pillOpacity.set(1);
       hadVisible = true;
       return;
     }
 
-    activeMove?.stop();
-    activeMove = Animated.timing(pillY, {
-      toValue: rect.y,
-      duration: MOTION_DURATION.fast,
-      easing: MOTION_LINEAR,
-    });
+    // Not stopped first: a new spring takes over the velocity of the one it replaces.
+    activeMove = Animated.spring(pillY, { ...MOTION_SPRING.pointer, toValue: rect.y / MOTION_SPRING_UNIT_PX });
     void activeMove.start();
 
     if (untracked(pillHeight) !== rect.height) {
-      pillRef()?.animateLayout({ type: "linear", duration: MOTION_DURATION.fast });
+      untracked(pillRef)?.animateLayout({ type: "spring", ...MOTION_SPRING.pointer });
       pillHeight.set(rect.height);
     }
 
@@ -283,7 +357,7 @@ export function SlidingRowHighlight(props: {
         borderCurve: "continuous",
         backgroundColor: props.backgroundColor(),
         opacity: pillOpacity,
-        transform: [{ translateY: pillY }],
+        transform: [{ translateY: pillY.mul(MOTION_SPRING_UNIT_PX) }],
         pointerEvents: "none",
         ...paintTransition(MOTION_DURATION.menuOut),
       }}

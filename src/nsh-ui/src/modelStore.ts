@@ -233,6 +233,11 @@ export const sessionModels = signal<Record<string, string>>({});
 const sessionContextLengths = signal<Record<string, ReadonlyMap<string, number>>>({});
 /** `sessionKey` → pool id when the session is bound to a model pool. */
 const sessionPoolIds = signal<Record<string, string>>({});
+
+export function sessionUsesModelPool(sessionId: string | null, deviceId?: string): boolean {
+  return Boolean(sessionId && sessionPoolIds()[sessionKey(sessionId, deviceId)]);
+}
+
 export const modelPickerOpen = signal(false);
 
 /** Monotonic write counter per `sessionKey` so an in-flight read cannot overwrite a newer pick. */
@@ -847,7 +852,7 @@ function beginModelSave(key: string): (() => void) | null {
   });
 }
 
-function modelCatalogTarget(modelId: string, deviceId: string): { modelId: string; deviceId: string } {
+export function modelCatalogTarget(modelId: string, deviceId: string): { modelId: string; deviceId: string } {
   const fleet = /^fleet:([^/]+)\/(.+)$/.exec(modelId);
   return fleet ? { deviceId: fleet[1], modelId: fleet[2] } : { deviceId, modelId };
 }

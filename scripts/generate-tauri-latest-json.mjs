@@ -8,7 +8,7 @@
 //                                   installed Tauri build updates through
 //   Windows/Linux native entries are emitted when requested with
 //   --required-platforms. Windows points to Inno Setup and duplicates it in
-//   `setup` for installed clients that read that field. The 2.0 Beta primary
+//   `setup` for installed clients that read that field. The Preview primary
 //   Windows entry carries the portable ZIP. Linux uses the tarball.
 //   manual_installers["darwin-<arch>"]    the DMG
 //   manual_installers["windows-x86_64"]   the Windows Installer
@@ -20,7 +20,7 @@
 //          [--required-manual-platforms <keys>] [--notes-file <file>]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import { PREVIEW_VERSION, supportsPortableDesktop } from './release-channel.mjs';
+import { PREVIEW_VERSION } from './release-channel.mjs';
 import {
   classifyDesktopReleaseAsset,
   legacyBridgePlatform,
@@ -36,7 +36,7 @@ const repo = requireArg(args, 'repo');
 const out = requireArg(args, 'out');
 const requiredPlatforms = parseListArg(args['required-platforms'] || '');
 const requiredManualPlatforms = parseListArg(args['required-manual-platforms'] || '');
-const portableWindows = supportsPortableDesktop(version);
+const portableWindows = version === PREVIEW_VERSION;
 const installerAssetsDir = args['installer-assets-dir'];
 const notesFile = args['notes-file'];
 

@@ -43,7 +43,7 @@ mod native_fixture_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, target_os = "linux", not(target_env = "ohos")))]
 mod linux_native_fixture_tests {
     use super::*;
 
@@ -85,7 +85,9 @@ pub(super) fn read_text(shot: &ComputerScreenshot) -> OpenBitFunResult<Vec<OcrTe
     {
         return windows_backend::read_text(shot);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(target_env = "ohos")]
+    return super::ohos::ocr(shot, None);
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         return linux_backend::read_text(shot);
     }
@@ -115,7 +117,9 @@ pub(super) fn find_text_matches(
         return windows_backend::find_text_matches(shot, &query);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(target_env = "ohos")]
+    return super::ohos::ocr(shot, Some(&query));
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         return linux_backend::find_text_matches(shot, &query);
     }
@@ -236,6 +240,7 @@ fn normalize_query(text_query: &str) -> OpenBitFunResult<String> {
     Ok(q.to_string())
 }
 
+#[cfg(not(target_env = "ohos"))]
 use super::ocr_context::*;
 
 // ---------------------------------------------------------------------------
@@ -694,7 +699,7 @@ mod windows_backend {
 // ---------------------------------------------------------------------------
 // Linux: Tesseract OCR through the optional native C provider
 // ---------------------------------------------------------------------------
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_backend {
     use super::super::ocr_context::{find_line_and_span_matches, tesseract_word_lines_from_tsv};
     use super::{image_content_rect_or_full, tesseract_lines_from_tsv, OcrTextMatch};

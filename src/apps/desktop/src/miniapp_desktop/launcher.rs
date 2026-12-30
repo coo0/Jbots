@@ -302,16 +302,33 @@ fn posix_single_quote(value: &str) -> Result<String, String> {
 }
 
 pub(crate) fn install(record: &LaunchRecord, svg: Option<&str>) -> Result<PathBuf, String> {
+    #[cfg(not(target_env = "ohos"))]
     let host = launcher_executable(&record.host_executable)?;
     let path = write_record(record)?;
     let dir = path.parent().ok_or("Missing launcher directory")?;
+    #[cfg(target_env = "ohos")]
+    {
+        let icon = dir.join("icon-128.png");
+        let image = icon_pixels(&record.app_id, svg)?;
+        let scaled = imageops::resize(&image, 128, 128, imageops::FilterType::Lanczos3);
+        std::fs::write(&icon, png(&scaled)?).map_err(|e| e.to_string())?;
+        crate::host::ohos::call(
+            serde_json::json!({
+                "op":"miniappShortcut", "action":"install", "ids":[record.launch_id],
+                "icon":icon, "label":native_name(record)
+            })
+            .to_string(),
+        )?;
+        return Ok(path);
+    }
+    #[cfg(not(target_env = "ohos"))]
     prepare_icons(record, svg)?;
     #[cfg(target_os = "macos")]
     {
         let applications = super::system_install::applications_directory()?;
         return install_macos(record, dir, &applications, &host, &path);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         let applications = super::system_install::applications_directory()?;
         std::fs::create_dir_all(&applications).map_err(|e| e.to_string())?;

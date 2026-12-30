@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { previewLegacyPackages } from './desktop-release-assets.mjs';
-import { PREVIEW_VERSION, supportsPortableDesktop } from './release-channel.mjs';
+import { PREVIEW_VERSION } from './release-channel.mjs';
 import { readFileSync } from 'fs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -88,7 +88,7 @@ for (const platform of Object.keys(manifest.platforms)) {
 const manualInstallers = manifest.manual_installers || {};
 for (const [platform, entry] of Object.entries(manifest.platforms)) {
   if (Object.hasOwn(legacy, platform)) continue;
-  const portableWindows = supportsPortableDesktop(manifest.version) && platform.startsWith('windows-');
+  const portableWindows = manifest.version === PREVIEW_VERSION && platform.startsWith('windows-');
   if (portableWindows && (!/-windows(?:-x64|-arm64)?\.zip$/.test(entry.url) || !entry.setup)) {
     fail(`This release requires both signed Windows packages for ${platform}`);
   }

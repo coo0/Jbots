@@ -1,12 +1,15 @@
-import { cleanup, computed, effect, PanResponder, signal, Text, View, type PanHandler, type ViewRef } from "nsh";
+import { cleanup, computed, effect, lifecycle, PanResponder, signal, Text, View, type PanHandler, type ViewRef } from "nsh";
+import { Collapsible } from "nsh/base";
 import { computerActionLabel } from "../computerUsePresentation";
 import { observeComputerUse, type ControlStatus, type PreviewFrame } from "../computerUsePreview";
 import { tr } from "../i18n";
 import { compactLayout, elevationShadow, layout, palette, radii, space, textStyle } from "../theme";
 import { closeImageLightbox, lightboxImage, LiveImage, openImageLightboxFromRef } from "./ImageLightbox";
 import { Icon } from "./icons";
-import { tactileActiveStyle } from "./motion";
-import { Button, focusRingStyle, IconButton, InlineBanner } from "./primitives";
+import { createPopupFade, isHeadlessMotionSync, MOTION_DURATION, MOTION_SPRING, tactileActiveStyle } from "./motion";
+import { createGlide } from "./paneTravel";
+import { usePopupOpen } from "./popupPresence";
+import { focusRingStyle, IconButton, InlineBanner, resolveTooltip } from "./primitives";
 
 /** Image uses contain, so the pointer must account for both letterboxing
  * and the target's own (possibly negative) desktop origin. */
@@ -28,6 +31,27 @@ export function ComputerUsePreview(props: {
 }) {
   const { status, frame, held, expanded, toggle, stop, stopping, notice, retry } = observeComputerUse(props.session, props.device);
   const bounds = signal({ width: 0, height: 0 });
+  const turnOpen = usePopupOpen();
+  const live = computed(() => turnOpen() && (!!status() || !!notice()));
+  const fade = createPopupFade(live, MOTION_DURATION.popover, MOTION_DURATION.popover);
+  // The panel leaves with what it last showed. Another session, or the app going
+  // to the background, takes it off at once.
+  const owner = () => props.device() + "/" + props.session();
+  interface Shown {
+    owner: string; status: ControlStatus | null; frame: PreviewFrame | null;
+    notice: string; stopping: boolean; application: string; action: string;
+  }
+  const shown = computed<Shown | null>((previous: Shown | null | undefined) => {
+    if (live()) {
+      return { owner: owner(), status: status(), frame: frame(), notice: notice(), stopping: stopping(),
+        application: props.application(), action: props.action() };
+    }
+    return previous && fade.present() && previous.owner === owner() && lifecycle() !== "background" ? previous : null;
+  });
+  // Closing the preview clears the frame; the one on screen folds away with it.
+  const picture = computed<PreviewFrame | null>((previous: PreviewFrame | null | undefined) =>
+    expanded() ? shown()?.frame ?? null : previous ?? null);
+  const headerHeight = signal(0);
   const panel = signal({ width: 0, height: 0 });
   const width = () => Math.min(bounds().width, layout.inspectorMinWidth, Math.max(layout.navDrawerWidth, bounds().width / 3));
   const narrow = () => compactLayout() || width() < layout.navDefaultWidth;
@@ -58,27 +82,43 @@ export function ComputerUsePreview(props: {
     failed.set(false);
   });
   const src = computed(() => {
-    const current = frame();
+    const current = picture();
     if (!current) return "";
     return failed() ? loaded() : `data:${current.mime_type};base64,${current.image_base64}`;
   });
-  const point = computed(() => {
+  type Point = ReturnType<typeof previewPointer>;
+  const point = computed<Point>((previous: Point | undefined) => {
     const current = frame();
-    if (!current || held() || failed() || (loaded() && loaded() !== src())) return null;
+    if (!current || held() || failed()) return null;
+    // The old picture is still up while the new one decodes, and so is its pointer.
+    if (loaded() && loaded() !== src()) return previous ?? null;
     return previewPointer(current, status()?.pointer, size().width, size().height);
+  });
+  const pointerX = createGlide(MOTION_SPRING.pointer);
+  const pointerY = createGlide(MOTION_SPRING.pointer);
+  let pointed: { at: NonNullable<Point>; size: { width: number; height: number } } | null = null;
+  effect(() => {
+    const at = point();
+    const box = size();
+    // A click moves the pointer; a preview that changes size only re-lays it out.
+    if (at && pointed && pointed.size === box) {
+      pointerX.from(pointed.at.left - at.left);
+      pointerY.from(pointed.at.top - at.top);
+    }
+    pointed = at ? { at, size: box } : null;
   });
   let thumb: ViewRef | null = null;
   let mounted = true;
   const lightboxSource = () => mounted && src() ? loaded() || src() : "";
-  const enlarge = () => void openImageLightboxFromRef({ src: lightboxSource, title: title() }, thumb);
+  const enlarge = () => void openImageLightboxFromRef({ src: lightboxSource, title: title(), sourceFit: "contain" }, thumb);
   const dismiss = () => {
     if (lightboxImage()?.src === lightboxSource) closeImageLightbox();
   };
   cleanup(() => { mounted = false; dismiss(); });
   effect(() => { if (!src()) dismiss(); });
-  const title = () => status()?.sharing?.target_label || props.application() || tr("computerUse.control");
+  const title = () => shown()?.status?.sharing?.target_label || shown()?.application || tr("computerUse.control");
   const mode = () => {
-    switch (status()?.mode) {
+    switch (shown()?.status?.mode) {
       case "observe": return tr("computerUse.observeOnly");
       case "foreground": return tr("computerUse.foreground");
       case "background": return tr("computerUse.background");
@@ -86,73 +126,77 @@ export function ComputerUsePreview(props: {
     }
   };
   const subtitle = () => [(held() || failed()) && src() ? tr("computerUse.lastFrame") : mode(),
-    computerActionLabel(status()?.action || props.action())].filter(Boolean).join(" · ");
+    computerActionLabel(shown()?.status?.action || shown()?.action || "")].filter(Boolean).join(" · ");
   const oneLine = { numberOfLines: 1, textOverflow: "ellipsis" as const };
 
-  return <If when={!!status() || !!notice()}>
+  const preview = () => (
+    <View style={{ height: Math.max(0, Math.min(width() * 9 / 16, bounds().height - headerHeight())),
+      justifyContent: "center", backgroundColor: palette().surfaceTertiary, overflow: "hidden" }}>
+      <If when={!!src()} else={
+        <Text style={{ ...textStyle("caption"), textAlign: "center", paddingHorizontal: space.md }}>
+          {tr(failed() ? "computerUse.frameError" : "computerUse.noFrame")}
+        </Text>
+      }>
+        <View ref={el => { thumb = el; }} role="button" accessibilityLabel="computer-use-preview"
+          onPress={enlarge} onLayout={event => size.set(event.bounds.size)}
+          style={{ flex: 1, minHeight: 0, position: "relative", cursor: "zoom-in" }}
+          activeStyle={tactileActiveStyle(0.99)} focusVisibleStyle={focusRingStyle()}>
+          <LiveImage testID="computer-use-frame" src={src()}
+            onLoad={() => loaded.set(src())} onError={() => failed.set(true)}
+            style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+          <If when={point()}>{p =>
+            <View testID="computer-use-pointer" style={{ position: "absolute", pointerEvents: "none",
+              left: p().left - space.chip, top: p().top - space.chip, width: space.md, height: space.md,
+              transform: [{ translateX: pointerX.offset }, { translateY: pointerY.offset }],
+              borderRadius: radii.pill, borderWidth: 2, borderColor: palette().canvas, backgroundColor: palette().accent }} />
+          }</If>
+        </View>
+      </If>
+    </View>
+  );
+
+  return <If when={!!shown()}>
     <View testID="computer-use-overlay" onLayout={event => bounds.set(event.bounds.size)}
-      style={{ position: "absolute", ...props.insets(), top: space.md, bottom: space.md, pointerEvents: "box-none" }}>
+      style={{ position: "absolute", ...props.insets(), top: space.md, bottom: space.md,
+        opacity: fade.opacity, pointerEvents: live() ? "box-none" : "none" }}>
       <View testID="computer-use-panel" onLayout={event => panel.set(event.bounds.size)}
         style={{ position: "absolute", left: position().x, top: position().y, width: width(), maxWidth: "100%", maxHeight: "100%",
           backgroundColor: palette().panelRaised, boxShadow: elevationShadow(2),
           borderRadius: radii.lg, borderCurve: "continuous", borderWidth: layout.chromeBorderWidth,
           borderColor: palette().borderSubtle, overflow: "hidden" }}>
-        <If when={!!status()}>
-          <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs, padding: space.sm }}>
-            <View {...drag.panHandlers} testID="computer-use-drag-handle" tooltip={title()}
-              style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm,
-                alignSelf: "stretch", cursor: "grab", userSelect: "none" }}>
-              <Icon name="monitor" size={space.lg} color={palette().textSecondary} />
-              <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-                <Text style={{ ...textStyle("label"), ...oneLine }}>{title()}</Text>
-                <Text style={{ ...textStyle("caption"), ...oneLine }}>{subtitle()}</Text>
-              </View>
-            </View>
-            <IconButton icon={expanded() ? "chevron-up" : "chevron-down"} size="xs"
-              boxSize={compactLayout() ? layout.touchTarget : space.xxl} expanded={expanded()}
-              accessibilityLabel="computer-use-toggle" tooltip={tr(expanded() ? "common.hide" : "common.show")} onPress={toggle} />
-            <If when={expanded() && !narrow()}>
-              <IconButton icon="maximize" size="xs" boxSize={space.xxl} disabled={!src()}
-                tooltip={tr("files.openImageFullscreen")} accessibilityLabel={tr("files.openImageFullscreen")} onPress={enlarge} />
-            </If>
-            <If when={status()?.capabilities?.includes("stop-control")}>
-              <If when={narrow()} else={
-                <Button accessibilityLabel="computer-use-stop" variant="secondary" tone="danger" leadingIcon="stop"
-                  size="sm" label={tr("computerUse.stop")} loading={stopping()} disabled={stopping()} onPress={() => void stop()} />
-              }>
-                <IconButton icon="stop" tone="danger" variant="fill" tooltip={tr("computerUse.stop")}
-                  boxSize={compactLayout() ? layout.touchTarget : layout.phoneActionHeight}
-                  accessibilityLabel="computer-use-stop" loading={stopping()} disabled={stopping()} onPress={() => void stop()} />
-              </If>
-            </If>
-          </View>
-          <If when={expanded() && !notice() && !stopping()}>
-            <View style={{ height: width() * 9 / 16, minHeight: 0, flexShrink: 1,
-              justifyContent: "center", backgroundColor: palette().surfaceTertiary, overflow: "hidden" }}>
-              <If when={!!src()} else={
-                <Text style={{ ...textStyle("caption"), textAlign: "center", paddingHorizontal: space.md }}>
-                  {tr(failed() ? "computerUse.frameError" : "computerUse.noFrame")}
-                </Text>
-              }>
-                <View ref={el => { thumb = el; }} role="button" accessibilityLabel="computer-use-preview"
-                  onPress={enlarge} onLayout={event => size.set(event.bounds.size)}
-                  style={{ flex: 1, minHeight: 0, position: "relative", cursor: "zoom-in" }}
-                  activeStyle={tactileActiveStyle(0.99)} focusVisibleStyle={focusRingStyle()}>
-                  <LiveImage testID="computer-use-frame" src={src()}
-                    onLoad={() => loaded.set(src())} onError={() => failed.set(true)}
-                    style={{ width: "100%", height: "100%", objectFit: "contain" }} />
-                  <If when={point()}>{p =>
-                    <View testID="computer-use-pointer" style={{ position: "absolute", pointerEvents: "none",
-                      left: p().left - space.chip, top: p().top - space.chip, width: space.md, height: space.md,
-                      borderRadius: radii.pill, borderWidth: 2, borderColor: palette().canvas, backgroundColor: palette().accent }} />
-                  }</If>
+        <If when={!!shown()?.status}>
+          <Collapsible open={expanded() && !shown()?.notice && !shown()?.stopping}
+            reveal={!isHeadlessMotionSync()} revealSpring={MOTION_SPRING.reveal} content={preview()}>
+            <View onLayout={event => headerHeight.set(event.bounds.size.height)}
+              style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs, padding: space.sm }}>
+              <View {...drag.panHandlers} testID="computer-use-drag-handle" tooltip={resolveTooltip(title())}
+                style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm,
+                  alignSelf: "stretch", cursor: "grab", userSelect: "none" }}>
+                <Icon name="monitor" size={space.lg} color={palette().textSecondary} />
+                <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
+                  <Text style={{ ...textStyle("label"), ...oneLine }}>{title()}</Text>
+                  <Text style={{ ...textStyle("caption"), ...oneLine }}>{subtitle()}</Text>
                 </View>
+              </View>
+              <IconButton icon={expanded() ? "chevron-up" : "chevron-down"} size="xs"
+                boxSize={compactLayout() ? layout.touchTarget : space.xxl} expanded={expanded()}
+                accessibilityLabel="computer-use-toggle" tooltip={tr(expanded() ? "common.hide" : "common.show")} onPress={toggle} />
+              <If when={expanded() && !narrow()}>
+                <IconButton icon="maximize" size="xs" boxSize={space.xxl} disabled={!src()}
+                  tooltip={tr("files.openImageFullscreen")} accessibilityLabel={tr("files.openImageFullscreen")} onPress={enlarge} />
+              </If>
+              <If when={shown()?.status?.capabilities?.includes("stop-control")}>
+                <IconButton testID="computer-use-stop" icon="stop" shape="circle" tone="danger" variant="fill"
+                  iconColor={palette().danger} style={{ borderColor: palette().dangerBorder }}
+                  boxSize={compactLayout() ? layout.touchTarget : layout.phoneActionHeight}
+                  accessibilityLabel={tr("computerUse.stop")} tooltip={tr("computerUse.stop")}
+                  loading={!!shown()?.stopping} disabled={!!shown()?.stopping} onPress={() => void stop()} />
               </If>
             </View>
-          </If>
+          </Collapsible>
         </If>
-        <If when={!!notice()}>
-          <InlineBanner tone="warning" title={tr("computerUse.frameError")} message={notice()}
+        <If when={!!shown()?.notice}>
+          <InlineBanner tone="warning" title={tr("computerUse.frameError")} message={shown()?.notice ?? ""}
             actionLabel={tr("common.retry")} onAction={retry} />
         </If>
       </View>

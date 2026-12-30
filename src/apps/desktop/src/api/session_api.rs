@@ -10,6 +10,8 @@ use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_agent_runtime::sdk::AgentSessionLineageSnapshot;
 use openbitfun_core::agentic::coordination::get_global_scheduler;
 use openbitfun_core::agentic::persistence::{SessionBranchResult, SessionMetadataPage};
+use openbitfun_core::agentic::session::html_export::{ExportOperation, ExportResponse};
+use openbitfun_core::product_runtime::archived_sessions::{DeviceArchive, DeviceArchiveRequest};
 use openbitfun_core::service::remote_ssh::normalize_remote_workspace_path;
 use openbitfun_core::service::session::{
     DialogTurnData, SessionKind, SessionMetadata, SessionStatus, SessionTranscriptExport,
@@ -673,6 +675,38 @@ pub async fn export_session_transcript(
         })
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RenderSessionHtmlRequest {
+    pub session_id: String,
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_path: String,
+    pub remote_connection_id: Option<String>,
+    pub remote_ssh_host: Option<String>,
+    pub operation: ExportOperation,
+}
+
+// @backend-command
+pub async fn render_session_html(
+    request: RenderSessionHtmlRequest,
+    runtime: State<'_, DesktopRuntimeContext>,
+) -> Result<ExportResponse, String> {
+    runtime
+        .session_application()
+        .render_session_html(
+            desktop_session_scope(
+                request.workspace_id,
+                request.workspace_path,
+                request.remote_connection_id,
+                request.remote_ssh_host,
+            ),
+            &request.session_id,
+            request.operation,
+        )
+        .await
+        .map_err(desktop_session_error)
+}
+
 // @backend-command
 pub async fn render_session_markdown(
     request: LoadPersistedSessionMetadataRequest,
@@ -707,7 +741,7 @@ pub async fn delete_persisted_session(
         .session_application()
         .delete_session(
             desktop_session_scope(
-                request.workspace_id,
+                request.workspace_id.clone(),
                 request.workspace_path,
                 request.remote_connection_id,
                 request.remote_ssh_host,
@@ -721,7 +755,7 @@ pub async fn delete_persisted_session(
                 desktop_session_error(error)
             )
         })?;
-    crate::fleet::refresh_local_now().await;
+    crate::fleet::refresh_workspace_now(request.workspace_id.as_deref()).await;
     Ok(())
 }
 
@@ -955,6 +989,19 @@ pub async fn archive_all_sessions(
     }
 
     Ok(archived_count)
+}
+
+// @backend-command
+pub async fn list_device_archived_sessions(
+    request: DeviceArchiveRequest,
+    runtime: State<'_, DesktopRuntimeContext>,
+    app_state: State<'_, AppState>,
+) -> Result<DeviceArchive, String> {
+    runtime
+        .session_application()
+        .compatibility()
+        .list_device_archived_sessions(&app_state.workspace_service, request)
+        .await
 }
 
 // @backend-command

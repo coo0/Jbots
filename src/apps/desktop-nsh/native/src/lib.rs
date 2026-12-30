@@ -8,6 +8,19 @@
 
 mod jbots;
 
+// On HarmonyOS the Stage ability owns the process and the NSH runner
+// loads this crate as a library. Share the desktop binary's ABI client.
+#[cfg(target_env = "ohos")]
+extern crate self as openbitfun_nsh_native;
+#[cfg(target_env = "ohos")]
+#[path = "runner/backend_library.rs"]
+mod backend_library;
+#[cfg(target_env = "ohos")]
+#[path = "runner/bridge.rs"]
+mod bridge;
+#[cfg(target_env = "ohos")]
+mod ohos;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +29,11 @@ use std::time::Duration;
 
 use nsh_core::prelude::*;
 use tokio::sync::watch;
+
+#[cfg(feature = "runner")]
+mod desktop_pointer;
+#[cfg(any(feature = "runner", target_env = "ohos"))]
+mod file_dialogs;
 
 /// A boxed, sendable future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -58,30 +76,6 @@ pub trait BackendBridge: Send + Sync + 'static {
 
     /// Writes one frontend log line into the backend log.
     fn log(&self, level: &str, message: &str);
-
-    /// The local folder picker; `None` when the host has none.
-    fn pick_directory(&self, options_json: String) -> Option<BoxFuture<Result<String, String>>> {
-        let _ = options_json;
-        None
-    }
-
-    /// The local file open/save dialog; `None` when the host has none.
-    fn pick_file_dialog(&self, options_json: String) -> Option<BoxFuture<Result<String, String>>> {
-        let _ = options_json;
-        None
-    }
-
-    /// Shows a controller-local Save dialog and writes the text after selection.
-    fn save_text_file(&self, options_json: String) -> Option<BoxFuture<Result<bool, String>>> {
-        let _ = options_json;
-        None
-    }
-
-    /// Shows a controller-local Save dialog for an export's original bytes.
-    fn save_binary_file(&self, options_json: String) -> Option<BoxFuture<Result<bool, String>>> {
-        let _ = options_json;
-        None
-    }
 }
 
 /// Readiness of the backend as seen by the module.
@@ -161,6 +155,12 @@ async fn ready_bridge() -> Result<(Arc<dyn BackendBridge>, String), String> {
     }
 }
 
+/// Without the runner this crate is only the module NSH reads its types from.
+#[cfg(not(any(feature = "runner", target_env = "ohos")))]
+fn unsupported_dialog<T>(_options_json: &str, operation: &str) -> Result<T, String> {
+    Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: {operation}"))
+}
+
 async fn next_events_from(
     bridge: &dyn BackendBridge,
     cursor: &AtomicU64,
@@ -200,6 +200,16 @@ pub struct Backend;
 
 #[module]
 impl Backend {
+    /// Controller-local pointer sample. Never forwarded through the backend wire.
+    pub async fn desktop_pointer(title: String) -> Result<String, String> {
+        #[cfg(feature = "runner")]
+        if let Some(sample) = desktop_pointer::sample(&title) {
+            return Ok(sample.to_string());
+        }
+        let _ = title;
+        Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: desktop_pointer"))
+    }
+
     /// Runs one backend command. `argsJson` is the JSON of the args object
     /// Tauri's `invoke(command, args)` received. Resolves with the JSON of the
     /// command's result (`null` for none); rejects with its error text, or
@@ -263,40 +273,44 @@ impl Backend {
     /// `{ "title": "...", "defaultPath"?: "..." }`; resolves with the JSON of
     /// the chosen absolute path, or `null` when cancelled.
     pub async fn pick_directory(options_json: String) -> Result<String, String> {
-        let (bridge, _) = ready_bridge().await?;
-        match bridge.pick_directory(options_json) {
-            Some(pick) => pick.await,
-            None => Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: pick_directory")),
-        }
+        #[cfg(any(feature = "runner", target_env = "ohos"))]
+        return file_dialogs::pick_directory(&options_json).await;
+        #[cfg(not(any(feature = "runner", target_env = "ohos")))]
+        unsupported_dialog(&options_json, "pick_directory")
     }
 
     /// The local file open/save dialog. `optionsJson` is
     /// `{ "mode": "open" | "save", "title"?: "...", "defaultPath"?: "...", "multiple"?: bool, "directory"?: bool, "filters"?: [{ "name": "...", "extensions": ["..."] }] }`;
     /// resolves with JSON (`string | string[] | null`).
     pub async fn pick_file_dialog(options_json: String) -> Result<String, String> {
-        let (bridge, _) = ready_bridge().await?;
-        match bridge.pick_file_dialog(options_json) {
-            Some(pick) => pick.await,
-            None => Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: pick_file_dialog")),
-        }
+        #[cfg(any(feature = "runner", target_env = "ohos"))]
+        return file_dialogs::pick_file_dialog(&options_json).await;
+        #[cfg(not(any(feature = "runner", target_env = "ohos")))]
+        unsupported_dialog(&options_json, "pick_file_dialog")
     }
 
     /// Saves a text document on the controller. Returns false when cancelled.
     pub async fn save_text_file(options_json: String) -> Result<bool, String> {
-        let (bridge, _) = ready_bridge().await?;
-        match bridge.save_text_file(options_json) {
-            Some(save) => save.await,
-            None => Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: save_text_file")),
-        }
+        #[cfg(any(feature = "runner", target_env = "ohos"))]
+        return file_dialogs::save_text_file(&options_json).await;
+        #[cfg(not(any(feature = "runner", target_env = "ohos")))]
+        unsupported_dialog(&options_json, "save_text_file")
+    }
+
+    /// Streams into a private sibling of the controller's selected destination.
+    pub async fn save_file_stream(options_json: String) -> Result<String, String> {
+        #[cfg(all(feature = "runner", not(target_env = "ohos")))]
+        return file_dialogs::save_file_stream(&options_json).await;
+        #[cfg(not(all(feature = "runner", not(target_env = "ohos"))))]
+        unsupported_dialog(&options_json, "save_file_stream")
     }
 
     /// Saves a binary file on the controller. Returns false when cancelled.
     pub async fn save_binary_file(options_json: String) -> Result<bool, String> {
-        let (bridge, _) = ready_bridge().await?;
-        match bridge.save_binary_file(options_json) {
-            Some(save) => save.await,
-            None => Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: save_binary_file")),
-        }
+        #[cfg(any(feature = "runner", target_env = "ohos"))]
+        return file_dialogs::save_binary_file(&options_json).await;
+        #[cfg(not(any(feature = "runner", target_env = "ohos")))]
+        unsupported_dialog(&options_json, "save_binary_file")
     }
 }
 

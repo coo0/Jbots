@@ -65,7 +65,7 @@ impl NativeComputerUseHost {
         app: AppSelector,
         options: openbitfun_agent_tools::computer_use_host::AppStateReadOptions,
     ) -> OpenBitFunResult<AppStateSnapshot> {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if !app.is_empty() {
             crate::computer_use::linux_control_ax::bind_app_selector(&app).await?;
         }
@@ -254,11 +254,15 @@ impl NativeComputerUseHost {
             )
             .await
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             crate::computer_use::linux_control_ax::snapshot_with_options(app, options).await
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         {
             let _ = (app, options);
             Err(OpenBitFunError::tool(

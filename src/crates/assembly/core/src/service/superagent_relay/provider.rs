@@ -131,10 +131,23 @@ impl ModelUsageSink for TokenUsageLedgerSink {
                 );
                 return;
             };
-            let details = serde_json::json!({
-                "source": "superagent_relay",
-                "label": super::USAGE_LABEL,
-            });
+            let mut details = serde_json::Map::from_iter([
+                ("source".to_string(), serde_json::json!("superagent_relay")),
+                ("label".to_string(), serde_json::json!(super::USAGE_LABEL)),
+            ]);
+            if let Some(cached) = usage.cached_tokens {
+                details.insert(
+                    "cachedContentTokenCount".to_string(),
+                    serde_json::json!(cached),
+                );
+            }
+            if let Some(cache_write) = usage.cache_write_tokens {
+                details.insert(
+                    "cacheCreationTokenCount".to_string(),
+                    serde_json::json!(cache_write),
+                );
+            }
+            let details = serde_json::Value::Object(details);
             if let Err(error) = service
                 .record_usage(
                     model_id,

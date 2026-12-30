@@ -128,6 +128,7 @@ import {
   AUX_MIN_HEIGHT,
   AUX_MIN_WIDTH,
   auxOwnerPane,
+  auxPaneBlocksSessionSplit,
   auxPaneDisplayMode,
   auxPaneHeight,
   auxPaneMaximized,
@@ -142,7 +143,7 @@ import {
   collapsedWorkspaces,
   deleteSessionRow,
   deviceContext,
-  drawerOpen,
+  drawerOpen as dockedSidebarOpen,
   goBackScene,
   goForwardScene,
   initAppLocale,
@@ -159,15 +160,16 @@ import {
   openInAuxPane,
   openPathWorkspace,
   openRecentWorkspace,
+  openSessionList,
   flushShellLayout,
   persistShellLayout,
   recentWorkspaces,
-  renameSession,
   runningTurns,
   selectSession,
   sessionGrouping,
   sessionHasMore,
   sessionTotal,
+  sessionTreeRequest,
   splitPaneOpen,
   setAuxOwnerPane,
   setAuxPaneHeight,
@@ -180,7 +182,8 @@ import {
   swapAuxPanes,
   toggleAuxDockBottom,
   toggleAuxPane,
-  toggleDrawer,
+  toggleDrawer as toggleDockedSidebar,
+  toggleTerminalPanel,
   workspaces,
   workspacesLoaded,
   type AuxPaneSide,
@@ -252,7 +255,6 @@ import {
   keybindingOverrides,
   loadKeybindings,
   markdownVisualFocused,
-  registerShortcutAction,
   shortcutDefinition,
   shortcutLabelFor,
   shortcutRecording,
@@ -301,6 +303,7 @@ import {
   createSheetMotion,
   dockedPaneEnterMotion,
   dockedPaneEnterSpec,
+  notePress,
   paintTransition,
   pressTransition,
   tactileActiveStyle,
@@ -330,6 +333,7 @@ import {
   TooltipBubble,
   dismissAllTooltips,
   focusRingStyle,
+  resolveTooltip,
   type ControlSurface,
 } from "./src/ui/primitives";
 import { SidebarCapsule, UpdateAction, UpdateProgress } from "./src/ui/UpdateCapsule";
@@ -343,6 +347,8 @@ import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
 import { AboutDialog, JbotsUpdateCapsule, jbotsDesktopUpdateState, openAboutDialog, type AboutUpdateState } from "./src/ui/AboutDialog";
 import { startJbotsForegroundChecks, type UpdateDownload } from "./src/jbots/shared/product/localUpdates";
+import { AUX_TABS } from "./src/ui/auxTabs";
+import { bindToolbarSplitRestoration } from "./src/jbots/desktop/toolbar/actions";
 import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
   clearNotifications,
@@ -352,7 +358,10 @@ import {
   unreadNotificationCount,
 } from "./src/notificationStore";
 import { SessionsScene, SideQuestionCloseDialog } from "./src/scenes/SessionsScene";
+import { hasComposerDrafts } from "./src/composerDraftStore";
+import { SessionKeyboardRoot } from "./src/ui/SessionKeyboard";
 import { MiniAppAuxPane } from "./src/ui/miniAppFrame";
+import { notePaneToggle, sceneLeft } from "./src/ui/paneTravel";
 import { expandAuxSpaceToPage, openSpace } from "./src/spaceViewStore";
 import { COMPACT_CHAT_WIDTH, CompactChatWebOverlay } from "./src/compactChatWindow";
 import { closeCompactChat, compactChatNativeAvailable, compactChatOpen, openCompactChat } from "./src/miniAppChatBridge";
@@ -379,7 +388,7 @@ import {
 import { PhoneTabBar, deviceGlyphIcon, type PhoneTab } from "./src/ui/fleet";
 import { PhoneMaterial } from "./src/ui/phone/PhoneMaterial";
 import { PhoneNavigationBar } from "./src/ui/phone/PhoneNavigationBar";
-import { PhoneEdgeBackGesture } from "./src/ui/phone/PhoneEdgeBackGesture";
+import { edgeBackLanding, PhoneEdgeBackGesture } from "./src/ui/phone/PhoneEdgeBackGesture";
 import { WhiteboardRenderer } from "./src/ui/WhiteboardRenderer";
 import { BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
 import type { SettingsPageId } from "./src/settingsStore";
@@ -408,6 +417,20 @@ const LazySshWorkspaceModals = createLazyScene(
   () => import("./src/ui/SshWorkspaceModals").then(m => m.SshWorkspaceModals),
   { overlay: true },
 ).Component;
+const LazyRemoteDesktopOverlay = createLazyScene(
+  () => import("./src/ui/RemoteDesktopOverlay").then(m => m.RemoteDesktopOverlay),
+  { overlay: true },
+).Component;
+const LazyRemoteDesktopHostBanner = createLazyScene(
+  () => import("./src/ui/RemoteDesktopOverlay").then(m => m.RemoteDesktopHostBanner),
+  { overlay: true },
+).Component;
+import {
+  initRemoteDesktopHostIndicator,
+  remoteDesktopEverOpened,
+  remoteDesktopHostSessions,
+  remoteDesktopUiAvailable,
+} from "./src/remoteDesktopStore";
 
 const sshModalsEverOpened = signal(false);
 const anySshModalOpen = computed(() =>
@@ -468,16 +491,6 @@ const PRESET_LABEL_KEYS: Record<AppearanceId, MessageKey> = {
   "openbitfun-cyber": "settings.appearance.presetCyber",
   "openbitfun-tokyo-night": "settings.appearance.presetTokyoNight",
 };
-
-/** The conversation inspector shares its tabs with the session toolbar. */
-const AUX_TABS: ReadonlyArray<{ id: AuxPaneTab; labelKey: MessageKey; shortLabelKey?: MessageKey; icon: IconName; scene?: SceneId }> = [
-  { id: "git", labelKey: "tools.changes", shortLabelKey: "tools.shortChanges", icon: "git-branch", scene: "git" },
-  { id: "files", labelKey: "tools.files", icon: "folder", scene: "files" },
-  { id: "terminal", labelKey: "tools.terminal", shortLabelKey: "tools.shortTerminal", icon: "terminal", scene: "terminal" },
-  { id: "browser", labelKey: "tools.browser", shortLabelKey: "tools.shortBrowser", icon: "globe", scene: "browser" },
-  { id: "whiteboard", labelKey: "tools.whiteboard", shortLabelKey: "tools.shortWhiteboard", icon: "shapes" },
-  { id: "space", labelKey: "nav.spaces", icon: "layout-grid", scene: "spaces" },
-];
 
 interface SearchCommandDef {
   id: string;
@@ -1876,11 +1889,15 @@ function WindowControls() {
  * browsers, and phones.
  */
 async function pickAndOpenWorkspaceFolder(): Promise<void> {
+  const deviceId = deviceContext();
   try {
     await pickDirectoryForDevice({
+      deviceId,
       title: tr("shell.pickFolderTitle"),
       onSelect: selected => {
-        void openPathWorkspace(selected);
+        void openPathWorkspace(selected, deviceId).catch(error => {
+          pushToast(tr("shell.openFolderFailed", { error: errorText(error) }), "error");
+        });
       },
     });
   } catch (error) {
@@ -2010,41 +2027,24 @@ function pathFromFileUri(uri: string): string | null {
 
 /**
  * A file dropped on a scene outside the composer (which attaches drops itself)
- * opens in Files when it lives in the active local workspace on this machine.
- * A dropped local file cannot be opened in a remote workspace or on another
- * peer device, which is said rather than forwarded to a remote disk.
+ * opens in Files on this machine — even when it lives outside the active
+ * workspace root. Dropping local paths into a remote workspace or peer device
+ * still degrades explicitly rather than misrouting local paths to a remote disk.
  */
 async function handleSceneFileDrop(uris: string[]): Promise<void> {
   const paths = uris.map(pathFromFileUri).filter((p): p is string => Boolean(p));
   if (paths.length === 0) return;
   const ws = activeWorkspace();
-  if (!ws) {
-    pushToast(tr("shell.drop.noWorkspace"), "warning");
-    return;
-  }
   const onRemotePeer =
     Boolean(controllerPort()) ||
     (fleetActive() && Boolean(deviceContext()) && Boolean(entryDeviceId()) && deviceContext() !== entryDeviceId());
-  if (isRemoteWorkspaceRecord(ws) || onRemotePeer) {
+  if ((ws && isRemoteWorkspaceRecord(ws)) || onRemotePeer) {
     pushToast(tr("shell.drop.remoteUnsupported"), "warning");
     return;
   }
-  const isWindowsRoot = /^[A-Za-z]:[\\/]/.test(ws.rootPath) || ws.rootPath.startsWith("\\\\");
-  const normalizeForCompare = (value: string) =>
-    isWindowsRoot ? value.replace(/\//g, "\\").toLowerCase() : value;
-  const rootRaw = ws.rootPath === "/" ? "/" : ws.rootPath.replace(/[\\/]+$/, "");
-  const rootCmp = normalizeForCompare(rootRaw);
-  const sep = isWindowsRoot ? "\\" : "/";
-  const inside = paths.find(path => {
-    const cmp = normalizeForCompare(path);
-    if (rootCmp === "/") return cmp.startsWith("/");
-    return cmp === rootCmp || cmp.startsWith(`${rootCmp}${sep}`);
-  });
-  if (!inside) {
-    pushToast(tr("shell.drop.outsideWorkspace", { name: basenameLabel(ws.rootPath, ws.name) }), "warning");
-    return;
-  }
-  const openPath = isWindowsRoot ? inside.replace(/\//g, "\\") : inside;
+  const first = paths[0];
+  const isWindowsRoot = Boolean(ws && (/^[A-Za-z]:[\\/]/.test(ws.rootPath) || ws.rootPath.startsWith("\\\\")));
+  const openPath = isWindowsRoot ? first.replace(/\//g, "\\") : first;
   navigateScene("files");
   await openFileAt(openPath);
 }
@@ -2385,7 +2385,7 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
         testID={!compactShell() && auxPaneOpen() && activeScene() === "sessions" ? "session-tools-toggle" : undefined}
         accessibilityLabel="aux-close"
         tooltip={compactShell() ? undefined : <TooltipBubble text={tr("nav.closeAuxPane")} shortcut={shortcutLabelFor("panel.toggleRight")} />}
-        style={compactShell() ? { width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill } : undefined}
+        style={compactShell() ? { width: layout.touchTarget, height: layout.touchTarget } : undefined}
         onPress={toggleAuxPane}
       />
     </View>
@@ -2804,19 +2804,6 @@ function searchItemIcon(item: SearchItem, fallback: IconName): IconName {
   return COMMAND_ICONS[item.target] ?? fallback;
 }
 
-function toggleTerminalPanel(): void {
-  if (auxPaneOpen() && auxPaneTab() === "terminal") {
-    toggleAuxPane();
-    return;
-  }
-  if (activeScene() === "terminal") {
-    if (canGoBack()) goBackScene();
-    else navigateScene("sessions");
-    return;
-  }
-  openInAuxPane("terminal");
-}
-
 function closeActiveTab(): void {
   const active = activeScene();
   const auxFiles = auxPaneOpen() && auxPaneTab() === "files";
@@ -2864,15 +2851,6 @@ function runShellShortcut(id: string): void {
 }
 
 function bindShellShortcuts(): void {
-  // Register every shell shortcut on the action stack so focused RichEditors
-  // (PromptReferenceEditor, MarkdownDocumentEditor) can forward them on desktop and web.
-  for (const shortcut of SHELL_SHORTCUTS) {
-    cleanup(registerShortcutAction(shortcut.id, () => {
-      if (shortcut.enabled?.() === false) return false;
-      shortcut.run();
-      return true;
-    }));
-  }
   // A native application menu carries some of these keys itself; binding them
   // again would run the action twice.
   const menuOwned = shellMenuShortcutIds();
@@ -2918,9 +2896,24 @@ const desktopWorkbench = computed(() => nativeWindow() && trackableWorkbench());
 const showWorkbenchTabStrip = computed(() =>
   desktopWorkbench() || (!compactShell() && activeScene() !== "settings" && workbenchTabCount() >= 2),
 );
-/** 720–959: the sidebar is an overlay drawer instead of docking. */
-const overlayNav = computed(() => !compactShell() && shellWidth() > 0 && shellWidth() < layout.mediumDockMinWidth);
-const sidebarDocked = computed(() => drawerOpen() && !compactShell() && !overlayNav());
+/** Phones have a Sessions page or history drawer. Tablets have a temporary sidebar. */
+const sidebarPresentation = computed(() => {
+  if (compactShell()) return superAgentUi() ? "history" : "list";
+  return shellWidth() > 0 && shellWidth() < layout.mediumDockMinWidth ? "overlay" : "docked";
+});
+// Only the docked sidebar is persisted. A phone or tablet drawer is temporary,
+// including any dismiss callback delivered after the window has already widened.
+const overlayDrawerOpen = signal(false);
+const sidebarDocked = computed(() => sidebarPresentation() === "docked" && dockedSidebarOpen());
+const drawerOpen = computed(() => sidebarDocked() || overlayDrawerOpen());
+
+function toggleDrawer(): void {
+  switch (sidebarPresentation()) {
+    case "list": openSessionList(); break;
+    case "docked": toggleDockedSidebar(); break;
+    default: overlayDrawerOpen.update(open => !open);
+  }
+}
 
 const nativeWindowsCanvas = computed(() => nativeWindow() && windowPlatform() === "windows");
 const nativeMacCanvas = computed(() => nativeWindow() && windowPlatform() === "macos" && !compactShell());
@@ -2978,17 +2971,16 @@ const dockedConversationInspector = computed(() =>
 const dockedCanvasMinWidth = computed(() =>
   dockedConversationInspector() ? layout.inspectorMinWidth : layout.canvasMinWidth,
 );
-const auxMinimumOverlayCanvas = computed(() =>
-  twoSessionPanes() ? SESSION_PANE_MIN_WIDTH * 2 + AUX_RESIZE_HANDLE_WIDTH
-    : Math.min(layout.canvasMinWidth, Math.floor(auxCanvasWidth() / 2)),
-);
-const auxAsOverlay = computed(() =>
+const minimumOverlayCanvas = (split: boolean) =>
+  split ? SESSION_PANE_MIN_WIDTH * 2 + AUX_RESIZE_HANDLE_WIDTH
+    : Math.min(layout.canvasMinWidth, Math.floor(auxCanvasWidth() / 2));
+const canOverlayAux = (split: boolean) =>
   activeScene() === "sessions" && auxPaneDisplayMode() === "overlay"
   && !auxFillsScene() && auxPaneSide() !== "bottom"
-  && auxCanvasWidth() >= auxMinimumOverlayCanvas() + AUX_MIN_WIDTH + AUX_RESIZE_HANDLE_WIDTH,
-);
+  && auxCanvasWidth() >= minimumOverlayCanvas(split) + AUX_MIN_WIDTH + AUX_RESIZE_HANDLE_WIDTH;
+const auxAsOverlay = computed(() => canOverlayAux(twoSessionPanes()));
 const overlayAuxMaxWidth = computed(() =>
-  Math.max(AUX_MIN_WIDTH, Math.min(AUX_MAX_WIDTH, auxCanvasWidth() - auxMinimumOverlayCanvas() - AUX_RESIZE_HANDLE_WIDTH)),
+  Math.max(AUX_MIN_WIDTH, Math.min(AUX_MAX_WIDTH, auxCanvasWidth() - minimumOverlayCanvas(twoSessionPanes()) - AUX_RESIZE_HANDLE_WIDTH)),
 );
 const overlayAuxWidth = computed(() => Math.min(overlayAuxMaxWidth(), auxPaneOverlayWidth()));
 const sessionPanelOverlayInset = computed(() =>
@@ -3005,13 +2997,13 @@ const sessionPanelOverlayInset = computed(() =>
  * `auxPaneWidth()` so dragging the split handle wider or narrower never flips
  * between docked and sheet modes mid-drag.
  */
-const auxAsSheet = computed(() => {
-  if (auxFillsScene() || auxPaneSide() === "bottom" || auxAsOverlay()) return false;
-  const width = shellWidth();
-  if (width <= 0) return false;
+function needsAuxSheet(split: boolean): boolean {
+  if (auxFillsScene() || auxPaneSide() === "bottom" || canOverlayAux(split)) return false;
+  if (shellWidth() <= 0) return false;
   const canvasAllowance = auxCanvasWidth() - AUX_MIN_WIDTH - AUX_RESIZE_HANDLE_WIDTH;
-  return canvasAllowance < (twoSessionPanes() ? layout.splitCanvasMinWidth : dockedCanvasMinWidth());
-});
+  return canvasAllowance < (split ? layout.splitCanvasMinWidth : dockedCanvasMinWidth());
+}
+const auxAsSheet = computed(() => needsAuxSheet(twoSessionPanes()));
 
 const auxAtCanvasRight = computed(() =>
   auxPaneOpen() && (auxFillsScene() || (auxPaneSide() === "right" && !auxAsSheet())),
@@ -3284,7 +3276,7 @@ function PhoneTopBar() {
               variant="quiet"
               accessibilityLabel="phone-back"
               onPress={handleBack}
-              style={{ width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill }}
+              style={{ width: layout.touchTarget, height: layout.touchTarget }}
             />
           }
         >
@@ -3295,8 +3287,8 @@ function PhoneTopBar() {
               variant="quiet"
               accessibilityLabel="phone-history"
               tooltip={tr("nav.openHistory")}
-              onPress={() => drawerOpen.set(true)}
-              style={{ width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill }}
+              onPress={() => overlayDrawerOpen.set(true)}
+              style={{ width: layout.touchTarget, height: layout.touchTarget }}
             />
           </If>
         </If>
@@ -3314,13 +3306,13 @@ function PhoneTopBar() {
               accessibilityLabel="phone-search"
               tooltip={tr("nav.search")}
               onPress={() => openGlobalSearch("", { trigger: "pointer" })}
-              style={{ width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill }}
+              style={{ width: layout.touchTarget, height: layout.touchTarget }}
             />
           </If>
           <If when={isTab()}>
             <NativeButton
               accessibilityLabel="phone-account"
-              tooltip={tr("nav.settings")}
+              tooltip={resolveTooltip(tr("nav.settings"))}
               onPress={() => navigateScene("settings")}
               hoverStyle={{ backgroundColor: palette().panelHover }}
               activeStyle={tactileActiveStyle(0.96)}
@@ -3331,7 +3323,7 @@ function PhoneTopBar() {
                 flexShrink: 0,
                 alignItems: "center",
                 justifyContent: "center",
-                borderRadius: radii.pill,
+                borderRadius: radii.md, borderCurve: "continuous",
                 backgroundColor: "transparent",
                 cursor: "pointer",
                 userSelect: "none",
@@ -3372,7 +3364,7 @@ function NavigationDrawer(props: {
   dismissLabel: string;
   children: JSX.Element;
 }) {
-  const close = () => drawerOpen.set(false);
+  const close = () => overlayDrawerOpen.set(false);
   const sheet = createSheetMotion({ open: props.open, edge: () => "left", extent: props.width, onDismiss: close });
   effect(() => (props.open() ? registerEscapeDismiss(close) : undefined));
   return <If when={sheet.present()}>
@@ -3420,7 +3412,7 @@ function CompactDrawer(props: { open: () => boolean }) {
           accessibilityLabel="phone-drawer-search"
           tooltip={tr("nav.search")}
           onPress={() => {
-            drawerOpen.set(false);
+            overlayDrawerOpen.set(false);
             openGlobalSearch("", { trigger: "pointer" });
           }}
           style={{ width: layout.touchTarget, height: layout.touchTarget }}
@@ -3432,7 +3424,7 @@ function CompactDrawer(props: { open: () => boolean }) {
           accessibilityLabel="phone-new-conversation"
           tooltip={tr("sa.newConversation")}
           onPress={() => {
-            drawerOpen.set(false);
+            overlayDrawerOpen.set(false);
             startNewConversation();
           }}
           style={{ width: layout.touchTarget, height: layout.touchTarget }}
@@ -3440,7 +3432,7 @@ function CompactDrawer(props: { open: () => boolean }) {
       </View>
       <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
         <If when={showCloudHistory()}>
-          <ConversationHistory onOpen={() => drawerOpen.set(false)} />
+          <ConversationHistory onOpen={() => overlayDrawerOpen.set(false)} />
         </If>
       </Scroll>
   </NavigationDrawer>;
@@ -3450,7 +3442,7 @@ function OverlaySidebarDrawer(props: { open: () => boolean }) {
   return <NavigationDrawer open={props.open} width={() => layout.navDrawerWidth} label={tr("tree.workspaces")}
     panelLabel="overlay-sidebar" dismissLabel="overlay-sidebar-scrim">
     <If when={!hasWindowsTitleBar()}><NavBar /></If>
-    <NavPanel onNavigate={() => drawerOpen.set(false)} />
+    <NavPanel onNavigate={() => overlayDrawerOpen.set(false)} />
   </NavigationDrawer>;
 }
 
@@ -3541,6 +3533,53 @@ function AuxPaneSheet() {
         />
       </View>
     </If>
+  );
+}
+
+/** Shell width when the docked sidebar last went away; null before the first time. */
+let sidebarHiddenAt: number | null = null;
+
+/** The slot takes its width at once, like `SideAuxPane`; what is in it glides in from the edge. */
+function DockedSidebarFrame(props: { handle: JSX.Element }) {
+  // Neither launch nor a window that grew wide enough is somebody opening it.
+  const enter = sidebarHiddenAt !== null && sidebarHiddenAt === untracked(shellWidth)
+    ? dockedPaneEnterMotion("left")
+    : null;
+  cleanup(() => { sidebarHiddenAt = untracked(shellWidth); });
+  return (
+    <View
+      style={{
+        position: "relative",
+        zIndex: 2,
+        flexDirection: "row",
+        height: "100%",
+        minHeight: 0,
+        maxWidth: "58%",
+        flexShrink: 0,
+      }}
+    >
+      <View
+        testID="docked-sidebar"
+        style={[{
+          // The saved sidebar width includes the window gutter so moving the
+          // sidebar inward keeps the divider and the canvas in place.
+          width: navWidth() - canvasTopInset(),
+          marginLeft: canvasTopInset(),
+          marginTop: hasWindowsTitleBar() ? space.sm : canvasTopInset(),
+          paddingBottom: platform.name === "harmonyos" ? safeArea().bottom : 0,
+          flexShrink: 1,
+          minWidth: layout.navMinWidth - canvasTopInset(),
+          maxWidth: layout.navMaxWidth - canvasTopInset(),
+          minHeight: 0,
+          flexDirection: "column",
+          backgroundColor: palette().chromeBg,
+        }, enter?.style]}
+      >
+        <If when={!hasWindowsTitleBar()}><NavBar windowInset={canvasTopInset()} /></If>
+        <NavPanel />
+      </View>
+      {props.handle}
+    </View>
   );
 }
 
@@ -3640,14 +3679,21 @@ function WhiteboardSlot() {
   );
 }
 
-function WhiteboardLayer() {
+const whiteboardWarmed = signal(false);
+
+function WhiteboardLayer(props: { active: () => boolean }) {
+  effect(() => {
+    if (props.active()) untracked(() => whiteboardWarmed.set(true));
+  });
   const root = signal<ViewRef | null>(null);
   const frame = signal<{ left: number; top: number; width: number; height: number } | null>(null);
+  let lastSize = { width: 1024, height: 768 };
   effect(() => {
+    const isActive = props.active();
     const slot = whiteboardSlot();
     const layer = root();
     // Keep the last frame while the old inspector hands off to the new one.
-    if (!slot || !layer) return;
+    if (!isActive || !slot || !layer) return;
     // A sidebar drag or window resize can move the slot without changing its local bounds.
     sidebarDocked();
     navWidth();
@@ -3662,6 +3708,7 @@ function WhiteboardLayer() {
       if (!current) return;
       void Promise.all([slot.measure(), layer.measure()]).then(([box, origin]) => {
         if (!current || !box || !origin) return;
+        lastSize = { width: box.bounds.size.width, height: box.bounds.size.height };
         frame.set({
           left: box.pagePosition.x - origin.pagePosition.x,
           top: box.pagePosition.y - origin.pagePosition.y,
@@ -3687,13 +3734,17 @@ function WhiteboardLayer() {
     >
       <View style={{
         position: "absolute",
-        ...frame(),
-        visibility: frame() ? "visible" : "hidden",
+        left: props.active() && frame() ? frame()!.left : -40000,
+        top: props.active() && frame() ? frame()!.top : 0,
+        width: props.active() && frame() ? frame()!.width : lastSize.width,
+        height: props.active() && frame() ? frame()!.height : lastSize.height,
+        visibility: props.active() && frame() ? "visible" : "hidden",
         overflow: "hidden",
+        pointerEvents: props.active() && frame() ? "auto" : "none",
         backgroundColor: palette().canvas,
       }}>
         <ErrorBoundary fallback={(error, reset) => <SceneErrorCard error={error} reset={reset} area="aux" />}>
-          <SessionWhiteboard />
+          <SessionWhiteboard onIdleEvicted={() => whiteboardWarmed.set(false)} />
         </ErrorBoundary>
       </View>
     </View>
@@ -3810,7 +3861,12 @@ function WebUiUpdateNotice() {
   );
 }
 function StudioApp() {
+  if (hasProductPolicy() && windowShellId() === "nsh-desktop" && !controllerPort()) {
+    effect(() => auxPaneBlocksSessionSplit.set(auxFillsScene() || needsAuxSheet(true)));
+    bindToolbarSplitRestoration();
+  }
   bindWhiteboardInspector();
+  initRemoteDesktopHostIndicator();
   trackWorkbenchTabs(trackableWorkbench, { includeSettings: desktopWorkbench });
   effect(() => {
     const family = fontSans();
@@ -3926,6 +3982,7 @@ function StudioApp() {
   // them natively and asks the page through events, a native NSH window builds
   // them from `nsh/desktop`. Both run the same actions.
   const shellActions: Parameters<typeof startShellIntegration>[0] = {
+    hasUnsentDrafts: hasComposerDrafts,
     newSession: () => runShellShortcut("chat.newSession"),
     openFolder: () => void pickAndOpenWorkspaceFolder(),
     newWorkspace: () => void openNewWorkspaceModal({ step: "project" }),
@@ -4004,13 +4061,12 @@ function StudioApp() {
     }
   });
 
-  // Entering a compact layout folds the sidebar away; picking a scene there closes it again.
-  let wasOverlay = false;
+  // Start each drawer presentation closed without touching the desktop preference.
   effect(() => {
-    const overlay = compactShell() || overlayNav();
-    if (overlay && !wasOverlay) untracked(() => drawerOpen.set(false));
-    wasOverlay = overlay;
+    sidebarPresentation();
+    overlayDrawerOpen.set(false);
   });
+  let lastSessionTreeRequest = untracked(sessionTreeRequest);
   let lastScene = activeScene();
   let lastGroup = sceneGroupKey();
   let swapDir: -1 | 0 | 1 = 0;
@@ -4019,6 +4075,11 @@ function StudioApp() {
     if (current === lastGroup) return swapDir;
     const prev = lastGroup;
     lastGroup = current;
+    // The finger already carries the page across: a second slide on top would fight it.
+    if (untracked(edgeBackLanding)) {
+      swapDir = 0;
+      return 0;
+    }
     if (!untracked(compactShell)) {
       swapDir = 0;
       return 0;
@@ -4053,12 +4114,32 @@ function StudioApp() {
     const scene = activeScene();
     activeSessionId();
     activeConversationId();
+    const request = sessionTreeRequest();
+    const revealTree = request !== lastSessionTreeRequest && scene === "sessions";
+    lastSessionTreeRequest = request;
     if (scene !== lastScene) untracked(() => dismissAllTooltips());
-    if (untracked(() => compactShell() || overlayNav())) untracked(() => drawerOpen.set(false));
+    // Ordinary navigation closes the drawer. A simultaneous request for the
+    // session list instead reveals it, even when coming from another scene.
+    const presentation = untracked(sidebarPresentation);
+    overlayDrawerOpen.set(revealTree && presentation === "overlay");
+    if (revealTree && presentation === "docked") dockedSidebarOpen.set(true);
     if (scene !== lastScene && scene !== "sessions" && untracked(() => compactShell() && auxPaneOpen())) {
       untracked(() => auxPaneOpen.set(false));
     }
     lastScene = scene;
+  });
+
+  // A window that grew wide enough to dock a pane is not somebody opening it.
+  let layoutKey = "";
+  let layoutShellWidth = 0;
+  effect(() => {
+    const key = [sidebarDocked(), auxPaneOpen(), auxPaneSide(), auxAsOverlay(), auxFillsScene()].join("|");
+    const width = shellWidth();
+    if (key !== layoutKey && width === layoutShellWidth) notePaneToggle();
+    layoutKey = key;
+    layoutShellWidth = width;
+    const inspector = auxPaneOpen() && auxPaneSide() === "left" && !auxFillsScene() && !auxAsSheet() && !auxAsOverlay();
+    sceneLeft.set((sidebarDocked() ? navWidth() : canvasLeftInset()) + (inspector ? dockedAuxWidth() : 0));
   });
 
   let auxDragHeight: number | null = null;
@@ -4080,6 +4161,7 @@ function StudioApp() {
           if (height > 0 && Math.abs(height - shellHeight()) > 1) shellHeight.set(height);
         });
       }}
+      onTouchStartCapture={event => notePress(event.pageX, event.pageY)}
       style={{
         flex: 1,
         minWidth: 0,
@@ -4092,59 +4174,31 @@ function StudioApp() {
       {/* Left Recessed Navigation Chrome */}
       <If when={sidebarDocked()}>
         <SurfaceContext.Provider value="chrome">
-          <View
-            style={{
-              position: "relative",
-              zIndex: 2,
-              flexDirection: "row",
-              height: "100%",
-              minHeight: 0,
-              maxWidth: "58%",
-              flexShrink: 0,
-            }}
-          >
-            <View
-              testID="docked-sidebar"
-              style={{
-                // The saved sidebar width includes the window gutter so moving the
-                // sidebar inward keeps the divider and the canvas in place.
-                width: navWidth() - canvasTopInset(),
-                marginLeft: canvasTopInset(),
-                marginTop: hasWindowsTitleBar() ? space.sm : canvasTopInset(),
-                paddingBottom: platform.name === "harmonyos" ? safeArea().bottom : 0,
-                flexShrink: 1,
-                minWidth: layout.navMinWidth - canvasTopInset(),
-                maxWidth: layout.navMaxWidth - canvasTopInset(),
-                minHeight: 0,
-                flexDirection: "column",
-                backgroundColor: palette().chromeBg,
-              }}
-            >
-              <If when={!hasWindowsTitleBar()}><NavBar windowInset={canvasTopInset()} /></If>
-              <NavPanel />
-            </View>
-            <SplitHandle
-              surface="chrome"
-              seam={false}
-              accessibilityLabel="nav-split-handle"
-              style={{ position: "absolute", top: 0, bottom: 0, right: -6, width: 12 }}
-              keyboardResize={{ value: navWidth(), min: layout.navMinWidth, max: layout.navMaxWidth, setValue: setNavWidth }}
-              onDragStateChange={dragging => {
-                navDragWidth = dragging ? navWidth() : null;
-              }}
-              onDelta={delta => {
-                // The drag follows the pointer past the minimum; far enough left, it folds.
-                navDragWidth = (navDragWidth ?? navWidth()) + delta;
-                if (navDragWidth < NAV_COLLAPSE_WIDTH) {
-                  navDragWidth = null;
-                  drawerOpen.set(false);
-                  return;
-                }
-                setNavWidth(navDragWidth);
-              }}
-              onReset={() => setNavWidth(NAV_DEFAULT_WIDTH)}
-            />
-          </View>
+          <DockedSidebarFrame
+            handle={
+              <SplitHandle
+                surface="chrome"
+                seam={false}
+                accessibilityLabel="nav-split-handle"
+                style={{ position: "absolute", top: 0, bottom: 0, right: -6, width: 12 }}
+                keyboardResize={{ value: navWidth(), min: layout.navMinWidth, max: layout.navMaxWidth, setValue: setNavWidth }}
+                onDragStateChange={dragging => {
+                  navDragWidth = dragging ? navWidth() : null;
+                }}
+                onDelta={delta => {
+                  // The drag follows the pointer past the minimum; far enough left, it folds.
+                  navDragWidth = (navDragWidth ?? navWidth()) + delta;
+                  if (navDragWidth < NAV_COLLAPSE_WIDTH) {
+                    navDragWidth = null;
+                    dockedSidebarOpen.set(false);
+                    return;
+                  }
+                  setNavWidth(navDragWidth);
+                }}
+                onReset={() => setNavWidth(NAV_DEFAULT_WIDTH)}
+              />
+            }
+          />
         </SurfaceContext.Provider>
       </If>
 
@@ -4287,13 +4341,13 @@ function StudioApp() {
           so native WebViews stay visible in docked, full-width, and sheet inspectors alike. */}
       <If when={!controllerPort()}><WhiteboardRenderer /></If>
       <BrowserPageLayer
-        overlayOccluded={Boolean((overlayNav() && drawerOpen()) || (compactShell() && drawerOpen() && superAgentUi()))}
+        overlayOccluded={overlayDrawerOpen()}
       />
-      <If when={auxPaneOpen() && auxPaneTab() === "whiteboard"}>
-        <WhiteboardLayer />
+      <If when={whiteboardWarmed() || (auxPaneOpen() && auxPaneTab() === "whiteboard")}>
+        <WhiteboardLayer active={() => auxPaneOpen() && auxPaneTab() === "whiteboard"} />
       </If>
-      <CompactDrawer open={() => compactShell() && drawerOpen() && superAgentUi()} />
-      <OverlaySidebarDrawer open={() => overlayNav() && drawerOpen()} />
+      <CompactDrawer open={() => sidebarPresentation() === "history" && overlayDrawerOpen()} />
+      <OverlaySidebarDrawer open={() => sidebarPresentation() === "overlay" && overlayDrawerOpen()} />
       <If when={showCaptionDivider()}>
         <View
           testID="window-caption-divider"
@@ -4319,6 +4373,12 @@ function StudioApp() {
       <WorkspaceActionDialogs />
       <If when={sshModalsEverOpened()}>
         <LazySshWorkspaceModals />
+      </If>
+      <If when={remoteDesktopUiAvailable() && remoteDesktopEverOpened()}>
+        <LazyRemoteDesktopOverlay />
+      </If>
+      <If when={remoteDesktopUiAvailable() && remoteDesktopHostSessions().length > 0}>
+        <LazyRemoteDesktopHostBanner />
       </If>
       {!mobileJbotsUpdates() && <AboutDialog update={inAppUpdatesAvailable() ? aboutUpdateState() : undefined} />}
       <AppUpdateRestartPrompt />
@@ -4355,7 +4415,10 @@ function App() {
     return 0;
   });
   return (
-    <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
+    <SessionKeyboardRoot
+      style={{ flex: 1, minHeight: 0, flexDirection: "column" }}
+      suspendTyping={auxPaneOpen() && (auxPaneTab() === "terminal" || auxPaneTab() === "whiteboard")}
+    >
       <If when={hasWindowsTitleBar()}>
         <WindowsTitleBar />
       </If>
@@ -4367,7 +4430,7 @@ function App() {
       {mobileUpdates && <AboutDialog />}
       <ToastHost bottomOffset={toastBottomOffset()} />
       {nasPhone ? <PhoneAlertBanner /> : null}
-    </View>
+    </SessionKeyboardRoot>
   );
 }
 

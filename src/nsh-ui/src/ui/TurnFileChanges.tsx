@@ -9,6 +9,7 @@ import {
   type OperationDiffResult,
   type TranscriptTurnFileChange,
 } from "../api";
+import { fleetActive } from "../bridge";
 import { basename, formatCount } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import {
@@ -106,6 +107,7 @@ export function TurnFileChangesCard(props: {
     let added = 0;
     let removed = 0;
     for (const change of props.changes) {
+      if (change.statsUnavailable) return null;
       added += change.linesAdded || 0;
       removed += change.linesRemoved || 0;
     }
@@ -214,7 +216,9 @@ export function TurnFileChangesCard(props: {
                         </Text>
                       </If>
                     </View>
-                    <ChangeCount variant="inline" additions={item().linesAdded} deletions={item().linesRemoved} format={formatCount} />
+                    <If when={!item().statsUnavailable} else={<Text style={textStyle("caption")}>{tr("sessions.turnFilesStatsUnavailable")}</Text>}>
+                      <ChangeCount variant="inline" additions={item().linesAdded} deletions={item().linesRemoved} format={formatCount} />
+                    </If>
                   </View>
                 );
               }}
@@ -271,7 +275,9 @@ export function TurnFileChangesCard(props: {
             >
               {summaryLabel()}
             </Text>
-            <ChangeCount variant="inline" additions={totals().added} deletions={totals().removed} format={formatCount} />
+            <If when={totals()} else={<Text style={textStyle("caption")}>{tr("sessions.turnFilesStatsUnavailable")}</Text>}>
+              {counts => <ChangeCount variant="inline" additions={counts().added} deletions={counts().removed} format={formatCount} />}
+            </If>
             <View style={{ flexShrink: 0, ...rotatingChevronStyle(expanded()) }}>
               <Icon name="chevron-right" size={13} color={palette().textMuted} />
             </View>
@@ -326,6 +332,7 @@ export function TurnFileChangesCard(props: {
 
 export interface TurnChangesReviewState {
   sessionId: string;
+  deviceId?: string;
   turnId: string;
   workspaceId?: string;
   workspacePath?: string;
@@ -353,6 +360,7 @@ export function TurnChangesDiffModal(props: {
 
   effect(() => {
     const state = props.review();
+    const seq = ++loadSeq;
     if (!state) {
       diffResult.set(null);
       diffError.set("");
@@ -361,7 +369,6 @@ export function TurnChangesDiffModal(props: {
     }
     const target = selectedEntry();
     if (!target) return;
-    const seq = ++loadSeq;
     loading.set(true);
     diffError.set("");
     diffResult.set(null);
@@ -369,12 +376,13 @@ export function TurnChangesDiffModal(props: {
       sessionId: state.sessionId,
       filePath: target.filePath,
       operationId: target.operationId,
+      firstOperationId: target.firstOperationId,
       workspaceId: state.workspaceId,
       workspacePath: state.workspacePath,
-    })
+    }, { target: state.deviceId, requireFleet: fleetActive() })
       .then(result => {
         if (seq !== loadSeq) return;
-        diffResult.set(result);
+        diffResult.set(result.patch === "" ? null : result);
         loading.set(false);
       })
       .catch(error => {
@@ -454,36 +462,9 @@ export function TurnChangesDiffModal(props: {
                     }}
                     hoverStyle={{ backgroundColor: active() ? palette().accentSoft : palette().panelHover }}
                   >
-                    <Text
-                      style={{
-                        color: active() ? palette().text : palette().textSecondary,
-                        fontSize: textSize(12),
-                        lineHeight: textLineHeight(12, 1.3),
-                        fontWeight: uiFontWeight(active() ? "600" : "500"),
-                      }}
-                    >
-                      {basename(item().filePath)}
-                    </Text>
-                    <Text
-                      style={{
-                        color: palette().success,
-                        fontSize: textSize(11),
-                        fontFamily: fontMono(),
-                        fontVariant: ["tabular-nums"],
-                      }}
-                    >
-                      {`+${formatCount(item().linesAdded)}`}
-                    </Text>
-                    <Text
-                      style={{
-                        color: palette().danger,
-                        fontSize: textSize(11),
-                        fontFamily: fontMono(),
-                        fontVariant: ["tabular-nums"],
-                      }}
-                    >
-                      {`-${formatCount(item().linesRemoved)}`}
-                    </Text>
+                    <If when={!item().statsUnavailable} else={<Text style={textStyle("caption")}>{tr("sessions.turnFilesStatsUnavailable")}</Text>}>
+                      <ChangeCount variant="inline" additions={item().linesAdded} deletions={item().linesRemoved} format={formatCount} />
+                    </If>
                   </View>
                 );
               }}
@@ -514,8 +495,9 @@ export function TurnChangesDiffModal(props: {
               <If when={!loading() && !diffError() ? diffResult() : null}>
                 {diff => (
                   <DiffView
-                    oldValue={diff().originalContent}
-                    newValue={diff().modifiedContent}
+                    patch={diff().patch ?? null}
+                    oldValue={diff().originalContent ?? null}
+                    newValue={diff().modifiedContent ?? null}
                     language={selectedEntry()?.filePath ?? "text"}
                     layout="unified"
                     indicators="bars"
@@ -532,7 +514,7 @@ export function TurnChangesDiffModal(props: {
               </If>
               <If when={!loading() && !diffError() && !diffResult()}>
                 <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.lg }}>
-                  <Text style={textStyle("caption")}>{tr("sessions.turnFilesNoDiff")}</Text>
+                  <Text style={textStyle("caption")}>{tr("files.noDiffOutput")}</Text>
                 </View>
               </If>
             </View>

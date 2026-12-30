@@ -22,16 +22,20 @@ export interface MobileShellDeps {
   showAlert?: NonNullable<WindowShell["phoneAlerts"]>["show"];
   jbotsUpdates?: WindowShell["jbotsUpdates"];
   appVersion?: WindowShell["appVersion"];
+  startShareFile?: (fileName: string, size: number) => Promise<{
+    append(offset: number, next: number, base64: string): Promise<void>;
+    finish(): Promise<string>;
+    abort(): Promise<void>;
+  }>;
 }
 
 const exportDirectory = "${dataDir}/markdown-exports";
 const exportLifetimeMs = 24 * 60 * 60 * 1000;
-const textExportFileName = /^[a-zA-Z0-9\u00a0-\uffff][a-zA-Z0-9\u00a0-\uffff _.()-]*\.(?:md|html?|txt|json|csv|svg)$/i;
 const imageExports = "${dataDir}/image-exports";
 const pdfExports = "${dataDir}/pdf-exports";
-const miniAppExports = "${dataDir}/miniapp-exports";
+const fileExports = "${dataDir}/file-exports";
 const maxSharedImageBytes = 8 * 1024 * 1024;
-const maxSharedDocumentBytes = 32 * 1024 * 1024;
+const maxSharedFileBytes = 64 * 1024 * 1024;
 
 function validExportName(name: string): boolean {
   return Boolean(name.trim()) && name !== "." && name !== ".." && !/[\\/:\0]/.test(name);
@@ -41,7 +45,7 @@ async function discardExpiredExports(): Promise<void> {
   const expiresBefore = Date.now() - exportLifetimeMs;
   const names = await readdir(exportDirectory).catch(() => []);
   for (const name of names) {
-    if (!textExportFileName.test(name)) continue;
+    if (!validExportName(name)) continue;
     const path = `${exportDirectory}/${name}`;
     const entry = await lstat(path).catch(() => null);
     if (entry?.isFile() && entry.mtimeMs < expiresBefore) await unlink(path).catch(() => undefined);
@@ -49,9 +53,10 @@ async function discardExpiredExports(): Promise<void> {
 }
 
 async function discardExpiredBinaryShares(root: string): Promise<void> {
+  if (!(await lstat(root).catch(() => null))?.isDirectory()) return;
   const expiresBefore = Date.now() - exportLifetimeMs;
   for (const id of await readdir(root).catch(() => [])) {
-    if (!/^[a-f0-9-]{36}$/.test(id)) continue;
+    if (!/^(?:[a-f0-9-]{36}|[a-f0-9]{32})$/.test(id)) continue;
     const directory = root + "/" + id;
     const entry = await lstat(directory).catch(() => null);
     if (!entry?.isDirectory() || entry.mtimeMs >= expiresBefore) continue;
@@ -65,16 +70,43 @@ async function discardExpiredBinaryShares(root: string): Promise<void> {
   }
 }
 
+function checkTransfer(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("Transfer cancelled");
+}
+
+async function shareBinaryFile(
+  share: MobileSharePort, title: string, directory: string, name: string,
+  { bytes, signal }: { bytes?: Uint8Array; signal?: AbortSignal },
+): Promise<"shared" | "cancelled"> {
+  const path = `${directory}/${name}`;
+  let shared = false;
+  try {
+    if (bytes) await writeFile(path, bytes);
+    // After finish the native writer no longer owns cleanup.
+    checkTransfer(signal);
+    const answer = await share.show({ title, files: [path] });
+    shared = answer.action === "shared";
+    return shared ? "shared" : "cancelled";
+  } finally {
+    // Android reports selection before the receiving app has read the file.
+    if (!shared) {
+      await unlink(path).catch(() => undefined);
+      await rmdir(directory).catch(() => undefined);
+    }
+  }
+}
+
 function unsupported(): Promise<never> {
   return Promise.reject(new Error(tr("error.unsupported")));
 }
 
 export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
-  const share = deps.share;
+  const { share, startShareFile } = deps;
   let notificationPermissionAsked = false;
   void discardExpiredExports();
   void discardExpiredBinaryShares(imageExports);
   void discardExpiredBinaryShares(pdfExports);
+  void discardExpiredBinaryShares(fileExports);
 
   return {
     id: "mobile",
@@ -113,7 +145,7 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
       kind: "share",
       async run({ title, fileName, text }) {
         if (!share || !await share.available()) return unsupported();
-        if (!validExportName(fileName) || !textExportFileName.test(fileName)) {
+        if (!validExportName(fileName)) {
           throw new Error(tr("controller.invalidExport"));
         }
         await discardExpiredExports();
@@ -134,41 +166,49 @@ export function createMobileShell(deps: MobileShellDeps = {}): WindowShell {
         }
       },
     },
+    streamFileExport: share && startShareFile && (async ({ title, fileName, size, read, signal }) => {
+      if (!await share.available()) return unsupported();
+      if (!validExportName(fileName)) throw new Error(tr("controller.invalidExport"));
+      await discardExpiredBinaryShares(fileExports);
+      checkTransfer(signal);
+      const file = await startShareFile(fileName, size);
+      let id: string;
+      try {
+        checkTransfer(signal);
+        for (let offset = 0; offset < size;) {
+          const { next, base64 } = await read(offset);
+          checkTransfer(signal);
+          await file.append(offset, next, base64);
+          checkTransfer(signal);
+          offset = next;
+        }
+        id = await file.finish();
+      } catch (error) {
+        await file.abort().catch(() => undefined);
+        throw error;
+      }
+      return shareBinaryFile(share, title, `${fileExports}/${id}`, fileName, { signal });
+    }),
     binaryFileExport: {
       kind: "share",
       async run({ title, fileName, base64, mimeType }) {
         if (!share || !await share.available()) return unsupported();
         const pdf = mimeType === "application/pdf" && /\.pdf$/i.test(fileName);
         const image = mimeType.startsWith("image/");
-        const deckOrArchive =
-          (mimeType === "application/vnd.openxmlformats-officedocument.presentationml.presentation" && /\.pptx$/i.test(fileName))
-          || (mimeType === "application/zip" && /\.zip$/i.test(fileName));
-        if ((!pdf && !image && !deckOrArchive) || !validExportName(fileName)) {
+        if (!validExportName(fileName)) {
           throw new Error(tr("controller.invalidExport"));
         }
-        const maxBytes = pdf ? MAX_REVIEW_PDF : deckOrArchive ? maxSharedDocumentBytes : maxSharedImageBytes;
-        const tooLarge = pdf ? "pdf-too-large" : deckOrArchive ? "FILE_SHARE_TOO_LARGE" : "IMAGE_SHARE_TOO_LARGE";
+        const maxBytes = pdf ? MAX_REVIEW_PDF : image ? maxSharedImageBytes : maxSharedFileBytes;
+        const tooLarge = pdf ? "pdf-too-large" : image ? "IMAGE_SHARE_TOO_LARGE" : "FILE_SHARE_TOO_LARGE";
         if (base64.length > Math.ceil(maxBytes / 3) * 4) throw new Error(tooLarge);
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
         if (bytes.length > maxBytes) throw new Error(tooLarge);
         if (bytes.length === 0) throw new Error(tr("controller.emptyExport"));
-        const root = pdf ? pdfExports : deckOrArchive ? miniAppExports : imageExports;
+        const root = pdf ? pdfExports : image ? imageExports : fileExports;
         await discardExpiredBinaryShares(root);
         const directory = root + "/" + crypto.randomUUID();
-        const path = `${directory}/${fileName}`;
         await mkdir(directory, { recursive: true });
-        let shared = false;
-        try {
-          await writeFile(path, bytes);
-          const answer = await share.show({ title, files: [path] });
-          shared = answer.action === "shared";
-          return shared ? "shared" : "cancelled";
-        } finally {
-          if (!shared) {
-            await unlink(path).catch(() => undefined);
-            await rmdir(directory).catch(() => undefined);
-          }
-        }
+        return shareBinaryFile(share, title, directory, fileName, { bytes });
       },
     },
     appVersion: deps.appVersion ?? (async () => null),

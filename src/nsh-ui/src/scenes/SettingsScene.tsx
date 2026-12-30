@@ -1,5 +1,7 @@
 import { hasProductPolicy, productService } from "../productLinks";
 import { JBotsConnectionsPage } from "./JBotsConnectionsPage";
+import { ProviderUsageAction, requestUsageEditorLeave, UsageEditorModal } from "../jbots/desktop/usage/editor";
+import { canEditUsage, watchUsage } from "../jbots/shared/usage/store";
 import { WorkspaceIndexStatus } from "../ui/WorkspaceIndexStatus";
 import {
   batch,
@@ -47,7 +49,7 @@ import { fleetDeviceById, fleetDevices, refreshFleetNavigator } from "../fleetSt
 import { confirmBtwClose, setConfirmBtwClose } from "../btwStore";
 import { isCommandUnavailable } from "../hostCommands";
 import { externalBrowserAction, externalBrowserUnsupported } from "../browserControlStore";
-import { isDeviceOnThisMachine, isRemotePeerContext } from "../shared/deviceScope";
+import { isDeviceOnThisMachine, isRemotePeerContext, unnamedHostInline, unnamedHostLabel } from "../shared/deviceScope";
 import { isRemoteWorkspace } from "../shared/workspaceUtils";
 import { errorMessageOf } from "../shared/errorUtils";
 import { SnapshotColumns, SnapshotMetrics, SnapshotWorkspaceRow, UnidentifiedSnapshots } from "./SnapshotStorageView";
@@ -308,6 +310,7 @@ import {
   canExpandCatalog,
   catalogProviders,
   chooseCatalogProvider,
+  chooseModelProtocol,
   chooseCustomCatalogProvider,
   closeModelForm,
   chooseDefaultModel,
@@ -490,7 +493,8 @@ import {
 import { findConfiguredTerminalShell, loadTerminalPreferences, loadTerminalShells, terminalPreferences, terminalShells } from "../terminalStore";
 import {
   cleanSnapshotStorage, inspectSnapshotStorage, setConfig, unarchiveSession,
-  type SessionSummary, type SnapshotPeriod, type SnapshotStorageOverview,
+  deletePersistedSession, listDeviceArchivedSessions, type ArchivedSession, type DeviceArchive,
+  type SnapshotPeriod, type SnapshotStorageOverview,
 } from "../api";
 import {
   TASK_MODEL_ROWS,
@@ -540,6 +544,7 @@ import { Empty } from "../../../../design-system/packages/nsh-ui/src/feedback";
 import { FieldChoiceRow } from "../../../../design-system/packages/nsh-ui/src/formLayout";
 import { NavigationHeading, NavigationItem } from "../../../../design-system/packages/nsh-ui/src/navigation";
 import { applyAppearance, chooseAppearancePreset, currentAppearanceSelection, setFollowSystemAppearance } from "../themeStore";
+import { capsulePreference, capsulePreferenceKeys, capsulePreferencesReady, capsuleSaveFailed, desktopCapsulesAvailable, setCapsulePreference, watchCapsulePreferences } from "../jbots/desktop/usage/capsulePreferences";
 import { SIDEBAR_NAV_ENTRIES, sidebarNavEntryById } from "../sidebarNavigation";
 import {
   clearSidebarPinsWriteIssue,
@@ -597,6 +602,7 @@ import {
 import { ExternalBrowserSection } from "../ui/externalBrowser";
 // wave22-p5 settings parity: shortcut remapping, desktop control permissions, settings export/import.
 import { keymap } from "nsh";
+import { edgeBackLanding } from "../ui/phone/PhoneEdgeBackGesture";
 import { keyHintTokenGap, splitKeyHintTokens } from "../../../../design-system/packages/nsh-ui/src/selection";
 import { bindPickerNavigation } from "../ui/pickerNavigation";
 import { FieldInput, resolveTooltip, EmptyStateCard, TextField } from "../ui/primitives";
@@ -623,6 +629,8 @@ import {
   loadComputerUseStatus,
   resetComputerUse,
   openComputerUseSettings,
+  computerPermissionGuideScope,
+  guideComputerPermission,
   requestComputerPermission,
   type ComputerPermissionRow,
 } from "../computerUseStore";
@@ -638,7 +646,7 @@ import {
   openConfigImport,
   pickConfigFile,
 } from "../configTransferStore";
-import { deleteSessionTarget } from "../ui/sessionActions";
+import { refreshLoadedWorkspacePage } from "../deviceTree";
 import {
   ActionButton,
   Badge,
@@ -665,20 +673,16 @@ import {
 } from "../ui/primitives";
 import {
   activeWorkspace,
-  archiveSessionRow,
   auxPaneDisplayMode,
   canGoBack,
   deviceContext,
   goBackScene,
-  isSessionArchived,
   landingScene,
   loadSessions,
   navigateScene,
   openLibrary,
   selectDeviceContext,
   registerSettingsExitGuard,
-  sessionTotal,
-  sessions,
   type AuxPaneDisplayMode,
 } from "../state";
 import {
@@ -1073,6 +1077,7 @@ export function canOpenSettingsSearchTarget(id: SettingsPageId, anchor?: string)
   if (!page || !settingsPageVisible(page)) return false;
   if (pageId === "storage" && !snapshotStorageAvailable()) return false;
   const section = anchor ?? SETTINGS_PAGE_ALIASES[id]?.anchor;
+  if (settingsCompact() && (section === "general" || section === "general-window" || section === "sidebar-navigation")) return false;
   return !section || page.anchors.some(entry => entry.id === section) ||
     SETTINGS_SECTIONS.some(entry => resolveSettingsPage(entry.page) === pageId && entry.id === section);
 }
@@ -1109,20 +1114,36 @@ const settingsSearchIndex = computed<SettingsSearchRecord[]>(() => {
   for (const group of SETTINGS_PAGE_GROUPS) {
     for (const page of visibleSettingsPages(group)) {
       const pageLabel = tr(page.labelKey);
-      const detail = tr(page.descriptionKey);
+      const compactGeneral = page.id === "general" && settingsCompact();
+      const detail = compactGeneral ? [tr("settings.language.title"), tr("settings.section.turnFooter")].join(" · ") : tr(page.descriptionKey);
       const context = [tr(group.labelKey), pageLabel].join(" › ");
       const common = { pageId: page.id, icon: page.icon };
       records.push({ ...common, key: "page:" + page.id, label: pageLabel, context, detail,
-        terms: [pageLabel, detail, page.id, ...page.keywords] });
+        terms: [pageLabel, detail, page.id, ...(compactGeneral ? [] : page.keywords)] });
+      // These two controls are rendered outside the declarative field sections.
+      if (page.id === "general") {
+        const language = tr("settings.language.title");
+        const hint = tr("settings.language.hint");
+        records.push({ ...common, key: "field:interface-language", label: language, detail: hint, context,
+          anchor: "general-language", terms: [language, hint, "language", "locale", "语言", "中文", "英文"] });
+        if (canOpenSettingsSearchTarget(page.id, "general")) {
+          const login = tr("settings.field.launchAtLogin");
+          const loginHint = tr("settings.field.launchAtLoginDesc");
+          records.push({ ...common, key: "field:launch-at-login", label: login, detail: loginHint, context,
+            anchor: "general", terms: [login, loginHint, "launchAtLogin"] });
+        }
+      }
       for (const anchor of page.anchors) {
+        if (!canOpenSettingsSearchTarget(page.id, anchor.id)) continue;
         const label = tr(anchor.labelKey);
         records.push({ ...common, key: "anchor:" + page.id + ":" + anchor.id, label, context, detail,
           anchor: anchor.id, terms: [label, anchor.id] });
       }
       for (const section of sectionsByPage.get(page.id) ?? []) {
+        if (!canOpenSettingsSearchTarget(page.id, section.id)) continue;
         for (const field of section.fields) {
           const label = fieldLabel(field);
-          const hint = fieldHint(field) ?? detail;
+          const hint = fieldHint(field) ?? "";
           const sectionLabel = sectionTitle(section);
           records.push({ ...common, key: "field:" + field.id, label, detail: hint,
             context: sectionLabel === pageLabel ? context : context + " › " + sectionLabel,
@@ -1141,8 +1162,12 @@ export function findSettingsHits(query: string, limit = 30): SettingsSearchHit[]
   const matches = settingsSearchIndex().filter(record =>
     record.terms.some(text => text.toLowerCase().includes(needle)));
   const matchedDetails = new Set(matches.filter(record => record.anchor).map(record => record.pageId));
+  const rank = (record: SettingsSearchRecord) => {
+    const name = record.label.toLowerCase();
+    return name === needle ? 0 : name.includes(needle) ? 1 : 2;
+  };
   return matches.filter(record => record.anchor || !matchedDetails.has(record.pageId) ||
-    record.label.toLowerCase() === needle).slice(0, limit);
+    record.label.toLowerCase() === needle).sort((a, b) => rank(a) - rank(b)).slice(0, limit);
 }
 
 const settingsSearchResults = computed(() => findSettingsHits(settingsSearchQuery()));
@@ -1295,6 +1320,7 @@ function transitionFields(pending: PendingSettingsNavigation): FieldSpec[] {
 }
 
 function requestSettingsTransition(next: PendingSettingsNavigation): boolean {
+  if (requestUsageEditorLeave(() => requestSettingsTransition(next))) return false;
   if (acpJsonSaving() || poolBusy() || mcpBusy() === "mcp-json" || mcpBusy() === "mcp-save" || mcpBusy() === "mcp-import" || mcpImportReading()) return false;
   const otherDrafts = next.kind !== "acp-close" && (poolDraftDirty() || mcpJsonDirty() || mcpDraftDirty() || mcpImportDirty());
   if (acpJsonDirty() || otherDrafts || transitionFields(next).length > 0) {
@@ -2537,6 +2563,7 @@ function FieldSection(props: {
             alignItems: "center",
             justifyContent: "center",
             borderRadius: radii.md,
+            borderCurve: "continuous",
             cursor: "pointer",
           }}
           hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
@@ -4092,7 +4119,7 @@ function AcpSection() {
                       onPress={() => void downloadAcpAdapter(client().id)} />
                   </If>
                   <View
-                    tooltip={tr("settings.acp.permissions")}
+                    tooltip={resolveTooltip(tr("settings.acp.permissions"))}
                     style={{
                       width: settingsCompact() ? undefined : textSize(176),
                       flexGrow: settingsCompact() ? 1 : 0,
@@ -4408,7 +4435,7 @@ function ActivityCalendar(props: { activity: UsageActivityView }) {
       </View>
       <UsageCalendar compact activity={props.activity} label="usage-activity-heatmap" onHoverDay={day.set} />
       <View style={{ ...configInlineRowStyle, flexWrap: "wrap", justifyContent: "space-between", gap: space.sm }}>
-        <Text tooltip={props.activity.timeZone ? tr("settings.usage.activityPeriod", { zone: props.activity.timeZone }) : undefined}
+        <Text tooltip={resolveTooltip(props.activity.timeZone ? tr("settings.usage.activityPeriod", { zone: props.activity.timeZone }) : undefined)}
           style={textStyle("caption", { color: day() ? palette().text : palette().textSecondary, tabular: true })}>
           {day() ? tr("settings.usage.dayTokens", { date: day()!.key, tokens: formatCount(day()!.tokens) }) : span()}
         </Text>
@@ -4450,6 +4477,15 @@ function UsageSection() {
   const hasUsage = () => (usageTotals()?.requests ?? 0) > 0;
   const hourly = () => usageGranularity() === "hour";
   const details = signal(false);
+  // Keep one calendar month visible at once, with access to every earlier bucket.
+  const pageSize = 31;
+  const bucketPage = signal(0);
+  effect(() => { usageBuckets(); bucketPage.set(0); });
+  const pageBuckets = computed(() => {
+    const all = usageBuckets();
+    const end = Math.max(0, all.length - bucketPage() * pageSize);
+    return all.slice(Math.max(0, end - pageSize), end);
+  });
   const showFilter = () => usageVisibleRows().hidden || Boolean(usageEntryFilter());
   const distributionPeak = (): number =>
     usageVisibleRows().rows.reduce((max, row) => Math.max(max, row.tokens), 0);
@@ -4607,8 +4643,14 @@ function UsageSection() {
                 <UsageMetricRow first testID="usage-cache-rate" label={tr("settings.usage.cacheHitRateLabel")}
                   description={tr("settings.usage.cacheHint")}
                   value={formatPercent(usageCacheHitRate(totals()), 1) || tr("settings.usage.cacheUnavailable")} />
-                <UsageMetricRow testID="usage-cache-tokens" label={tr("settings.usage.cachedTokens")} value={formatTokens(totals().cachedTokens)} />
-                <UsageMetricRow testID="usage-cache-writes" label={tr("settings.usage.cacheWrites")} value={formatTokens(totals().cacheWriteTokens)} />
+                <UsageMetricRow testID="usage-cache-tokens" label={tr("settings.usage.cachedTokens")}
+                  value={usageCacheHitRate(totals()) === null && totals().cachedTokens === 0
+                    ? tr("settings.usage.cacheUnavailable")
+                    : formatTokens(totals().cachedTokens)} />
+                <UsageMetricRow testID="usage-cache-writes" label={tr("settings.usage.cacheWrites")}
+                  value={usageCacheHitRate(totals()) === null && totals().cacheWriteTokens === 0
+                    ? tr("settings.usage.cacheUnavailable")
+                    : formatTokens(totals().cacheWriteTokens)} />
               </SettingsSection>
             )}
           </If>
@@ -4618,11 +4660,18 @@ function UsageSection() {
               <Each of={usageEndpoints()} key="index">
                 {(endpoint, index) => (
                   <SettingsRow first={index() === 0}
-                    label={`${endpoint().name}${endpoint().providerName ? ` · ${endpoint().providerName}` : ""}`}>
-                    <RowValue text={tr("settings.usage.rowMetrics", {
-                      requests: formatCount(endpoint().requests),
-                      tokens: formatTokens(endpoint().tokens),
-                    })} />
+                    label={[endpoint().name === "/unknown" ? tr("settings.usage.unrecordedEndpoint") : endpoint().name,
+                      endpoint().modelName, endpoint().providerName].filter(Boolean).join(" · ")}>
+                    <RowValue text={(() => {
+                      const metrics = tr("settings.usage.rowMetrics", {
+                        requests: formatCount(endpoint().requests),
+                        tokens: formatTokens(endpoint().tokens),
+                      });
+                      const rate = endpoint().cacheHitRate;
+                      return rate !== null
+                        ? `${metrics} · ${tr("settings.usage.cacheBadge", { rate: formatPercent(rate, 0) })}`
+                        : metrics;
+                    })()} />
                   </SettingsRow>
                 )}
               </Each>
@@ -4631,14 +4680,26 @@ function UsageSection() {
 
           <If when={usageBuckets().length > 0}>
             <SettingsSection title={hourly() ? tr("settings.usage.byHour") : tr("settings.usage.byDay")} flush>
-              <Each of={usageBuckets().slice(-12)} key={bucket => bucket.bucket}>
+              <If when={usageBuckets().length > pageSize}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", padding: space.sm }}>
+                  <Button label={tr("settings.usage.older")} size="sm" variant="secondary"
+                    accessibilityLabel="usage-buckets-older" disabled={(bucketPage() + 1) * pageSize >= usageBuckets().length}
+                    onPress={() => bucketPage.set(bucketPage() + 1)} />
+                  <Button label={tr("settings.usage.newer")} size="sm" variant="secondary"
+                    accessibilityLabel="usage-buckets-newer" disabled={bucketPage() === 0}
+                    onPress={() => bucketPage.set(Math.max(0, bucketPage() - 1))} />
+                </View>
+              </If>
+              <Each of={pageBuckets()} key={bucket => bucket.bucket}>
                 {(bucket, index) => (
                   <ConfigRow label={formatBucket(bucket().bucket, hourly())} descriptionTabular
                     topDivider={index() > 0} divider={false}
                     description={tr("settings.usage.bucketBreakdown", {
                       input: formatTokens(bucket().inputTokens),
                       output: formatTokens(bucket().outputTokens),
-                      cached: formatTokens(bucket().cachedTokens),
+                      cached: bucket().cachedTokens === 0 && (usageTotals()?.cacheReportedInputTokens ?? 0) <= 0
+                        ? "—"
+                        : formatTokens(bucket().cachedTokens),
                     })}
                   />
                 )}
@@ -4796,12 +4857,12 @@ function ModelRow(props: { providerLabel?: string; lastInProvider?: boolean; mod
               {detail => <Text style={textStyle("caption", { color: palette().textMuted })}>{detail()}</Text>}
             </If>
             <Each of={roles()} key={role => role}>
-              {role => <Badge label={role()} tone="neutral" pill size="xs" />}
+              {role => <Badge label={role()} tone="neutral" size="xs" />}
             </Each>
             <If when={outcome().status === "testing"}>
               <Text style={textStyle("caption", { color: palette().textMuted })}>{tr("common.testing")}</Text>
             </If>
-            <If when={outcome().status === "success"}>
+            <If when={outcome().status === "success" || outcome().status === "partial"}>
               <Text style={textStyle("caption", { color: palette().textSecondary })}>
                 {outcome().message || tr("common.connected")}
               </Text>
@@ -4818,8 +4879,19 @@ function ModelRow(props: { providerLabel?: string; lastInProvider?: boolean; mod
             )}
           </If>
           <If when={unavailable()}>{reason => <Text style={textStyle("caption")}>{reason()}</Text>}</If>
-          <If when={outcome().status === "error" && outcome().errorDetails ? outcome().errorDetails! : ""}>
+          <If when={outcome().errorDetails ?? ""}>
             {detail => <Text style={textStyle("caption", { color: stateColor("failed") })}>{detail()}</Text>}
+          </If>
+          <If when={outcome().status === "partial" && !disabled()}>
+            <View style={{ alignItems: "flex-start", gap: space.xs }}>
+              <If when={!outcome().retryImage}>
+                <Text style={textStyle("caption")}>{tr("settings.models.imageRetryNeedsUpdate")}</Text>
+              </If>
+              <Button label={tr(outcome().retryImage ? "settings.models.retryImage" : "settings.models.retryConnection")}
+                size="sm" variant="secondary"
+                accessibilityLabel={`model-retry-${outcome().retryImage ? "image" : "connection"}-${props.model().id}`}
+                onPress={() => void testSavedModelConnection(props.model(), outcome().retryImage)} />
+            </View>
           </If>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.sm }}>
@@ -4924,7 +4996,7 @@ function ModelProtocolField() {
         }))}
         onChange={format => {
           resetRemoteDiscovery();
-          updateDraft({ provider: format as (typeof PROVIDER_FORMATS)[number] });
+          chooseModelProtocol(format);
         }}
       />
     </View>
@@ -5211,6 +5283,7 @@ function groupCountText(group: ModelProviderGroup): string {
 }
 
 function ModelSection() {
+  watchUsage(canEditUsage);
   const modelSearchQuery = signal("");
   void loadModels();
   const providerGroupExpanded = signal<Record<string, boolean>>({});
@@ -5298,12 +5371,22 @@ function ModelSection() {
   const providerUI = () => storedProviderGroups() !== null;
   const action = () => modelDraft().action;
   const newConnection = () => action() === "create" && !firstModelStep();
+  const catalogOnly = () => action() === "create" && modelCatalogProvider() !== null &&
+    !modelDraft().apiKey.trim() && !modelDraft().customHeaders.trim();
   const connectionFields = () => !action() || newConnection() || action() === "update";
   const modelFields = () => action() !== "update" && !newConnection();
   const adding = () => action() === "create" || action() === "addModels";
   // Adding picks any number of models in place: discovered, from the catalog, or typed.
   const choosingModels = () => modelFields() && (adding() || (!action() && !modelDraft().editingId));
   const chosenCount = computed(() => chosenModelIds(modelDraft()).length);
+  const testDraft = (imageOnly = false) => testDraftConnection(choosingModels()
+    ? { ...modelDraft(), modelName: chosenModelIds(modelDraft())[0] ?? "" }
+    : modelDraft(), imageOnly);
+  // A successful text probe belongs only to the model and configuration tested.
+  effect(() => {
+    chosenModelIds(modelDraft());
+    draftTestOutcome.set({ status: "idle" });
+  });
   const busy = () => modelEditorSaving() || providerDeleting();
   const canSubmit = () => !busy() && (choosingModels() ? chosenCount() > 0 : (!action() || (
     (!modelFields() || Boolean(modelDraft().modelName.trim())) &&
@@ -5330,7 +5413,7 @@ function ModelSection() {
     if (!modelFormOpen() || !choosingModels() || !action()) return;
     untracked(() => {
       void loadModelCatalog();
-      if (!remoteDiscoveryFetched() && !remoteDiscoveryLoading()) void detectModelsForConfig(modelDraft());
+      if (!catalogOnly() && !remoteDiscoveryFetched() && !remoteDiscoveryLoading()) void detectModelsForConfig(modelDraft());
     });
   });
   const providerModelIds = (): string[] =>
@@ -5603,31 +5686,9 @@ function ModelSection() {
                       <View
                         accessibilityLabel={`provider-model-count-${group().key}`}
                         tooltip={<TooltipBubble text={groupCountText(group())} />}
-                        style={{
-                          flexShrink: 0,
-                          minWidth: 18,
-                          minHeight: 18,
-                          paddingHorizontal: 5,
-                          borderRadius: radii.pill,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          backgroundColor: palette().surfaceSubtle,
-                          borderWidth: 1,
-                          borderColor: palette().borderSubtle,
-                        }}
+                        style={{ flexShrink: 0 }}
                       >
-                        <Text
-                          style={{
-                            color: palette().textMuted,
-                            fontSize: textSize(11),
-                            lineHeight: textLineHeight(11, 1),
-                            fontWeight: uiFontWeight("500"),
-                            fontVariant: ["tabular-nums"],
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {formatCount(group().total ?? group().models.length)}
-                        </Text>
+                        <Badge label={formatCount(group().total ?? group().models.length)} size="xs" bordered />
                       </View>
                       <If when={Boolean(group().host) && (Boolean(group().sourceId) || group().host !== group().label)}>
                         <Text
@@ -5643,6 +5704,9 @@ function ModelSection() {
                         </Text>
                       </If>
                     </View>
+                    <If when={group().sourceId}>
+                      {sourceId => <ProviderUsageAction sourceId={sourceId()} name={group().label} host={group().host} disabled={unavailable()} />}
+                    </If>
                     <If when={group().sourceId}>
                       <IconButton icon="settings" size="sm" tooltip={tr("settings.models.providerSettings")}
                         disabled={unavailable()}
@@ -5712,9 +5776,7 @@ function ModelSection() {
                     disabled={choosingModels() ? chosenCount() === 0 : Boolean(action()) && !modelDraft().modelName.trim()}
                     loading={testStatus().status === "testing"}
                     accessibilityLabel="model-draft-test"
-                    onPress={() => void testDraftConnection(choosingModels()
-                      ? { ...modelDraft(), modelName: chosenModelIds(modelDraft())[0] ?? "" }
-                      : modelDraft())}
+                    onPress={() => void testDraft()}
                   />
                 </If>
                 <If when={testStatus().status === "success"}>
@@ -5751,6 +5813,16 @@ function ModelSection() {
           }
         >
           <View style={{ gap: space.lg }}>
+            <If when={testStatus().status === "partial"}>
+              <Text style={textStyle("caption")}>{testStatus().message}</Text>
+              <Text style={textStyle("caption", { color: stateColor("failed") })}>{testStatus().errorDetails}</Text>
+              <If when={testStatus().retryImage} else={
+                <Text style={textStyle("caption")}>{tr("settings.models.imageRetryNeedsUpdate")}</Text>
+              }>
+                <Button label={tr("settings.models.retryImage")} size="sm" variant="secondary"
+                  accessibilityLabel="model-draft-retry-image" onPress={() => void testDraft(true)} />
+              </If>
+            </If>
             <If when={testStatus().status === "error" && testStatus().errorDetails ? testStatus().errorDetails! : ""}>
               {err => <FloatingNotice tone="danger" message={err()} />}
             </If>
@@ -5872,6 +5944,9 @@ function ModelSection() {
                     updateDraft({ apiKey: value });
                   }}
                 />
+                <If when={catalogOnly()}>
+                  <Text style={textStyle("caption")}>{tr("settings.models.catalogOnly")}</Text>
+                </If>
               </If>
             </If>
             <If when={modelFields() && !choosingModels()}>
@@ -6314,6 +6389,7 @@ function AppearanceSwatchGallery() {
                           height: 11,
                           flex: 1,
                           borderRadius: radii.xs,
+                          borderCurve: "continuous",
                           backgroundColor: sw().panelRaised,
                           borderWidth: 1,
                           borderColor: sw().border,
@@ -6323,7 +6399,8 @@ function AppearanceSwatchGallery() {
                         style={{
                           height: 11,
                           width: 22,
-                          borderRadius: radii.pill,
+                          borderRadius: radii.xs,
+                          borderCurve: "continuous",
                           backgroundColor: sw().actionPrimaryBg,
                         }}
                       />
@@ -6382,6 +6459,7 @@ function AppearanceSwatchGallery() {
 }
 
 function AppearanceSection() {
+  watchCapsulePreferences();
   const followSystem = () => appearanceMode() === "system" && appearanceId() === null;
   return (
     <View style={{ gap: space.x3l + space.xs }}>
@@ -6438,6 +6516,18 @@ function AppearanceSection() {
         </SettingsGroup>
       </If>
       <FontPreferencesSection />
+      <If when={desktopCapsulesAvailable()}>
+        <SettingsGroup id="jbots-usage-capsules" title={tr("jbots.capsules.title")}
+          notice={capsuleSaveFailed() ? tr("jbots.capsules.saveFailed") : ""}>
+          <Each of={capsulePreferenceKeys}>{(key, index) => <ConfigRow
+            label={tr(`jbots.capsules.${key()}`)} divider={index() > 0}>
+            <ToggleSwitch testID={`jbots-capsules-${key()}`} accessibilityLabel={tr(`jbots.capsules.${key()}`)}
+              value={capsulePreference(key())} disabled={!capsulePreferencesReady() ||
+                (key() !== "inlineUsageEnabled" && !capsulePreference("inlineUsageEnabled"))}
+              onChange={next => setCapsulePreference(key(), next)} />
+          </ConfigRow>}</Each>
+        </SettingsGroup>
+      </If>
       <If when={!settingsCompact()}>
         <SidebarNavigationSection />
         <ContentWidthSection />
@@ -6806,7 +6896,7 @@ function PoolRow(props: { pool: () => ModelPool; first: boolean }) {
     <ConfigRow label={pool().name} topDivider={!props.first} divider={false}
       style={{ paddingHorizontal: space.lg }} controlStyle={{ gap: space.xs }}>
       <Badge label={tr("settings.pools.membersSummary", { strategy: poolStrategyLabel(pool().strategy),
-        count: formatCount(pool().memberModelIds.length) })} pill size="xs" />
+        count: formatCount(pool().memberModelIds.length) })} size="xs" />
       <IconButton icon="edit" size="sm" tooltip={tr("settings.pools.editPool")} disabled={busy()}
         accessibilityLabel={"edit-pool-" + pool().id} onPress={() => openPoolDraft(pool())} />
       <IconButton icon="trash" size="sm" tone="danger" tooltip={tr("settings.pools.deletePool")} disabled={busy()}
@@ -7942,142 +8032,26 @@ function UsagePage() {
 
 // ── Device › Archived sessions ──
 
-const archivedRestoring = signal<string | null>(null);
-const archivedDeleteAllOpen = signal(false);
-const archivedDeletingAll = signal(false);
-const archivedSessionsFromHost = signal<SessionSummary[]>([]);
-const archivedSessionsLoading = signal(false);
-const archivedSessionsError = signal("");
-let archivedLoadTicket = 0;
-
-function normalizeArchivedSession(raw: unknown): SessionSummary | null {
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const sessionId = String(record.sessionId ?? record.session_id ?? "").trim();
-  if (!sessionId) return null;
-  const sessionName = String(record.sessionName ?? record.session_name ?? record.title ?? "");
-  const workspaceId =
-    typeof record.workspaceId === "string"
-      ? record.workspaceId
-      : typeof record.workspace_id === "string"
-        ? record.workspace_id
-        : undefined;
+async function legacyArchive(
+  workspace: ReturnType<typeof activeWorkspace>, route?: { target: string },
+): Promise<DeviceArchive> {
+  if (!workspace) return { workspaces: [], sessions: [], errors: [] };
+  const remote = isRemoteWorkspace(workspace);
+  const raw = await invokeCommand<Record<string, unknown>[]>("list_archived_sessions", {
+    workspace_id: workspace.id,
+    workspace_path: workspace.rootPath,
+    ...(remote && workspace.connectionId ? { remote_connection_id: workspace.connectionId } : {}),
+    ...(remote && workspace.sshHost ? { remote_ssh_host: workspace.sshHost } : {}),
+  }, route);
   return {
-    sessionId,
-    sessionName,
-    workspaceId,
-    status: "archived",
-    persistedStatus: "archived",
-    lastUpdated:
-      typeof record.lastActiveAt === "number"
-        ? record.lastActiveAt
-        : typeof record.lastUpdated === "number"
-          ? record.lastUpdated
-          : undefined,
-    messageCount:
-      typeof record.turnCount === "number"
-        ? record.turnCount
-        : typeof record.messageCount === "number"
-          ? record.messageCount
-          : undefined,
+    workspaces: [{ workspaceId: workspace.id, name: workspace.name || workspace.id, location: workspace.rootPath }],
+    sessions: raw.map(item => ({
+      sessionId: String(item.sessionId ?? item.session_id ?? ""),
+      sessionName: String(item.sessionName ?? item.session_name ?? item.title ?? ""),
+      workspaceId: workspace.id,
+    })).filter(item => item.sessionId),
+    errors: [],
   };
-}
-
-function archivedTargetOptions(): { target: string } | undefined {
-  const ctx = deviceContext();
-  return fleetActive() && ctx ? { target: ctx } : undefined;
-}
-
-async function loadArchivedSessions(): Promise<void> {
-  const ticket = ++archivedLoadTicket;
-  const workspace = activeWorkspace();
-  if (!workspace) {
-    archivedSessionsFromHost.set([]);
-    archivedSessionsError.set("");
-    archivedSessionsLoading.set(false);
-    return;
-  }
-  archivedSessionsLoading.set(true);
-  archivedSessionsError.set("");
-  try {
-    const remote = isRemoteWorkspace(workspace);
-    const raw = await invokeCommand<unknown[]>(
-      "list_archived_sessions",
-      {
-        workspace_id: workspace.id,
-        workspace_path: workspace.rootPath,
-        ...(remote && workspace.connectionId ? { remote_connection_id: workspace.connectionId } : {}),
-        ...(remote && workspace.sshHost ? { remote_ssh_host: workspace.sshHost } : {}),
-      },
-      archivedTargetOptions(),
-    );
-    if (ticket !== archivedLoadTicket) return;
-    const list = (Array.isArray(raw) ? raw : [])
-      .map(normalizeArchivedSession)
-      .filter((item): item is SessionSummary => item !== null);
-    archivedSessionsFromHost.set(list);
-  } catch (error) {
-    if (ticket !== archivedLoadTicket) return;
-    archivedSessionsFromHost.set([]);
-    archivedSessionsError.set(localizeHostError(errorMessageOf(error)));
-  } finally {
-    if (ticket === archivedLoadTicket) {
-      archivedSessionsLoading.set(false);
-    }
-  }
-}
-
-async function restoreArchivedSession(row: SessionSummary): Promise<void> {
-  const workspace = activeWorkspace();
-  if (!workspace || archivedRestoring() === row.sessionId) return;
-  const route = archivedTargetOptions();
-  archivedRestoring.set(row.sessionId);
-  try {
-    await unarchiveSession(row.sessionId, row.workspaceId || workspace.id, route);
-    if (activeWorkspace()?.id === workspace.id && archivedTargetOptions()?.target === route?.target) {
-      archivedSessionsFromHost.update(list => list.filter(item => item.sessionId !== row.sessionId));
-    }
-    if (fleetActive()) {
-      void refreshFleetNavigator();
-    } else {
-      await loadSessions();
-    }
-  } catch (error) {
-    pushToast(localizeHostError(errorMessageOf(error)), "error");
-  } finally {
-    if (archivedRestoring() === row.sessionId) {
-      archivedRestoring.set(null);
-    }
-  }
-}
-
-/** `delete_all_archived_sessions` for the open workspace; the catalogue is read again after. */
-async function deleteAllArchived(): Promise<void> {
-  const workspace = activeWorkspace();
-  if (!workspace || archivedDeletingAll()) return;
-  archivedDeletingAll.set(true);
-  try {
-    const remote = isRemoteWorkspace(workspace);
-    const deleted = await invokeCommand<number>(
-      "delete_all_archived_sessions",
-      {
-        workspace_id: workspace.id,
-        workspace_path: workspace.rootPath,
-        ...(remote && workspace.connectionId ? { remote_connection_id: workspace.connectionId } : {}),
-        ...(remote && workspace.sshHost ? { remote_ssh_host: workspace.sshHost } : {}),
-      },
-      archivedTargetOptions(),
-    );
-    archivedDeleteAllOpen.set(false);
-    pushToast(tr("settings.archived.deletedAll", { count: typeof deleted === "number" ? deleted : 0 }), "success");
-    archivedSessionsFromHost.set([]);
-    await loadArchivedSessions();
-    await loadSessions();
-  } catch (error) {
-    pushToast(localizeHostError(errorMessageOf(error)), "error");
-  } finally {
-    archivedDeletingAll.set(false);
-  }
 }
 
 /**
@@ -8289,90 +8263,183 @@ function SnapshotStorageSection() {
 }
 
 function ArchivedSessionsSection() {
+  const compact = ConfigFormCompactContext();
+  const filter = signal("");
+  const search = signal("");
+  const catalog = signal<DeviceArchive | null>(null);
+  const loading = signal(false);
+  const error = signal("");
+  const pending = signal("");
+  const confirming = signal(false);
+  const visible = signal(50);
+  const target = () => fleetActive() ? deviceContext() : "";
+  const legacy = computed(() => fleetActive() && !fleetDeviceById(target())?.hostCapabilities?.includes("device_archive_v1"));
+  const rows = () => catalog()?.sessions ?? [];
+  const options = () => catalog()?.workspaces ?? [];
+  const labels = computed(() => new Map(options().map(item => [item.workspaceId,
+    item.location ? item.name + " · " + item.location : item.name])));
+  const key = (row: ArchivedSession) => JSON.stringify([row.workspaceId, row.sessionId]);
+  const busy = () => loading() || !!pending();
+  // A destructive operation must have exactly one explicit project scope.
+  const bulkOwner = () => !search().trim() && !error() && rows().length > 1
+    ? filter() || (options().length === 1 ? options()[0].workspaceId : "") : "";
+  let owner = "";
+  let ticket = 0;
+  let mounted = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => { mounted = false; ++ticket; clearTimeout(timer); });
+
+  async function load() {
+    if (!mounted) return;
+    clearTimeout(timer);
+    const version = ++ticket;
+    const device = target();
+    const route = device ? { target: device } : undefined;
+    confirming.set(false);
+    loading.set(true);
+    error.set("");
+    try {
+      const result = legacy()
+        ? await legacyArchive(activeWorkspace(), route)
+        : await listDeviceArchivedSessions(filter(), search().trim(), route);
+      if (version !== ticket || device !== target()) return;
+      owner = device;
+      catalog.set(result);
+      error.set(result.errors.join("\n"));
+    } catch (cause) {
+      if (version !== ticket) return;
+      catalog.update(current => current ? { ...current, sessions: [] } : null);
+      error.set(localizeHostError(errorMessageOf(cause)));
+    } finally {
+      if (version === ticket) loading.set(false);
+    }
+  }
+
   effect(() => {
-    const _device = deviceContext();
-    const _wsId = activeWorkspace()?.id ?? "";
-    const _wsPath = activeWorkspace()?.rootPath ?? "";
-    const _total = sessionTotal();
-    void _device;
-    void _wsId;
-    void _wsPath;
-    void _total;
+    target();
+    if (legacy()) void activeWorkspace()?.id;
     untracked(() => {
-      void loadArchivedSessions();
+      batch(() => {
+        catalog.set(null);
+        filter.set("");
+        search.set("");
+        visible.set(50);
+        pending.set("");
+      });
+      void load();
     });
   });
-  const rows = () => archivedSessionsFromHost();
+
+  function changeSearch(value: string) {
+    search.set(value);
+    visible.set(50);
+    confirming.set(false);
+    ++ticket;
+    clearTimeout(timer);
+    loading.set(true);
+    timer = setTimeout(() => void load(), value.trim() ? 250 : 0);
+  }
+
+  async function mutate(action: "restore" | "delete" | "all", row?: ArchivedSession) {
+    const device = owner;
+    const workspaceId = row?.workspaceId ?? bulkOwner();
+    if (busy() || device !== target() || !workspaceId) return;
+    const route = device ? { target: device } : undefined;
+    const version = ticket;
+    pending.set(row ? key(row) : "all");
+    confirming.set(false);
+    try {
+      if (action === "all") {
+        const count = await invokeCommand<number>("delete_all_archived_sessions", { workspace_id: workspaceId }, route);
+        pushToast(tr("settings.archived.deletedAll", { count: formatCount(count) }), "success");
+      } else if (row) {
+        if (action === "restore") await unarchiveSession(row.sessionId, workspaceId, route);
+        else await deletePersistedSession(row.sessionId, workspaceId, route);
+      }
+      if (fleetActive()) void refreshFleetNavigator();
+      else if (activeWorkspace()?.id === workspaceId) void loadSessions();
+      refreshLoadedWorkspacePage(device, workspaceId);
+    } catch (cause) {
+      pushToast(localizeHostError(errorMessageOf(cause)), "error");
+    } finally {
+      if (mounted && version === ticket) {
+        pending.set("");
+        void load();
+      }
+    }
+  }
+
   return (
     <View accessibilityLabel="settings-archived">
       <SettingsGroup id="archived" title={tr("settings.page.archived")} extra={<>
         <IconButton icon="refresh" size="xs" tooltip={tr("common.refresh")}
-          accessibilityLabel="settings-archived-refresh" disabled={archivedSessionsLoading()}
-          onPress={() => void loadArchivedSessions()} />
-        <If when={!archivedSessionsLoading() && rows().length > 1}>
+          accessibilityLabel="settings-archived-refresh" disabled={busy()}
+          onPress={() => void load()} />
+        <If when={!loading() && !!bulkOwner()}>
           <InlineDeleteConfirm
-            confirming={archivedDeleteAllOpen()}
-            onConfirmingChange={next => archivedDeleteAllOpen.set(next)}
+            confirming={confirming()}
+            onConfirmingChange={next => confirming.set(next)}
             label={tr("settings.archived.deleteAll")}
-            variant="ghost"
-            size="sm"
-            loading={archivedDeletingAll()}
+            variant="ghost" size="sm" loading={pending() === "all"}
             accessibilityLabel="settings-archived-delete-all"
             confirmAccessibilityLabel="settings-archived-delete-all-confirm"
-            onConfirm={() => void deleteAllArchived()}
+            onConfirm={() => void mutate("all")}
           />
         </If>
       </>}>
-        <If when={archivedSessionsLoading()} else={
-          <If when={archivedSessionsError()} else={
-            <If when={rows().length === 0}>
-              <View accessibilityLabel="settings-archived-empty">
-                <UiTheme.Provider value={componentAppearance()}>
-                  <Empty description={tr("settings.archived.empty")} icon={<Icon name="inbox" size={26} color={palette().border} />}
-                    style={{ minHeight: 118, justifyContent: "center" }} />
-                </UiTheme.Provider>
-              </View>
-            </If>
-          }>
-            {error => <InlineBanner tone="danger" message={error()} />}
-          </If>
-        }>
-          <View style={{ alignItems: "center", padding: space.xl }}><Spinner size={14} color={palette().accent} /></View>
+        <If when={!legacy()} else={<InlineBanner tone="info" message={tr("settings.archived.legacy")} />}>
+          <View style={{ flexDirection: compact() ? "column" : "row", gap: space.md, padding: space.lg }}>
+            <View style={{ flex: compact() ? undefined : 1, minWidth: 0 }}>
+              <SearchField size="sm" value={search()} onChange={changeSearch} clearTestID="settings-archived-search-clear"
+                countLabel={loading() ? undefined : formatCount(rows().length)}
+                disabled={!!pending()} placeholder={tr("settings.archived.search")} accessibilityLabel="settings-archived-search" />
+            </View>
+            <View style={{ width: compact() ? undefined : 210 }}>
+              <SelectDropdown value={filter()} size="sm" fullWidth disabled={!!pending()}
+                accessibilityLabel="settings-archived-workspace" searchable={options().length > 8}
+                options={[{ value: "", label: tr("storage.allWorkspaces"), accessibilityLabel: "archive-scope-all" },
+                  ...options().map(item => ({ value: item.workspaceId, label: item.name,
+                    description: item.location, accessibilityLabel: "archive-scope-" + item.workspaceId }))]}
+                onChange={value => { filter.set(value); visible.set(50); void load(); }} />
+            </View>
+          </View>
         </If>
-        <If when={!archivedSessionsLoading() && !archivedSessionsError()}>
-          <Each of={rows()} key={row => row.sessionId}>
+        <If when={loading()}><View style={{ alignItems: "center", padding: space.xl }}>
+          <Spinner size={14} color={palette().accent} />
+        </View></If>
+        <If when={loading() ? "" : error()}>{message => <InlineBanner tone="danger" message={message()} />}</If>
+        <If when={!loading() && !error() && !rows().length}>
+          <View accessibilityLabel="settings-archived-empty">
+            <UiTheme.Provider value={componentAppearance()}>
+              <Empty description={tr(search().trim() ? "settings.archived.noMatches" : "settings.archived.empty")}
+                icon={<Icon name="inbox" size={26} color={palette().border} />}
+                style={{ minHeight: 118, justifyContent: "center" }} />
+            </UiTheme.Provider>
+          </View>
+        </If>
+        <If when={!loading()}>
+          <Each of={rows().slice(0, visible())} key={key}>
             {(row, index) => (
-              <SettingsRow label={row().sessionName || row().sessionId} first={index() === 0}>
+              <SettingsRow label={row().sessionName || row().sessionId}
+                description={labels().get(row().workspaceId) ?? row().workspaceId} first={index() === 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                  <InlineDeleteConfirm
-                    label={tr("session.delete")}
-                    variant="ghost"
-                    size="sm"
+                  <InlineDeleteConfirm label={tr("session.delete")} variant="ghost" size="sm"
                     accessibilityLabel={`settings-archived-delete-${row().sessionId}`}
                     confirmAccessibilityLabel="session-delete-confirm"
                     cancelAccessibilityLabel="session-delete-cancel"
-                    onConfirm={() =>
-                      void deleteSessionTarget({
-                        sessionId: row().sessionId,
-                        deviceId: deviceContext(),
-                        workspaceId: row().workspaceId || activeWorkspace()?.id || "",
-                        title: row().sessionName || row().sessionId,
-                        archived: true,
-                      }).then(() => void loadArchivedSessions())
-                    }
-                  />
-                  <Button
-                    label={tr("settings.archived.restore")}
-                    variant="secondary"
-                    size="sm"
-                    loading={archivedRestoring() === row().sessionId}
+                    onConfirm={() => void mutate("delete", row())} />
+                  <Button label={tr("settings.archived.restore")} variant="secondary" size="sm"
+                    loading={pending() === key(row())} disabled={!!pending()}
                     accessibilityLabel={`settings-archived-restore-${row().sessionId}`}
-                    onPress={() => void restoreArchivedSession(row())}
-                  />
+                    onPress={() => void mutate("restore", row())} />
                 </View>
               </SettingsRow>
             )}
           </Each>
+          <If when={rows().length > visible()}>
+            <Button label={tr("session.showMore")} variant="ghost" accessibilityLabel="settings-archived-more"
+              onPress={() => visible.update(n => n + 50)} />
+          </If>
         </If>
       </SettingsGroup>
     </View>
@@ -9454,6 +9521,11 @@ export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButt
     if (next === lastSwapKey) return settingsSwapDir;
     const prev = lastSwapKey;
     lastSwapKey = next;
+    // A swipe back carries the page across itself.
+    if (untracked(edgeBackLanding)) {
+      settingsSwapDir = 0;
+      return 0;
+    }
     if (prev === "compact-list" && next !== "compact-list") {
       settingsSwapDir = 1;
       return 1;
@@ -9514,6 +9586,7 @@ export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButt
         </SmoothSwap>
       </View>
       <UnsavedChangesDialog />
+      <UsageEditorModal />
     </View>
   );
 }
@@ -9681,7 +9754,7 @@ function DeviceScopeChip() {
               textOverflow: "ellipsis",
             }}
           >
-            {tr("devices.thisDevice")}
+            {unnamedHostLabel()}
           </Text>
         </View>
       }
@@ -9763,7 +9836,6 @@ function SettingsNavigationPanel(props: { compact?: boolean; docked?: boolean })
       <View style={{ flexShrink: 0, paddingHorizontal: inset() }}>
         <SearchField value={settingsSearchQuery()} onChange={edit} onSubmit={submit} onClear={clear}
           surface={props.compact ? "filter" : undefined}
-          pill={props.compact ? false : undefined}
           inputRef={node => { input = node; }}
           onFocus={() => focused.set(true)}
           onBlur={() => {
@@ -9810,8 +9882,8 @@ function SettingsNavigationPanel(props: { compact?: boolean; docked?: boolean })
             <View role="listbox" style={props.compact ? insetGroupStyle() : { gap: space.hair }}>
               <Each of={settingsSearchResults()} key={hit => hit.key}>
                 {(hit, index) => <SettingsNavRow
-                  label={hit().anchor ? hit().context + " › " + hit().label : hit().context}
-                  secondary={hit().detail} icon={hit().icon} query={settingsSearchQuery()}
+                  label={hit().label}
+                  secondary={hit().anchor ? hit().context : hit().detail} icon={hit().icon} query={settingsSearchQuery()}
                   compact={props.compact} docked={props.docked} first={index() === 0}
                   active={!props.compact && selectedSettingsPage() === hit().pageId && (hit().anchor ?? null) === activeSettingsAnchor()}
                   dirty={dirtyPages().has(hit().pageId)} highlighted={highlighted() === hit().key}
@@ -9853,6 +9925,7 @@ function KeyCaps(props: { keystroke: string }) {
         paddingHorizontal: space.chip,
         minHeight: space.xxl,
         borderRadius: radii.sm,
+        borderCurve: "continuous",
         borderWidth: 1,
         borderColor: palette().borderSubtle,
         backgroundColor: palette().surfaceTertiary,
@@ -9915,6 +9988,7 @@ function ShortcutRecorder(props: { definition: ShortcutDefinition }) {
           minHeight: compactLayout() ? layout.touchTarget : controlHeight.sm,
           justifyContent: "center",
           borderRadius: radii.md,
+          borderCurve: "continuous",
           borderWidth: 1,
           borderColor: palette().accent,
         }}
@@ -10086,6 +10160,7 @@ function ComputerPermissionRowView(props: { row: () => ComputerPermissionRow }) 
     return key ? tr(key) : props.row().state;
   };
   const needsAction = () => props.row().state === "required" || props.row().state === "session_required";
+  const guide = () => computerPermissionGuideScope(props.row().kind);
   return (
     <SettingsRow label={label()} description={permissionDescription(props.row())}>
       <View
@@ -10095,7 +10170,19 @@ function ComputerPermissionRowView(props: { row: () => ComputerPermissionRow }) 
         <Text style={textStyle("caption", { color: needsAction() || props.row().state === "unavailable" ? stateColor("needs_you") : palette().textSecondary })}>
           {stateWord()}
         </Text>
-        <If when={needsAction() && props.row().requestable}>
+        <If when={needsAction() && guide() !== null}>
+          <Button
+            label={tr("devices.remotePermissionsGrant")}
+            variant="outline"
+            size="sm"
+            loading={computerUseBusy() === props.row().kind}
+            disabled={Boolean(computerUseBusy()) || computerUseState() === "loading"}
+            testID={`computer-use-guide-${props.row().kind}`}
+            accessibilityLabel={`${stateWord()} · ${tr("computerUse.request", { permission: label() })}`}
+            onPress={() => void guideComputerPermission(props.row().kind)}
+          />
+        </If>
+        <If when={needsAction() && guide() === null && props.row().requestable}>
           <Button
             label={tr("computerUse.requestAccess")}
             tooltip={tr("computerUse.request", { permission: label() })}
@@ -10108,7 +10195,7 @@ function ComputerPermissionRowView(props: { row: () => ComputerPermissionRow }) 
             onPress={() => void requestComputerPermission(props.row().kind)}
           />
         </If>
-        <If when={needsAction() && Boolean(props.row().settingsUrl)}>
+        <If when={needsAction() && guide() === null && Boolean(props.row().settingsUrl)}>
           <Button
             label={tr("computerUse.openSettings")}
             variant="ghost"
@@ -10302,7 +10389,7 @@ function ComputerUseSection() {
 async function exportSettingsToClipboard(): Promise<void> {
   try {
     await copyConfigExport();
-    pushToast(tr("configTransfer.copied", { device: scopeDeviceName() || tr("configTransfer.thisDevice") }), "success");
+    pushToast(tr("configTransfer.copied", { device: scopeDeviceName() || unnamedHostInline() }), "success");
   } catch (error) {
     pushToast(localizeHostError(error instanceof Error ? error.message : String(error)), "error");
   }
@@ -10334,7 +10421,7 @@ function ConfigImportDialog() {
     <ModalDialog
       open={configImportOpen()}
       title={tr("configTransfer.importTitle")}
-      subtitle={tr("configTransfer.importBody", { device: scopeDeviceName() || tr("configTransfer.thisDevice") })}
+      subtitle={tr("configTransfer.importBody", { device: scopeDeviceName() || unnamedHostInline() })}
       size="md"
       accessibilityLabel="config-import-dialog"
       onClose={() => closeConfigImport()}

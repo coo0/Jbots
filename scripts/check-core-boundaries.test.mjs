@@ -1911,6 +1911,7 @@ const ACP_REVIEWED_CORE_FEATURES = [
 ];
 
 const CLI_REVIEWED_CORE_FEATURES = [
+  'session-html-export',
   'workspace-icons',
   'tools-pages',
   ...ACP_REVIEWED_CORE_FEATURES,
@@ -3274,8 +3275,8 @@ test('third-party capability profiles reject ambient feature unions and unreview
       name: 'tokio-tungstenite',
       kind: null,
       optional: true,
-      uses_default_features: true,
-      features: [],
+      uses_default_features: false,
+      features: ['connect', 'handshake'],
     }]),
     packageAt('openbitfun-services-core', 'src/crates/services/services-core/Cargo.toml', [{
       name: 'git2',
@@ -3382,8 +3383,8 @@ test('services integrations WebSocket TLS stays attached to reviewed realtime ow
       name: 'tokio-tungstenite',
       kind: null,
       optional: true,
-      uses_default_features: true,
-      features: [],
+      uses_default_features: false,
+      features: ['connect', 'handshake'],
     }]),
     features: {
       'remote-connect': [
@@ -4129,6 +4130,7 @@ test('services-core capability profiles keep heavy owners out of the empty profi
     'dep:base64',
     'dep:chrono',
     'dep:ignore',
+    'dep:log',
     'dep:openbitfun-core-types',
     'dep:regex',
     'dep:sha2',
@@ -4140,6 +4142,7 @@ test('services-core capability profiles keep heavy owners out of the empty profi
   assert.deepEqual(profiles.get('product-identity'), ['dep:openbitfun-core-types']);
   assert.deepEqual(profiles.get('json-io'), [
     'dep:fs2',
+    'dep:log',
     'dep:tokio',
     'dep:windows',
     'tokio/fs',
@@ -4170,6 +4173,7 @@ test('services-core capability profiles keep heavy owners out of the empty profi
   ]);
   assert.deepEqual(profiles.get('process-runtime'), [
     'dep:libc',
+    'dep:log',
     'dep:tokio',
     'dep:which',
     'dep:win32job',
@@ -4185,6 +4189,7 @@ test('services-core capability profiles keep heavy owners out of the empty profi
   ]);
   assert.deepEqual(profiles.get('workspace-instructions'), [
     'dep:globset',
+    'dep:log',
     'dep:regex',
     'dep:serde_yaml',
     'dep:tokio',
@@ -5116,7 +5121,7 @@ test('workspace transfer admits IO without process or networking capabilities', 
 
 
 test('core loopback WebSocket fixture cannot broaden the runtime dependency', () => {
-  const runtime = { name: 'tokio-tungstenite', kind: null, optional: true, uses_default_features: true, features: [] };
+  const runtime = { name: 'tokio-tungstenite', kind: null, optional: true, uses_default_features: false, features: ['connect', 'handshake'] };
   const development = { ...runtime, kind: 'dev', optional: false };
   const pkg = packageAt('openbitfun-core', 'src/crates/assembly/core/Cargo.toml', [runtime, development]);
   assert.deepEqual(findThirdPartyCapabilityFeatureViolations([pkg]), []);

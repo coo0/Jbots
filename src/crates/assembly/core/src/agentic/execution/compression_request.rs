@@ -1,5 +1,6 @@
 //! Model summary attempts for one fixed compression plan.
 
+use super::model_requests::{text_response_issue, TextResponseIssue};
 use crate::agentic::session::ContextCompressor;
 use crate::infrastructure::ai::AIClient;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
@@ -10,18 +11,25 @@ use openbitfun_ai_adapters::{
 use openbitfun_core_types::errors::{AiProviderError, ErrorCategory};
 use std::sync::Arc;
 
+#[derive(Debug)]
+pub(super) struct SummaryResponse {
+    pub summary: String,
+    pub usage: Option<openbitfun_ai_adapters::GeminiUsage>,
+}
+
 pub(super) async fn request_summary(
     client: Arc<AIClient>,
     messages: Vec<Message>,
     tools: Option<Vec<ToolDefinition>>,
     context: &ModelRequestContext,
     trace: Option<ModelExchangeTraceConfig>,
-) -> OpenBitFunResult<String> {
-    request_summary_with(|| {
+) -> OpenBitFunResult<SummaryResponse> {
+    request_summary_with(&client.config.format, || {
         client.send_message_once_with_trace_and_request_context(
             messages.clone(),
             tools.clone(),
             Some(ModelRequestContext {
+                output_schema: None,
                 conversation_scope: None,
                 ..context.clone()
             }),
@@ -31,7 +39,10 @@ pub(super) async fn request_summary(
     .await
 }
 
-async fn request_summary_with<F, Fut>(mut request: F) -> OpenBitFunResult<String>
+async fn request_summary_with<F, Fut>(
+    format: &str,
+    mut request: F,
+) -> OpenBitFunResult<SummaryResponse>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<openbitfun_ai_adapters::GeminiResponse>>,
@@ -39,23 +50,44 @@ where
     for attempt in 0..MAX_MODEL_ATTEMPTS {
         let result = request().await;
         let mut error = match result {
-            Ok(response) => {
-                if response.tool_calls.is_some() {
-                    AiProviderError::classified(
-                        "Compression request returned tool calls instead of a summary".to_string(),
+            Ok(response) => match text_response_issue(format, &response) {
+                Some(TextResponseIssue::Refusal) => AiProviderError::classified(
+                    "The model declined the compression request".into(),
+                    ErrorCategory::ContentPolicy,
+                ),
+                Some(TextResponseIssue::ContextLimit) => AiProviderError::classified(
+                    "Compression request exceeded the model context window".into(),
+                    ErrorCategory::ContextOverflow,
+                ),
+                Some(TextResponseIssue::ToolCalls) => AiProviderError::classified(
+                    "Compression request returned tool calls instead of a summary".into(),
+                    ErrorCategory::ModelError,
+                ),
+                Some(issue) => {
+                    // Repeating a truncated response with the same budget is not a repair.
+                    return Err(OpenBitFunError::AIProvider(AiProviderError::classified(
+                        format!(
+                            "Compression summary did not complete ({})",
+                            issue.diagnostic()
+                        ),
                         ErrorCategory::ModelError,
-                    )
-                } else if let Some(summary) =
-                    ContextCompressor::normalize_model_summary_output(&response.text)
-                {
-                    return Ok(summary);
-                } else {
+                    )));
+                }
+                None => {
+                    if let Some(summary) =
+                        ContextCompressor::normalize_model_summary_output(&response.text)
+                    {
+                        return Ok(SummaryResponse {
+                            summary,
+                            usage: response.usage,
+                        });
+                    }
                     AiProviderError::classified(
-                        "Compression request returned an empty summary".to_string(),
+                        "Compression request returned an empty summary".into(),
                         ErrorCategory::ModelError,
                     )
                 }
-            }
+            },
             Err(error) => error
                 .downcast_ref::<AiProviderError>()
                 .cloned()
@@ -107,6 +139,7 @@ mod tests {
             tool_calls: None,
             usage: None,
             finish_reason: None,
+            tool_call_completion: None,
             provider_metadata: None,
         })
     }
@@ -131,7 +164,7 @@ mod tests {
             responses.push_back(Ok(response));
         }
         let mut requests = 0;
-        let error = request_summary_with(|| {
+        let error = request_summary_with("openai", || {
             requests += 1;
             std::future::ready(responses.pop_front().expect("must not exceed budget"))
         })
@@ -146,7 +179,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn compression_overflow_on_last_attempt_allows_fresh_request_budget() {
         let mut requests = 0;
-        let error = request_summary_with(|| {
+        let error = request_summary_with("openai", || {
             requests += 1;
             std::future::ready(if requests == 10 {
                 Err(
@@ -163,7 +196,7 @@ mod tests {
         assert_eq!(requests, 10);
 
         let mut requests = 0;
-        let summary = request_summary_with(|| {
+        let summary = request_summary_with("openai", || {
             requests += 1;
             let mut response = empty().unwrap();
             if requests == 10 {
@@ -174,14 +207,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(requests, 10);
-        assert_eq!(summary, "Recovered");
+        assert_eq!(summary.summary, "Recovered");
     }
 
     #[tokio::test(start_paused = true)]
     async fn compression_cancellation_interrupts_backoff() {
         let token = tokio_util::sync::CancellationToken::new();
         let mut requests = 0;
-        let preparation = request_summary_with(|| {
+        let preparation = request_summary_with("openai", || {
             requests += 1;
             std::future::ready(empty())
         });
@@ -196,6 +229,109 @@ mod tests {
         let (result, _) = tokio::join!(work, cancel);
         assert!(matches!(result, Err(OpenBitFunError::Cancelled(_))));
         assert_eq!(requests, 1);
+    }
+
+    #[tokio::test]
+    async fn compression_rejects_partial_text_but_accepts_legacy_responses_without_reason() {
+        for reason in [
+            None,
+            Some("stop"),
+            Some("STOP"),
+            Some("length"),
+            Some("incomplete:max_output_tokens"),
+            Some("content_filter"),
+        ] {
+            let mut requests = 0;
+            let result = request_summary_with("openai", || {
+                requests += 1;
+                let mut response = empty().unwrap();
+                response.finish_reason = reason.map(str::to_owned);
+                response.text = "summary".into();
+                std::future::ready(Ok(response))
+            })
+            .await;
+            assert_eq!(requests, 1);
+            assert_eq!(
+                result.is_ok(),
+                matches!(reason, None | Some("stop" | "STOP")),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_rejects_normalized_refusal_and_output_limit_completions() {
+        use openbitfun_ai_adapters::tool_call_accumulator::ToolCallCompletion;
+        for (completion, category) in [
+            (
+                ToolCallCompletion::ContentFiltered,
+                ErrorCategory::ContentPolicy,
+            ),
+            (ToolCallCompletion::Failed, ErrorCategory::ContentPolicy),
+            (ToolCallCompletion::OutputLimit, ErrorCategory::ModelError),
+        ] {
+            let mut requests = 0;
+            let error = request_summary_with("openai", || {
+                requests += 1;
+                let mut response = empty().unwrap();
+                response.finish_reason = Some("stop".into());
+                response.tool_call_completion = Some(completion);
+                response.text = "summary".into();
+                std::future::ready(Ok(response))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(requests, 1);
+            assert_eq!(error.error_category(), category, "{completion:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_accepts_only_complete_anthropic_summaries() {
+        use crate::agentic::execution::round_executor::tests::anthropic_reply;
+        use serde_json::json;
+        for reason in [
+            Some("refusal"),
+            Some("max_tokens"),
+            Some("pause_turn"),
+            Some("model_context_window_exceeded"),
+            None,
+            Some("end_turn"),
+            Some("stop_sequence"),
+        ] {
+            let blocks = vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"summary"}}),
+                json!({"type":"content_block_stop","index":0}),
+            ];
+            let server =
+                RetryTestServer::new(vec![anthropic_reply(blocks, reason), retry_test_success()]);
+            let result = request_summary(
+                server.anthropic_client(),
+                vec![Message::user("Summarize".into())],
+                None,
+                &ModelRequestContext::default(),
+                None,
+            )
+            .await;
+            assert_eq!(server.requests.lock().unwrap().len(), 1, "{reason:?}");
+            match reason {
+                Some("end_turn" | "stop_sequence") => {
+                    assert_eq!(result.unwrap().summary, "summary")
+                }
+                Some("refusal") => assert_eq!(
+                    result.unwrap_err().error_category(),
+                    ErrorCategory::ContentPolicy
+                ),
+                Some("model_context_window_exceeded") => {
+                    assert!(result.unwrap_err().is_recoverable_context_overflow())
+                }
+                _ => assert!(
+                    result.is_err(),
+                    "incomplete summary accepted for {reason:?}"
+                ),
+            }
+        }
     }
 
     #[tokio::test]
@@ -260,10 +396,41 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(summary, "Recovered");
+        assert_eq!(summary.summary, "Recovered");
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 3);
         assert_eq!(requests[0], requests[1]);
         assert_eq!(requests[1], requests[2]);
+    }
+
+    #[tokio::test]
+    async fn compression_request_clears_turn_output_schema() {
+        let server = RetryTestServer::new(vec![retry_test_success()]);
+        let context = ModelRequestContext {
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": { "done": { "type": "boolean" } },
+                "required": ["done"]
+            })),
+            prompt_cache_route_key: Some("route-1".into()),
+            ..Default::default()
+        };
+        let summary = request_summary(
+            server.client(),
+            vec![Message::user("Summarize".into())],
+            None,
+            &context,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.summary, "Recovered");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].get("response_format").is_none(),
+            "compression summary must not inherit turn output_schema: {}",
+            requests[0]
+        );
     }
 }

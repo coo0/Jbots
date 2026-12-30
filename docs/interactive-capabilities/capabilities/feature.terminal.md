@@ -36,8 +36,8 @@ Run multiple shells scoped to your local or remote workspace: separate Mine vs. 
   - Why & how: See Running, Saved, or Ended badges in Workspace Resources → Terminals; opening a saved profile never runs its startup command until you explicitly start it.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 自动检测系统可用 Shell（如 zsh、bash、PowerShell、Git Bash）并按需切换新建终端类型
   - Auto-detect installed shells (zsh, bash, PowerShell, Git Bash, WSL) and pick a default or per-terminal shell
-  - 说明：既可在「设置 → 编程与开发 → 终端」设定全局默认 Shell，也可在新建终端下拉菜单里临时挑选别的 Shell。
-  - Why & how: Set your global default shell in Settings → Programming & Development → Terminal, or pick a specific shell on the fly when creating a terminal.
+  - 说明：既可在「设置 → 设备 → 终端」设定全局默认 Shell，也可在新建终端下拉菜单里临时挑选其他 Shell。
+  - Why & how: Set your global default shell in Settings → Device → Terminal, or pick a specific shell on the fly when creating a terminal.
 - **由专用智能体工具控制 / Delegated Agent tool** · `ExecCommand` · 在文件树任意子目录右键「在此新建终端」，或让智能体在指定子目录执行命令
   - Open a terminal directly inside any subfolder from the file tree, or let the agent run commands in a target directory
   - 说明：处理 Monorepo 子包时无需手动 `cd`，直接在目标包文件夹右键即可打开定位于该子目录的终端，也可从终端反向在文件树定位当前工作目录。
@@ -61,8 +61,8 @@ Run multiple shells scoped to your local or remote workspace: separate Mine vs. 
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘Shift+`（Windows/Linux 按 Ctrl+Shift+`），或点侧边栏项目行的「文件夹」图标展开「工作区资源 → 终端」
-   Press ⌘Shift+` (Ctrl+Shift+` on Windows/Linux) or click a project’s folder icon in the sidebar to open Workspace Resources → Terminals
+1. 按 ⌃` / Ctrl+` 快速打开或收起内置终端，或在工作区辅助面板切换到「终端」标签页
+   Press ⌃` / Ctrl+` to toggle the integrated terminal, or switch to the Terminal tab in the workspace side pane
 2. 点击「+」新建终端（或在下拉箭头里挑选 zsh / PowerShell / Git Bash 等指定 Shell）
    Click + to start a shell in your project root, or use the shell picker to choose zsh, bash, PowerShell, or Git Bash
 3. 输入命令启动服务或测试；想看代码时直接关掉终端标签页，进程会在左侧终端列表继续保活
@@ -70,7 +70,7 @@ Run multiple shells scoped to your local or remote workspace: separate Mine vs. 
 4. 需要彻底释放端口时，在左侧「工作区资源 → 终端」对应条目菜单里点击「停止」或「移除已结束终端」
    When you want to stop the process and free its port, choose Stop or Remove from the terminal row menu in Workspace Resources
 
-入口 / Entry: 按快捷键 ⌘Shift+` / Ctrl+Shift+`，或展开左侧「工作区资源 → 终端」分区（文件树任意目录右键也可「在此新建终端」） / Press ⌘Shift+` / Ctrl+Shift+`, expand Workspace Resources → Terminals in the left panel, or right-click any folder for New terminal here (`⌘Shift+` / Ctrl+Shift+``)
+入口 / Entry: 按快捷键 ⌃` / Ctrl+`，或在工作区面板打开「终端」（文件树任意目录右键也可「在此新建终端」） / Press ⌃` / Ctrl+`, open Terminal in the workspace pane, or right-click any folder for New terminal here (`⌃` / Ctrl+``)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

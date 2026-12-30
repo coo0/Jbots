@@ -1,6 +1,5 @@
 use super::AnthropicMessageConverter;
 use crate::client::quirks::should_append_tool_stream;
-use crate::client::sse::execute_sse_request;
 use crate::client::{AIClient, StreamResponse};
 use crate::providers::reasoning::{
     self, normalize_deepseek_reasoning_effort, normalize_glm_52_reasoning_effort,
@@ -15,6 +14,7 @@ use crate::types::{
 };
 use anyhow::{anyhow, Result};
 use log::debug;
+use obf_agent_core::types::errors::{AiProviderError, ErrorCategory};
 use reqwest::RequestBuilder;
 
 pub(crate) use crate::providers::reasoning::anthropic_thinking_capability;
@@ -529,7 +529,15 @@ fn try_build_request_body_with_context(
         });
     }
 
-    suspend_thinking_for_unsigned_tool_loop(&mut request_body, &model_name);
+    // A custom body can select a different model, and a selected preset can
+    // replace its thinking fields. Check the effective request only after both.
+    let wire_model = request_body["model"].as_str().unwrap_or(&model_name);
+    let wire_model = reasoning::claude_model_name(wire_model);
+    if reasoning::uses_fable_51_request_rules(&wire_model) {
+        // Unsigned tool history can remove `thinking`, masking an invalid override.
+        enforce_fable_request_rules(&mut request_body)?;
+    }
+    suspend_thinking_for_unsigned_tool_loop(&mut request_body, &wire_model);
     sanitize_sampling_params_for_thinking(&mut request_body);
 
     shared::log_request_body("ai::anthropic_stream_request", &request_body);
@@ -622,6 +630,38 @@ fn suspend_thinking_for_unsigned_tool_loop(request_body: &mut serde_json::Value,
     }
 }
 
+/// Fable/Mythos 5.1+ think adaptively even when `thinking` is absent.
+/// Omit unsupported sampling knobs, but never weaken a forced tool choice
+/// or silently change an explicit reasoning mode.
+fn enforce_fable_request_rules(body: &mut serde_json::Value) -> Result<()> {
+    if body.get("thinking").is_some_and(|thinking| {
+        thinking["type"] != "adaptive" || thinking.get("budget_tokens").is_some()
+    }) {
+        return Err(AiProviderError::classified(
+            "This Claude model requires adaptive thinking without budget_tokens.".into(),
+            ErrorCategory::InvalidRequest,
+        )
+        .into());
+    }
+    let choice = &body["tool_choice"];
+    if matches!(
+        choice["type"].as_str().or_else(|| choice.as_str()),
+        Some("any" | "tool")
+    ) {
+        return Err(AiProviderError::classified(
+            "This Claude model does not support forced tool_choice. Use auto or none.".into(),
+            ErrorCategory::InvalidRequest,
+        )
+        .into());
+    }
+    if let Some(fields) = body.as_object_mut() {
+        for key in ["temperature", "top_p", "top_k"] {
+            fields.remove(key);
+        }
+    }
+    Ok(())
+}
+
 /// Anthropic rejects non-default `temperature` (anything other than 1.0) and
 /// `top_p` outside [0.95, 1.0] when extended/adaptive thinking is enabled.
 fn sanitize_sampling_params_for_thinking(request_body: &mut serde_json::Value) {
@@ -709,13 +749,21 @@ fn apply_prompt_cache_breakpoints(request_body: &mut serde_json::Value) {
             }
         }
 
+        // Mark the last two messages that actually contain a cacheable block
+        // (skipping thinking-only assistant turns instead of burning a slot and
+        // falling all the way back to messages[0]).
+        let mut marked_tail_messages = 0usize;
         for content in messages
             .iter_mut()
             .rev()
-            .take(2)
             .filter_map(|message| message.get_mut("content"))
         {
-            mark_last_cacheable_content_block(content);
+            if mark_last_cacheable_content_block(content) {
+                marked_tail_messages += 1;
+                if marked_tail_messages >= 2 {
+                    break;
+                }
+            }
         }
     }
 }
@@ -925,6 +973,7 @@ pub(crate) async fn send_stream(
         client.config.model, client.config.request_url, max_tries
     );
 
+    let raw_tool_args = shared::RawToolArgsIndex::from_messages(&messages);
     let (system_message, anthropic_messages) =
         AnthropicMessageConverter::convert_messages(messages);
     let anthropic_tools = AnthropicMessageConverter::convert_tools(tools);
@@ -943,11 +992,12 @@ pub(crate) async fn send_stream(
 
     let compatibility = crate::providers::opencode::FreeTools::prepare(client, &mut request_body)?;
 
-    execute_sse_request(
+    crate::client::sse::execute_sse_request_with_raw_tool_args(
         Some(client),
         "Anthropic Streaming API",
         &url,
         &request_body,
+        Some(&raw_tool_args),
         max_tries,
         ttft_timeout,
         trace,
@@ -1534,6 +1584,139 @@ mod tests {
     }
 
     #[test]
+    fn fable_checks_the_wire_model_and_preserves_compatible_options() {
+        let client = cache_test_client();
+        for model in [
+            "claude-fable-5-1",
+            "anthropic/claude-fable-5.2",
+            "global.anthropic.claude-mythos-5-2",
+            "eu.anthropic.claude-fable-5-1",
+            "apac.anthropic.claude-mythos-5.2",
+            "anthropic.claude-fable-5.2",
+        ] {
+            let body = build_request_body(
+                &client,
+                &client.config.request_url,
+                None,
+                vec![],
+                None,
+                Some(serde_json::json!({
+                    "model": model, "temperature": 1.0, "top_p": 0.97, "top_k": 20,
+                    "tool_choice": {"type": "auto"}, "output_config": {"effort": "high"}
+                })),
+            );
+            assert_eq!(body["model"], model);
+            assert!(body.get("thinking").is_none());
+            for key in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(key).is_none(), "{model}: {key}");
+            }
+            assert_eq!(body["tool_choice"]["type"], "auto");
+            assert_eq!(body["output_config"]["effort"], "high");
+        }
+    }
+
+    #[test]
+    fn fable_rejects_incompatible_overrides_without_weakening_tool_choice() {
+        let mut client = cache_test_client();
+        client.config.model = "claude-fable-5-2".into();
+        for extra in [
+            serde_json::json!({"thinking":{"type":"disabled"}}),
+            serde_json::json!({"thinking":{"type":"enabled", "budget_tokens":2048}}),
+            serde_json::json!({"thinking":{"type":"adaptive", "budget_tokens":2048}}),
+            serde_json::json!({"tool_choice":{"type":"any"}}),
+            serde_json::json!({"tool_choice":{"type":"tool", "name":"Read"}}),
+        ] {
+            let error = try_build_request_body(
+                &client,
+                &client.config.request_url,
+                None,
+                vec![],
+                None,
+                Some(extra),
+            )
+            .unwrap_err();
+            let provider = error.downcast_ref::<AiProviderError>().unwrap();
+            assert_eq!(provider.category, ErrorCategory::InvalidRequest);
+            assert!(provider.http_status.is_none());
+        }
+    }
+
+    #[test]
+    fn fable_validates_thinking_before_unsigned_tool_loop_recovery() {
+        let mut client = cache_test_client();
+        client.config.model = "claude-fable-5-2".into();
+        let build = |thinking: serde_json::Value| {
+            try_build_request_body(
+                &client,
+                &client.config.request_url,
+                None,
+                vec![
+                    serde_json::json!({"role":"assistant","content":[
+                        {"type":"tool_use","id":"t1","name":"Read","input":{}}
+                    ]}),
+                    serde_json::json!({"role":"user","content":[
+                        {"type":"tool_result","tool_use_id":"t1","content":"ok"}
+                    ]}),
+                ],
+                None,
+                Some(serde_json::json!({"thinking": thinking})),
+            )
+        };
+        for mode in ["enabled", "adaptive"] {
+            let error = build(serde_json::json!({"type":mode,"budget_tokens":2048})).unwrap_err();
+            let provider = error.downcast_ref::<AiProviderError>().unwrap();
+            assert_eq!(provider.category, ErrorCategory::InvalidRequest);
+        }
+        let body = build(serde_json::json!({"type":"adaptive"})).unwrap();
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn fable_checks_selected_presets_after_custom_body_and_trim() {
+        let mut client = cache_test_client();
+        client.config.model = "claude-fable-5-2".into();
+        client.config.custom_request_body_mode = Some("trim".into());
+        client.config.custom_request_body = Some(serde_json::json!({
+            "model": "gateway-alias", "thinking": {"type": "disabled"}
+        }));
+        let mut preset = ReasoningPresetDescriptor {
+            id: "session".into(),
+            label: "Session".into(),
+            order: 0,
+            source: obf_agent_core::types::ReasoningPresetSource::ModelConfig,
+            effective_effort: None,
+            execution_provider: None,
+            execution_model: None,
+            actions: vec![ReasoningPresetAction::Effort {
+                value: "high".into(),
+            }],
+        };
+        client.validate_reasoning_preset(&preset).unwrap();
+        preset.actions = vec![ReasoningPresetAction::RequestPatch {
+            body: serde_json::json!({"tool_choice": {"type": "any"}}),
+        }];
+        let error = client.validate_reasoning_preset(&preset).unwrap_err();
+        assert!(error.to_string().contains("tool_choice"));
+    }
+
+    #[test]
+    fn earlier_fable_and_compatible_gateways_keep_forced_tool_choice() {
+        let mut client = cache_test_client();
+        for model in ["claude-fable-5", "claude-haiku-5-5", "vendor-model"] {
+            client.config.model = model.into();
+            let body = build_request_body(
+                &client,
+                &client.config.request_url,
+                None,
+                vec![],
+                None,
+                Some(serde_json::json!({"tool_choice":{"type":"any"}})),
+            );
+            assert_eq!(body["tool_choice"]["type"], "any");
+        }
+    }
+
+    #[test]
     fn thinking_strips_incompatible_sampling_params_and_preserves_output_schema() {
         let mut client = cache_test_client();
         client.config.model = "claude-sonnet-4-20250514".to_string();
@@ -1627,6 +1810,56 @@ mod tests {
         assert!(
             !markers.contains(&"/messages/0/content/2".to_string()),
             "breakpoint must not shift onto volatile Turn-0 reminder (block 2): {markers:?}"
+        );
+    }
+
+    #[test]
+    fn anthropic_prompt_cache_skips_thinking_only_tail_message_for_second_breakpoint() {
+        let client = cache_test_client();
+        let messages = vec![
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "Turn 1"}]
+            }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Reply 1"}]
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "Turn 2"}]
+            }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "hmm", "signature": "sig"}]
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "Continue"}]
+            }),
+        ];
+
+        let body = build_request_body(
+            &client,
+            &client.config.request_url,
+            Some("System".to_string()),
+            messages,
+            cache_test_tools(),
+            None,
+        );
+
+        let markers = cache_markers(&body);
+        assert!(
+            markers.contains(&"/messages/4/content/0".to_string()),
+            "expected breakpoint on latest user message: {markers:?}"
+        );
+        assert!(
+            markers.contains(&"/messages/2/content/0".to_string()),
+            "expected second tail breakpoint to skip thinking-only messages[3] and land on messages[2]: {markers:?}"
+        );
+        assert!(
+            !markers.iter().any(|m| m.starts_with("/messages/3")),
+            "thinking-only message must not receive cache_control: {markers:?}"
         );
     }
 }

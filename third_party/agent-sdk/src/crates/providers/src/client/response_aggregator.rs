@@ -1,9 +1,10 @@
-use crate::stream::UnifiedResponse;
+use crate::stream::{UnifiedResponse, UnifiedTokenUsage};
 use crate::tool_call_accumulator::{PendingToolCalls, ToolCallBoundary, ToolCallStreamKey};
 use crate::types::{GeminiResponse, GeminiUsage, ToolCall};
 use anyhow::Result;
 use futures::StreamExt;
 use log::{debug, warn};
+use obf_agent_core::stream::ToolCallCompletion;
 
 use super::StreamResponse;
 
@@ -31,7 +32,8 @@ async fn aggregate_stream_response_inner(
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
     let mut finish_reason = None;
-    let mut usage = None;
+    let mut tool_call_completion: Option<ToolCallCompletion> = None;
+    let mut usage: Option<UnifiedTokenUsage> = None;
     let mut provider_metadata: Option<serde_json::Value> = None;
 
     let mut tool_calls: Vec<ToolCall> = Vec::new();
@@ -47,7 +49,7 @@ async fn aggregate_stream_response_inner(
                     thinking_signature: _,
                     tool_call,
                     usage: chunk_usage,
-                    tool_call_completion: _,
+                    tool_call_completion: chunk_tool_call_completion,
                     finish_reason: chunk_finish_reason,
                     provider_metadata: chunk_provider_metadata,
                     model_response_replay: _,
@@ -106,6 +108,10 @@ async fn aggregate_stream_response_inner(
                     }
                 }
 
+                if let Some(completion) = chunk_tool_call_completion {
+                    completion.observe(&mut tool_call_completion);
+                }
+
                 if let Some(finish_reason_) = chunk_finish_reason {
                     for finalized in pending_tool_calls.finalize_all(ToolCallBoundary::FinishReason)
                     {
@@ -130,7 +136,7 @@ async fn aggregate_stream_response_inner(
                 }
 
                 if let Some(chunk_usage) = chunk_usage {
-                    usage = Some(unified_usage_to_gemini_usage(chunk_usage));
+                    usage.get_or_insert_default().merge_from(&chunk_usage);
                 }
 
                 if let Some(chunk_provider_metadata) = chunk_provider_metadata {
@@ -145,6 +151,8 @@ async fn aggregate_stream_response_inner(
                     }
                 }
             }
+            // An error after a refusal must not turn it into a retryable transport failure.
+            Err(_) if tool_call_completion.is_some_and(ToolCallCompletion::is_rejected) => break,
             Err(e) => return Err(e),
         }
     }
@@ -173,15 +181,14 @@ async fn aggregate_stream_response_inner(
         reasoning_content: (!full_reasoning.is_empty()).then_some(full_reasoning),
         tool_calls: (!tool_calls.is_empty() || (preserve_tool_presence && saw_tool_call))
             .then_some(tool_calls),
-        usage,
+        usage: usage.map(unified_usage_to_gemini_usage),
         finish_reason,
+        tool_call_completion,
         provider_metadata,
     })
 }
 
-pub(crate) fn unified_usage_to_gemini_usage(
-    usage: crate::stream::UnifiedTokenUsage,
-) -> GeminiUsage {
+pub(crate) fn unified_usage_to_gemini_usage(usage: UnifiedTokenUsage) -> GeminiUsage {
     GeminiUsage {
         prompt_token_count: usage.prompt_token_count,
         candidates_token_count: usage.candidates_token_count,
@@ -189,5 +196,82 @@ pub(crate) fn unified_usage_to_gemini_usage(
         reasoning_token_count: usage.reasoning_token_count,
         cached_content_token_count: usage.cached_content_token_count,
         cache_creation_token_count: usage.cache_creation_token_count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn aggregate_preserves_non_normal_terminal_completion() {
+        let chunk = |completion| {
+            Ok(UnifiedResponse {
+                tool_call_completion: completion,
+                ..Default::default()
+            })
+        };
+        let aggregated = aggregate_stream_response(StreamResponse {
+            stream: Box::pin(futures::stream::iter(vec![
+                chunk(Some(ToolCallCompletion::Unknown)),
+                chunk(Some(ToolCallCompletion::OutputLimit)),
+                chunk(Some(ToolCallCompletion::Failed)),
+                chunk(Some(ToolCallCompletion::NormalNoToolUse)),
+                Err(anyhow::anyhow!("connection closed after refusal")),
+            ])),
+            raw_sse_rx: None,
+            trace_handle: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            aggregated.tool_call_completion,
+            Some(ToolCallCompletion::Failed)
+        );
+
+        let aggregated = aggregate_stream_response(StreamResponse {
+            stream: Box::pin(futures::stream::iter(vec![chunk(Some(
+                ToolCallCompletion::NormalToolUse,
+            ))])),
+            raw_sse_rx: None,
+            trace_handle: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            aggregated.tool_call_completion,
+            Some(ToolCallCompletion::NormalToolUse)
+        );
+    }
+
+    #[tokio::test]
+    async fn aggregate_usage_with_missing_or_partial_totals() {
+        let chunk = |input, output, total| {
+            Ok(UnifiedResponse {
+                usage: Some(UnifiedTokenUsage {
+                    prompt_token_count: input,
+                    candidates_token_count: output,
+                    total_token_count: total,
+                    cached_content_token_count: (input > 0).then_some(80),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        for chunks in [
+            vec![chunk(100, 4, 0)],
+            vec![chunk(100, 0, 100), chunk(0, 4, 4)],
+        ] {
+            let response = aggregate_stream_response(StreamResponse {
+                stream: Box::pin(futures::stream::iter(chunks)),
+                raw_sse_rx: None,
+                trace_handle: None,
+            })
+            .await
+            .unwrap();
+            let usage = response.usage.unwrap();
+            assert_eq!(usage.total_token_count, 104);
+            assert_eq!(usage.cached_content_token_count, Some(80));
+        }
     }
 }

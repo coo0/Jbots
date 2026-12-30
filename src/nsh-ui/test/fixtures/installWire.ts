@@ -43,6 +43,7 @@ installBackendConnection(
 );
 
 const shell = createNshDesktopShell({
+  saveFileStream: options => host.call<string>("openbitfun.wireSaveStream", JSON.parse(options)),
   saveTextFile: options => host.call<"saved" | "cancelled">("openbitfun.wireSaveTextFile", options),
   pickDirectory: async options => {
     const text = await host.call<string>("openbitfun.wirePickDirectory", options);

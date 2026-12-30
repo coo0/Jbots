@@ -18,18 +18,22 @@ OpenBitFun's model requests are intentionally assembled in a stable order:
 
 1. `system prompt`
 2. `tool definitions`
-3. `collapsed tool listing`
-4. `skill listing`
-5. `agent listing`
-6. `user context`
-7. `conversation history`
+3. `collapsed tool listing` (`deferred_tool_listing`)
+4. `PTC tool-calling guide` (`ptc_tool_calling_guide`, when PTC mode is active)
+5. `skill listing`
+6. `agent listing`
+7. `runtime context` (`runtime_context`)
+8. `user context` (`user_context`)
+9. `conversation history`
 
 Two details matter here:
 
 - `tool definitions` are request-attached provider payload, not a chat message
-- `collapsed tool listing`, `skill listing`, `agent listing`, and `user context`
-  are prepended reminders injected immediately before the first non-system
-  conversation message
+- `collapsed tool listing`, `PTC tool-calling guide`, `skill listing`,
+  `agent listing`, `runtime context`, and `user context` are prepended
+  reminders injected immediately before the first non-system conversation
+  message (absent layers are omitted without changing the relative order of the
+  remaining reminders)
 - `tool definitions` are rebuilt every turn and are not restored from a
   dedicated session-level cache artifact; the deferred catalog inside the
   `collapsed tool listing` follows the session's listing baseline snapshot
@@ -38,8 +42,10 @@ Relevant code:
 
 - request assembly:
   `src/crates/assembly/core/src/agentic/execution/execution_engine.rs`
-- prepended reminder ordering:
-  `src/crates/execution/agent-runtime/src/prompt.rs`
+- prepended reminder ordering (`PrependedPromptReminders::ordered_reminders`):
+  `third_party/agent-sdk/src/crates/runtime/src/engine/prompt.rs`
+  (re-exported via `openbitfun_agent_runtime::prompt` in
+  `src/crates/execution/agent-runtime/src/lib.rs`)
 - tool manifest resolution:
   `src/crates/assembly/core/src/agentic/tools/manifest_resolver.rs`
 
@@ -49,18 +55,22 @@ In practice the model-visible layout looks like this:
 system prompt message
 tool definitions payload
 collapsed tool listing reminder
+PTC tool-calling guide reminder   # when PTC mode is active
 skill listing reminder
 agent listing reminder
+runtime context reminder
 user context reminder
 conversation history messages
 ```
 
 The reminder order is fixed on purpose:
 
-1. collapsed tool listing
-2. skill listing
-3. agent listing
-4. user context
+1. collapsed tool listing (`deferred_tool_listing`)
+2. PTC tool-calling guide (`ptc_tool_calling_guide`)
+3. skill listing (`skill_listing`)
+4. agent listing (`agent_listing`)
+5. runtime context (`runtime_context`)
+6. user context (`user_context`)
 
 That fixed order is part of the cache strategy.
 
@@ -74,7 +84,8 @@ What it is:
 
 How it is reused:
 
-- cached per session in `SessionPromptCache.system_prompt`
+- cached per session in `SessionPromptCache.system_prompt` (with up to 8
+  secondary variant slots in `system_prompt_variants`)
 - keyed by `SystemPromptCacheIdentity`
 
 Where it is persisted:
@@ -96,12 +107,15 @@ What usually breaks reuse:
 Relevant code:
 
 - cache model:
-  `src/crates/execution/agent-runtime/src/prompt_cache.rs`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/prompt_cache.rs`
+  (re-exported via `openbitfun_agent_runtime::prompt_cache` in
+  `src/crates/execution/agent-runtime/src/lib.rs`)
 - cache lifecycle:
   `src/crates/assembly/core/src/agentic/session/session_manager.rs`
 
 The old core path `src/crates/assembly/core/src/agentic/session/prompt_cache.rs` is now
-a compatibility facade that re-exports the owner types from `openbitfun-agent-runtime`.
+a compatibility facade that re-exports the owner types from `openbitfun-agent-runtime`
+(which in turn re-exports `obf_agent_runtime::host::prompt_cache`).
 
 ### 2. Tool definitions
 
@@ -176,7 +190,43 @@ What usually breaks reuse:
 - changing the agent's direct tool set, which also changes tool definitions
 - a listing baseline rebuild, which re-renders the head from the latest snapshot
 
-### 4. Skill listing and agent listing
+### 4. PTC tool-calling guide
+
+What it is:
+
+- the programmatic tool-calling (PTC) SDK/usage reminder generated when PTC
+  mode is active for the current turn
+
+How it is reused:
+
+- cached per session in `SessionPromptCache.ptc_tool_calling_guide` (with up to
+  8 secondary variant slots in `ptc_tool_calling_guide_variants`)
+- keyed by `PtcToolCallingGuideCacheIdentity` (agent name, PTC language,
+  image-understanding support, and remote execution connection name)
+- omitted when PTC mode is inactive
+
+Where it is persisted:
+
+- `prompt_cache.json`
+
+What usually preserves reuse:
+
+- keeping the same agent, PTC language, vision capability, and execution host
+
+What usually breaks reuse:
+
+- enabling/disabling PTC mode, switching PTC language, or changing remote
+  execution host
+- explicit prompt-cache invalidation or context compression
+
+Relevant code:
+
+- guide rendering:
+  `src/crates/assembly/core/src/agentic/tools/product_runtime/catalog.rs`
+- cache lookup and population:
+  `src/crates/assembly/core/src/agentic/execution/execution_engine.rs`
+
+### 5. Skill listing and agent listing
 
 What it is:
 
@@ -241,7 +291,46 @@ Relevant code:
 - baseline rebuild and cleanup:
   `src/crates/assembly/core/src/agentic/session/session_manager.rs`
 
-### 5. User context
+### 6. Runtime context
+
+What it is:
+
+- host and environment runtime facts that can change independently from the
+  base system prompt (host OS/arch, local shell info, remote execution host
+  details, image-understanding support, terminal transcript guide path, and
+  deep-research session hints)
+
+How it is reused:
+
+- cached per session in `SessionPromptCache.runtime_context` (with up to 8
+  secondary variant slots in `runtime_context_variants`)
+- keyed by `RuntimeContextCacheIdentity` (agent name, runtime-context needs
+  key, image-understanding support, remote execution connection name, and
+  deep-research session flags)
+
+Where it is persisted:
+
+- `prompt_cache.json`
+
+What usually preserves reuse:
+
+- keeping the same agent, execution host, and runtime capability profile
+- retaining recent variant slots when smart routing alternates between
+  primary/economy models with differing vision support
+
+What usually breaks reuse:
+
+- changing execution host or runtime-context needs outside cached variants
+- explicit prompt-cache invalidation or context compression
+
+Relevant code:
+
+- reminder builder:
+  `src/crates/assembly/core/src/agentic/agents/prompt_builder/prompt_builder_impl.rs`
+- cache lookup and population:
+  `src/crates/assembly/core/src/agentic/execution/execution_engine.rs`
+
+### 7. User context
 
 What it is:
 
@@ -250,7 +339,8 @@ What it is:
 
 How it is reused:
 
-- cached per session in `SessionPromptCache.user_context`
+- cached per session in `SessionPromptCache.user_context` (with up to 8
+  secondary variant slots in `user_context_variants`)
 - keyed by `UserContextCacheIdentity`
 
 Where it is persisted:
@@ -276,7 +366,7 @@ An in-memory generation guard rejects a user-context build that started before
 the invalidation from repopulating the cache after it, so active-turn reloads
 preserve the same next-message guarantee.
 
-### 6. Conversation history
+### 8. Conversation history
 
 What it is:
 
@@ -302,14 +392,21 @@ Important exceptions:
   context and older persisted context snapshots
 - context compression intentionally rewrites conversation history into a shorter
   summary form, then invalidates prompt cache and starts a new stable prefix
-- Vision requests replay user uploads and tool images across assistant replies.
-  The outgoing copy bounds each ordinary image to a 2,000 px long edge and
-  5 MiB of base64. Coordinate-sensitive screenshots retain their pixel grid.
-  Whenever replayed inline images exceed 25 MiB, the oldest are replaced with
-  text until the remaining images fit in 15 MiB. The resulting prefix stays
-  stable between cuts. The selected model's optional image count limit also
-  applies. Session deletion removes tool snapshots and forks copy the snapshots
-  referenced by their retained history.
+- Vision requests include all pending tool observations until a model-visible
+  assistant reply. Later requests keep tool call IDs, text and available image
+  references. The prefix can change at the newly answered tool batch. Starting
+  a new turn after a failed request leaves the pending observations intact.
+- User uploads remain available for visual follow-ups. At the input budget
+  threshold, answered uploads become references before the runtime considers
+  summarizing history. If the provider explicitly rejects the context before
+  output, the runtime can retry once without replayed uploads, even with
+  automatic compression disabled. Summary requests also omit answered images.
+- The provider adapter still bounds ordinary images to a 2,000 px long edge
+  and 5 MiB of base64. Coordinate-sensitive screenshots retain their pixel grid.
+  Above 25 MiB of inline images, the oldest are replaced with text until the
+  rest fit in 15 MiB. The model's optional image count limit also applies.
+  These projections leave stored snapshots intact. Session deletion removes
+  tool snapshots and forks copy those referenced by their retained history.
 
 ## Session Storage Layout
 
@@ -319,9 +416,10 @@ Persisted session artifacts live under `.openbitfun/sessions/{session_id}/`
 The cache-relevant files are:
 
 ```text
-session.json
 metadata.json
+state.json
 prompt_cache.json
+turn-catalog.json
 turns/
   turn-0000.json
   turn-0001.json
@@ -338,7 +436,7 @@ snapshots/
 If you want to preserve prefix cache reuse:
 
 1. Keep the system prompt identity stable.
-2. Keep the user-context policy scope stable.
+2. Keep the user-context, runtime-context, and PTC guide scopes stable.
 3. Avoid changing the effective tool manifest unless the feature really needs
    it.
 4. Treat skill/agent listings and the deferred tool catalog as snapshot + diff
@@ -369,12 +467,17 @@ If you intentionally need to reset or rewrite the prefix:
 - request assembly:
   `src/crates/assembly/core/src/agentic/execution/execution_engine.rs`
 - reminder ordering and prompt builder helpers:
-  `src/crates/execution/agent-runtime/src/prompt.rs`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/prompt.rs`
+  (re-exported via `openbitfun_agent_runtime::prompt` in
+  `src/crates/execution/agent-runtime/src/lib.rs`)
 - prompt cache model:
-  `src/crates/execution/agent-runtime/src/prompt_cache.rs`
+  `third_party/agent-sdk/src/crates/runtime/src/engine/prompt_cache.rs`
+  (re-exported via `openbitfun_agent_runtime::prompt_cache` and
+  `src/crates/assembly/core/src/agentic/session/prompt_cache.rs`)
 - prompt cache lifecycle and listing baseline rebuild:
   `src/crates/assembly/core/src/agentic/session/session_manager.rs`
 - listing snapshots and diffs:
   `src/crates/assembly/core/src/agentic/skill_agent_snapshot.rs`
-- session persistence paths:
-  `src/crates/assembly/core/src/agentic/persistence/manager.rs`
+- session storage layout and persistence paths:
+  `third_party/agent-sdk/src/crates/runtime/src/local/session/layout.rs`
+  and `src/crates/assembly/core/src/agentic/persistence/manager.rs`

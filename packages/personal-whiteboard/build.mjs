@@ -74,8 +74,10 @@ function styleInjectorModule(cssText) {
 // the SDK's canvas action.
 const sdkPaperPicks = /\[\w+\.white,"#f8f9fa","#f5faff","#fffce8","#fdf8f6"\]/;
 const sessionPaperPicks = ['#ffffff', '#ffdfad', '#bfe8ce', '#bcdcf8', '#29364a'];
+const KEEP_EXCALIDRAW_LOCALES = new Set(['en', 'zh-CN', 'zh-TW']);
 let paperPicksApplied = false;
 let wasmStubApplied = false;
+let stubbedLocaleCount = 0;
 
 const result = await build({
   absWorkingDir: root,
@@ -123,9 +125,36 @@ const result = await build({
         namespace: 'shared-mermaid',
       }));
       plugin.onLoad({ filter: /.*/, namespace: 'shared-mermaid' }, () => ({
-        contents: `export default globalThis.mermaid;\n`,
+        contents: 'export default globalThis.mermaid;',
         loader: 'js',
       }));
+
+      // Route SDK conversions (including clipboard paste) through the same
+      // lazy loader as session inserts. Offline renderers preload Mermaid.
+      plugin.onResolve({ filter: /^@excalidraw\/mermaid-to-excalidraw$/ }, ({ importer }) => {
+        if (/[\\/]excalidraw[\\/]dist[\\/]/.test(importer)) {
+          return { path: resolve(root, 'src/sessionMermaid.ts') };
+        }
+      });
+
+      // OpenBitFun only ships en-US (Excalidraw's built-in `en`), zh-CN, and zh-TW.
+      // Stub the remaining ~52 Excalidraw locale chunks (~1.5 MiB) so cold start
+      // does not parse/compile unused translations.
+      plugin.onLoad({ filter: /excalidraw[\\/]dist[\\/]prod[\\/]locales[\\/][^\\/]+\.js$/ }, ({ path }) => {
+        const name = path.split(/[\\/]/).pop() ?? '';
+        const code = name.replace(/-[A-Z0-9]+\.js$/, '');
+        // Excalidraw 0.18.1 omits this hint in both shipped Chinese locales.
+        // Preserve the SDK's platform substitution for the CtrlOrCmd shortcut.
+        if (code === 'zh-CN' || code === 'zh-TW') {
+          const contents = readFileSync(path, 'utf8');
+          if (contents.includes('createFlowchart:')) return null;
+          const hint = code === 'zh-CN' ? '按住 CtrlOrCmd 并按方向键创建流程图' : '按住 CtrlOrCmd 並按方向鍵建立流程圖';
+          return { contents: contents.replace('bindTextToElement:', `createFlowchart:${JSON.stringify(hint)},bindTextToElement:`), loader: 'js' };
+        }
+        if (KEEP_EXCALIDRAW_LOCALES.has(code)) return null;
+        stubbedLocaleCount++;
+        return { contents: 'export default {};\n', loader: 'js' };
+      });
 
       plugin.onLoad({ filter: /[\\/]src[\\/]SessionBoard\.css$/ }, ({ path }) => ({
         contents: styleInjectorModule(readFileSync(path, 'utf8')),
@@ -165,6 +194,7 @@ const result = await build({
 
 if (!paperPicksApplied) throw new Error('Excalidraw canvas background presets were not found');
 if (!wasmStubApplied) throw new Error('Excalidraw WASM font-subsetter chunk was not found');
+if (stubbedLocaleCount === 0) throw new Error('Excalidraw unused locales were not stubbed');
 const js = result.outputFiles.find(f => f.path.endsWith('.js')).text;
 const css = result.outputFiles.find(f => f.path.endsWith('.css')).text;
 const dir = resolve(root, '../../src/nsh-ui/assets/vendor');

@@ -28,6 +28,7 @@ use crate::account::{self, AuthApi, Directory, LoginStart, TokenPair};
 use crate::crypto;
 use crate::keystore::SecretStore;
 use crate::obp;
+use crate::tcp_tunnel::TcpTunnelRegistry;
 #[cfg(feature = "jbots")]
 use openbitfun_services_core::tls_provider::NasEndpoint;
 #[cfg(feature = "jbots")]
@@ -60,6 +61,9 @@ pub(crate) struct Record {
     #[cfg(feature = "jbots")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     registration: Option<Registration>,
+    #[cfg(feature = "jbots")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cleanup_pending: bool,
 }
 
 #[cfg(all(feature = "jbots", target_os = "android"))]
@@ -69,6 +73,7 @@ pub(crate) fn new_nas_identity() -> Result<Vec<u8>, String> {
         device_id: crypto::new_device_id(),
         account: None,
         registration: None,
+        cleanup_pending: false,
     })
     .map_err(|_| "unavailable: cannot encode fresh identity (nas_write)".into())
 }
@@ -195,6 +200,7 @@ pub(crate) struct Controller {
     pending: tokio::sync::Mutex<Option<PendingSignIn>>,
     link: Mutex<Option<Arc<Link>>>,
     connections: Mutex<HashMap<u32, Arc<DeviceLink>>>,
+    tunnels: TcpTunnelRegistry,
     next_connection: AtomicU32,
     /// Replaced on account changes so outstanding probes cannot repopulate the next session.
     discovery: Mutex<Arc<DeviceDiscovery>>,
@@ -211,12 +217,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Link's view of the signed-in account.
-struct LinkSession(Weak<Controller>);
+struct LinkSession {
+    controller: Weak<Controller>,
+    /// The sign-in that supplied Link's token. Signing back in as the same
+    /// user on this phone also replaces the discovery generation.
+    issued_for: Mutex<Weak<DeviceDiscovery>>,
+}
+
+impl LinkSession {
+    fn new(controller: &Arc<Controller>) -> Self {
+        Self {
+            controller: Arc::downgrade(controller),
+            issued_for: Mutex::default(),
+        }
+    }
+}
 
 impl AccountSession for LinkSession {
     #[cfg(feature = "jbots")]
     fn pinned_nas(&self) -> Option<NasEndpoint> {
-        lock(&self.0.upgrade()?.pin).clone()
+        lock(&self.controller.upgrade()?.pin).clone()
     }
     #[cfg(feature = "jbots")]
     fn allow_file_cache(&self) -> bool {
@@ -225,7 +245,7 @@ impl AccountSession for LinkSession {
 
     fn identity(&self) -> BoxFuture<'_, Option<AccountIdentity>> {
         Box::pin(async move {
-            let controller = self.0.upgrade()?;
+            let controller = self.controller.upgrade()?;
             let record = controller.record.lock().await;
             let account = record.account.as_ref()?;
             Some(AccountIdentity {
@@ -237,9 +257,33 @@ impl AccountSession for LinkSession {
 
     fn access_token(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
         Box::pin(async move {
-            match self.0.upgrade() {
-                Some(controller) => controller.access_token().await,
-                None => Ok(None),
+            let Some(controller) = self.controller.upgrade() else {
+                return Ok(None);
+            };
+            let mut record = controller.record.lock().await;
+            *lock(&self.issued_for) = Arc::downgrade(&lock(&controller.discovery));
+            controller.access_token(&mut record).await
+        })
+    }
+
+    fn credentials_rejected<'a>(&'a self, rejected: &'a AccountIdentity) -> BoxFuture<'a, ()> {
+        // Snapshot before waiting on a concurrent sign-in. Link owns its
+        // supervisor here, so only retire local handles, never call Link.
+        let generation = lock(&self.issued_for).upgrade();
+        Box::pin(async move {
+            let (Some(controller), Some(generation)) = (self.controller.upgrade(), generation)
+            else {
+                return;
+            };
+            let record = controller.record.lock().await;
+            if record.device_id == rejected.device_id
+                && record
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| account.user_id == rejected.user_id)
+                && Arc::ptr_eq(&generation, &lock(&controller.discovery))
+            {
+                controller.close_all();
             }
         })
     }
@@ -285,7 +329,7 @@ impl Controller {
                 options.tls_roots,
                 if options.disable_p2p { "off" } else { "on" }
             );
-            let link = Link::start(options, Arc::new(LinkSession(Arc::downgrade(self))));
+            let link = Link::start(options, Arc::new(LinkSession::new(self)));
             track_joins(&link, Arc::clone(&self.joined_at));
             *lock(&self.link) = Some(link);
         }
@@ -307,6 +351,8 @@ impl Controller {
                             account: None,
                             #[cfg(feature = "jbots")]
                             registration: None,
+                            #[cfg(feature = "jbots")]
+                            cleanup_pending: false,
                         },
                         Some("the stored sign-in is unreadable; sign in again".to_string()),
                     )
@@ -319,6 +365,8 @@ impl Controller {
                     account: None,
                     #[cfg(feature = "jbots")]
                     registration: None,
+                    #[cfg(feature = "jbots")]
+                    cleanup_pending: false,
                 };
                 if let Ok(bytes) = serde_json::to_vec(&record) {
                     if let Err(error) = store.save(&bytes) {
@@ -336,6 +384,8 @@ impl Controller {
                         account: None,
                         #[cfg(feature = "jbots")]
                         registration: None,
+                        #[cfg(feature = "jbots")]
+                        cleanup_pending: false,
                     },
                     Some(error),
                 )
@@ -343,6 +393,10 @@ impl Controller {
         };
         #[cfg(feature = "jbots")]
         let pin = Self::restore_pin(&record, unreadable.as_deref())?;
+        #[cfg(feature = "jbots")]
+        if record.cleanup_pending && (record.account.is_some() || record.registration.is_some()) {
+            return Err("unavailable: invalid NAS cleanup record (nas_format)".into());
+        }
         Ok(Arc::new(Self {
             #[cfg(feature = "jbots")]
             pin: Mutex::new(pin),
@@ -355,6 +409,7 @@ impl Controller {
             pending: tokio::sync::Mutex::new(None),
             link: Mutex::new(None),
             connections: Mutex::new(HashMap::new()),
+            tunnels: TcpTunnelRegistry::default(),
             next_connection: AtomicU32::new(1),
             discovery: Mutex::default(),
             device_name: crate::device::display_name(),
@@ -614,7 +669,6 @@ impl Controller {
             return Err(error);
         }
         *lock(&self.unreadable) = None;
-        *lock(&self.discovery) = Arc::default();
         self.close_all();
         drop(record);
         if let Some(link) = self.link() {
@@ -630,25 +684,30 @@ impl Controller {
     pub(crate) async fn sign_out(&self) -> Result<(), String> {
         *self.pending.lock().await = None;
         let mut record = self.record.lock().await;
-        let Some(account) = record.account.take() else {
-            return Ok(());
-        };
-        self.save(&record).await?;
-        *lock(&self.discovery) = Arc::default();
+        let account = record.account.take();
         self.close_all();
+        // Also retry a previously failed sign-out save when memory is
+        // already signed out. Never overwrite an unreadable prior record.
+        let unreadable = lock(&self.unreadable).clone();
+        let saved = match unreadable {
+            Some(error) => Err(error),
+            None => self.save(&record).await,
+        };
         drop(record);
         if let Some(link) = self.link() {
             link.wake();
         }
-        self.directory.logout(&account.directory_token).await;
-        self.auth.logout(&account.tokens.access_token).await;
+        if let Some(account) = account {
+            self.directory.logout(&account.directory_token).await;
+            self.auth.logout(&account.tokens.access_token).await;
+        }
+        saved?;
         log::info!("Controller signed out");
         Ok(())
     }
 
     /// A current identity access token (refreshed when close to expiry).
-    pub(crate) async fn access_token(&self) -> Result<Option<String>, String> {
-        let mut record = self.record.lock().await;
+    async fn access_token(&self, record: &mut Record) -> Result<Option<String>, String> {
         let Some(account) = record.account.as_ref() else {
             return Ok(None);
         };
@@ -668,7 +727,7 @@ impl Controller {
         if let Some(account) = record.account.as_mut() {
             account.tokens = fresh;
         }
-        if let Err(error) = self.save(&record).await {
+        if let Err(error) = self.save(record).await {
             if cfg!(feature = "jbots") {
                 return Err(error);
             }
@@ -713,7 +772,7 @@ impl Controller {
         match request(directory.clone(), account.directory_token.clone()).await {
             Err(error) if error.contains("HTTP 401") => {
                 let access = self
-                    .access_token()
+                    .access_token(&mut *self.record.lock().await)
                     .await?
                     .ok_or_else(|| "signed_out: sign in to reach your devices".to_string())?;
                 let secret = crypto::decode_secret(&account.device_secret)?;
@@ -726,6 +785,8 @@ impl Controller {
                         &crypto::new_device_id(),
                     )
                     .await?;
+                #[cfg(feature = "jbots")]
+                login.check_nas_token()?;
                 if login.user_id != account.user_id {
                     return Err(
                         "signed_out: the device directory answered for another account".to_string(),
@@ -803,21 +864,7 @@ impl Controller {
         let (device_id, _) = self.signed_in().await?;
         let devices = self.directory_rows(&discovery).await?;
         let status = match self.link() {
-            Some(link) => {
-                let observed = wait_until_joined(&link).await;
-                if let Some(error) = signed_out_mesh_error(&link.status()) {
-                    return Err(error);
-                }
-                let expected = expected_route_devices(&device_id, &devices);
-                // The join this call waited for, else the tracked one (the
-                // tracker may not have seen a join that just happened).
-                let joined_at = observed.or(*lock(&self.joined_at));
-                let status = wait_for_first_routes(&link, &expected, joined_at).await;
-                if let Some(error) = signed_out_mesh_error(&status) {
-                    return Err(error);
-                }
-                status
-            }
+            Some(link) => self.listed_routes(&link, &device_id, &devices).await?,
             None => MeshStatus::new(MeshState::Disabled, None),
         };
         self.ensure_current(&discovery)?;
@@ -831,7 +878,29 @@ impl Controller {
         Ok(())
     }
 
+    async fn listed_routes(
+        &self,
+        link: &Link,
+        device_id: &str,
+        devices: &[account::DirectoryDevice],
+    ) -> Result<MeshStatus, String> {
+        let observed = wait_until_joined(link).await;
+        if let Some(error) = signed_out_mesh_error(&link.status()) {
+            return Err(error);
+        }
+        let expected = expected_route_devices(device_id, devices);
+        // The tracker may not have seen a join that just happened.
+        let joined_at = observed.or(*lock(&self.joined_at));
+        let status = wait_for_first_routes(link, &expected, joined_at).await;
+        if let Some(error) = signed_out_mesh_error(&status) {
+            return Err(error);
+        }
+        Ok(status)
+    }
+
     fn close_all(&self) {
+        *lock(&self.discovery) = Arc::default();
+        self.tunnels.close_all();
         let connections: Vec<Arc<DeviceLink>> = lock(&self.connections)
             .drain()
             .map(|(_, link)| link)
@@ -839,6 +908,37 @@ impl Controller {
         for connection in connections {
             connection.close();
         }
+    }
+
+    /// Opens a loopback TCP tunnel to `remote_port` on `target_device_id` over OpenBitFun Link.
+    pub(crate) async fn open_tcp_tunnel(
+        &self,
+        target_device_id: String,
+        remote_port: u16,
+    ) -> Result<Value, String> {
+        if cfg!(feature = "jbots") {
+            return Err("unsupported: remote desktop is disabled in JBots".into());
+        }
+        let account = self.tunnels.account();
+        let _ = self.signed_in().await?;
+        let link = self
+            .link()
+            .ok_or_else(|| "mesh_unavailable: the device network is turned off".to_string())?;
+        if let Some(error) = signed_out_mesh_error(&link.status()) {
+            return Err(error);
+        }
+        let (tunnel_id, local_port) = self
+            .tunnels
+            .open(link, target_device_id, remote_port, account)
+            .await?;
+        Ok(json!({
+            "tunnelId": tunnel_id,
+            "localPort": local_port,
+        }))
+    }
+
+    pub(crate) fn close_tcp_tunnel(&self, tunnel_id: u32) {
+        self.tunnels.close(tunnel_id);
     }
 
     /// Opens an OBP connection to `device_id`; returns its handle. With
@@ -933,20 +1033,27 @@ impl Controller {
         self.ensure_current(&discovery)?;
         let secret = crypto::decode_secret(&account.device_secret)?;
         let pair_key = crypto::derive_pair_key(&secret, &crypto::parse_public_key(&public)?)?;
+        let target = DialTarget {
+            local_device_id: &local_device_id,
+            device_id,
+            pair_key,
+        };
         let error = match self
             .dial_once(
                 &discovery,
                 &link,
-                &local_device_id,
-                device_id,
-                pair_key,
+                &target,
                 resume.clone(),
+                fresh_entry(&resume),
             )
             .await
         {
             Err(error) if error.starts_with("mesh_unreachable:") => error,
             result => return result,
         };
+        if !Arc::ptr_eq(&lock(&self.discovery), &discovery) {
+            return Err("signed_out: the account changed during device discovery".into());
+        }
         let Some(node) = link.node() else {
             return Err(error);
         };
@@ -959,14 +1066,7 @@ impl Controller {
                 "OBP device unreachable; retrying discovery: device={device_id}, closed_direct_paths={closed}, reason={error}"
             );
             match self
-                .dial_once(
-                    &discovery,
-                    &link,
-                    &local_device_id,
-                    device_id,
-                    pair_key,
-                    resume.clone(),
-                )
+                .dial_once(&discovery, &link, &target, resume.clone(), false)
                 .await
             {
                 Err(error) if error.starts_with("mesh_unreachable:") => (error, resume),
@@ -992,26 +1092,19 @@ impl Controller {
         })
         .await
         .map_err(|_| error)?;
-        self.dial_once(
-            &discovery,
-            &link,
-            &local_device_id,
-            device_id,
-            pair_key,
-            resume,
-        )
-        .await
+        self.dial_once(&discovery, &link, &target, resume, false)
+            .await
     }
 
-    async fn dial_once(
+    async fn discover_target(
         &self,
-        discovery: &DeviceDiscovery,
-        link: &Arc<Link>,
-        local_device_id: &str,
+        discovery: &Arc<DeviceDiscovery>,
+        link: &Link,
         device_id: &str,
-        pair_key: [u8; 32],
-        resume: obp::Resume,
-    ) -> Result<obp::Connection, String> {
+    ) -> Result<(Arc<LinkNode>, Ipv4Addr, u16), String> {
+        if !Arc::ptr_eq(&lock(&self.discovery), discovery) {
+            return Err("signed_out: the account changed during device discovery".into());
+        }
         let node = link.node().ok_or_else(|| {
             let status = link.status();
             format!(
@@ -1032,6 +1125,23 @@ impl Controller {
             ));
         }
         let port = discovery.locate(&node, ip, device_id).await?;
+        Ok((node, ip, port))
+    }
+
+    async fn dial_once(
+        &self,
+        discovery: &Arc<DeviceDiscovery>,
+        link: &Link,
+        target: &DialTarget<'_>,
+        resume: obp::Resume,
+        opening: bool,
+    ) -> Result<obp::Connection, String> {
+        let device_id = target.device_id;
+        let (node, ip, port) =
+            discover_entry(opening, || self.discover_target(discovery, link, device_id)).await?;
+        if !Arc::ptr_eq(&lock(&self.discovery), discovery) {
+            return Err("signed_out: the account changed during device discovery".into());
+        }
         let stream = match open_stream(&node, ip, port).await {
             Ok(stream) => stream,
             Err(error) => {
@@ -1040,9 +1150,9 @@ impl Controller {
             }
         };
         let dial = obp::Dial {
-            local_device_id,
+            local_device_id: target.local_device_id,
             target_device_id: device_id,
-            pair_key,
+            pair_key: target.pair_key,
             authority: format!("{ip}:{port}"),
         };
         let result = tokio::time::timeout(obp::CONNECT_TIMEOUT, obp::connect(stream, dial, resume))
@@ -1057,6 +1167,39 @@ impl Controller {
         }
         result
     }
+}
+
+struct DialTarget<'a> {
+    local_device_id: &'a str,
+    device_id: &'a str,
+    pair_key: [u8; 32],
+}
+
+fn fresh_entry(resume: &obp::Resume) -> bool {
+    resume.instance_id.is_none()
+        && resume.last_seq.is_none()
+        && resume
+            .fleet
+            .as_ref()
+            .and_then(|hello| hello.get("cursor"))
+            .and_then(Value::as_object)
+            .is_some_and(|cursor| cursor.is_empty())
+}
+
+/// A new Link route can precede its reverse path or the device's listener.
+/// Only the read-only lookup gets one extra chance, before any handshake.
+async fn discover_entry<T, F>(opening: bool, mut lookup: impl FnMut() -> F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let error = match lookup().await {
+        Err(error) if opening && error.starts_with("mesh_unreachable:") => error,
+        result => return result,
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(1), lookup())
+        .await
+        .unwrap_or(Err(error))
 }
 
 #[derive(Default)]
@@ -1143,41 +1286,80 @@ impl Controller {
     /// `fleetLoad` and the backend version come from each device's
     /// `/obp/mesh/info` (probed at most every 30 s).
     pub(crate) async fn entry_candidates(&self) -> Result<Value, String> {
+        self.rank_devices(false).await
+    }
+
+    /// Opening the app needs both the list and its ranking. A single directory
+    /// read and one final route snapshot keep them in sync while Link joins.
+    pub(crate) async fn opening_devices(&self) -> Result<Value, String> {
+        self.rank_devices(true).await
+    }
+
+    async fn rank_devices(&self, opening: bool) -> Result<Value, String> {
         let discovery = lock(&self.discovery).clone();
         let (own_device_id, _) = self.signed_in().await?;
         let devices = self.directory_rows(&discovery).await?;
-        let Some(link) = self.link() else {
-            return Ok(entry_answer(Vec::new()));
+        let link = self.link();
+        let mut status = match &link {
+            Some(link) if opening => self.listed_routes(link, &own_device_id, &devices).await?,
+            Some(link) => link.refresh().await,
+            None => MeshStatus::new(MeshState::Disabled, None),
         };
-        let status = link.refresh().await;
         if let Some(error) = signed_out_mesh_error(&status) {
             return Err(error);
         }
         let routed = entry_rows(&own_device_id, &devices, &status);
-        let facts: Vec<Option<InfoFacts>> = match link.node() {
-            Some(node) => futures::future::join_all(routed.iter().map(|candidate| {
+        let mut facts = HashMap::new();
+        if let Some(node) = link.as_ref().and_then(|link| link.node()) {
+            let probes = routed.iter().map(|candidate| {
                 tokio::time::timeout(
                     ENTRY_PROBE_BUDGET,
                     discovery.info_facts(&node, &candidate.device_id),
                 )
-            }))
-            .await
-            .into_iter()
-            .map(|result| result.ok().flatten())
-            .collect(),
-            None => vec![None; routed.len()],
-        };
-        let candidates = routed
-            .into_iter()
-            .zip(facts)
-            .map(|(candidate, facts)| match facts {
-                Some(facts) => facts.apply(candidate),
-                None => candidate,
-            })
-            .collect::<Vec<_>>();
+            });
+            for (candidate, result) in routed.iter().zip(futures::future::join_all(probes).await) {
+                if let Ok(Some(info)) = result {
+                    facts.insert(candidate.device_id.as_str(), info);
+                }
+            }
+        }
+        if let Some(link) = link.filter(|_| opening) {
+            // Routes can appear or disappear during the metadata probes.
+            status = link.refresh().await;
+            if let Some(error) = signed_out_mesh_error(&status) {
+                return Err(error);
+            }
+        }
         self.ensure_current(&discovery)?;
-        Ok(entry_answer(rank_entry_candidates(&candidates)))
+        Ok(ranked_devices(
+            &own_device_id,
+            &devices,
+            &status,
+            &facts,
+            opening,
+        ))
     }
+}
+
+fn ranked_devices(
+    own_device_id: &str,
+    devices: &[account::DirectoryDevice],
+    status: &MeshStatus,
+    facts: &HashMap<&str, InfoFacts>,
+    opening: bool,
+) -> Value {
+    let candidates = entry_rows(own_device_id, devices, status)
+        .into_iter()
+        .map(|candidate| match facts.get(candidate.device_id.as_str()) {
+            Some(info) => info.apply(candidate),
+            None => candidate,
+        })
+        .collect::<Vec<_>>();
+    let mut answer = entry_answer(rank_entry_candidates(&candidates));
+    if opening {
+        answer["devices"] = Value::Array(device_rows(own_device_id, devices, status));
+    }
+    answer
 }
 
 /// How long a device's `/obp/mesh/info` facts are reused for the ranking.
@@ -1709,6 +1891,19 @@ impl DeviceLink {
             serde_json::from_str(&args_json)
                 .map_err(|error| format!("invalid command arguments: {error}"))?
         };
+        #[cfg(feature = "jbots")]
+        {
+            // Older or upstream peers may allow screen control. Enforce the product
+            // boundary before dialing, including the Fleet entry's wrapped command.
+            let operation = if command == "fleet_call" {
+                args["request"]["command"].as_str().unwrap_or_default()
+            } else {
+                &command
+            };
+            if operation.starts_with("remote_desktop_") {
+                return Err("unsupported: remote desktop is disabled in JBots".into());
+            }
+        }
         let connection = self.current().await?;
         match connection.call(&command, args).await {
             Ok(value) => Ok(value.to_string()),
@@ -1864,6 +2059,10 @@ fn fresh_events(
 #[cfg(all(test, not(feature = "jbots")))]
 mod github_tests;
 
+// These fixtures use the official account service and Remote Desktop viewer.
+#[cfg(all(test, not(feature = "jbots")))]
+mod session_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1994,6 +2193,34 @@ mod tests {
     }
 
     #[cfg(feature = "jbots")]
+    #[tokio::test]
+    async fn nas_refuses_screen_control_before_dialing_directly_or_via_fleet() {
+        let link = DeviceLink::new(
+            "desk".into(),
+            LinkDialer::Custom(Arc::new(|_| Box::pin(async { Err("dialed".into()) }))),
+            None,
+        );
+        for command in [
+            "remote_desktop_open",
+            "remote_desktop_control",
+            "list_sessions",
+        ] {
+            let fleet = json!({"request": {"target": "desk", "command": command, "args": {}}});
+            for (verb, args) in [(command, json!({})), ("fleet_call", fleet)] {
+                let error = link
+                    .invoke(verb.into(), args.to_string())
+                    .await
+                    .unwrap_err();
+                if command == "list_sessions" {
+                    assert_eq!(error, "dialed");
+                } else {
+                    assert!(error.starts_with("unsupported:"));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "jbots")]
     #[test]
     fn nas_directory_keeps_every_row_but_filters_targets() {
         let devices = serde_json::from_value::<Vec<account::DirectoryDevice>>(json!([
@@ -2017,6 +2244,9 @@ mod tests {
         assert_eq!(rows[4]["runtime"], false);
         assert_eq!(rows.iter().filter(|r| r["selectable"] == true).count(), 1);
         assert_eq!(entry_rows("phone", &devices, &status).len(), 1);
+        let opening = ranked_devices("phone", &devices, &status, &HashMap::new(), true);
+        assert_eq!(opening["devices"], Value::Array(rows));
+        assert_eq!(opening["entryCandidates"], json!(["a"]));
     }
 
     #[cfg(feature = "jbots")]
@@ -2104,6 +2334,7 @@ mod tests {
         assert_eq!(signed_out_mesh_error(&running), None);
     }
 
+    #[cfg(not(feature = "jbots"))]
     #[test]
     fn entry_candidates_rank_routed_runtime_hosts_with_their_info_facts() {
         let devices: Vec<account::DirectoryDevice> = serde_json::from_value(json!([
@@ -2173,6 +2404,146 @@ mod tests {
         );
         assert_eq!(answer["candidates"][1]["fleetLoad"], 4);
         assert_eq!(entry_answer(Vec::new())["entryCandidates"], json!([]));
+    }
+
+    #[test]
+    fn opening_list_and_ranking_use_the_same_latest_routes() {
+        let devices: Vec<account::DirectoryDevice> = serde_json::from_value(json!([
+            {"device_id":"old", "device_kind":"desktop", "online":true,
+             "directory_online":true, "remote_control_allowed":true, "compatible":true},
+            {"device_id":"new", "device_kind":"desktop", "online":true,
+             "directory_online":true, "remote_control_allowed":true, "compatible":true},
+            {"device_id":"other-phone", "device_kind":"desktop", "online":true,
+             "directory_online":true, "remote_control_allowed":true, "compatible":true},
+        ]))
+        .unwrap();
+        let mut status = MeshStatus::new(MeshState::Running, None);
+        status.peers = vec![peer(
+            "old",
+            NodeRole::Device,
+            MeshRoute::RelayedServer,
+            None,
+        )];
+        let initial = ranked_devices("phone", &devices, &status, &HashMap::new(), true);
+        assert_eq!(initial["entryCandidates"], json!(["old"]));
+        assert_eq!(initial["devices"][1]["connectable"], false);
+        // The old host answered the info probe, then went away before the
+        // new host joined. No facts for the newcomer yet (or a legacy host).
+        let facts = HashMap::from([(
+            "old",
+            InfoFacts {
+                at: std::time::Instant::now(),
+                fleet_protocol: Some(1),
+                fleet_load: Some(0),
+                version: Some("1.0".into()),
+            },
+        )]);
+        status.peers = vec![
+            peer("new", NodeRole::Device, MeshRoute::DirectLan, None),
+            peer(
+                "other-phone",
+                NodeRole::Controller,
+                MeshRoute::RelayedServer,
+                None,
+            ),
+        ];
+        let latest = ranked_devices("phone", &devices, &status, &facts, true);
+        assert_eq!(latest["entryCandidates"], json!(["new"]));
+        if cfg!(feature = "jbots") {
+            assert_eq!(latest["devices"].as_array().unwrap().len(), 3);
+            assert_eq!(latest["devices"][2]["selectable"], false);
+        } else {
+            assert_eq!(latest["devices"].as_array().unwrap().len(), 2);
+        }
+        assert_eq!(latest["devices"][0]["connectable"], false);
+        assert_eq!(latest["devices"][1]["connectable"], true);
+        assert!(latest["candidates"][0]["fleetProtocol"].is_null());
+        let refresh = ranked_devices("phone", &devices, &status, &facts, false);
+        assert!(refresh.get("devices").is_none());
+        assert_eq!(refresh["entryCandidates"], latest["entryCandidates"]);
+    }
+
+    #[test]
+    fn only_an_initial_fleet_hello_allows_a_second_lookup() {
+        let mut resume = obp::Resume::default();
+        assert!(
+            !fresh_entry(&resume),
+            "plain connections and file transfers"
+        );
+        resume.fleet = Some(json!({"protocol":1,"cursor":{}}));
+        assert!(fresh_entry(&resume));
+        resume.instance_id = Some("started".into());
+        assert!(!fresh_entry(&resume));
+        resume.instance_id = None;
+        resume.last_seq = Some(0);
+        assert!(!fresh_entry(&resume));
+        resume.last_seq = None;
+        resume.fleet = Some(json!({"protocol":1,"cursor":{"origin":{"seq":1}}}));
+        assert!(!fresh_entry(&resume));
+    }
+
+    #[tokio::test]
+    async fn initial_discovery_retries_only_explicitly_unreachable_lookups() {
+        for (opening, reason) in [
+            (true, "mesh_refused: denied"),
+            (true, "mesh_impostor: wrong device"),
+            (true, "mesh_controller: invalid role"),
+            (true, "mesh_signed_out: expired"),
+            (true, "signed_out: account changed"),
+            (true, "mesh_unavailable: disabled"),
+            (true, "unreachable: adapter error"),
+            (false, "mesh_unreachable: no route"),
+        ] {
+            let mut probes = 0;
+            let result = discover_entry(opening, || {
+                probes += 1;
+                std::future::ready(Err::<(), _>(reason.to_owned()))
+            })
+            .await;
+            assert_eq!(result.unwrap_err(), reason);
+            assert_eq!(probes, 1);
+        }
+        for second in [
+            Ok(42),
+            Err("signed_out: changed"),
+            Err("mesh_unreachable: still down"),
+        ] {
+            let mut probes = 0;
+            let result = discover_entry(true, || {
+                probes += 1;
+                let found = if probes == 1 {
+                    Err("mesh_unreachable: joining")
+                } else {
+                    second
+                };
+                std::future::ready(found.map_err(str::to_owned))
+            })
+            .await;
+            assert_eq!(result, second.map_err(str::to_owned));
+            assert_eq!(probes, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn second_lookup_is_bounded_and_preserves_the_first_failure() {
+        let mut probes = 0;
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            discover_entry(true, || {
+                probes += 1;
+                let stall = probes > 1;
+                async move {
+                    if stall {
+                        std::future::pending::<()>().await;
+                    }
+                    Err::<(), _>("mesh_unreachable: not ready".into())
+                }
+            }),
+        )
+        .await
+        .expect("a stalled probe must not hold up the next host");
+        assert_eq!(probes, 2);
+        assert_eq!(result.unwrap_err(), "mesh_unreachable: not ready");
     }
 
     #[test]
@@ -2442,6 +2813,45 @@ mod tests {
         assert_eq!(lock(&link.resume).instance_id.as_deref(), Some("inst-3"));
         assert_eq!(lock(&link.resume).last_seq, Some(2));
         link.close();
+    }
+
+    #[tokio::test]
+    async fn cancelled_transfer_calls_cannot_consume_the_next_reply() {
+        use crate::obp::tests::{dial_with, scripted_device, ScriptedSession};
+
+        let key = [11u8; 32];
+        let device = scripted_device(
+            key,
+            "phone-1",
+            "desk-1",
+            vec![ScriptedSession {
+                instance_id: "transfer-test".into(),
+                last_seq: 0,
+                events: vec![],
+                close_after_events: false,
+            }],
+        )
+        .await;
+        let connection = dial_with(device.addr, key, Default::default())
+            .await
+            .unwrap();
+        // Poll once to put each call onto the real OBP queue, then release its
+        // receiver before yielding to the loopback WebSocket's reader.
+        for offset in 0..16 {
+            let call = connection.call("echo", json!({"transferId": "old", "offset": offset}));
+            tokio::pin!(call);
+            assert!(futures::poll!(call).is_pending());
+        }
+        let fresh = json!({"transferId": "fresh", "offset": 0});
+        let reply = tokio::time::timeout(
+            Duration::from_secs(3),
+            connection.call("echo", fresh.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reply, fresh);
+        connection.close();
     }
 
     #[tokio::test]

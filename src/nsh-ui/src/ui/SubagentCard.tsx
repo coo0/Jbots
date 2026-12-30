@@ -41,6 +41,7 @@ import {
   resolveAcpSubagent,
   resolveSubagentName,
   resolveSubagentPhaseOffset,
+  subagentArguments,
 } from "../subagentIdentity";
 import {
   childSubagentRuntimeState,
@@ -63,7 +64,7 @@ import {
   uiFontWeight,
 } from "../theme";
 import { detailedToolCall, loadToolDetail } from "../toolDetailStore";
-import { normalizeToolName, toolInputRecord } from "../toolPresentation";
+import { normalizeToolName } from "../toolPresentation";
 import { stateBorderColor, stateColor } from "./fleet";
 import { Icon } from "./icons";
 import { ProductBrandIcon } from "./ProductBrandIcon";
@@ -71,6 +72,7 @@ import {
   GlintFlowText,
   MOTION_DURATION,
   MOTION_LINEAR,
+  staggerDelay,
   isHeadlessMotionSync,
   liveBlockEnterMotion,
   motionReduced,
@@ -127,7 +129,7 @@ interface ResolvedSubagentCardModel {
   model: string;
   prompt: string;
   hoverPrompt: string;
-  state: SubagentCharacterState;
+  state: SubagentCharacterState | null;
   durationMs: number | undefined;
   hasInlineDetails: boolean;
 }
@@ -139,17 +141,10 @@ function resolveSubagentCardModel(
   live: boolean,
   turnId?: string,
 ): ResolvedSubagentCardModel {
-  const rawInput = toolInputRecord(call.input);
+  const { input, agentId, normalized, isFollowup } = subagentArguments(call);
   const result = asRecord(call.result);
   const toolCallId = call.id?.trim() || "";
-  const normalized = normalizeToolName(call.name);
-  const isFollowup = normalized === "agentsendinput";
   const isBackgroundCall = normalized === "agentspawn" || normalized === "agentfork" || isFollowup;
-  // Codex keeps the MCP envelope in both live calls and saved turns.
-  const input = isBackgroundCall && rawInput.arguments
-    ? { ...rawInput, ...toolInputRecord(rawInput.arguments) }
-    : rawInput;
-  const agentId = firstString(input, ["agent_id", "agentId"]) || firstString(result, ["agent_id", "agentId"]);
   const followupAgentId = isFollowup ? agentId : "";
 
   const inputType = firstString(input, ["agent_type", "agentType", "subagent_type", "subagentType"]);
@@ -172,31 +167,40 @@ function resolveSubagentCardModel(
   ) ?? (!directSessionId && externalId ? lineageEntryForSubagent(parentSessionKey, externalId) : null);
   const linkedSessionId = liveLink?.childSessionId || lineage?.sessionId || directSessionId || "";
 
-  const fallbackAlias =
-    agentId ||
-    toolCallId ||
-    call.detail ||
-    call.name;
-  const identitySeed = linkedSessionId || fallbackAlias;
+  // The launch call id is already present on the egg and survives history reload.
+  // Child links, streaming aliases and display labels may arrive much later.
+  // A follow-up awaiting its target (or an older page) must not invent a new character.
+  const identitySeed = isFollowup
+    ? call.subagentLaunchId ?? ""
+    : toolCallId || directSessionId || agentId || call.name;
   const avatarId = resolveSubagentAvatarId(identitySeed);
   const acp = resolveAcpSubagent(inputType, liveLink?.agentType, lineage?.subagentType, lineage?.agentType);
   const name = acp
     ? acp.name || acpClientLabelOnDevice(acp.clientId, deviceId)
-    : liveLink?.focusedReviewDisplayLabel?.trim() || resolveSubagentName(identitySeed);
+    : resolveSubagentName(identitySeed);
   const inputPrompt = typeof input.prompt === "string" ? input.prompt : "";
   const description = firstString(input, ["description"]);
   const prompt = inputPrompt.trim() || description;
+  const isReviewWorker =
+    normalized === "launchreviewagent" ||
+    ((normalized === "task" || normalized === "agentspawn" || normalized === "agentfork") &&
+      (inputType.startsWith("Review") ||
+        (lineage?.subagentType ?? "").startsWith("Review") ||
+        (liveLink?.agentType ?? "").startsWith("Review")));
   const role = acp
     ? (description || prompt || "ACP").split("\n", 1)[0].trim()
-    : lineage?.subagentType?.trim() ||
-      lineage?.agentType?.trim() ||
-      liveLink?.agentType?.trim() ||
-      inputType ||
-      (normalized === "agentfork" ? "Fork" : "") ||
-      description ||
-      (isFollowup ? prompt : "") ||
-      call.detail?.trim() ||
-      tr("subagent.unknownAgent");
+    : isReviewWorker
+      ? liveLink?.focusedReviewDisplayLabel?.trim() || tr("subagent.unknownAgent")
+      : liveLink?.focusedReviewDisplayLabel?.trim() ||
+        lineage?.subagentType?.trim() ||
+        lineage?.agentType?.trim() ||
+        liveLink?.agentType?.trim() ||
+        inputType ||
+        (normalized === "agentfork" ? "Fork" : "") ||
+        description ||
+        (isFollowup ? prompt : "") ||
+        call.detail?.trim() ||
+        tr("subagent.unknownAgent");
 
   const model =
     call.subagentModelDisplayName?.trim() ||
@@ -209,7 +213,7 @@ function resolveSubagentCardModel(
   const toolState = persistedToolState(call);
   const childRuntime = childSubagentRuntimeState(linkedSessionId, deviceId);
 
-  let state: SubagentCharacterState;
+  let state: SubagentCharacterState | null;
   if (
     call.streamingParams ||
     rawStatus === "preparing" ||
@@ -228,14 +232,17 @@ function resolveSubagentCardModel(
     state = childRuntime.status;
   } else if (lineage?.needsUserAttention) {
     state = "waiting";
-  } else if (lineage?.unreadCompletion === "error" || lineage?.unreadCompletion === "interrupted") {
-    state = "failed";
   } else if (lineage?.activeTurnId) {
     state = "running";
-  } else if (lineage?.status === "completed") {
+  } else if (lineage?.unreadCompletion === "error") {
+    state = "failed";
+  } else if (lineage?.unreadCompletion === "interrupted") {
+    state = "cancelled";
+  } else if (lineage?.unreadCompletion === "completed" || lineage?.status === "completed") {
     state = "completed";
   } else if (isBackgroundCall && toolState === "completed" && result?.status === "started") {
-    state = live ? "running" : "completed";
+    // A live receipt precedes the child link. A saved receipt cannot prove completion.
+    state = live ? "running" : null;
   } else if (toolState === "running") {
     state = "running";
   } else {
@@ -274,8 +281,10 @@ function resolveSubagentCardModel(
   };
 }
 
-function statusLabelOf(state: SubagentCharacterState, durationMs: number | undefined): string {
+function statusLabelOf(state: SubagentCharacterState | null, durationMs: number | undefined): string {
   switch (state) {
+    case null:
+      return tr("common.unknown");
     case "incubating":
       return tr("subagent.status.incubating");
     case "running":
@@ -361,7 +370,7 @@ function SubagentCardItem(props: {
   const phaseOffset = resolveSubagentPhaseOffset(initialSeed, props.index);
   const enterMotion =
     props.live && !isHeadlessMotionSync()
-      ? liveBlockEnterMotion({ travel: 6, duration: 240, delay: Math.min(props.index, 6) * 45 })
+      ? liveBlockEnterMotion({ travel: 6, duration: 240, delay: staggerDelay(props.index) })
       : null;
 
   const isRunningGlint = computed(() => {
@@ -456,6 +465,7 @@ function SubagentCardItem(props: {
       style={[cardStyle(), enterMotion?.style]}
     >
       <View
+        testID={model().acp || !model().identitySeed ? undefined : `subagent-avatar-${model().avatarId}`}
         style={{
           width: 40,
           height: 40,
@@ -466,17 +476,19 @@ function SubagentCardItem(props: {
         }}
       >
         <If when={model().acp} else={
-          <SubagentCharacterCanvas
-            id={() => model().avatarId}
-            size={40}
-            state={() => model().state}
-            phaseOffset={phaseOffset}
-            hovered={hovered}
-            pressed={pressed}
-            nodSeq={nodSeq}
-            suppressMotion={suppressCharMotion}
-            overflowPad={6}
-          />
+          <If when={model().identitySeed} else={<Icon name="message-circle" size={22} testID="subagent-followup" />}>
+            <SubagentCharacterCanvas
+              id={() => model().avatarId}
+              size={40}
+              state={() => model().state ?? "cancelled"}
+              phaseOffset={phaseOffset}
+              hovered={hovered}
+              pressed={pressed}
+              nodSeq={nodSeq}
+              suppressMotion={suppressCharMotion}
+              overflowPad={6}
+            />
+          </If>
         }>
           {acp => <AcpSubagentIcon productId={acp().productId} />}
         </If>
@@ -706,7 +718,11 @@ function SubagentDetailDrawer(props: {
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flex: 1, minWidth: 0 }}>
-          <If when={props.model().acp} else={<CharacterArt id={props.model().avatarId} size={22} />}>
+          <If when={props.model().acp} else={
+            <If when={props.model().identitySeed} else={<Icon name="message-circle" size={15} />}>
+              <CharacterArt id={props.model().avatarId} size={22} />
+            </If>
+          }>
             {acp => <AcpSubagentIcon productId={acp().productId} detail />}
           </If>
           <Text

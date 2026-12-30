@@ -30,8 +30,8 @@ use sha2::{Digest, Sha256};
 
 use super::{arg_or_default, DispatchFuture};
 use crate::api::update_api::{
-    self, DownloadCancellation, InstallPendingUpdateRequest, PendingUpdateRecord, CANCEL_DOWNLOAD,
-    PROGRESS_EVENT, UPDATE,
+    self, DownloadCancellation, InstallPendingUpdateRequest, PendingUpdateRecord, PROGRESS_EVENT,
+    UPDATE,
 };
 use crate::host::NativeHost;
 
@@ -45,6 +45,7 @@ fn package_kind() -> Result<&'static str, String> {
     }
     Ok(match std::env::consts::OS {
         "windows" => "nsh-zip",
+        "linux" if cfg!(target_env = "ohos") => "hap",
         "linux" if jbots_build() => "jbots-appimage",
         "linux" => "nsh-tar",
         _ => "nsh-app",
@@ -54,7 +55,11 @@ fn package_kind() -> Result<&'static str, String> {
 fn in_place_update_supported() -> bool {
     !jbots_build()
         && is_upstream_product()
-        && cfg!(any(target_os = "macos", windows, target_os = "linux"))
+        && cfg!(any(
+            target_os = "macos",
+            windows,
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))
 }
 
 pub(crate) fn start_automatic_updates(host: &Arc<NativeHost>) {
@@ -142,6 +147,7 @@ const NO_RELEASE_KEY: &str = "In-app updates are not available in this build: it
 fn platform_key() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
+        "linux" if cfg!(target_env = "ohos") => "harmonyos",
         other => other,
     };
     format!("{os}-{}-nsh", std::env::consts::ARCH)
@@ -549,7 +555,9 @@ fn jbots_status() -> std::sync::MutexGuard<'static, JbotsStatus> {
 }
 
 fn jbots_install_supported(host: &NativeHost) -> bool {
-    crate::update_maintenance::jbots::supported() && host.shell().offers(update_shell_operation())
+    !cfg!(target_env = "ohos")
+        && crate::update_maintenance::jbots::supported()
+        && host.shell().offers(update_shell_operation())
 }
 
 fn jbots_display_report(mut report: JBotsUpdateReport, supported: bool) -> JBotsUpdateReport {
@@ -901,8 +909,9 @@ async fn download(
         version,
         jbots: false,
     };
+    let cancellation = DownloadCancellation::start()?;
     activity.report(DownloadPhase::Downloading, 0, None);
-    let result = stage_download(&activity, platform, dir, pubkey, kind).await;
+    let result = stage_download(&activity, platform, dir, pubkey, kind, cancellation).await;
     let version = activity.version.clone();
     drop(activity);
     match &result {
@@ -929,13 +938,8 @@ async fn stage_download(
     dir: PathBuf,
     pubkey: &str,
     kind: &'static str,
+    (cancellation, cancel_rx): (DownloadCancellation, tokio::sync::oneshot::Receiver<()>),
 ) -> Result<update_api::PendingUpdateResponse, String> {
-    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-    *CANCEL_DOWNLOAD
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| "Download cancellation state is unavailable".to_string())? = Some(cancel_tx);
-    let cancellation = DownloadCancellation;
     let transfer_dir = dir.clone();
     let transfer = async {
         use futures::StreamExt;
@@ -1024,11 +1028,14 @@ async fn stage_download(
         Ok::<_, String>((temp_file, sha256))
     };
     let (temp_file, sha256) = tokio::select! {
-        result = transfer => result?,
+        biased;
         _ = cancel_rx => return Err("Update download canceled".into()),
+        result = transfer => result?,
     };
     // Finalization cannot be canceled midway through committing pending.json.
-    drop(cancellation);
+    cancellation
+        .finish()
+        .map_err(|_| "Update download canceled")?;
     let record = PendingUpdateRecord {
         version: activity.version.clone(),
         platform: update_api::platform(),
@@ -1264,18 +1271,18 @@ async fn jbots_native_transfer(
     let host = activity.host;
     // Reuse package bytes, never authorization. Installation always uses a fresh
     // dual-catalog offer and verifies the cached file against its exact asset.
-    let mut offer = if install {
-        jbots_updates::native_offer(url, || {}).await
-    } else {
-        let (sender, cancelled) = tokio::sync::oneshot::channel();
-        *CANCEL_DOWNLOAD.get_or_init(Default::default).lock().map_err(|_| "busy")? = Some(sender);
-        let _cancellation = DownloadCancellation;
+    let mut cancellation = (!install).then(DownloadCancellation::start).transpose()?;
+    let mut offer = if let Some((_, cancel_rx)) = &mut cancellation {
         activity.report(DownloadPhase::Downloading, 0, None);
         tokio::select! {
+            biased;
+            _ = cancel_rx => Err("cancelled"),
             result = jbots_updates::native_offer(url, || activity.report(DownloadPhase::Retrying, 0, None)) => result,
-            _ = cancelled => Err("cancelled"),
         }
-    }.map_err(|code| if code == "manual" { "changed" } else { code })?;
+    } else {
+        jbots_updates::native_offer(url, || {}).await
+    }
+    .map_err(|code| if code == "manual" { "changed" } else { code })?;
     let version = activity.version.as_str();
     if offer.report.version.as_deref() != Some(version) {
         return Err("changed");
@@ -1308,12 +1315,23 @@ async fn jbots_native_transfer(
     if !jbots_install_supported(host) {
         return Err("manual");
     }
-    let pending = if !install {
+    // Keep UPDATE held until the blocking cache reader has actually stopped.
+    let pending = if let Some(cancellation) = cancellation {
         let response = if let Ok(Some(entry)) = cached {
+            let (guard, _) = cancellation;
+            guard.finish()?;
             entry?.1
         } else {
             activity.report(DownloadPhase::Downloading, 0, None);
-            let result = stage_download(activity, asset, dir, &jbots_package_key()?, kind).await;
+            let result = stage_download(
+                activity,
+                asset,
+                dir,
+                &jbots_package_key()?,
+                kind,
+                cancellation,
+            )
+            .await;
             result.map_err(|error| match error.as_str() {
                 "Update download canceled" => "cancelled",
                 "network" => "network",
@@ -1371,12 +1389,7 @@ async fn jbots_transfer(
     }
     // Historical signed manual offers never authorize an installation.
     let mut package = {
-        let (sender, cancelled) = tokio::sync::oneshot::channel();
-        *CANCEL_DOWNLOAD
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|_| "busy")? = Some(sender);
-        let _cancellation = DownloadCancellation;
+        let (cancellation, cancel_rx) = DownloadCancellation::start()?;
         activity.report(DownloadPhase::Downloading, 0, None);
         let progress = |downloaded, total| {
             let phase = if downloaded == total {
@@ -1387,8 +1400,9 @@ async fn jbots_transfer(
             activity.report(phase, downloaded, Some(total));
         };
         tokio::select! {
-            result = jbots_updates::prepare(url, false, progress) => result,
-            _ = cancelled => Err("cancelled"),
+            biased;
+            _ = cancel_rx => Err("cancelled"),
+            result = jbots_updates::prepare(url, false, progress, || cancellation.finish()) => result,
         }?
     };
     if package.interactive {
@@ -1886,6 +1900,24 @@ mod tests {
             offer.status = status;
             assert!(!jbots_confirmation(Some(&offer), url, true));
         }
+    }
+
+    #[tokio::test]
+    async fn jbots_cancel_before_finalization_wins_even_without_polling() {
+        use crate::backend_protocol::ffi::SHELL_COMMAND;
+        let _operation = UPDATE.get_or_init(Default::default).lock().await;
+        let cancel = || {
+            SHELL_COMMAND.scope(
+                "cancel_app_update_download".into(),
+                update_api::cancel_app_update_download(Default::default()),
+            )
+        };
+        let (download, _receiver) = DownloadCancellation::start().unwrap();
+        cancel().await.unwrap();
+        assert_eq!(download.finish(), Err("cancelled"));
+        let (download, _receiver) = DownloadCancellation::start().unwrap();
+        download.finish().unwrap();
+        assert!(cancel().await.is_err());
     }
 
     #[tokio::test]

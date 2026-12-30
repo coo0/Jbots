@@ -473,6 +473,8 @@ pub struct UpdateWorkspaceInfoRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct TestAIConfigConnectionRequest {
+    #[serde(default, rename = "imageOnly")]
+    pub image_only: bool,
     pub config: openbitfun_core::service::config::types::AIModelConfig,
 }
 
@@ -1109,13 +1111,17 @@ pub async fn test_ai_config_connection(
     let model_id = request.config.id.clone();
     state
         .config_service
-        .run_model_connection_test(&model_id, probe_model_connection(&state, request.config))
+        .run_model_connection_test(
+            &model_id,
+            probe_model_connection(&state, request.config, request.image_only),
+        )
         .await
 }
 
 async fn probe_model_connection(
     state: &State<'_, AppState>,
     config: openbitfun_core::service::config::types::AIModelConfig,
+    image_only: bool,
 ) -> Result<openbitfun_core::util::types::ConnectionTestResult, String> {
     let model_name = config.model_name.clone();
     if let Some(result) = openbitfun_core::agentic::execution::round_model_routing::configuration::test_configured_router_connection(&config)
@@ -1142,7 +1148,10 @@ async fn probe_model_connection(
             e
         })?;
 
-    match ai_client.test_model_connection(supports_image_input).await {
+    match ai_client
+        .test_model_connection_stage(supports_image_input, image_only)
+        .await
+    {
         Ok(result) => {
             info!(
                 "AI config connection test completed: model={}, success={}, response_time={}ms",
@@ -3054,7 +3063,7 @@ fn stage_pet_archive(archive_base64: &str, name: Option<&str>) -> Result<PathBuf
         .filter(|name| name.to_ascii_lowercase().ends_with(".zip"))
         .unwrap_or("pet.zip")
         .to_string();
-    let dir = std::env::temp_dir()
+    let dir = tempfile::env::temp_dir()
         .join("openbitfun-pet-import")
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to stage pet archive: {}", e))?;
@@ -3590,7 +3599,22 @@ pub(crate) fn reveal_local_path_in_explorer(
         return Err(format!("Path does not exist: {display_path}"));
     }
     let is_directory = path.is_dir();
+    #[cfg(not(target_env = "ohos"))]
     let path_str = path.to_string_lossy().to_string();
+
+    #[cfg(target_env = "ohos")]
+    {
+        // A folder view Want opens the containing directory. Do not launch
+        // the document's default application when the user asks to reveal it.
+        let folder = if is_directory {
+            path
+        } else {
+            path.parent().ok_or("Failed to get parent directory")?
+        };
+        openbitfun_services_core::system::LocalSystemProvider::new()
+            .open_file(&folder.to_string_lossy(), None)
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -3628,7 +3652,7 @@ pub(crate) fn reveal_local_path_in_explorer(
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         if is_directory {
             openbitfun_core::util::process_manager::create_command("xdg-open")

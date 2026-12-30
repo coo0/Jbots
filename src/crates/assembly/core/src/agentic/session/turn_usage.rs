@@ -29,7 +29,9 @@ pub(super) async fn load_turn_token_usage(
             session_id: Some(session_id.to_string()),
             time_range: TimeRange::Custom {
                 start,
-                end: chrono::Utc::now(),
+                // Pad the exclusive upper bound so sub-millisecond requests or
+                // tiny clock jitter never drop the final turn record.
+                end: chrono::Utc::now() + chrono::Duration::seconds(1),
             },
             time_zone: None,
             limit: None,

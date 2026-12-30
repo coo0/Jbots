@@ -26,14 +26,14 @@ MCP 安全子集，以及 Codex Subagent、MCP 安全子集；三种生态使用
 OpenCode package plugin 已有共享 Bun Host 执行切片，当前接口与限制见
 [Plugin Host 当前实现](plugin-runtime-design.md#7-当前实现)，不能与单文件 Tool 或只读目录合并计算支持范围。
 完整 Codex/Claude Code 运行时适配和外部 Subagent 续接仍属于后续阶段；Claude Code Agent 定义可按同一静态安全子集进入主选择器，
-Codex role 仍仅作为 Subagent，不能因来源被识别就宣称宿主运行时兼容。OpenCode、Claude Code 与 Codex 的本地 Hook 脱敏目录
-已作为独立只读切片接入；在此之上，Claude Code 与 Codex 的同步 command 子集可经精确命令审阅复制为 OpenBitFun 管理的
-原生 Hook 层，仍由唯一 `AgentHookEngine` 执行。此只读目录中的 OpenCode handler、非 command/异步 handler 和未审阅声明
-不进入执行注册表；显式配置的 package plugin Hook 使用独立的 Plugin Host 执行契约。
-独立的 MCP C0a 快照导入复用上述来源与现有 MCP 配置 owner：Desktop 和根 CLI 可预览 OpenCode、Claude Code、
+Codex role 仍仅作为 Subagent，不能因来源被识别就宣称宿主运行时兼容。OpenCode、Claude Code、Codex、DeepSeek Harness 与 Pi
+五个生态的本地 Hook 脱敏目录已作为独立只读切片接入；在此之上，Claude Code 与 Codex 的同步 command 子集可经精确命令审阅复制为
+OpenBitFun 管理的原生 Hook 层，仍由唯一 `AgentHookEngine` 执行。此只读目录中的 OpenCode/DeepSeek Harness/Pi handler、
+非 command/异步 handler 和未审阅声明不进入执行注册表；显式配置的 package plugin Hook 使用独立的 Plugin Host 执行契约。
+独立的 MCP C0a 快照导入复用上述来源与现有 MCP 配置 owner：Desktop、CLI Peer 与根 CLI 可预览 OpenCode、Claude Code、
 Codex 与 DeepSeek Harness 中受支持的安全声明，并在用户显式确认后原子写入 disabled 原生条目。静态 env/header
-值随私有投影复制，来源信息保存在原生配置中；GUI 可批量导入并撤销本机副本。动态凭据引用解析和 Peer/Remote
-写入仍不支持；这不改变外部 MCP 持续兼容来源的运行路径。
+值随私有投影复制，来源信息保存在原生配置中；NSH UI（含桌面端与浏览器控制端经 OBP/Fleet 操作 Desktop Peer 与 CLI Peer）
+可批量导入并撤销目标主机副本。动态凭据引用解析和 SSH 远程工作区写入仍不支持；这不改变外部 MCP 持续兼容来源的运行路径。
 
 ## 当前支持声明与状态口径（2026-09-13）
 
@@ -44,14 +44,16 @@ Codex 与 DeepSeek Harness 中受支持的安全声明，并在用户显式确�
 
 | 内容与生态 | 此页发现范围 | 原生副本导入 | 使用与限制 |
 |---|---|---|---|
-| Session：Codex、Zcode、Claude Code、OpenCode、Pi、DeepSeek Harness、Cursor | 本地 Desktop 按工作区自动发现已保存会话 | 打开来源时刷新只读历史，首次发送创建独立原生分支；可移除和重新添加来源 | 各 adapter 读取原生存储；Remote workspace、Peer、IM 和 Detached Dispatch 的来源续聊入口未提供 |
-| Skill：Claude Code、Codex、OpenCode、Pi、DSH | 已接入各自受支持目录/文件子集；不代表完整包或动态配置解析 | 本地 Desktop 可复制受支持格式；按主机导入版本保留旧格式路径 | 未导入外部 Skill 不进入原生运行目录；导入后由 Skill owner 选择 |
-| MCP：Claude Code、Codex、OpenCode、DSH | 已接入安全声明子集；Pi 没有 provider | 本地 Desktop、根 CLI 可规划并复制；副本默认禁用 | 原生连接状态由 MCP owner 确认；前三类另有持续兼容路径，DSH 发现不意味着 DSH 持续运行兼容 |
-| Hook：五种生态 | 静态来源和事件声明 | 仅 Claude Code/Codex 的受支持同步 command，经审阅导入 | 目录本身不执行；原生 Hook 仍受开关控制；Pi/DSH/OpenCode 目录只读 |
+| Session：Codex、Zcode、Claude Code、OpenCode、Pi、DeepSeek Harness、Cursor | 本机 Desktop 与 Fleet/Peer（Desktop Peer、CLI Peer）按工作区自动发现已保存会话 | 打开来源时刷新只读历史，首次发送创建独立原生分支；可移除和重新添加来源（本机与 Peer 均已支持） | 各 adapter 读取目标主机原生存储；SSH Remote workspace、IM、Detached Dispatch 与旧主机的来源续聊/恢复入口未提供 |
+| Skill：Claude Code、Codex、OpenCode、Pi、DSH、Cursor | 已接入 6 个外部生态各自受支持目录/文件子集（另有共享 `.agents` 根）；不代表完整包或动态配置解析 | 后端仍保留受审阅副本导入（`importOperationsVersion: 3`，支持 `add_skill` 与 provenance，SSH Remote 返回 `0`）；NSH UI 外部导入页已改为直接启停开关（`directSkillManagementVersion: 1`） | 静态发现的外部 Skill 直接进入运行时、对话候选与模式技能列表，由用户/工作区禁用开关（`set_global_skill_disabled`）控制，支持本机及 Fleet/Peer 转发；SSH Remote workspace 不支持直接管理与副本导入 |
+| MCP：Claude Code、Codex、OpenCode、DSH | 已接入安全声明子集；Pi 没有 provider | 本机 Desktop、Desktop Peer、CLI Peer（`Proxied, HANDLED`）与根 CLI 可规划并复制；副本默认禁用 | 原生连接状态由 MCP owner 确认；前三类另有持续兼容路径，DSH 发现不意味着 DSH 持续运行兼容；SSH Remote workspace 不支持写入 |
+| Hook：OpenCode、Claude Code、Codex、DSH、Pi（五种生态） | 静态来源和事件声明 | 仅 Claude Code/Codex 的受支持同步 command，经审阅导入（本机及 Desktop/CLI Peer 均已支持） | 目录本身不执行；原生 Hook 仍受开关控制；Pi/DSH/OpenCode 目录只读；SSH Remote workspace 不支持 |
+| Instructions / Rules：OpenCode、Claude Code、Codex、DSH、Pi 等（非 Cursor） | 此页已接入只读发现目录（`get_instruction_source_catalog`，支持本机及 Fleet/Peer 转发） | 此页暂无副本导入 | 由既有 Instructions owner 按规则加载；SSH Remote workspace 不支持目录查询 |
 | Command：Claude Code、OpenCode | 受支持声明 | 此页暂无副本导入 | 既有命令兼容功能负责展开、权限与冲突 |
 | Tool：OpenCode | standalone 工具声明 | 此页暂无副本导入 | 受支持单文件 JS 由现有 Tool owner 启用、审批与执行；不代表 TS/依赖型工具全部可用 |
 | Agent/Subagent：Claude Code、Codex、OpenCode | 安全声明子集 | 此页暂无副本导入 | 既有 Agent owner 管理启用、冲突与模型绑定；Codex role 不等于完整外部运行时 |
-| 账户、完整设置、记忆、插件、宠物 | 此页尚未接入对应类别的内容发现 | 此页暂无副本导入 | 不能据此推断其他入口完全不支持；例如 instructions 加载、账户登录与显式 package plugin 已有独立实现 |
+| 宠物：Codex（自定义与内置应用包） | 本机 Desktop 可发现自定义与内置 Codex 宠物（`list_agent_companion_pets` 含 `include_external` / `builtinImportVersion: 1`） | 本机 Desktop 可经指纹审阅复制导入原生宠物包（`import_agent_companion_pet_package`） | 仅限本机原生 Desktop（`ControllerLocal`）；Peer、Browser 控制端与 SSH Remote workspace 明确不支持 |
+| 账户、完整设置、记忆、插件 | 此页尚未接入对应类别的内容发现 | 此页暂无副本导入 | 不能据此推断其他入口完全不支持；例如账户登录与显式 package plugin 已有独立实现 |
 
 四类事实独立保存于现有 owner，页面只做展示投影，不引入另一套运行状态机：
 
@@ -64,11 +66,14 @@ Codex 与 DeepSeek Harness 中受支持的安全声明，并在用户显式确�
 
 条目使用一个主状态、一句原因和已有操作。Command/Tool/Subagent 的使用状态与“不支持副本导入”同时说明；
 MCP 副本的连接状态不借用外部来源 activation，页面明确“尚未确认”，由原生 MCP 管理页提供实际连接事实。
-本地 Desktop 导入能力不外推至 Server/Web、Peer、远程工作区；不支持写入时显示当前环境限制，仍可查看宿主返回的目录。
-远程控制与 Detached Dispatch 不因共享此展示代码而获得导入能力；任何新目标写入能力仍需独立协商和验证。
+Desktop Peer 与 CLI Peer 已通过 OBP/Fleet 转发支持 MCP 审阅导入与撤销、Hook 目录/审阅导入、Skill 直接启停与已移除会话恢复
+（NSH 桌面端与浏览器控制端均可按选定 Fleet 设备调用；Codex 宠物仍限定为本机原生 Desktop `ControllerLocal`）。
+SSH 远程工作区仍不支持写入（前端不传远端 `workspaceId`，仅回退读取主机用户级目录），通用 Server `/ws`、IM 与 Detached Dispatch
+亦不因共享展示代码而获得导入能力；任何新目标写入能力仍需独立协商和验证。
 
-状态投影与交互回归见原生桌面界面的 `src/nsh-ui/test/external-import.test.tsx`（`cd src/nsh-ui && nsh test .`）。
-其中远程工作区和 Peer 为前端能力门禁模拟，不是 SSH、IM、Peer 或 Detached Dispatch 端到端证据。
+状态投影与交互回归见共享 NSH UI 的 `src/nsh-ui/test/external-import.test.tsx`（`cd src/nsh-ui && nsh test .`）。
+该测试集通过夹具覆盖了浏览器/NSH 控制端对 Fleet/Peer 设备的 MCP/Skill/Hook/Runtime 读写路由，以及远程工作区下回退加载主机用户级目录的行为，
+但仍属前端夹具测试，不是真实 SSH、IM、Peer 主机或 Detached Dispatch 的实机端到端证据。
 
 ### Claude Code 会话来源
 
@@ -128,7 +133,7 @@ Desktop 基线为本机 3.17.8 的真实保存会话：读取 `User/globalStorag
 仅有 `.txt` 的旧纯文本记录报告格式不支持，不猜测其中的工具边界。
 不从项目目录 slug 反推工作区路径；无明确本地路径、远程 URI 或多工作区元数据无法匹配时给出诊断。
 复用同一开关、工作区来源筛选、不可变缓存和原生分叉流程；旧主机先经只读操作验证来源支持。
-工具参数只在现有 Web UI 卡片边界投影，原始持久化数据不改写，历史不会启动 Cursor 或执行来源工具。
+工具参数只在现有 NSH UI 卡片边界投影，原始持久化数据不改写，历史不会启动 Cursor 或执行来源工具。
 
 验证包含真实 CLI 两轮会话及生产 reader/缓存/原生分支持久化回读，以及 Desktop 格式和 WAL 的合成用例。
 Windows 本机实机验证覆盖 Cursor Desktop 3.17.8 的两轮、八次工具调用会话，在 OpenBitFun 中完成
@@ -178,7 +183,7 @@ Zcode 会话读取不意味着其 ACP 运行时、设置、Skill、MCP 或 Hook 
 开关变更按设备、激活版本和工作区记录处理进度，成功后不重复消费；失败或取消仍可重试。旧主机缺少完成确认时报告刷新失败，不把旧目录误判为本次扫描结果。
 会话元数据分页通过可选 `query` 声明工作区 ID、创建/最近活动排序、来源及已观察到的活动时间，
 主机完成归属筛选、父子分组和来源筛选后返回分页与精确计数，并以 `catalogQuery` 回显已应用条件。
-Web UI 默认仅读取可见页，展开时续读，复用启动首屏；相同时间的边界条目一起返回，保留客户端的本地化排序。
+NSH UI 默认仅读取可见页，展开时续读，复用启动首屏；相同时间的边界条目一起返回，保留客户端的本地化排序。
 每轮查询固定所有已观察到的活动时间，包括仍与本地元数据相同的时间，避免主机后续完成记录改变选页结果。
 本轮新加载条目不触发重复查询；主机目录修订变化时，重新固定这些条目的已观察时间，再从首段续建分页视图。
 名称/状态排序、未读/关注及其他组合筛选继续使用完整目录投影。没有查询回显的旧主机、无法确定工作区 ID 的
@@ -192,15 +197,16 @@ Web UI 默认仅读取可见页，展开时续读，复用启动首屏；相同�
 自定义名称和缓存；恢复操作幂等，迟到的重试不会撤销之后的归档。旧重复项恢复为隐藏别名。
 源会话与续聊分支的归档、移除及删除互不级联；源应用的归档状态不覆盖 OpenBitFun 的本地选择。
 分支中打开已移除的来源会显示原因并提供重新添加；无法读取来源不会冒充删除或清空历史。
-重新添加不读取来源正文，仍仅在打开来源会话时刷新。Peer 页面明确禁用来源恢复，CLI Peer 和
-旧主机返回不支持状态；SSH 工作区在解析本地存储前拒绝恢复请求。
+重新添加不读取来源正文，仍仅在打开来源会话时刷新。Desktop Peer 与 CLI Peer 已通过 Fleet 转发支持已移除来源列表与恢复
+（`list_removed_external_sessions` / `restore_removed_external_session` 均为 `Proxied, HANDLED`），仅缺少对应命令的旧主机
+返回不支持状态；SSH 工作区在解析本地存储前拒绝恢复请求。
 自动发现创建跟随来源的只读视图。首次打开重新验证来源身份、工作区和存储归属，在
 `.external-history/<view-id>/<content-version>.json` 原子保存不可变缓存，再发布索引指针；
 不创建原生 Session。内容版本是 adapter 版本与标准化轮次的摘要，独立于解析器的 `sourceRevision`。
 轮次 ID 带内容版本，已有分页和分叉请求据此读取实际看过的版本；旧缓存保留以支持迟到客户端。
 来源追加、回退或重写生成新版本。缓存缺失时来源失败明确报错；已有缓存则保留并标记来源不可用，
 不发布空历史、不删除条目。元数据及工作区正文搜索不读取来源正文；正文搜索排除跟随视图并返回说明。
-Web UI 每次打开来源会话时读取一次来源；停留、输入、窗口恢复可见及查看原生分支都不触发刷新。
+NSH UI 每次打开来源会话时读取一次来源；停留、输入、窗口恢复可见及查看原生分支都不触发刷新。
 正文版本相同时复用已经校验的快照，刷新结果直接交给本次读取；索引条目未变化时不写盘或通知目录变更。
 主机按存储目录、会话 ID 和内容版本共享不可变正文、轮次目录与定位索引，内存保留按估算驻留字节限制为 64 MiB，
 最多 128 个版本。命中后的尾部、单轮和窗口读取只复制请求轮次，不重读或重建整个快照；同版本并发冷读合并。
@@ -245,10 +251,11 @@ Codex 的 `threads.history_mode = paginated` 会话直接从同一状态快照�
 来源切换从折叠的前五行开始，元数据加载不改变展开级别；只有原有展开控件增加可见行数。
 开关属于服务主机，界面筛选属于设备与工作区；旧主机缺少配置字段时开关不可用。
 SSH 工作区自动发现明确不支持，不扫描控制端目录。后台发现仍由目标主机持有。
-Peer 的 Relay 历史游标尚不能固定来源版本，Web UI 明确拒绝打开或直接续聊跟随视图；已创建的原生
-分支继续走既有 Peer 路径。远程控制、CLI 和 Detached Dispatch 未提供自动分叉的入口时，共享
-运行时返回明确的只读错误，不能把来源视图当成可写会话。控制端不参与来源读取或缓存写入。
-本实现通过本地存储、DOM 和设备切换夹具验证；未完成真实远程主机或原生 WebView 交互验证。
+Desktop Peer 与 CLI Peer 已支持经 Fleet 转发的外部会话历史刷新（`refresh_external_history`）与分支续聊
+（`submit_external_session_continuation`），NSH UI 按目标设备路由恢复与分叉，已创建的原生分支继续走既有 Peer 路径。
+SSH 远程工作区、IM、Detached Dispatch 以及缺少对应命令的旧主机仍明确拒绝或由共享运行时返回只读错误，
+不能把来源视图当成可写会话。控制端不参与来源读取或缓存写入。
+本实现通过本地存储、NSH headless 测试夹具和设备切换夹具验证；未完成真实远程主机或原生 NSH 桌面实机交互验证。
 
 ## 0. 当前 MCP 快照导入契约（C0a）
 
@@ -285,8 +292,10 @@ DeepSeek Harness 读取 `DSH_HOME`（缺省 `~/.dsh`）及其 `profiles/*`、选
 `cordis.patch.yml` 中显式 MCP 声明；可识别普通 group 和无目标 insert，但不合成原生 profile 或加载 bundle。
 每个文件独立复用完整 `@deepseek-ai/dsh-mcp-client` 配置，目录中其他 profile 不会被视为当前启用 profile。
 相对 cwd 按选中 workspace 解析；缺少该上下文时不猜测。保留默认 60 秒 tool timeout，并关闭此来源未提供的 OAuth
-discovery。动态 YAML tag、需合成的 partial patch、重复声明、作用域/生命周期字段、显式 reconnect policy 和
-`failOnStartupError: true` 显示不支持，不执行插件。OpenBitFun MCP owner 负责导入后的连接、重连与启停。
+discovery。在显式快照导入路径中，普通禁用状态、合法字面量结构的 `reconnect` 策略和 `failOnStartupError: true`
+允许导入（预览说明生命周期由 OpenBitFun MCP owner 接管；仅持续兼容发现路径拒绝它们）；动态 YAML tag、需合成的
+partial patch、重复声明、作用域字段以及非法的 `reconnect`/`failOnStartupError` 配置仍显示不支持，不执行插件。
+OpenBitFun MCP owner 负责导入后的连接、重连与启停。
 PI 本轮未接入 MCP provider。
 
 native ID 优先使用外部 logical name，再使用稳定生态后缀和最小可用数字后缀；超长名称使用 bounded digest，已有条目
@@ -297,54 +306,47 @@ native ID 优先使用外部 logical name，再使用稳定生态后缀和最小
 普通 MCP 编辑保留这段 provenance，删除条目时随条目一并移除。旧记录缺少 sourceId 时，Desktop 从 candidate 的完整稳定 ID 与已注册 provider identity 恢复来源显示，不依赖外部文件仍在线。
 
 根 CLI 的 `openbitfun mcp import` 默认只预览，`--apply` 导入全部 eligible 项；重复 `--candidate` 可缩小集合，单一选择可用
-`--native-id` 指定目标 ID，`--format json` 输出 versioned plan/result。当前没有 TUI/Mobile/Server/Peer/Remote/ACP/SDK
-写入口、导入 journal、tombstone、外部应用回写或插件安装/激活策略；Desktop 可审阅并撤销选定原生副本，仍由既有 MCP manager 完成复核、编辑、
-启用和删除。
+`--native-id` 指定目标 ID，`--format json` 输出 versioned plan/result。Desktop Peer 与 CLI Peer 已通过 OBP/Fleet 转发支持
+MCP 导入规划与写入（`plan_external_mcp_import_command` / `apply_external_mcp_import_command` 为 `Proxied, HANDLED`），
+NSH 桌面端与浏览器控制端均可对选定 Fleet 设备审阅、批量导入并撤销原生副本；当前没有 SSH 远程工作区、TUI、通用 Server、ACP 或 SDK
+写入口，也不提供导入 journal、tombstone、外部应用回写或插件安装/激活策略，具体复核、编辑、启用和删除仍由目标主机的 MCP manager 完成。
 
-Desktop 的“外部导入”页按所选 Agent 隔离外部内容。查看不会创建原生条目；用户可单项导入、导入当前类别或一键导入该 Agent 的全部可用项，审阅来源、目标 ID
-和默认禁用状态后确认。MCP 选择集合一次提交；Skill/Hook 保留逐项成功、跳过和失败结果。Hook 在批量执行期间仅刷新目标 revision，源行为和精确命令必须与审阅内容相同。
-其他 Agent 的 candidate 不进入此次选择。来源或目标变化导致 plan
-stale 时，保留同一 candidate 的更新预览并要求重新确认；不自动加入新条目，也不隐式重试写入。切换 Agent、工作区、
+NSH UI 的“外部导入”页按所选应用隔离外部内容。查看不会创建原生条目；用户可单项导入、导入当前类别或一键导入该应用下全部可用的
+MCP 与 Hook 项，审阅来源、目标 ID 和默认禁用状态后确认（外部 Skill 在该页改为直接启停控制，Codex 宠物在本机 Desktop 提供独立的
+指纹审阅导入）。MCP 选择集合一次提交；Hook 保留逐项成功、跳过和失败结果，在批量执行期间仅刷新目标 revision，源行为和精确命令
+必须与审阅内容相同。其他应用的 candidate 不进入此次选择。来源或目标变化导致 plan
+stale 时，保留同一 candidate 的更新预览并要求重新确认；不自动加入新条目，也不隐式重试写入。切换应用、工作区、
 Peer 主机或取消操作会清空详情与确认状态，迟到的旧请求不能更新新作用域。
 
 ### 0.1 外部内容与原生管理的界面边界
 
-“外部导入”页独立展示所选 Agent 的 Skill、MCP、Hook 和其他已发现目录项，不嵌入原生 Skill/MCP/Hook 管理页。主列表只保留分类概览；查看分类使用设计系统 Dialog，标题与操作固定在顶部，搜索和批量操作位于列表上方，内容通过有界 ScrollArea 滚动。关闭单项查看或导入确认后保留分类列表；前往原生副本管理页时关闭分类弹窗。
-左侧按“已识别 / 更多应用”组织产品：成功读取的来源、实际内容或用户配置可计入已识别；内置 ACP 预置模板不作为识别证据。读取中或失败保留上次结果，成功空扫描才能撤销过期识别。具体的连接和授权状态留在运行区域，内容类别显示数量、未扫描、未发现内容或读取失败；“可发现”仅表达此页具备发现能力。“更多应用”标题使用设计系统次级文字色，悬停、聚焦和选中时恢复主文字色；“暂未支持”保持无边框、无底色文字。
+“外部导入”页（`external-import`）通过顶部 `SegmentedTabs` 分为“会话（sessions）”和“资源（resources）”两个标签页，独立展示外部来源，不嵌入原生 Skill/MCP 管理页。资源页顶部使用下拉选择框（`SelectDropdown`）切换目标外部应用，主列表只保留分类概览（Command、Tool、Subagent、Skills、MCP、Hooks、Instructions，以及 Codex 的 Pets）；查看分类使用 `ModalDialog`，搜索与批量操作位于分类清单上方。关闭单项查看或导入确认后保留分类弹窗；前往原生 MCP 或宠物管理页时关闭分类弹窗。
 
-左侧导航顶部在搜索框上方仅显示页面标题，不重复展示工作区和主机名称。“自动发现”开关的详细说明仅在悬停或键盘聚焦时通过设计系统 Tooltip 展示，旧发现设置入口统一定位到该开关。开关更新独立的持久化字段 `automaticDiscovery`，工作区覆盖独立继承用户偏好；缺失字段沿用原有范围的 `enabled` 选择，首次显式更改后与运行策略分开。运行策略 `enabled`、各生态模式、来源抑制、授权记录和已有运行实例不因发现开关改变。
+“自动发现”开关位于资源来源分组中，通过 `SettingsRow` 的行内说明展示当前作用范围（用户级/工作区级）或只读状态，开关更新独立的持久化字段 `automaticDiscovery`，工作区覆盖独立继承用户偏好；缺失字段沿用原有范围的 `enabled` 选择，首次显式更改后与运行策略分开。运行策略 `enabled`、各生态模式、来源抑制、授权记录和已有运行实例不因发现开关改变。ACP 外部代理配置位于独立的 `external-agents` 设置页，不再嵌入 `external-import` 页。
 
 `get_external_source_discovery_snapshot` 返回版本化发现包装，声明是否允许修改、是否已有扫描和本次可扫描类别。既有严格策略与目录 DTO 不加字段，旧主机降级读取原目录、开关只读；无法识别的响应不能伪装成空目录。DiscoveryCatalog 使用独立的静态发现协调器和只读投影，扫描时仅在内存派生策略中跨过运行总开关，仍遵守各生态的禁用设置，绝不调用或撤销执行路由。开启后恢复查找，关闭后暂停该目录的新自动扫描，已有扫描可完成；手动刷新和导入预览可以显式读取。已有运行功能自身的刷新、执行校验仍由原 owner 负责。
 
 Skill/Hook 自动读取沿用各自 owner，并随页面开关暂停；MCP 导入计划的读取也遵守开关，暂停时延后到主动导入。关闭不删除目录或副本，不自动启用发现的内容；工作区导航立即隐藏该来源的跟随会话，已分叉的本地副本继续显示。前端保留按执行主机与工作区隔离的有限内存结果，失败保留内容并停止把旧结果当作导入资格证明。主机不支持修改或策略版本不兼容时解释只读原因；保存失败直接反馈，保存使用主机偏好版本并阻止旧快照回退已确认状态。
-ACP 配置嵌入时也只展示所选产品的 clients，并隐藏包含全部产品内容的 JSON 视图。
 
-- Skill 使用现有扫描报告按稳定 sourceId 归属筛选，展示该生态的诊断。目录包复制完整依赖，PI/DSH 支持的 Markdown 单文件转换为独立 SKILL.md 包；包内链接依赖明确拒绝。
-  当前 Host 通过扫描报告的可选 importOperationsVersion 协商新导入能力；旧 Host 保留原有目录导入路径。
-  版本 2 支持可选 targetName：确认页可为同名项指定独立目录及调用名称，仅修改副本的 frontmatter name；旧 Host 不接收改名请求。
-  add_skill 的 sourceKey 对应已发现来源；复制先在临时目录校验、写入 `.openbitfun-import.json`，再发布到用户/项目原生目录。
-  来源 ID、位置、解析方言、内容摘要和导入 ID 随副本保存；sourceId 仍为 OpenBitFun，原始来源单独用于标签和筛选。
-  发现目录与原生运行时目录分离：未导入的外部 Skill 不进入对话候选、模式技能列表、提示词目录或名称/key 调用入口；旧来源 key 不会自动重定向到副本。
-  本地与远程工作区执行相同过滤，撤销后重新解析即失去调用资格。已批准插件通过独立发布 owner 提供的 Skill 贡献保持原有执行契约。
-  原生用户副本优先于外部用户发现，项目优先于用户的规则保持不变。PI 单文件的缺省名称来自文件名，扫描与实际加载使用相同规则。
-  同源重复导入保持现有副本及用户修改；不同内容或其他来源的同名目标拒绝覆盖。明确重新导入可为内容完全相同的旧副本补齐来源。
-  撤销核对导入 ID 并与发布共用跨进程锁，仅删除审阅的原生副本，外部原文件保留；来源标记损坏时保留文件并显示诊断。
-- 批量操作支持当前 Agent 全部、分类以及勾选项，确认前列出目标和改名结果，完成后保留逐项成功/失败及具体错误。
-  一键导入/撤销弹窗按 Skill、MCP、Hook 分组，限制窗口高度并只滚动清单；进度以实际返回结果数推进（失败也计入已处理），列表刷新期间保留进度与操作区。
-  技能套件的列表、计数、分组编辑及保存后刷新均仅消费原生技能与已导入副本，外部发现项不自动进入套件。
+- Skill 使用现有扫描报告按稳定 `sourceId`/`sourceSlot` 归属筛选并展示该生态诊断，当前覆盖 6 个外部生态（Claude Code、Codex、OpenCode、Pi、DSH、Cursor；另有共享 `.agents` 根）。
+  静态发现的外部 Skill 已直接可用（`skills/registry.rs` 不再按 `is_native()` 过滤），直接进入运行时、对话候选、模式技能列表与提示词目录，无需先复制为原生副本。
+  主机通过 `get_global_skill_settings` 返回 `directSkillManagementVersion: 1`，由用户级/工作区级禁用列表（`set_global_skill_disabled`）控制启停；NSH UI 的 `ExternalAppAssets.tsx`（`ExternalAppSkills`）提供直接启停开关与详情查看（旧主机缺少版本 1 时显示不支持提示）。
+  后端同时保留受审阅的副本导入能力，通过扫描报告的可选 `importOperationsVersion` 协商（当前版本为 `3`，SSH 远程工作区返回 `0`；旧主机保留原有目录导入路径）：`add_skill` 支持目录包复制、PI/DSH 单文件转 `SKILL.md` 包、可选 `targetName`、`.openbitfun-import.json` provenance、跨进程锁与精确撤销（包内符号链接依赖明确拒绝）。
+  原生用户副本优先于外部用户发现、项目优先于用户的既有加载顺序保持不变；PI 单文件缺省名称来自文件名，扫描与加载规则一致；已批准插件通过独立发布 owner 提供的 Skill 贡献保持原有执行契约。
+- 应用级批量操作（`ExternalAppBatchActions`）按当前应用汇总 MCP 与 Hook 项（Skill 已改为直接启停管理），确认前列出目标与变更，完成后保留逐项成功/跳过/失败及具体错误。
   批量 MCP 撤销把相同配置指纹下的删除合并为一次 CAS；Hook 撤销仅沿本批成功操作返回的版本推进，其他修改仍触发冲突。
-  弹窗关闭时保留最后一次完整内容直到退场结束，避免标题、正文和页脚先被清空。
-- Hook 按 ecosystemId 和 source key 展示只读目录。Claude Code/Codex 支持的来源经既有 plan/apply 精确命令审阅导入；
-  其他形态只展示信息。原生 Hook 页仅管理已导入来源及原生启用设置，后续更新仍需明确确认。
-- 原生 Skill 页只展示 OpenBitFun 自有目录和内置内容（含导入后的副本），按导入来源提供筛选；原生 MCP 页展示来源标签。
+  技能套件、模式技能列表与对话候选均直接消费原生技能及已启用的外部发现技能（受用户/工作区禁用开关与模式覆盖约束）。
+- Hook 按 `ecosystemId` 和 source key 展示只读目录（覆盖 OpenCode、Claude Code、Codex、DSH、Pi 五个生态）。Claude Code/Codex 支持的同步 command 来源经既有 plan/apply 精确命令审阅导入；其他形态只展示信息。
+  在 NSH UI 中，设置页 **执行 → Agent Hooks** 分组仅提供原生 Hook 全局/项目开关，外部 Hook 目录与已导入副本管理均在 **外部导入** 页完成，后续更新仍需明确确认；交互式 TUI 的 `/hooks` 统一展示原生层、外部来源与已导入快照。
+- NSH UI 的 Skills 页（`SkillsScene`）统一展示全部已安装、内置与已发现的外部 Skill（按项目/用户/内置分组，保留来源标签与启停开关，支持范围与关键词筛选）；原生 MCP 页展示来源标签。
   外部 Command/Tool/Subagent 等尚无快照导入能力的类型展示限制，不用原生管理入口冒充导入实现。
-- 导入前端在不支持写入的 Server/Peer/Remote 环境明确禁用，继续通过现有宿主 API 展示可取得的目录；不回退到控制端文件。
+- NSH 前端通过 OBP/Fleet 路由支持对 Desktop Peer 与 CLI Peer 设备执行 MCP/Hook 审阅导入、Skill 直接启停与已移除会话恢复；在 SSH 远程工作区下不传远端 `workspaceId`（仅读取主机用户级目录，远程工作区写入仍不支持），在缺少对应能力的旧主机或通用 Server `/ws` 环境则明确提示不支持且不回退到控制端文件。
   已保存的兼容运行策略和用户数据不因发现失败或不支持而重置。
 
-“可发现”不表示支持快照导入或已经可执行。当前五种生态均有 Skill 发现；MCP provider 覆盖 OpenCode、Claude Code、Codex、DSH，PI 暂不支持。
+“可发现”不表示支持快照导入或已经可执行。当前六种外部生态（Claude Code、Codex、OpenCode、Pi、DSH、Cursor）均有 Skill 发现且静态外部 Skill 可直接启停使用；MCP provider 覆盖 OpenCode、Claude Code、Codex、DSH，PI 暂不支持；Instructions 只读目录已接入外部导入页；Codex 宠物（自定义与内置包）仅在本机原生 Desktop 支持发现与审阅导入。
 五种生态的 Hook 目录与同步 command 导入范围分开呈现，后者仅覆盖 Claude Code/Codex 的受支持子集。
 Command/Tool/Subagent 的持续兼容能力继续由原有归属模块控制，此页不提供其快照导入。
-MCP/Hook 的“已导入”只表示已保存，界面提示到原生管理页启用与连接；实际执行仍需满足原生运行时的状态与策略。
+MCP/Hook 的“已导入”只表示已保存，界面提示到原生管理页启用与连接（或检查原生 Hook 开关）；实际执行仍需满足原生运行时的状态与策略。
 
 ## 1. 产品判断与竞品启示
 
@@ -451,19 +453,22 @@ GUI 和 TUI 都通过同一个 `SetSafeMode` 动作请求该变化，Peer Host �
 
 ### 3.4 Hook 脱敏目录与审阅导入
 
-Hook 首先以独立、只读的 `ExternalHookCatalogSnapshotV1` 脱敏展示。Desktop 的 **Agent Hooks** 设置页和交互式 TUI
-统一 `/hooks` 同时展示 OpenBitFun 原生层、外部来源和已导入快照；旧 `/hooks_external`、`/hooks-external` 仅保留为别名，
+Hook 首先以独立、只读的 `ExternalHookCatalogSnapshotV1` 脱敏展示。在 Desktop（NSH UI）中，设置页 **执行 → Agent Hooks**
+分组仅提供原生 Hook 全局与项目启用开关，外部 Hook 目录与已导入快照统一在 **外部导入** 设置页查看和管理；交互式 TUI 统一
+`/hooks` 同时展示 OpenBitFun 原生层、外部来源和已导入快照，旧 `/hooks_external`、`/hooks-external` 仅保留为别名，
 不再形成第二套产品心智或状态 owner。Claude Code/Codex 的受支持同步 command handler 只有在用户查看精确命令、
 依赖和跳过原因并确认计划指纹后，才复制到用户或工作区私有快照；导入、更新、启停和删除都不修改来源文件。
-OpenCode 与不受支持的 handler 仍停留在脱敏目录。
+OpenCode、DeepSeek Harness、Pi 与不受支持的 handler 仍停留在脱敏目录。
 
-当前目录的来源与降级边界如下：
+当前目录覆盖五个生态（OpenCode、Claude Code、Codex、DeepSeek Harness、Pi），来源与降级边界如下：
 
 | 生态 | 当前来源 | 当前可见与可导入事实 | 明确不做 |
 |---|---|---|---|
 | OpenCode | 用户、legacy、项目祖先 `.opencode` 与显式配置目录中的 `plugin/`、`plugins/`；相同层级的 JSON/JSONC `plugin` 声明 | 以稳定、确定的 adapter 顺序展示每个具名导出的静态对象属性、未知属性和动态注册提示；相同事件在不同具名导出中保留独立注册身份；软件包声明只显示“已声明、未解析”；显式配置目录保持原生的末级优先顺序 | 不安装依赖、不解析软件包导出、不 import JS/TS、不执行 handler；类型声明 `.d.ts` 不作为运行时插件源；不把项目根下任意 `plugin(s)/` 当成 OpenCode 目录。 |
 | Claude Code | 用户 `~/.claude/settings.json`，以及从项目根到当前工作区的 `.claude/settings.json`、`.claude/settings.local.json` | 目录仅展示 Hook 事件、matcher 与 handler 类型；有效 `disableAllHooks` 按所选来源层级解释。受支持的同步 command、matcher、timeout、status 和安全文件依赖可在私有准备阶段进入精确审阅计划 | 不导入 managed Hook 例外、`http`/`mcp_tool`/`prompt`/`agent`、异步或未知字段；任一参与层无效或超限时不猜测激活状态。公开目录不传输 handler 正文。 |
 | Codex | 用户与按持久 `project_root_markers` 有界的项目祖先 `hooks.json`、`config.toml`；linked worktree 映射到主 checkout 对应目录 | 目录展示固定 schema 的事件与 handler 类型；受支持的同步 command、Windows override、timeout、status 和安全文件依赖可进入精确审阅计划 | 不猜测插件、托管层、会话注入、state/feature 合并或 trust-gated 项目激活；依赖这些未观察语义的声明不导入。 |
+| DeepSeek Harness | `DSH_HOME`（缺省 `~/.dsh`）下的 `cordis.patch.yml`、`profiles/*/{cordis.yml,cordis.patch.yml,package.json}`，以及选中工作区下的 `cordis.yml`、`cordis.patch.yml` | 仅静态只读目录展示显式本地 Hook bridge 声明（`command`/`http`/`mcp_tool`/`prompt`/`agent`）及 profile `dsh.profile.bundles` 存在提示；不可导入 | 不合成原生 Cordis profile、不执行或加载 bundle/插件，不把未加载的 workspace Cordis 文件视为已生效，不导入任何 Hook。 |
+| Pi | `PI_CODING_AGENT_DIR`（缺省 `~/.pi/agent`）与工作区 `.pi` 下的 `extensions/`，以及 `settings.json` 中显式声明的本地扩展路径（排除 `.d.ts`） | 仅静态只读目录通过 AST 静态检查提取本地 `.js`/`.ts` 扩展的 Hook 注册声明；`settings.json` 中的 `packages` 声明标记为 `opaque`；不可导入 | 不解析动态 glob/`npm:`/URL 选择器或包管理扩展，不执行/import JS/TS 代码，不导入任何 Hook。 |
 
 只有语义完全一致的 `PreToolUse`/`PostToolUse` 和 OpenCode `tool.execute.before`/`tool.execute.after` 分别映射到
 OpenBitFun 已有 `ToolBefore`/`ToolAfter` 契约。其他原生事件仍可见，但标为 `native_only`；静态分析不能安全确定的注册
@@ -479,10 +484,10 @@ provider 失败事实，避免在空目录界面中伪装成“成功但没有�
 发现；超时后的最终状态在既有 refresh gate 内一次完成、发布。Desktop 轮询同一缓存快照直至 pending 结束，TUI 在单次
 命令内等待该快照完成。GUI 对每个 provider 的来源、条目、诊断以及目录级诊断分别使用共享分页预算，TUI 对来源、
 条目和诊断设置输出上限，避免大型目录一次挂载或打印数千项。Git/worktree 服务只提供当前 checkout 边界与主 checkout 身份；adapter
-在最多 32 层的边界内解释各生态祖先规则，无法确认 Git 边界时只读取当前工作区，不向任意父目录扩散。当前只允许
-本机执行域：Remote workspace 和 Peer Device Mode 显示明确不支持，绝不
-回退读取控制端本地同名配置。Server、Mobile、SDK、ACP、Peer/Remote Host 不提供该管理切片；本地导入只复用既有
-原生 Hook Runtime，不新增外部 Runtime。
+在最多 32 层的边界内解释各生态祖先规则，无法确认 Git 边界时只读取当前工作区，不向任意父目录扩散。本机执行域及
+Peer Device Mode / Fleet（Desktop Peer 与 CLI Peer，全部 5 个外部 Hook 命令均为 `Proxied, HANDLED`，NSH UI 按当前选定
+Fleet 设备路由执行）均已支持该目录与审阅导入，绝不回退读取控制端本地同名配置；SSH Remote workspace 仍明确不支持，
+通用 Server `/ws`、SDK、ACP 亦未提供该管理切片。导入只复用目标主机既有的原生 Hook Runtime，不新增外部 Runtime。
 
 ## 4. 来源、资产与加载策略
 
@@ -526,7 +531,7 @@ OpenCode Subagent 属于 L2：adapter 只读取声明，不执行外部代码；
 #### 4.2.1 外部 Agent 模型引用与显式绑定
 
 当前生产链路已经按本节契约接通 OpenCode、Claude Code 与 Codex adapter、共享来源快照、现有偏好 owner、Desktop、
-Peer Host、Web 设置页、交互式 TUI、主 Session 和 fresh child session 创建路径。本节解决的是“外部来源声明的模型如何绑定到用户
+Peer Host、NSH UI 设置页、交互式 TUI、主 Session 和 fresh child session 创建路径。本节解决的是“外部来源声明的模型如何绑定到用户
 实际配置”，而不是维护 Claude、GPT、GLM、DeepSeek 等厂商或
 型号目录。生产代码把外部模型名视为不透明引用，不按名称片段推断质量、速度、推理能力、成本或等价型号，也不在 Product
 Domain、Assembly 或 UI 中维护跨厂商替换表。生态 adapter 只解释自身已验证的语法，并提交以下来源无关的模型请求：
@@ -546,7 +551,7 @@ Domain、Assembly 或 UI 中维护跨厂商替换表。生态 adapter 只解释�
   协议和模型会把该值发送到请求，因此 Product Assembly 不建立第二套运行时能力判断。
 
 profile 只是选择现有配置时的来源意图，不是新的模型配置 owner，也不会在调用入口覆盖 `AIModelConfig`。显式绑定表示用户选择
-一个可接受的现有替代配置；Web/TUI 展示来源 profile、实际模型，并在绑定选项中标明目标配置填写的 effort。该字段只是配置值，
+一个可接受的现有替代配置；NSH UI/TUI 展示来源 profile、实际模型，并在绑定选项中标明目标配置填写的 effort。该字段只是配置值，
 不能被描述成运行时已发送的有效值，也不能把替代配置描述成已原样执行来源 variant。
 没有 profile 的候选保持原有解析顺序和原有 binding key；有 profile 时，profile 身份进入同一工作区/执行域限定的 binding key，
 避免把针对不同 variant 或 effort 的决定错误聚合。
@@ -631,7 +636,7 @@ Plugin Host Runtime、已退役的 LSP Runtime，以及通用动态模型路由�
 |---|---|---|---|---|
 | Rules / Instructions | 用户级 `AGENTS.md`/Claude fallback 与本地 `instructions` 文件、glob；项目级本地文件、glob | 用户与项目 `CLAUDE.md`、项目导入及 `.claude/rules/**/*.md`；带 `paths` 的规则延迟生效 | 用户与项目 `AGENTS.md` | 无条件来源按既有 user → workspace 顺序进入启动上下文；Claude path-scoped rule 仅在 `Read` 成功返回且工作区相对路径命中后追加到当前会话历史。条件内容在压缩时丢弃，之后需再次命中读取才恢复；不增加 watcher、UI、Plugin Host Runtime 或第二套 Rules owner。Remote 只发现远端工作区来源，不回退控制端用户目录。 |
 | Prompt Command | JSON/JSONC、Markdown 的 prompt、本地文本文件与经审阅 shell 上下文子集 | legacy `commands/**/*.md` 的同一子集；Skills 仍由 Skill 归属模块处理 | 没有稳定、独立于 Skills 的声明式 Command 来源，因此不伪造 provider | `$ARGUMENTS`/位置参数及模板内 workspace 相对 UTF-8 `@file` 可展开；`!shell` 在展示精确计划并重新校验后仅把 stdout 加入 Prompt，参数相关计划不可记住。Claude `allowed-tools` 只校验宿主格式，不授予预批准；动态/绝对/越界文件、指定 Agent/模型等整体受限；Remote 不回退本机执行。 |
-| Agent | 用户/项目声明的安全子集与 `primary/subagent/all` role | 用户/项目 `agents/**/*.md` 的主 Agent/Subagent 共用安全子集 | 用户/项目 `[agents]`、角色文件与安全配置层的 Subagent 子集 | prompt、描述、继承/不透明模型引用、OpenCode 不透明 variant、Claude/Codex reasoning effort 和可表达工具请求进入既有归属模块；OpenCode/Claude 按 role 投影主选择器或 Task，Codex 保持 Subagent。无 profile 的显式模型引用可唯一精确匹配，variant/effort profile 必须由用户绑定到现有配置后才可激活。来源请求、profile、实际模型和解析方式在 Web/TUI 可见。权限、私有 MCP/Hook、reasoning summary/verbosity、采样、并发等没有对应实现的字段仍会阻止或降级。 |
+| Agent | 用户/项目声明的安全子集与 `primary/subagent/all` role | 用户/项目 `agents/**/*.md` 的主 Agent/Subagent 共用安全子集 | 用户/项目 `[agents]`、角色文件与安全配置层的 Subagent 子集 | prompt、描述、继承/不透明模型引用、OpenCode 不透明 variant、Claude/Codex reasoning effort 和可表达工具请求进入既有归属模块；OpenCode/Claude 按 role 投影主选择器或 Task，Codex 保持 Subagent。无 profile 的显式模型引用可唯一精确匹配，variant/effort profile 必须由用户绑定到现有配置后才可激活。来源请求、profile、实际模型和解析方式在 NSH UI/TUI 可见。权限、私有 MCP/Hook、reasoning summary/verbosity、采样、并发等没有对应实现的字段仍会阻止或降级。 |
 | MCP | 用户/显式目录/项目配置的安全子集 | user/project/local 原生层的安全子集 | 用户与项目 `config.toml` 原生层的安全子集 | 支持可表达的 stdio 与 HTTPS Streamable HTTP；发现不启动 Server，首次激活继续经 OpenBitFun MCP 审批。OAuth、remote executor、per-tool policy 等不完整语义明确降级。 |
 | Standalone Tool | 已有单文件 JavaScript 子集 | 无稳定的 runtime-free standalone Tool 来源 | 无稳定的 runtime-free standalone Tool 来源 | TypeScript、package/plugin Tool 与动态工具注册依赖独立 Plugin Host，不在声明式 adapter 中猜测。 |
 | Skill | 由现有 Skill 加载模块发现 `.opencode` 标准根及 OpenCode 本地配置根 | 由现有 Skill 加载模块发现 `.claude` 标准根；目录名是调用身份，描述可回退正文首段，`when_to_use` 合入索引，声明参数可做纯文本命名展开 | 由现有 Skill 加载模块发现 `.codex`、`.agents` 标准根；`.codex` 缺少 `name` 时回退目录名 | OpenCode V1 `skills.paths`/当前本地字符串数组只经 `openbitfun-core/external_sources` 组合边界投影根目录，递归、加载、覆盖、模式开关与执行仍由同一个 Skill 模块负责；URL 不加载。 |
@@ -797,7 +802,7 @@ flowchart TB
   CapabilityOwners --> ProductDomains
 ```
 
-箭头表示编译期依赖方指向被依赖方，不是运行时数据流。依赖方向继续遵守 interfaces/apps → assembly → adapters/services/execution → contracts；`assembly/external-sources` 只依赖 product-domain 契约，不反向依赖 Core、app 或具体生态 adapter。React 和 TUI 不复制审批、冲突或 capability owner 状态机。
+箭头表示编译期依赖方指向被依赖方，不是运行时数据流。依赖方向继续遵守 interfaces/apps → assembly → adapters/services/execution → contracts；`assembly/external-sources` 只依赖 product-domain 契约，不反向依赖 Core、app 或具体生态 adapter。NSH UI（`src/nsh-ui`）和 TUI 不复制审批、冲突或 capability owner 状态机。
 
 ### 6.3 运行视图
 
@@ -832,9 +837,9 @@ sequenceDiagram
 | 部分 | 负责 | 不能承担 |
 |---|---|---|
 | 外部来源目录 | 聚合来源身份、使用范围、资产清单、用户处理偏好和可读状态 | 解释所有生态格式、保存凭据、授予脚本权限或管理 worker。 |
-| 生态发现与解析适配器 | 发现本生态标准来源，保留真实优先级、格式、参数展开和诊断，并通过能力专属 provider 输出 | 写 OpenBitFun 配置、依赖兄弟生态 adapter、执行其他生态语义或创建跨生态最低公分母。 |
+| 生态发现与解析适配器 | 发现本生态标准来源，保留真实优先级、格式、参数展开和诊断，并通过能力专属 provider 输出 | 写 OpenBitFun 配置、依赖兄弟生态 adapter（经核心边界规则放行的同格式只读会话存储协议复用除外，如 `zcode-adapter` 复用 `opencode-adapter` 的 SQLite 只读实现，见 `scripts/core-boundaries/rules/crate-rules.mjs`）、执行其他生态语义或创建跨生态最低公分母。 |
 | 能力专属 provider 契约 | 用来源限定身份交付 Command、Tool、Subagent 等类型明确的定义与调用/展开结果 | 携带任意数据的通用资产对象，或让一种能力的新增字段污染其他能力。 |
-| Hook provider 与目录协调器 | 聚合三个生态的脱敏声明并隔离 provider 失败；对 Claude Code/Codex 所选来源执行版本守卫的私有 command 准备 | 执行 handler、选择脚本运行时、授予 OpenCode 执行权限，或把未导入的静态映射宣称为运行时兼容。 |
+| Hook provider 与目录协调器 | 聚合五个生态（OpenCode、Claude Code、Codex、DeepSeek Harness、Pi）的脱敏声明并隔离 provider 失败；对 Claude Code/Codex 所选来源执行版本守卫的私有 command 准备 | 执行 handler、选择脚本运行时、授予 OpenCode/DSH/Pi 执行权限，或把未导入的静态映射宣称为运行时兼容。 |
 | 文件观察服务 | 提供可订阅、去抖的文件变化事实 | 解释生态路径、决定优先级、提交业务状态。 |
 | 本地 JSON 存储服务 | 提供跨进程锁、锁内读改写和同卷原子替换；替换失败时保留旧文件 | 定义外部来源偏好 schema、冲突策略或生态语义。 |
 | `ExternalSourceControlPlane` | 四类来源分别刷新；同一 provider 同一时间只扫描一次；超时只影响该 provider；旧结果不能覆盖新刷新；确认最新结果后，再通知对应能力模块切换 | 按生态 ID 分支业务行为、把四类数据合并为通用资产、解析生态文件、直接提交配置、工具、权限或界面状态。 |
@@ -1007,11 +1012,10 @@ MCP 显式发现与导入的当前边界（2026-09）：
 
 独立 Hook 切片不依赖 Plugin Runtime 阶段：
 
-1. `product-domains` 只定义 runtime-free DTO 和 capability-specific provider port；三个生态 adapter 各自解释来源，
-   `assembly/external-sources` 负责 provider 聚合、last-valid 和受版本守卫的准备入口，`assembly/core` 负责本地产品装配、
+1. `product-domains` 只定义 runtime-free DTO 和 capability-specific provider port；五个生态 adapter（OpenCode、Claude Code、Codex、DeepSeek Harness、Pi）各自解释来源，
+   `assembly/external-sources` 负责 provider 聚合、last-valid 和受版本守卫的准备入口，`assembly/core` 负责产品装配、
    计划/应用 fencing、私有快照协调和向既有原生 Hook owner 投影，不解析生态格式或执行命令。
-2. Desktop/Web UI、根 CLI 与交互式 TUI 只消费共享目录、计划和管理快照；不额外提供 Server、Remote、Peer、Mobile
-   或 SDK 管理面。
+2. Desktop（NSH UI，含经 OBP/Fleet 转发操作 Desktop Peer 与 CLI Peer）、根 CLI 与交互式 TUI 只消费共享目录、计划和管理快照；SSH Remote workspace、通用 Server `/ws`、ACP 与 SDK 仍不提供该管理面。
 3. 验收覆盖脱敏序列化、部分失败、首次失败与空目录区分、非法/过大输入、有界枚举、provider 身份冲突、刷新竞态、stale 结果、保留命令、
    `/help hooks`、GUI 空/错/刷新/不支持状态；Host 返回未知 v1 枚举或可执行字段时明确拒绝。
 4. Claude Code/Codex 同步 command 导入通过私有准备、精确审阅、generation fencing 和不可变本地快照进入既有

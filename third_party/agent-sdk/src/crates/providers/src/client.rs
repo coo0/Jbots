@@ -27,6 +27,7 @@ use crate::types::*;
 use anyhow::Result;
 use format::ApiFormat;
 use log::warn;
+use obf_agent_core::types::ai::opencode::Endpoint as OpenCodeEndpoint;
 use obf_agent_core::types::errors::{AiProviderError, ErrorCategory};
 use reqwest::Client;
 use std::time::Duration;
@@ -663,6 +664,22 @@ impl AIClient {
 
     /// Test the text transport first and verify image input only after it connects.
     pub async fn test_model_connection(&self, image_input: bool) -> Result<ConnectionTestResult> {
+        self.test_model_connection_stage(image_input, false).await
+    }
+
+    /// A retry of the image stage must not repeat the text or tool request.
+    pub async fn test_model_connection_stage(
+        &self,
+        image_input: bool,
+        image_only: bool,
+    ) -> Result<ConnectionTestResult> {
+        if image_only {
+            anyhow::ensure!(
+                image_input,
+                "Image tests require a model with image input enabled"
+            );
+            return self.test_image_input_connection().await;
+        }
         let mut text = self.test_connection().await?;
         if text.success && image_input {
             let mut image = self.test_image_input_connection().await?;
@@ -703,8 +720,8 @@ impl AIClient {
     }
 
     pub async fn list_models(&self) -> Result<Vec<RemoteModelInfo>> {
-        if let Some(plan) = crate::opencode_catalog::api_key_plan(&self.config.base_url) {
-            return crate::opencode_catalog::api_key_models(&self.client, plan).await;
+        if let Some(endpoint) = OpenCodeEndpoint::from_base(&self.config.base_url) {
+            return crate::opencode_catalog::api_key_models(&self.client, endpoint).await;
         }
         match ApiFormat::parse(&self.config.format)? {
             ApiFormat::OpenAIChat | ApiFormat::OpenAIResponses => {

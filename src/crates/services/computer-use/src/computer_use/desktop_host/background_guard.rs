@@ -131,7 +131,7 @@ fn native_witness() -> Result<Witness, String> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 async fn capture() -> Result<Witness, String> {
     use atspi::{connection::P2P, AccessibilityConnection, State};
     fn error(error: impl std::fmt::Display) -> String {
@@ -174,7 +174,11 @@ async fn capture() -> Result<Witness, String> {
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
 async fn capture() -> Result<Witness, String> {
     Err("No desktop observation provider".into())
 }

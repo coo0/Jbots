@@ -70,7 +70,7 @@ Send long-running coding, test, or refactoring jobs from your current Git worksp
 4. 执行期间可随时离线；重新打开会话即可查看最新进度、批复等待中的权限，完成后一键将结果同步回本机工作区
    Disconnect anytime; reopen the session later to catch up on streamed events, approve pending permissions, or sync finished changes back locally
 
-入口 / Entry: 聊天输入框底部「这个任务在哪运行」目标菜单（默认显示「本机」芯片），或左下角设备状态按钮 → 管理设备 / Run-target menu ("Where this task runs", default chip "This computer") at the bottom of the chat input, or Bottom-left Device Menu → Manage devices
+入口 / Entry: 聊天输入框底部「这个任务在哪运行」目标菜单（默认「本机」），或「设置 → 账号 → 设备与聊天应用」 / Run-target menu ("Where this task runs", default "This computer") below the chat input, or Settings → Account → Devices and chat apps
 
 ## 智能体可替你做什么 / What an agent can do for you
 

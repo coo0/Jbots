@@ -50,9 +50,15 @@ function App() {
           flex: 1, padding: 20, alignItems: "center", justifyContent: "center", gap: 15, backgroundColor: token("color.surface.canvas"),
         }}>
           <TextLabel heading={1} size={22} weight="700">OpenBitFun Playbook</TextLabel>
-          <If when={failed()} else={<TextLabel tone="muted">Loading Playbook…</TextLabel>}>
-            <TextLabel tone="danger">The Playbook catalog could not be loaded.</TextLabel>
-            <Button label="Retry" onPress={load} style={{ alignSelf: "center" }} />
+          <If when={failed()} else={
+            <TextLabel tone="muted" style={{ textAlign: "center" }}>
+              正在加载使用指南… / Loading Playbook…
+            </TextLabel>
+          }>
+            <TextLabel tone="danger" style={{ textAlign: "center" }}>
+              无法加载使用指南目录 / The Playbook catalog could not be loaded.
+            </TextLabel>
+            <Button testID="playbook-retry" label="重试 / Retry" onPress={load} style={{ alignSelf: "center" }} />
           </If>
         </View>
       </UiTheme.Provider>

@@ -23,6 +23,7 @@ pub mod relay;
 pub mod session;
 pub mod status;
 pub mod stream;
+pub mod udp;
 
 #[cfg(test)]
 mod redaction_tests;
@@ -35,6 +36,14 @@ pub use node::{LinkNode, NodeOptions, NodeProfile};
 pub use session::{AccountIdentity, AccountSession, Link, LinkOptions};
 pub use status::{MeshPath, MeshPeer, MeshRelayNode, MeshRoute, MeshState, MeshStatus, NodeRole};
 pub use stream::{LinkListener, LinkStream};
+pub use udp::{
+    LinkUdpSocket, LINK_UDP_SAFE_PAYLOAD_BYTES, MESH_REMOTE_DESKTOP_PORT_FIRST,
+    MESH_REMOTE_DESKTOP_PORT_LAST,
+};
+
+/// Raises a UDP socket's kernel buffers for media bursts, best effort. Link's own
+/// sockets already have them; use it on loopback sockets that feed Link.
+pub use easytier::openbitfun::enlarge_udp_buffers;
 
 /// The EasyTier release the fork is based on, as nodes report it.
 pub const EASYTIER_VERSION: &str = easytier::VERSION;

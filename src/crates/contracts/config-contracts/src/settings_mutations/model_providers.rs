@@ -388,6 +388,43 @@ mod tests {
     }
 
     #[test]
+    fn opencode_provider_switch_updates_every_member_but_preserves_legacy_bases() {
+        let openai = "https://opencode.ai/inference/go/openai/v1";
+        let anthropic = "https://opencode.ai/inference/go/anthropic";
+        let legacy = "https://opencode.ai/zen/go/v1";
+        let create =
+            |base: &str| {
+                change(&json!([]), json!({
+            "kind":"create", "connection":{"name":"Go","provider":"openai","baseUrl":base},
+            "models":[{"modelName":"a"},{"modelName":"b"}]
+        })).unwrap()
+            };
+        let switch = |current: &Value, format: &str| {
+            change(
+                current,
+                json!({
+                    "kind":"update","sourceId":"model-1","connection":{"provider":format}
+                }),
+            )
+            .unwrap()
+        };
+        let messages = switch(&create(openai), "anthropic");
+        let responses = switch(&messages, "responses");
+        let old = switch(&create(legacy), "anthropic");
+        for i in 0..2 {
+            assert_eq!(messages[i]["base_url"], anthropic);
+            assert_eq!(
+                messages[i]["request_url"],
+                format!("{anthropic}/v1/messages")
+            );
+            assert_eq!(responses[i]["base_url"], openai);
+            assert_eq!(responses[i]["request_url"], format!("{openai}/responses"));
+            assert_eq!(old[i]["base_url"], legacy);
+            assert_eq!(old[i]["request_url"], format!("{legacy}/messages"));
+        }
+    }
+
+    #[test]
     fn legacy_labels_and_connections_remain_distinct_after_rename_and_add() {
         let mut first = json!({"id":"a","model_name":"alpha","name":"csi - alpha","provider":"openai",
             "base_url":"http://gateway.test/v1","api_key":"key-one","custom_headers":{"X-Team":"team"},

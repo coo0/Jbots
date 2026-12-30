@@ -203,7 +203,7 @@ export function ExternalMcpImportGroup(props: {
             <ChoiceCheckbox checked={selected().has(row().candidateId)} disabled={busy()}
               accessibilityLabel={tr("settings.externalImports.catalog.selectItem", { name: row().displayName })}
               testID={`external-mcp-select-${row().candidateId}`} onChange={checked => update([row().candidateId], checked)} />
-          </If>} status={<Badge size="xs" pill label={tr(mcpItemStateKey(row()))}
+          </If>} status={<Badge size="xs" label={tr(mcpItemStateKey(row()))}
             tone={row().disposition === "already_imported" ? "success" : "neutral"} />} actions={<>
           <Button label={tr("settings.externalImports.catalog.view")} variant="ghost" size="sm" disabled={busy()}
             accessibilityLabel={`external-mcp-view-${row().candidateId}`} onPress={() => viewedId.set(row().candidateId)} />

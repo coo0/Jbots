@@ -60,7 +60,7 @@ async fn remote_session(id: &str) -> Option<RemoteTerminalManager> {
     let manager = get_remote_workspace_manager()?
         .get_terminal_manager()
         .await?;
-    manager.get_session(id).await.map(|_| manager)
+    manager.has_session(id).await.then_some(manager)
 }
 
 pub(crate) async fn create(_state: &PeerHostState, args: &Value) -> Result<Value, String> {

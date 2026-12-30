@@ -12,9 +12,10 @@
 //! One runner for the three desktops: NSH's release runner of each platform
 //! (`nsh-macos-app` / AppKit, `nsh-windows-app` / Win32 + WebView2,
 //! `nsh-linux-app` / GTK) with the same backend library and native module.
-//! The JS bundle comes from `NSH_APP_DIR`, else the package layout of the
-//! platform: `<App>.app/Contents/Resources/nsh` on macOS, `nsh\` next to
-//! the executable on Windows and `nsh/` next to it on Linux.
+//! The JS bundle comes from the package layout of the platform:
+//! `<App>.app/Contents/Resources/nsh` on macOS, `nsh\` next to the
+//! executable on Windows and `nsh/` next to it on Linux. A development build
+//! (debug assertions on) runs the one in `NSH_APP_DIR` instead when it is set.
 //! `desktop:dev` streams the UI into this same host over NSH's dev connection.
 
 // Launch packaged Windows builds from Explorer without allocating a console.
@@ -24,13 +25,10 @@
 mod backend_library;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod bridge;
-#[cfg(all(
-    feature = "dev-server",
-    any(target_os = "macos", windows, target_os = "linux")
-))]
-mod dev_server;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-mod folder_picker;
+mod development;
+#[cfg(target_os = "macos")]
+mod file_drag;
 #[cfg(target_os = "macos")]
 mod genui_card;
 #[cfg(target_os = "linux")]
@@ -38,11 +36,7 @@ mod genui_card;
 mod jbots_linux;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod miniapp_launch;
-#[cfg(any(
-    target_os = "macos",
-    windows,
-    all(target_os = "linux", feature = "dev-server")
-))]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod product;
 #[cfg(all(test, any(target_os = "macos", windows, target_os = "linux")))]
 mod terminal_scaling_tests;
@@ -104,13 +98,18 @@ mod platform {
     /// embedded engine in one process in the wrong place, so a card would
     /// show as an empty area. The UI then shows the card's source instead.
     pub(crate) fn register_native_cards() -> bool {
-        if std::env::var_os("OPENBITFUN_NATIVE_UI_CARDS").as_deref()
-            != Some(std::ffi::OsStr::new("1"))
-        {
-            return false;
-        }
-        nsh_platform_macos::set_components(super::genui_card::register);
-        true
+        let cards = std::env::var_os("OPENBITFUN_NATIVE_UI_CARDS").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        // One registration for the process: a second call replaces the first.
+        nsh_platform_macos::set_components(if cards {
+            |components| {
+                super::file_drag::register(components);
+                super::genui_card::register(components);
+            }
+        } else {
+            super::file_drag::register
+        });
+        cards
     }
 }
 
@@ -200,7 +199,10 @@ fn main() -> ExitCode {
 fn run_ui() -> ExitCode {
     #[cfg(feature = "dev-server")]
     if let Ok(url) = std::env::var("OPENBITFUN_NSH_DEV_SERVER") {
-        return dev_server::run(url);
+        return development::run_server(url);
+    }
+    if let Some(dir) = development::app_dir() {
+        return development::run_bundle(&dir);
     }
     platform::run()
 }

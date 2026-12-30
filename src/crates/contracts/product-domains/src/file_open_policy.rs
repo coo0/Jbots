@@ -1300,7 +1300,7 @@ mod tests {
             document_preview_max_input_bytes("/srv/report.docx"),
             DOCUMENT_PREVIEW_GENERAL_MAX_BYTES
         );
-        assert!(DOCUMENT_PREVIEW_SPREADSHEET_MAX_BYTES < DOCUMENT_PREVIEW_GENERAL_MAX_BYTES);
+        const { assert!(DOCUMENT_PREVIEW_SPREADSHEET_MAX_BYTES < DOCUMENT_PREVIEW_GENERAL_MAX_BYTES) };
     }
 
     #[test]

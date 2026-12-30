@@ -48,6 +48,15 @@ test("Files follows the active index task without measuring storage", async () =
   expect(calls.every(call => call.workspaceId === "workspace-1" && !call.includeStorage)).toBe(true);
 });
 
+test("A small repository does not keep showing the initial probe after the policy decision", async () => {
+  const { app } = await launch({
+    repoStatus: { phase: "preparing", workspaceProbePending: true },
+    autoIndex: { decision: "belowThreshold", indexableFiles: 8, threshold: 2000 },
+  });
+  await openToolScene(app, "files");
+  await app.waitFor("8 files · Auto-indexing starts at 2,000");
+});
+
 test("Files does not query or open an index when disabled", async () => {
   const { app, calls } = await launch(ready, false);
   await openToolScene(app, "files");

@@ -1,9 +1,8 @@
 // Jobs sent from this device (the power-user entry of Detached Dispatch; ux-redesign
 // §2 capability map, visual spec §4.7). The OpenBitFun conversation starts most
 // jobs; this row keeps the direct path, which also reaches saved SSH servers the
-// conversation cannot. It shows only on the device page of the computer this UI
-// runs on: the dispatch commands are controller local, so a browser or a phone
-// never draws it.
+// conversation cannot. In a browser, the controller is the runtime serving
+// the WebUI. The source workspace belongs to that runtime.
 //
 // Display only: targets, readiness, jobs and their events are the backend's
 // (`dispatchStore`, `dispatchObserver`); this file draws them in one sheet that
@@ -44,12 +43,13 @@ import {
   dispatchNotice,
   dispatchProbe,
   dispatchPrompt,
+  dispatchSubmitting,
   dispatchSupported,
   dispatchTargetKey,
   dispatchTargetReady,
   dispatchTargets,
   dispatchTitle,
-  dispatchWorkspacePath,
+  dispatchSourceWorkspace,
   ensureDispatch,
   openDispatchForm,
   probeDispatchTarget,
@@ -116,13 +116,9 @@ function jobMark(state: string): MarkState {
   }
 }
 
-/** A log line's mark: the target reports its state transitions as text. */
-function stateLineMark(text: string): MarkState {
-  const lower = text.toLowerCase();
-  if (lower.includes("succeed")) return "done";
-  if (lower.includes("fail") || lower.includes("error")) return "failed";
-  if (lower.includes("cancel")) return "stopped";
-  return "working";
+function stateLine(row: DispatchRow): string {
+  const mark = jobMark(row.state ?? "");
+  return [mark === "idle" ? row.state : stateWord(mark), row.text].filter(Boolean).join(" · ");
 }
 
 function targetLabel(job: DispatchJob): string {
@@ -253,10 +249,6 @@ function FieldLabel(props: { text: string }) {
 }
 
 function JobForm() {
-  const needsPath = () => {
-    const target = selectedTarget();
-    return target !== null && target.kind !== "local";
-  };
   return (
     <View style={{ gap: space.lg, minWidth: 0 }}>
       <If when={dispatchNotice()}>
@@ -264,6 +256,7 @@ function JobForm() {
       </If>
       <View style={{ gap: space.chip }}>
         <FieldLabel text={tr("deviceJobs.target")} />
+        <Text style={textStyle("caption")}>{tr("deviceJobs.remoteOnly")}</Text>
         <SelectDropdown
           options={dispatchTargets().map(target => ({
             value: targetKey(target),
@@ -285,17 +278,16 @@ function JobForm() {
         />
         <ProbeLine />
       </View>
-      <If when={needsPath()}>
-        <InputBox
-          label={tr("deviceJobs.folder")}
-          leadingIcon="folder"
-          monospace
-          value={dispatchWorkspacePath()}
-          placeholder={tr("ssh.pathPlaceholder")}
-          accessibilityLabel="dispatch-workspace"
-          onChange={value => dispatchWorkspacePath.set(value)}
-        />
-      </If>
+      <View style={{ gap: space.chip }}>
+        <FieldLabel text={tr("deviceJobs.sourceWorkspace")} />
+        <If when={dispatchSourceWorkspace()?.rootPath} else={
+          <InlineBanner tone="warning" message={tr("deviceJobs.needsSource")} />
+        }>
+          {path => <Text accessibilityLabel="dispatch-source-workspace" style={{ ...textStyle("mono"), userSelect: "text" }}>
+            {path()}
+          </Text>}
+        </If>
+      </View>
       <InputBox
         label={tr("devices.prompt")}
         multiline
@@ -386,9 +378,9 @@ function ObservedEventRow(props: { row: DispatchRow }) {
     <View>
       <If when={props.row.kind === "state"}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minWidth: 0 }}>
-          <StateMark state={stateLineMark(props.row.text)} size={12} />
+          <StateMark state={jobMark(props.row.state ?? "")} size={12} />
           <Text style={{ ...textStyle("mono", { color: palette().textSecondary }), flexShrink: 1, minWidth: 0, numberOfLines: 2, textOverflow: "ellipsis" }}>
-            {props.row.text}
+            {stateLine(props.row)}
           </Text>
         </View>
       </If>
@@ -490,6 +482,7 @@ function JobLog() {
             paddingHorizontal: space.xs,
             marginLeft: -space.xs,
             borderRadius: radii.sm,
+            borderCurve: "continuous",
             cursor: "pointer",
             userSelect: "none",
             ...pressTransition(MOTION_DURATION.fast),
@@ -514,6 +507,11 @@ function JobLog() {
         </If>
         <MoreMenu accessibilityLabel="dispatch-observe-menu" tooltip={tr("common.actions")} items={observerMenuItems()} />
       </View>
+      <If when={dispatchJobs().find(job => job.jobId === observedJobId())?.workspacePath}>
+        {path => <Text style={{ ...textStyle("caption"), userSelect: "text" }}>
+          {tr("deviceJobs.targetWorktree", { path: path() })}
+        </Text>}
+      </If>
       <If when={observedJobTitle()}>
         {title => <Text style={textStyle("sectionTitle")}>{title()}</Text>}
       </If>
@@ -635,26 +633,24 @@ function SheetFooter() {
             variant="secondary"
             size="sm"
             accessibilityLabel="dispatch-form-toggle"
-            onPress={() => {
-              // This computer's folder means nothing on a server: a remote target starts empty.
-              const hadPath = Boolean(dispatchWorkspacePath().trim());
-              openDispatchForm();
-              const target = selectedTarget();
-              if (!hadPath && target !== null && target.kind !== "local") dispatchWorkspacePath.set("");
-            }}
+            disabled={dispatchSubmitting()}
+            onPress={openDispatchForm}
           />
           <Button label={tr("common.close")} variant="primary" size="sm" onPress={closeSheet} />
         </>
       }
     >
-      <Button label={tr("common.cancel")} variant="secondary" size="sm" onPress={() => dispatchFormOpen.set(false)} />
+      <Button label={dispatchSubmitting() ? tr("common.close") : tr("common.cancel")} variant="secondary" size="sm"
+        onPress={() => dispatchFormOpen.set(false)} />
       <Button
-        label={tr("deviceJobs.submit")}
+        label={dispatchSubmitting() ? tr("deviceJobs.sending") : tr("deviceJobs.submit")}
+        loading={dispatchSubmitting()}
         variant="primary"
         size="sm"
         accessibilityLabel="dispatch-submit"
-        disabled={!dispatchTargetReady()}
-        tooltip={dispatchTargetReady() ? undefined : dispatchProbe()?.message || tr("deviceJobs.notReady")}
+        disabled={dispatchSubmitting() || !dispatchTargetReady() || !dispatchSourceWorkspace()}
+        tooltip={!dispatchSourceWorkspace() ? tr("deviceJobs.needsSource")
+          : dispatchTargetReady() ? undefined : dispatchProbe()?.message || tr("deviceJobs.notReady")}
         onPress={() => void submitDispatch()}
       />
     </If>
@@ -690,7 +686,12 @@ export function DeviceJobsSheet() {
     >
       <View style={{ minWidth: 0, maxWidth: layout.pageWidth }}>
         <If when={dispatchFormOpen()} else={<If when={observedJobId()} else={<JobList />}><JobLog /></If>}>
-          <JobForm />
+          <If when={dispatchSubmitting()} else={<JobForm />}>
+            <View accessibilityLabel="dispatch-submitting" style={{ gap: space.sm }}>
+              <StateMark state="working" withWord />
+              <Text style={textStyle("body")}>{tr("deviceJobs.sendingHint", { name: selectedTarget()?.displayName ?? "" })}</Text>
+            </View>
+          </If>
         </If>
       </View>
     </ModalDialog>

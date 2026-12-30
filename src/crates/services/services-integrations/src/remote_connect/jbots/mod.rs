@@ -100,7 +100,15 @@ pub(super) async fn directory_identity_account(
     } else {
         None
     };
-    let account = identity.me().await?.and_then(|me| me.user.identity_id());
+    let account = identity
+        .me()
+        .await?
+        .map(|me| {
+            me.user
+                .identity_id()
+                .ok_or_else(|| anyhow!("Unsupported account identity"))
+        })
+        .transpose()?;
     if nas_scope.is_some() {
         let latest = directory_identity_client(nas_scope)
             .await?

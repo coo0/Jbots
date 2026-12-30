@@ -45,8 +45,8 @@ Choose the runtime search provider backing the agent WebSearch tool—from zero-
 
 ## 怎么用 / How to use it
 
-1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“工具与集成 → 网页搜索”
-   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Tools & Integrations → Web Search
+1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入「设备 → 网络搜索」
+   Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Device → Web search
 2. 在服务商下拉框中选择目标搜索服务（日常轻度使用保持默认“Exa MCP（免费）”即可即开即用）
    Select your preferred runtime search provider (Exa MCP (free) works immediately with no key required)
 3. 若所选服务需要密钥（或想为 Keenable Search API 提升速率上限），在设备凭据区输入并保存 API Key；若选“自定义 HTTP 服务”则补齐端点与鉴权方式
@@ -54,7 +54,7 @@ Choose the runtime search provider backing the agent WebSearch tool—from zero-
 4. 点击“保存更改”使新的运行时搜索服务立即生效
    Click Save changes so subsequent `WebSearch` tool calls use the new provider
 
-入口 / Entry: 设置 (⌘, / Ctrl+,) → 工具与集成 → 网页搜索 / Settings (⌘, / Ctrl+,) → Tools & Integrations → Web Search (`⌘, / Ctrl+,`)
+入口 / Entry: 设置 (⌘, / Ctrl+,) → 设备 → 网络搜索 / Settings (⌘, / Ctrl+,) → Device → Web search (`⌘, / Ctrl+,`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 

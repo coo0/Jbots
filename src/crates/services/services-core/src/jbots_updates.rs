@@ -2,7 +2,8 @@
 mod download;
 mod network;
 pub use download::{
-    native_download_client, native_response, prepare, prepare_with_progress, Prepared,
+    native_download_client, native_response, prepare, prepare_with_commit, prepare_with_progress,
+    Prepared,
 };
 use openbitfun_product_domains::jbots_updates::{
     verify_envelope, Catalog, Checkpoint, Decision, Error,
@@ -641,22 +642,30 @@ mod tests {
     async fn signed_three_platform_discovery() {
         let key = std::env::var("JBOTS_TEST_PUBKEY").unwrap();
         let envelope = fs::read_to_string(std::env::var("JBOTS_TEST_CATALOG").unwrap()).unwrap();
+        let catalog = Catalog::verify(envelope.as_bytes(), &[&key], now(), None).unwrap();
+        let android = &catalog.assets()[AndroidArm64 as usize];
+        let build = android.build();
+        let linux = catalog.assets()[LinuxX64 as usize].version().to_string();
+        let fnos = catalog.assets()[FnosX64 as usize].version().to_string();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let first = discover(root, AndroidArm64, AndroidBuild(15), true, &key, async {
+        let previous = AndroidBuild(build - 1);
+        let first = discover(root, AndroidArm64, previous, true, &key, async {
             Ok(envelope)
         })
         .await
         .unwrap();
         assert_eq!(first.status, "manual");
-        assert_eq!(first.build, Some(16));
+        assert_eq!(first.build, Some(build));
+        assert_eq!(first.version, Some(android.version().to_string()));
         assert!(first.url.unwrap().ends_with(".apk"));
         let path = root.join("jbots-preview.json");
         let before = fs::read(&path).unwrap();
         for (target, local, suffix) in [
-            (LinuxX64, Semver("2.0.0"), None),
-            (AndroidArm64, AndroidBuild(16), None),
-            (FnosX64, Semver("2.0.15"), Some(".fpk")),
+            (LinuxX64, Semver(&linux), None),
+            (AndroidArm64, AndroidBuild(build), None),
+            (FnosX64, Semver(&fnos), None),
+            (FnosX64, Semver("1.0.0"), Some(".fpk")),
             (LinuxX64, Semver("1.0.0"), Some(".AppImage")),
         ] {
             let report = discover(root, target, local, false, &key, async {
@@ -665,6 +674,9 @@ mod tests {
             .await
             .unwrap();
             if let Some(extension) = suffix {
+                let asset = &catalog.assets()[target as usize];
+                assert_eq!(report.status, "manual");
+                assert_eq!(report.version, Some(asset.version().to_string()));
                 assert!(report.url.unwrap().ends_with(extension));
             } else {
                 assert_eq!(report.status, "current");
@@ -672,7 +684,7 @@ mod tests {
             }
         }
         assert_eq!(
-            discover(root, LinuxX64, Semver("2.0.0"), true, &key, async {
+            discover(root, LinuxX64, Semver(&linux), true, &key, async {
                 Err("network")
             })
             .await

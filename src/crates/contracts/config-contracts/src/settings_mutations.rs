@@ -15,6 +15,7 @@
 pub use crate::conversion::{preview_request_url, stored_request_url};
 
 pub mod model_providers;
+pub mod skill_market;
 // Terminal profiles keyed by workspace id (wave 4 remote link + terminal profiles).
 pub mod terminal_profiles;
 use crate::types::{
@@ -468,10 +469,12 @@ fn apply_model_request(
     );
     let current_request_url = string_field(entry, "request_url");
     if created || before_routing != after_routing || current_request_url.is_empty() {
-        entry.insert(
-            "request_url".into(),
-            json!(stored_request_url(&after_routing.0, &after_routing.1)),
-        );
+        let (base, url) = crate::conversion::stored_route(&after_routing.0, &after_routing.1);
+        // Persist the matching base too, so older peers can derive this URL.
+        if let Some(base) = base {
+            entry.insert("base_url".into(), json!(base));
+        }
+        entry.insert("request_url".into(), json!(url));
     }
 
     // The entry must still read as the persisted model shape.

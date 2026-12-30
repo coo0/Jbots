@@ -87,6 +87,17 @@ export function createBrowserShell(): WindowShell {
         return downloadFile(fileName, new Blob([text], { type: mimeType || "text/markdown;charset=utf-8" }));
       },
     },
+    async streamFileExport({ fileName, size, read, mimeType }) {
+      const parts: Blob[] = [];
+      for (let offset = 0; offset < size;) {
+        const chunk = await read(offset);
+        const bytes = Uint8Array.from(atob(chunk.base64), char => char.charCodeAt(0));
+        if (bytes.length !== chunk.next - offset) throw new Error("Incomplete download");
+        parts.push(new Blob([bytes]));
+        offset = chunk.next;
+      }
+      return downloadFile(fileName, new Blob(parts, { type: mimeType }));
+    },
     binaryFileExport: {
       kind: "save",
       run({ fileName, base64, mimeType }) {
@@ -109,8 +120,22 @@ export function createBrowserShell(): WindowShell {
     quit() {
       return unsupported("Quitting the backend");
     },
-    startIntegration() {
-      return () => undefined;
+    startIntegration(actions) {
+      // The browser supplies its own confirmation text. Check all drafts at
+      // navigation time so a just-sent message never triggers the prompt.
+      type BeforeUnload = { preventDefault(): void; returnValue: boolean };
+      type BrowserTab = {
+        addEventListener(type: "beforeunload", listener: (event: BeforeUnload) => void): void;
+        removeEventListener(type: "beforeunload", listener: (event: BeforeUnload) => void): void;
+      };
+      const tab = (globalThis as { window?: BrowserTab }).window;
+      const confirmLeave = (event: BeforeUnload) => {
+        if (!actions.hasUnsentDrafts?.()) return;
+        event.preventDefault();
+        event.returnValue = true;
+      };
+      tab?.addEventListener("beforeunload", confirmLeave);
+      return () => tab?.removeEventListener("beforeunload", confirmLeave);
     },
     async setTrayUnreadCount() {},
     async showSystemNotification() {},
