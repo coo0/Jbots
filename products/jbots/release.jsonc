@@ -1,6 +1,6 @@
 {
   // JBots release metadata is separate from OpenBitFun's workspace version.
-  "version": "2.0.8",
+  "version": "2.0.9",
   "channel": "preview",
-  "notes": "新增模型供应商用量查询和空间订阅，桌面与平板支持上下文、余额双环和消耗提示，桌面新增悬浮工具栏。优化跨设备用量展示，修复订阅刷新时余额被状态文字替换的问题。飞牛中继与 Link 异常退出时自动尝试恢复，连续故障时停止服务并释放端口。"
+  "notes": "新增会话交接、团队协作与 Mission 阶段计划，支持团队 Markdown 模板、返工反馈和组合差异审阅。优化方案选择备注、平板和窄窗口的 Token 消耗动画。团队代码任务目前限 Linux x86_64 本地受管工作树，组合确认不自动写入主仓。"
 }
