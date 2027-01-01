@@ -568,6 +568,8 @@ pub(super) const OPERATIONS: &[OperationDefinition] = &[
     op("install_acp_client_cli",                                     Unaudited,   Proxied,          HANDLED),
     op("install_pending_update",                                     Agnostic,    ControllerLocal,  REFUSED),
     op("interrupt_dialog_turn",                                      LocalOnly,   Proxied,          HANDLED),
+    op("jbots_mission",                                              Routed,      Proxied,          HANDLED),
+    op("jbots_team",                                                 Routed,      Proxied,          HANDLED),
     op("jbots_usage_list",                                            Agnostic,    Proxied,          CLI_NOT_IMPLEMENTED),
     op("jbots_usage_settings",                                       LocalOnly,   ControllerLocal,  REFUSED),
     op("launch_review",                                              Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),

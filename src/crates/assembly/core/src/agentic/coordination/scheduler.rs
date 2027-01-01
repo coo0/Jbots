@@ -15,6 +15,11 @@ mod host_message_queue;
 use host_message_queue::HostQueueState;
 #[path = "session_commands.rs"]
 mod session_commands;
+#[path = "team_wake.rs"]
+mod team_wake;
+pub(crate) use team_wake::{TEAM_WAKE_PREFIX, TEAM_WAKE_RECEIPT};
+use team_wake::reserved_team_turn_id;
+pub(super) use team_wake::restrict_wake_tools;
 #[path = "user_message.rs"]
 mod user_message;
 pub(crate) use session_commands::reload_loaded_session_context;
@@ -31,7 +36,10 @@ use super::coordinator::{
 };
 use super::turn_outcome::TurnOutcome;
 use super::turn_settlement::TurnSettlementRegistration;
-use crate::agentic::core::{InternalReminderKind, Message, SessionState};
+pub(crate) use super::turn_settlement::{
+    team_turn_scope, TeamTurnScope, TEAM_TURN_PREFIX, TEAM_TURN_RECEIPT,
+};
+use crate::agentic::core::{InternalReminderKind, Message, ProcessingPhase, SessionState};
 use crate::agentic::events::AgenticEvent;
 use crate::agentic::goal_mode::{
     goal_continuation_submit_retry_delay_ms, goal_internal_context_message,
@@ -93,6 +101,29 @@ pub use openbitfun_runtime_ports::{
 pub(crate) const DIALOG_TURN_ID_ALREADY_SETTLED_MESSAGE: &str =
     "Dialog turn ID is already active or completed";
 
+const HANDOFF_GENERATION_KEY: &str = "handoffGeneration";
+const HANDOFF_INITIAL_GENERATION: &str = "initial";
+const HANDOFF_TURN_PREFIX: &str = "jbots_handoff_";
+
+fn validate_user_handoff_generation(
+    current: &str,
+    observed: Option<&serde_json::Value>,
+) -> OpenBitFunResult<()> {
+    if current == HANDOFF_INITIAL_GENERATION && observed.is_none()
+        || observed.and_then(serde_json::Value::as_str) == Some(current)
+    {
+        return Ok(());
+    }
+    let reason = if observed.is_none() {
+        "This client did not supply a handoff generation; reopen the conversation with a supported client"
+    } else {
+        "The conversation has moved to another handoff generation; refresh it before resending"
+    };
+    Err(OpenBitFunError::validation(format!(
+        "handoff_generation_changed: {reason}"
+    )))
+}
+
 /// A message waiting to be dispatched to the coordinator
 #[derive(Debug, Clone)]
 pub struct QueuedTurn {
@@ -118,11 +149,31 @@ pub struct QueuedTurn {
 }
 
 impl QueuedTurn {
+    fn is_team_wake(&self) -> bool {
+        matches!(&self.execution, QueuedTurnExecution::TeamWake(_))
+    }
+
     fn is_user_submission(&self) -> bool {
         !matches!(
             self.policy.trigger_source,
             DialogTriggerSource::AgentSession | DialogTriggerSource::ScheduledJob
         )
+    }
+
+    fn requires_handoff_generation(&self) -> bool {
+        self.is_user_submission() && matches!(&self.execution, QueuedTurnExecution::Standard)
+    }
+
+    fn observed_handoff_generation(&self) -> Option<&serde_json::Value> {
+        self.user_message_metadata
+            .as_ref()?
+            .get(HANDOFF_GENERATION_KEY)
+    }
+
+    fn goal_continuation_metadata(&self) -> Option<&serde_json::Value> {
+        self.user_message_metadata
+            .as_ref()
+            .filter(|metadata| crate::agentic::mission_mode::is_goal_continuation(metadata))
     }
 
     fn accept_settlement(&self) {
@@ -138,6 +189,7 @@ pub(crate) enum QueuedTurnExecution {
     Standard,
     FreshExternalSubagent(ExternalSubagentDelegationQueuedExecution),
     HiddenSubagent(HiddenSubagentQueuedExecution),
+    TeamWake(crate::agentic::jbots_team::turns::TeamWakeTicket),
 }
 
 #[derive(Debug, Clone)]
@@ -564,6 +616,15 @@ impl DialogScheduler {
         // failure, whereas the injection consumer would have to drop it.
         let mut images = agent_dialog_turn_image_contexts(&attachments)?.unwrap_or_default();
         let _operation_guard = self.lock_session_operation(&session_id).await;
+        if reserved_team_turn_id(&turn_id) || team_turn_scope(&session_id).is_some() {
+            return Err(PortError::new(PortErrorKind::SessionInUse, "Team turns cannot accept steering"));
+        }
+        self.check_user_handoff_generation_locked(
+            &session_id,
+            metadata.get(HANDOFF_GENERATION_KEY),
+        )
+        .await
+        .map_err(|failure| SchedulerSubmitError::from(failure).into_port_error())?;
         let active_turn_id = match self
             .session_manager
             .get_session(&session_id)
@@ -677,6 +738,9 @@ impl DialogScheduler {
     ) -> Result<(), String> {
         let plan = build_thread_goal_resumed_delivery_plan(&goal);
         let operation_guard = self.lock_session_operation(&session_id).await;
+        if team_turn_scope(&session_id).is_some() {
+            return Err("Team turns cannot accept goal injections".into());
+        }
         let state = self
             .session_manager
             .get_session(&session_id)
@@ -747,6 +811,9 @@ impl DialogScheduler {
     ) -> Result<(), String> {
         let plan = build_thread_goal_objective_updated_delivery_plan(&goal);
         let operation_guard = self.lock_session_operation(&session_id).await;
+        if team_turn_scope(&session_id).is_some() {
+            return Err("Team turns cannot accept goal injections".into());
+        }
         let state = self
             .session_manager
             .get_session(&session_id)
@@ -822,6 +889,9 @@ impl DialogScheduler {
         user_message_metadata: Option<serde_json::Value>,
     ) -> Result<(), String> {
         let _operation_guard = self.lock_session_operation(&session_id).await;
+        if team_turn_scope(&session_id).is_some() {
+            return Err("Team turns cannot accept background injections".into());
+        }
         let session_agent_type = self
             .resolve_session_agent_type(
                 &session_id,
@@ -1301,6 +1371,103 @@ impl DialogScheduler {
         }
     }
 
+    // This runs under the same session operation lock as /handoff admission.
+    // If the maintenance turn is still Processing, never queue behind it. Once
+    // Idle is visible, its final receipt is available for generation comparison.
+    async fn check_user_handoff_generation_locked(
+        &self,
+        session_id: &str,
+        observed: Option<&serde_json::Value>,
+    ) -> OpenBitFunResult<()> {
+        let has_handoff_receipt = if let Some(session) =
+            self.session_manager.get_session(session_id)
+        {
+            if matches!(&session.state, SessionState::Processing {
+                current_turn_id, phase: ProcessingPhase::Compacting,
+            } if current_turn_id.starts_with(HANDOFF_TURN_PREFIX))
+            {
+                return Err(OpenBitFunError::validation(
+                    "handoff_in_progress: wait for the conversation handoff to finish before sending",
+                ));
+            }
+            session
+                .dialog_turn_ids
+                .iter()
+                .any(|id| id.starts_with(HANDOFF_TURN_PREFIX))
+        } else {
+            false
+        };
+        if has_handoff_receipt {
+            let current = self.handoff_generation(session_id).await?;
+            validate_user_handoff_generation(&current, observed)
+        } else {
+            validate_user_handoff_generation(HANDOFF_INITIAL_GENERATION, observed)
+        }
+    }
+
+    pub(crate) async fn lock_team_admission(
+        &self,
+        session_id: &str,
+    ) -> (KeyedAsyncLockGuard, KeyedAsyncLockGuard) {
+        let admission = self.host_queue_locks.lock(session_id).await;
+        let operation = self.lock_session_operation(session_id).await;
+        (admission, operation)
+    }
+
+    pub(crate) fn team_turn_active(&self, session_id: &str, turn_id: &str) -> bool {
+        self.execution.active_turns.matches_turn(session_id, turn_id)
+    }
+
+    /// Called with both admission locks and a registered execution scope.
+    /// Team attempts never enter the ordinary conversation queue.
+    pub(crate) async fn start_team_turn_locked(
+        &self,
+        scope: &TeamTurnScope,
+        session: &crate::agentic::core::Session,
+        turn_id: &str,
+        prompt: String,
+        receipt: serde_json::Value,
+    ) -> Result<(), String> {
+        let session_id = &session.session_id;
+        if !scope.authorizes(turn_id) {
+            return Err("Team turn ticket has been revoked".into());
+        }
+        let registration = self.coordinator.try_register_turn_settlement(session_id, turn_id)
+            .ok_or_else(|| DIALOG_TURN_ID_ALREADY_SETTLED_MESSAGE.to_owned())?;
+        let task = &scope.execution.task;
+        let access = match task.spec.kind {
+            crate::agentic::jbots_team::TaskKind::Analysis => "Read-only analysis.",
+            crate::agentic::jbots_team::TaskKind::Code => "Write/Edit only in the assigned scope.",
+        };
+        let queued = QueuedTurn {
+            user_input: prompt,
+            original_user_input: None,
+            prepended_messages: vec![Message::internal_reminder(
+                InternalReminderKind::Generic,
+                format!("Team task {} (attempt {}). {access} Use relative paths in the assigned workspace with Read, Glob, Grep or LS. FindSkill lists project skill metadata only; use Read for project instructions. No shell, Git or UI automation. Use report_team_task to deliver results; final text alone does not submit them.", task.id, task.attempt),
+            )],
+            turn_id: Some(turn_id.to_owned()),
+            agent_type: session.agent_type.clone(),
+            workspace_path: session.config.workspace_path.clone(),
+            workspace_id: session.config.workspace_id.clone(),
+            remote_connection_id: None,
+            remote_ssh_host: None,
+            policy: DialogSubmissionPolicy::for_source(DialogTriggerSource::AgentSession),
+            reply_route: None,
+            user_message_metadata: Some(serde_json::Value::Object(serde_json::Map::from_iter([
+                (TEAM_TURN_RECEIPT.to_owned(), receipt),
+                ("jbotsTeamTask".to_owned(), crate::agentic::jbots_team::turns::assignment_card(task)),
+            ]))),
+            image_contexts: None,
+            enqueued_at: SystemTime::now(),
+            _settlement_registration: Some(registration),
+            execution: QueuedTurnExecution::Standard,
+        };
+        self.start_turn(session_id, &queued).await.map_err(|error| error.to_string())?;
+        queued.accept_settlement();
+        Ok(())
+    }
+
     async fn submit_queued_turn(
         &self,
         session_id: String,
@@ -1327,6 +1494,9 @@ impl DialogScheduler {
         reject_if_busy: bool,
         steer_target: Option<&str>,
     ) -> Result<DialogSubmitOutcome, SchedulerSubmitError> {
+        if reserved_team_turn_id(&resolved_turn_id) || team_turn_scope(&session_id).is_some() {
+            return Err(SchedulerSubmitError::Message("Team turn requires dedicated scheduler admission".into()));
+        }
         if !self
             .host_queue
             .lock()
@@ -1435,6 +1605,17 @@ impl DialogScheduler {
                 queued_turn.workspace_path = None;
             }
         }
+        if let Some(metadata) = queued_turn.goal_continuation_metadata() {
+            if !self
+                .coordinator
+                .mission_allows_queued_continuation(&session_id, metadata)
+                .await?
+            {
+                return Err(SchedulerSubmitError::Core(OpenBitFunError::Validation(
+                    "Mission continuation is no longer current".into(),
+                )));
+            }
+        }
         // The initial hidden-subagent invocation has its own admission path.
         // All ordinary messages, including queued follow-ups, use one policy.
         if !matches!(
@@ -1444,6 +1625,13 @@ impl DialogScheduler {
             if let Some(session) = self.session_manager.get_session(&session_id) {
                 ensure_session_accepts_conversation(&session)?;
             }
+        }
+        if queued_turn.requires_handoff_generation() {
+            self.check_user_handoff_generation_locked(
+                &session_id,
+                queued_turn.observed_handoff_generation(),
+            )
+            .await?;
         }
         let state = self
             .session_manager
@@ -1710,6 +1898,25 @@ impl DialogScheduler {
     }
 
     pub(in crate::agentic) fn can_evict_session(&self, session_id: &str) -> bool {
+        team_turn_scope(session_id).is_none() && self.team_session_quiescent(session_id)
+    }
+
+    pub(crate) async fn verify_team_session_ready(
+        &self,
+        session: &crate::agentic::core::Session,
+    ) -> OpenBitFunResult<()> {
+        let session_id = &session.session_id;
+        let storage = self.session_manager.require_session_storage_path(session_id).await?;
+        if self.session_manager.persistence_manager().load_session_revert_state(&storage, session_id).await?.is_some()
+            || self.session_manager.latest_dialog_turn_holds_dispatch(session_id).await?
+            || self.coordinator.get_thread_goal(session_id, &storage).await?.is_some_and(|goal| goal.is_active())
+        {
+            return Err(OpenBitFunError::Validation("Resolve the pending revert, interrupted turn or active goal before Team admission".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn team_session_quiescent(&self, session_id: &str) -> bool {
         !self.is_session_busy_or_queued(session_id)
             && !self.has_queued_host_message(session_id)
             && self
@@ -1754,7 +1961,9 @@ impl DialogScheduler {
                 .cancelled(session_id, id);
         }
         match removed_turn.execution {
-            QueuedTurnExecution::Standard | QueuedTurnExecution::FreshExternalSubagent(_) => {
+            QueuedTurnExecution::Standard
+                | QueuedTurnExecution::FreshExternalSubagent(_)
+                | QueuedTurnExecution::TeamWake(_) => {
                 if let Some(turn_id) = removed_turn.turn_id {
                     self.coordinator
                         .emit_event(AgenticEvent::DialogTurnCancelled {
@@ -1788,6 +1997,17 @@ impl DialogScheduler {
         session_id: &str,
         turn_id: &str,
     ) -> Result<bool, String> {
+        if turn_id.starts_with(TEAM_TURN_PREFIX) {
+            return Err("Team turns must be cancelled by the Team owner".into());
+        }
+        self.cancel_queued_or_active_turn_with_descendant_policy(session_id, turn_id, true)
+            .await
+    }
+
+    pub(crate) async fn cancel_team_turn(&self, session_id: &str, turn_id: &str) -> Result<bool, String> {
+        if !turn_id.starts_with(TEAM_TURN_PREFIX) {
+            return Err("Invalid Team turn identity".into());
+        }
         self.cancel_queued_or_active_turn_with_descendant_policy(session_id, turn_id, true)
             .await
     }
@@ -1817,6 +2037,9 @@ impl DialogScheduler {
         wait_timeout: Duration,
     ) -> crate::util::errors::OpenBitFunResult<Option<String>> {
         let _operation_guard = self.lock_session_operation(target_session_id).await;
+        if team_turn_scope(target_session_id).is_some() {
+            return Err(OpenBitFunError::validation("Team turns must be cancelled by the Team owner"));
+        }
         let suppression_key = self
             .execution
             .active_turns
@@ -1924,7 +2147,11 @@ impl DialogScheduler {
         cancel_descendants: bool,
     ) -> OpenBitFunResult<Option<String>> {
         let _operation_guard = self.lock_session_operation(session_id).await;
+        if team_turn_scope(session_id).is_some() {
+            return Err(OpenBitFunError::validation("Team turns must be cancelled by the Team owner"));
+        }
         self.execution.goal_continuation_abort.mark(session_id);
+        self.retire_queued_team_wakes(session_id).await;
         self.coordinator
             .cancel_active_turn_for_session_with_descendant_policy(
                 session_id,
@@ -1963,6 +2190,9 @@ impl DialogScheduler {
             .map_err(OpenBitFunError::Validation)?;
         let _queue_admission_guard = self.host_queue_locks.lock(session_id).await;
         let operation_guard = self.lock_session_operation(session_id).await;
+        if team_turn_scope(session_id).is_some() {
+            return Err(OpenBitFunError::validation("Settle or cancel the Team attempt before session maintenance"));
+        }
         self.session_manager
             .validate_session_storage_path_binding(session_id, requested_storage_path)?;
         // Check only after admission is locked, before cancelling or retiring anything.
@@ -2125,7 +2355,9 @@ impl DialogScheduler {
                 continue;
             }
             match queued_turn.execution {
-                QueuedTurnExecution::Standard | QueuedTurnExecution::FreshExternalSubagent(_) => {
+                QueuedTurnExecution::Standard
+                | QueuedTurnExecution::FreshExternalSubagent(_)
+                | QueuedTurnExecution::TeamWake(_) => {
                     if let Some(turn_id) = queued_turn.turn_id {
                         retired_turn_ids.push(turn_id.clone());
                         self.coordinator
@@ -2188,6 +2420,9 @@ impl DialogScheduler {
         &self,
         session_id: &str,
     ) -> Result<Option<String>, SchedulerSubmitError> {
+        if team_turn_scope(session_id).is_some() {
+            return Ok(None);
+        }
         let state = self
             .session_manager
             .get_session(session_id)
@@ -2202,6 +2437,7 @@ impl DialogScheduler {
             .latest_dialog_turn_holds_dispatch(session_id)
             .await?
         {
+            self.retire_queued_team_wakes(session_id).await;
             return Ok(None);
         }
 
@@ -2213,7 +2449,7 @@ impl DialogScheduler {
             > 0;
         // Held messages do not deadlock new user work. Background work still
         // waits, and obsolete goal continuations are discarded before start.
-        let next_turn = loop {
+        loop {
             let next = if held_user_messages {
                 self.execution
                     .queues
@@ -2224,12 +2460,7 @@ impl DialogScheduler {
             let Some(next_turn) = next else {
                 return Ok(None);
             };
-            if let Some(metadata) = next_turn.user_message_metadata.as_ref().filter(|metadata| {
-                metadata
-                    .get("threadGoalContinuation")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true)
-            }) {
+            if let Some(metadata) = next_turn.goal_continuation_metadata() {
                 match self
                     .coordinator
                     .thread_goal_continuation_is_current(session_id, metadata)
@@ -2237,16 +2468,8 @@ impl DialogScheduler {
                 {
                     Ok(true) => {}
                     Ok(false) => {
-                        // Obsolete internal work must not become a held message
-                        // that prevents newer user work from being dispatched.
-                        if let Some(turn_id) = next_turn.turn_id.as_ref() {
-                            self.coordinator
-                                .emit_event(AgenticEvent::DialogTurnCancelled {
-                                    session_id: session_id.to_string(),
-                                    turn_id: turn_id.clone(),
-                                })
-                                .await;
-                        }
+                        self.retire_obsolete_goal_continuation(session_id, &next_turn)
+                            .await;
                         continue;
                     }
                     Err(error) => {
@@ -2255,28 +2478,61 @@ impl DialogScheduler {
                     }
                 }
             }
-            break next_turn;
-        };
+            let remaining = self.execution.queues.depth(session_id);
+            info!(
+                "Dispatching queued message: session_id={}, priority={:?}, remaining_queue_depth={}",
+                session_id, next_turn.policy.queue_priority, remaining
+            );
 
-        let remaining = self.execution.queues.depth(session_id);
-        info!(
-            "Dispatching queued message: session_id={}, priority={:?}, remaining_queue_depth={}",
-            session_id, next_turn.policy.queue_priority, remaining
-        );
-
-        match self.start_turn(session_id, &next_turn).await {
-            Ok(tid) => Ok(Some(tid)),
-            Err(err) => {
-                if !self
-                    .host_queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .hold(session_id, &next_turn, &err.to_string())
-                {
-                    self.requeue_front(session_id, next_turn);
+            match self.start_turn(session_id, &next_turn).await {
+                Ok(tid) => return Ok(Some(tid)),
+                Err(err) => {
+                    if next_turn.is_team_wake() {
+                        warn!("Retiring Team wake after startup failed: session_id={session_id}, error={err}");
+                        self.finish_removed_queued_turn(session_id, next_turn).await;
+                        continue;
+                    }
+                    // A Mission may have paused after dequeue but before final startup.
+                    if let Some(metadata) =
+                        next_turn.goal_continuation_metadata().filter(|metadata| {
+                            metadata
+                                .get(crate::agentic::mission_mode::RUN_GENERATION_KEY)
+                                .is_some()
+                        })
+                    {
+                        if matches!(
+                            self.coordinator
+                                .mission_allows_queued_continuation(session_id, metadata)
+                                .await,
+                            Ok(false)
+                        ) {
+                            self.retire_obsolete_goal_continuation(session_id, &next_turn)
+                                .await;
+                            continue;
+                        }
+                    }
+                    if !self
+                        .host_queue
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .hold(session_id, &next_turn, &err.to_string())
+                    {
+                        self.requeue_front(session_id, next_turn);
+                    }
+                    return Err(err);
                 }
-                Err(err)
             }
+        }
+    }
+
+    async fn retire_obsolete_goal_continuation(&self, session_id: &str, turn: &QueuedTurn) {
+        if let Some(turn_id) = turn.turn_id.as_ref() {
+            self.coordinator
+                .emit_event(AgenticEvent::DialogTurnCancelled {
+                    session_id: session_id.to_string(),
+                    turn_id: turn_id.clone(),
+                })
+                .await;
         }
     }
 
@@ -2287,6 +2543,13 @@ impl DialogScheduler {
     ) -> Result<String, SchedulerSubmitError> {
         // Startup crosses restore, history and context owners. Keep its state
         // off the nested queue and background-result admission futures.
+        if queued_turn.requires_handoff_generation() {
+            self.check_user_handoff_generation_locked(
+                session_id,
+                queued_turn.observed_handoff_generation(),
+            )
+            .await?;
+        }
         let result = Box::pin(self.start_turn_inner(session_id, queued_turn)).await;
         if let Ok(id) = &result {
             self.host_queue
@@ -2350,7 +2613,7 @@ impl DialogScheduler {
                 );
                 return Ok(resolved);
             }
-            QueuedTurnExecution::Standard => {}
+            QueuedTurnExecution::Standard | QueuedTurnExecution::TeamWake(_) => {}
         }
 
         let images = queued_turn
@@ -2362,8 +2625,21 @@ impl DialogScheduler {
             has_prepended_messages: !queued_turn.prepended_messages.is_empty(),
         });
 
-        let res = match route {
-            DialogStartRoute::Plain => {
+        let res = match (&queued_turn.execution, route) {
+            (QueuedTurnExecution::TeamWake(ticket), _) => {
+                let session = self.verify_team_wake_ready(session_id, ticket).await?;
+                self.coordinator
+                    .start_team_wake_dialog_turn(
+                        session_id.to_owned(),
+                        ticket,
+                        session.agent_type,
+                        queued_turn.user_input.clone(),
+                        queued_turn.user_message_metadata.clone(),
+                        queued_turn.prepended_messages.clone(),
+                    )
+                    .await
+            }
+            (_, DialogStartRoute::Plain) => {
                 self.coordinator
                     .start_dialog_turn(
                         session_id.to_string(),
@@ -2379,7 +2655,7 @@ impl DialogScheduler {
                     )
                     .await
             }
-            DialogStartRoute::WithPrependedMessages => {
+            (_, DialogStartRoute::WithPrependedMessages) => {
                 self.coordinator
                     .start_dialog_turn_with_prepended_messages(
                         session_id.to_string(),
@@ -2396,7 +2672,7 @@ impl DialogScheduler {
                     )
                     .await
             }
-            DialogStartRoute::WithImageContexts => {
+            (_, DialogStartRoute::WithImageContexts) => {
                 self.coordinator
                     .start_dialog_turn_with_image_contexts(
                         session_id.to_string(),
@@ -2415,7 +2691,7 @@ impl DialogScheduler {
                     )
                     .await
             }
-            DialogStartRoute::WithImageContextsAndPrependedMessages => {
+            (_, DialogStartRoute::WithImageContextsAndPrependedMessages) => {
                 self.coordinator
                     .start_dialog_turn_with_image_contexts_and_prepended_messages(
                         session_id.to_string(),
@@ -2834,6 +3110,11 @@ impl DialogScheduler {
                         .round_injection_buffer
                         .remove_by_id(&session_id, &injection_id);
                 }
+                if active_turn.is_some()
+                    && matches!(lifecycle_plan.status, TurnOutcomeStatus::Cancelled | TurnOutcomeStatus::Interrupted)
+                {
+                    scheduler.retire_queued_team_wakes(&session_id).await;
+                }
                 if lifecycle_plan.status == TurnOutcomeStatus::Interrupted {
                     scheduler.hold_managed_queue_for_outcome(
                         &session_id,
@@ -2924,11 +3205,35 @@ impl DialogScheduler {
                 }
             }
 
-            if !is_internal_turn {
+            if !is_internal_turn
+                && crate::agentic::mission_mode::planning_turn(Some(outcome.turn_id()))
+            {
+                // Planning has no Goal; even cancelled and interrupted turns
+                // must settle the reserved draft instead of skipping settlement.
+                if let Some(active_turn) = active_turn.as_ref() {
+                    if let Err(error) = scheduler
+                        .coordinator
+                        .prepare_goal_continuation_after_turn(
+                            &session_id,
+                            outcome.turn_id(),
+                            active_turn.user_input(),
+                            active_turn.user_message_metadata(),
+                            status == TurnOutcomeStatus::Completed && !has_user_successor,
+                        )
+                        .await
+                    {
+                        warn!("Mission planning settlement failed: session_id={session_id}, status={status}, error={error}");
+                    }
+                }
+            } else if !is_internal_turn && !reserved_team_turn_id(outcome.turn_id()) {
                 if let Some(active_turn) = active_turn.as_ref() {
                     match lifecycle_plan.goal_continuation {
                         GoalContinuationAfterTurnAction::SkipNoActiveTurn => {}
                         GoalContinuationAfterTurnAction::AbortForCancelled => {
+                            crate::agentic::mission_mode::clear_turn_reads(
+                                &session_id,
+                                outcome.turn_id(),
+                            );
                             scheduler
                                 .execution
                                 .goal_continuation_abort
@@ -2940,6 +3245,10 @@ impl DialogScheduler {
                         );
                         }
                         GoalContinuationAfterTurnAction::AbortForInterrupted => {
+                            crate::agentic::mission_mode::clear_turn_reads(
+                                &session_id,
+                                outcome.turn_id(),
+                            );
                             scheduler
                                 .execution
                                 .goal_continuation_abort
@@ -3373,6 +3682,9 @@ impl AgentDialogTurnPort for DialogScheduler {
         &self,
         request: openbitfun_runtime_ports::AgentDialogTurnRecoveryRequest,
     ) -> PortResult<openbitfun_runtime_ports::AgentDialogTurnRecoveryOutcome> {
+        if request.turn_id.starts_with(TEAM_TURN_PREFIX) {
+            return Err(PortError::new(PortErrorKind::InvalidRequest, "Team turns must be recovered by the Team owner"));
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let mut retired = Box::pin(self.execution.active_turn_retired.notified());
@@ -3605,6 +3917,9 @@ impl AgentTurnCancellationPort for DialogScheduler {
         // reply route becomes visible in `active_turns` and then be recovered
         // without the route required to settle its requester.
         let _operation_guard = self.lock_session_operation(&request.session_id).await;
+        if request.turn_id.starts_with(TEAM_TURN_PREFIX) {
+            return Err(PortError::new(PortErrorKind::InvalidRequest, "Team turns must be cancelled by the Team owner"));
+        }
         if self
             .execution
             .active_turns
@@ -4369,6 +4684,98 @@ mod tests {
             _settlement_registration: None,
             execution: QueuedTurnExecution::Standard,
         }
+    }
+
+    #[tokio::test]
+    async fn ordinary_submission_requires_the_observed_handoff_generation() {
+        let (scheduler, manager, _, root) = test_scheduler_with_persistence(true);
+        let workspace = fixture_workspace_dir(root.path().join("workspace"));
+        let session = manager
+            .create_session(
+                "Handoff".into(),
+                "Standard".into(),
+                SessionConfig {
+                    workspace_path: Some(workspace.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let id = &session.session_id;
+        let handoff = "jbots_handoff_test";
+        let submit = |turn_id: &str, generation: Option<&str>, source| {
+            let mut turn = standard_queued_turn(turn_id);
+            turn.workspace_path = None;
+            turn.policy = DialogSubmissionPolicy::for_source(source);
+            turn.user_message_metadata =
+                generation.map(|value| serde_json::json!({ "handoffGeneration": value }));
+            scheduler.submit_queued_turn(id.clone(), turn_id.to_owned(), turn, false)
+        };
+        let user = DialogTriggerSource::DesktopUi;
+        let assert_queued =
+            |outcome| assert!(matches!(outcome, DialogSubmitOutcome::Queued { .. }));
+        manager
+            .update_session_state(
+                id,
+                SessionState::Processing {
+                    current_turn_id: "ordinary-active".into(),
+                    phase: ProcessingPhase::Thinking,
+                },
+            )
+            .await
+            .unwrap();
+        assert_queued(submit("legacy-before", None, user).await.unwrap());
+        let legacy = scheduler.dequeue_next(id).unwrap();
+        manager
+            .update_session_state(id, SessionState::Idle)
+            .await
+            .unwrap();
+        manager
+            .start_maintenance_turn(
+                id,
+                "/handoff".into(),
+                Some(handoff.into()),
+                Some(serde_json::json!({ "command": "/handoff" })),
+            )
+            .await
+            .unwrap();
+        let error = submit("while-generating", Some("initial"), user)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("handoff_in_progress"));
+        assert_eq!(scheduler.queue_depth(id), 0);
+        assert_eq!(manager.get_turn_count(id), 1);
+
+        manager
+            .complete_maintenance_turn(id, handoff, Vec::new(), 1)
+            .await
+            .unwrap();
+        manager
+            .update_session_state(
+                id,
+                SessionState::Processing {
+                    current_turn_id: "new-active".into(),
+                    phase: ProcessingPhase::Thinking,
+                },
+            )
+            .await
+            .unwrap();
+        {
+            let _operation = scheduler.lock_session_operation(id).await;
+            let error = scheduler.start_turn(id, &legacy).await.unwrap_err();
+            assert!(error.to_string().contains("handoff_generation_changed"));
+        }
+        for (turn_id, generation) in [("legacy-after", None), ("late", Some("initial"))] {
+            let error = submit(turn_id, generation, user).await.unwrap_err();
+            assert!(error.to_string().contains("handoff_generation_changed"));
+        }
+        assert_eq!(scheduler.queue_depth(id), 0);
+        assert_queued(submit("current", Some(handoff), user).await.unwrap());
+        assert_queued(
+            submit("internal", None, DialogTriggerSource::AgentSession)
+                .await
+                .unwrap(),
+        );
     }
 
     #[tokio::test]
@@ -5627,6 +6034,113 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(scheduler.queue_depth(session), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "run explicitly with OPENBITFUN_PRODUCT_ID=jbots"]
+    async fn mission_resume_generation_fences_enqueue_dequeue_and_stale_retry() {
+        use crate::agentic::mission_mode::{mission_supported, KEY, RUN_GENERATION_KEY};
+        assert!(mission_supported());
+        let (scheduler, sessions, _, root) = test_scheduler_with_persistence(true);
+        let session = "mission-generation-queue";
+        mark_session_processing(&sessions, &root, session, "source").await;
+        let goal = scheduler
+            .coordinator
+            .prepare_prompt_thread_goal(session, "/goal finish work")
+            .await
+            .unwrap()
+            .unwrap();
+        let storage = sessions
+            .effective_session_storage_path(session)
+            .await
+            .unwrap();
+        let ordinary = crate::agentic::goal_mode::build_thread_goal_continuation_plan(&goal)
+            .user_message_metadata;
+        let submit = |id: &str, metadata| {
+            let mut turn = standard_queued_turn(id);
+            turn.workspace_path = None;
+            turn.policy = DialogSubmissionPolicy::for_source(DialogTriggerSource::AgentSession);
+            turn.user_message_metadata = Some(metadata);
+            scheduler.submit_queued_turn(session.into(), id.into(), turn, false)
+        };
+        assert!(matches!(
+            submit("ordinary", ordinary.clone()).await.unwrap(),
+            DialogSubmitOutcome::Queued { .. }
+        ));
+        scheduler
+            .dequeue_next(session)
+            .expect("ordinary Goal did not need a Mission generation");
+
+        let goal_id = goal.goal_id.as_str();
+        let persist_generation = |generation: u64| {
+            sessions.update_mission_metadata(&storage, session, move |_| {
+                Ok(serde_json::json!({ (KEY): {
+                    "schemaVersion": 1, "sessionId": session, "missionId": "mission",
+                    "goalId": goal_id, "revision": generation, "runGeneration": generation,
+                    "planVersion": 1, "mode": "confirm", "objective": "finish work",
+                    "sources": [], "createOperationId": "create", "planningTurnId": "plan",
+                    "step": "execute_task", "acceptedTasks": [], "acceptedPhases": [],
+                    "evidence": [], "operations": {}
+                }}))
+            })
+        };
+        persist_generation(2).await.unwrap();
+        let mut before_resume = ordinary.clone();
+        before_resume[RUN_GENERATION_KEY] = 2.into();
+        assert!(submit("without-active-run", before_resume.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Mission continuation is no longer current"));
+        // Processing and a persisted Active Goal do not install in-memory Goal turn accounting.
+        scheduler
+            .coordinator
+            .thread_goal_runtime(session)
+            .mark_turn_started("source", Some(&goal));
+        assert!(matches!(
+            submit("queued-before-resume", before_resume.clone())
+                .await
+                .expect("current generation with an active Goal turn must queue"),
+            DialogSubmitOutcome::Queued { .. }
+        ));
+
+        // Simulate a persisted recovery while an old queue item is still present.
+        // Keep the SDK Goal identity, objective and attempt unchanged.
+        persist_generation(3).await.unwrap();
+        for (id, metadata) in [
+            ("stale", before_resume.clone()),
+            ("legacy", ordinary.clone()),
+        ] {
+            assert!(submit(id, metadata)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Mission continuation is no longer current"));
+        }
+        assert_eq!(scheduler.queue_depth(session), 1);
+        scheduler
+            .coordinator
+            .block_failed_goal_continuation(session, &before_resume)
+            .await
+            .unwrap();
+        let mut current = ordinary;
+        current[RUN_GENERATION_KEY] = 3.into();
+        assert!(scheduler
+            .coordinator
+            .thread_goal_continuation_is_current(session, &current)
+            .await
+            .unwrap());
+        sessions
+            .update_session_state(session, SessionState::Idle)
+            .await
+            .unwrap();
+        assert!(scheduler
+            .try_start_next_queued(session)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(scheduler.queue_depth(session), 0);
+        assert_eq!(sessions.get_turn_count(session), 0);
     }
 
     #[tokio::test]

@@ -23,6 +23,9 @@ pub mod tools;
 pub mod coordination;
 pub mod deep_review;
 pub mod deep_review_policy;
+pub mod jbots_team;
+#[cfg(feature = "git")]
+pub(crate) mod jbots_team_git;
 pub(crate) mod subagent_runtime;
 
 // Shared-context fork-agent execution module
@@ -46,6 +49,7 @@ pub mod side_question;
 
 // Session goal mode (/goal command)
 pub mod goal_mode;
+pub mod mission_mode;
 pub(crate) mod init_agents_md;
 /// Turn and session policy shared by every client surface
 pub mod session_policy;

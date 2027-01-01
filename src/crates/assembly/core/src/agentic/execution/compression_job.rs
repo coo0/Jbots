@@ -265,11 +265,23 @@ impl CompressionJob {
             );
         }
         messages.push(AIMessage::user(self.compressor.build_compact_prompt()));
+        let summary = self
+            .send_summary_request(messages, self.tools.clone(), &self.request_context)
+            .await?;
+        Ok((summary, uploads.replayed))
+    }
+
+    async fn send_summary_request(
+        &self,
+        messages: Vec<AIMessage>,
+        tools: Option<Vec<ToolDefinition>>,
+        request_context: &ModelRequestContext,
+    ) -> OpenBitFunResult<String> {
         let response = super::super::compression_request::request_summary(
             self.client.clone(),
             messages,
-            self.tools.clone(),
-            &self.request_context,
+            tools,
+            request_context,
             self.trace.clone(),
         )
         .await?;
@@ -308,7 +320,23 @@ impl CompressionJob {
                 }
             }
         }
-        Ok((response.summary, uploads.replayed))
+        Ok(response.summary)
+    }
+
+    pub(super) async fn run_handoff(
+        self,
+        focus: &str,
+        contract: Option<&crate::agentic::core::CompressionContract>,
+    ) -> OpenBitFunResult<crate::agentic::session::CompressionResult> {
+        use crate::agentic::session::compression::handoff;
+
+        // Do not shrink the history on overflow: a partial handoff is not a
+        // substitute for summarizing the complete effective snapshot.
+        let messages = handoff::summary_request(&self.messages, focus, contract)?;
+        let summary = self
+            .send_summary_request(messages, None, &ModelRequestContext::default())
+            .await?;
+        handoff::summary_result(&summary)
     }
 
     pub(super) async fn run_manual(self) -> OpenBitFunResult<CompressionCandidate> {

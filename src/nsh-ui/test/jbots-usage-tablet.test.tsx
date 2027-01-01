@@ -38,9 +38,14 @@ for (const [kind, width, height] of [
     await app.waitFor(kind === "phone" ? "text:Primary model" : "id:composer-action-capsule");
     await app.host.send("openbitfun.obpFrames", [JSON.stringify({ jsonrpc: "2.0", method: "event", params: {
       seq: 1, origin: owner, originInstance: "entry-a", event: "agentic://token-usage-updated",
-      payload: { sessionId: "session-1", turnId: "t", inputTokens: 4100, maxContextTokens: 10000, isSubagent: false },
+      payload: { sessionId: "session-1", turnId: "t", inputTokens: 4100, maxContextTokens: 10000, isSubagent: false,
+        ...(kind === "phone" ? { totalTokens: 4300, tokenDetails: { openbitfunModelRequest: {
+          attemptId: "phone-request", version: 1, startedAt: new Date().toISOString(), outcome: "completed", usageKnown: true,
+        } } } : {}) },
     } })]);
     if (kind === "phone") {
+      await app.wait(150);
+      expect(app.shows("id:jbots-consumption-pop")).toBe(false);
       expect(app.shows("id:jbots-context-capsule")).toBe(false);
       expect(app.shows("id:jbots-provider-capsule")).toBe(false);
       expect(targets).toEqual([]);
@@ -51,6 +56,25 @@ for (const [kind, width, height] of [
     await app.waitFor("id:jbots-provider-capsule");
     expect(app.layout("id:jbots-context-capsule")!.x).toBeLessThan(app.layout("id:jbots-provider-capsule")!.x);
     expect([...new Set(targets)]).toEqual([owner]);
+    const sendEvent = (seq: number, event: string, payload: Record<string, unknown>) =>
+      app.host.send("openbitfun.obpFrames", [JSON.stringify({ jsonrpc: "2.0", method: "event", params: {
+        seq, origin: owner, originInstance: "entry-a", event, payload,
+      } })]);
+    await sendEvent(2, "agentic://subagent-session-linked", {
+      sessionId: "child", parentSessionId: "session-1", parentToolCallId: "spawn",
+    });
+    await sendEvent(3, "agentic://subagent-session-linked", {
+      sessionId: "grandchild", parentSessionId: "child", parentToolCallId: "nested-spawn",
+    });
+    await sendEvent(4, "agentic://token-usage-updated", {
+      sessionId: "grandchild", turnId: "child-turn", inputTokens: 8000, maxContextTokens: 10000,
+      totalTokens: 9012, isSubagent: true,
+      tokenDetails: { openbitfunModelRequest: {
+        attemptId: "child-request", version: 1, startedAt: new Date().toISOString(), outcome: "completed", usageKnown: true,
+      } },
+    });
+    await app.waitFor("id:jbots-consumption-pop");
+    expect(app.accessibility("id:jbots-context-capsule")?.description?.includes("59%")).toBe(true);
     await app.press("id:jbots-provider-capsule");
     await app.waitFor("id:jbots-provider-detail");
     await app.waitFor("text:$29.21");

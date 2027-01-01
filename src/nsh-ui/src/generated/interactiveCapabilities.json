@@ -1,5 +1,5 @@
 {
-  "digest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
+  "digest": "74a6e0ba60f01ff542bb5e8827ff08b4f6eefacbb46343f3d001c00d61236f5a",
   "capabilities": [
     {
       "id": "feature.home-search",
@@ -158,6 +158,8 @@
         "Sketch on the Excalidraw Whiteboard, convert Mermaid diagrams, and preview/apply AI board patches",
         "用 /goal 创建跨轮次持久会话目标，让智能体自主推进直到真正达成",
         "Set a persistent multi-turn session goal with /goal so the agent keeps driving until completion",
+        "在 JBots 管理项目团队与多阶段任务",
+        "Manage project teams and phased missions in JBots",
         "在会话顶部目标条随时修改目标描述或清除当前目标",
         "Edit the active goal objective or clear the session goal from the goal banner",
         "让智能体编写 .openbitfun/plans 实施计划，并在关键分岔点向你提问确认",
@@ -315,6 +317,11 @@
           "id": "goals",
           "titleZh": "用 /goal 创建跨轮次持久会话目标，让智能体自主推进直到真正达成",
           "titleEn": "Set a persistent multi-turn session goal with /goal so the agent keeps driving until completion"
+        },
+        {
+          "id": "jbots-session-controls",
+          "titleZh": "在 JBots 管理项目团队与多阶段任务",
+          "titleEn": "Manage project teams and phased missions in JBots"
         },
         {
           "id": "goal-maintenance",

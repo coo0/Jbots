@@ -404,6 +404,38 @@ impl ChatMode {
             &mut self.selected_native_command_once,
             command_name,
         );
+        if command_name == "jbots-team"
+            && openbitfun_core_types::product_identity::product_id() == "jbots"
+        {
+            use openbitfun_core::agentic::{
+                coordination::{get_global_coordinator, get_global_scheduler},
+                jbots_team::local_team_command_on,
+            };
+            use std::io::IsTerminal;
+
+            if !std::io::stdin().is_terminal() {
+                chat_state.add_system_message("Team requires an interactive local terminal".to_string());
+                return Ok(None);
+            }
+            let result = tokio::task::block_in_place(|| {
+                rt_handle.block_on(async {
+                    let coordinator = get_global_coordinator().ok_or("Team coordinator unavailable")?;
+                    let scheduler = get_global_scheduler().ok_or("Team scheduler unavailable")?;
+                    let request = if arguments.trim().is_empty() {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::from_str(arguments)
+                            .map_err(|error| format!("Usage: /jbots-team [JSON request]: {error}"))?
+                    };
+                    local_team_command_on(&coordinator, &scheduler, &chat_state.core_session_id, request).await
+                })
+            });
+            chat_state.add_system_message(match result {
+                Ok(view) => view.to_string(),
+                Err(error) => error,
+            });
+            return Ok(None);
+        }
         let reload_invocation = parse_reload_invocation(entered_command_name, arguments);
         if command_name == "auto" {
             let action_id = match arguments.trim() {

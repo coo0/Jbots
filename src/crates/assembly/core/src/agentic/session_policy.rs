@@ -9,6 +9,9 @@ use openbitfun_config_contracts::{ChatInputDefaultModeStrategy, ChatInputSendDur
 use openbitfun_core_types::agent_identity::HarnessId;
 use serde::{Deserialize, Serialize};
 
+/// Generation of a conversation before its first successful `/handoff`.
+pub(crate) const INITIAL_HANDOFF_GENERATION: &str = "initial";
+
 // ── Mid-turn send ───────────────────────────────────────────────────
 
 /// What a user message written while a turn runs does.
@@ -422,10 +425,22 @@ pub enum SessionCommandId {
     Prune,
     Init,
     Reload,
+    Handoff,
 }
 
 impl SessionCommandId {
+    /// Commands common to all products, in menu order.
     pub const ALL: [Self; 4] = [Self::Compact, Self::Prune, Self::Init, Self::Reload];
+
+    pub(super) fn is_enabled(self) -> bool {
+        self != Self::Handoff || openbitfun_core_types::product_identity::product_id() == "jbots"
+    }
+
+    fn enabled_commands() -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .chain(Self::Handoff.is_enabled().then_some(Self::Handoff))
+    }
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -433,17 +448,21 @@ impl SessionCommandId {
             Self::Prune => "prune",
             Self::Init => "init",
             Self::Reload => "reload",
+            Self::Handoff => "handoff",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         let key = value.trim().trim_start_matches('/').to_ascii_lowercase();
-        Self::ALL.into_iter().find(|id| id.as_str() == key)
+        Self::enabled_commands().find(|id| id.as_str() == key)
     }
 
     /// Commands that start or rewrite a turn wait until the running one ends.
     pub const fn idle_only(self) -> bool {
-        matches!(self, Self::Compact | Self::Prune | Self::Init)
+        matches!(
+            self,
+            Self::Compact | Self::Prune | Self::Init | Self::Handoff
+        )
     }
 
     const fn description(self) -> &'static str {
@@ -452,6 +471,7 @@ impl SessionCommandId {
             Self::Prune => "Prune context without a model call (default: keep 3 turns)",
             Self::Init => "Generate or update AGENTS.md for this workspace",
             Self::Reload => "Reload skills and project instructions",
+            Self::Handoff => "Start a fresh context in this conversation with an optional focus",
         }
     }
 
@@ -468,6 +488,8 @@ impl SessionCommandId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCommandDescriptor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_generation: Option<String>,
     pub id: SessionCommandId,
     pub command: String,
     pub label_key: String,
@@ -484,16 +506,20 @@ pub struct SessionCommandDescriptor {
 
 /// The commands a session offers, in menu order.
 pub fn session_commands(running: bool) -> Vec<SessionCommandDescriptor> {
-    SessionCommandId::ALL
-        .into_iter()
+    SessionCommandId::enabled_commands()
         .map(|id| SessionCommandDescriptor {
+            handoff_generation: None,
             id,
             command: format!("/{}", id.as_str()),
             label_key: format!("chat.slash.{}", id.as_str()),
             description: id.description().to_string(),
             idle_only: id.idle_only(),
             available: !(running && id.idle_only()),
-            arg_hint: (id == SessionCommandId::Prune).then(|| "[N]".into()),
+            arg_hint: match id {
+                SessionCommandId::Prune => Some("[N]".into()),
+                SessionCommandId::Handoff => Some("[focus]".into()),
+                _ => None,
+            },
             args: id.args().iter().map(|arg| (*arg).to_string()).collect(),
         })
         .collect()
@@ -506,6 +532,13 @@ pub fn parse_session_command(text: &str) -> Option<(SessionCommandId, Option<Str
     let rest = trimmed.strip_prefix('/')?;
     let mut parts = rest.split_whitespace();
     let id = SessionCommandId::parse(parts.next()?)?;
+    if id == SessionCommandId::Handoff {
+        let arg = rest
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map(|(_, focus)| focus.trim().to_owned());
+        return Some((id, arg));
+    }
     if id == SessionCommandId::Prune {
         // Claim malformed invocations too, so syntax errors never become model prompts.
         let arg = rest
@@ -892,6 +925,7 @@ mod tests {
 
         let idle: Vec<_> = session_commands(false)
             .into_iter()
+            .filter(|command| command.id != SessionCommandId::Handoff)
             .map(|command| (command.command, command.available))
             .collect();
         assert_eq!(
@@ -905,6 +939,7 @@ mod tests {
         );
         let running: Vec<_> = session_commands(true)
             .into_iter()
+            .filter(|command| command.id != SessionCommandId::Handoff)
             .map(|command| command.available)
             .collect();
         assert_eq!(running, [false, false, false, true]);

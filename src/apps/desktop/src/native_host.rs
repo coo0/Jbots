@@ -124,6 +124,7 @@ pub async fn start_native_backend(host: Arc<NativeHost>) -> Result<BackendServic
     }
 
     let handle = HostHandle::new(Arc::clone(&host));
+    crate::jbots::mount_team(&handle, &data_dir);
     crate::miniapp_desktop::start_native(&handle);
     // Agent MiniApp automation: independent windows answer through their
     // agent bridge; the in-product tab surface needs a UI that attaches it.

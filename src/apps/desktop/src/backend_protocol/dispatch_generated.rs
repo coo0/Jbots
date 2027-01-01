@@ -395,6 +395,8 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("install_acp_client_cli", NativeCommandSupport::Native),
     ("install_pending_update", NativeCommandSupport::Adapter),
     ("interrupt_dialog_turn", NativeCommandSupport::Native),
+    ("jbots_mission", NativeCommandSupport::Native),
+    ("jbots_team", NativeCommandSupport::Native),
     ("jbots_usage_list", NativeCommandSupport::Native),
     ("jbots_usage_settings", NativeCommandSupport::Native),
     ("launch_review", NativeCommandSupport::Native),
@@ -1166,6 +1168,8 @@ pub(super) fn dispatch<'a>(
         "install_acp_client_cli" => command_install_acp_client_cli(host, args),
         "install_pending_update" => super::native_commands::install_pending_update(host, args),
         "interrupt_dialog_turn" => command_interrupt_dialog_turn(host, args),
+        "jbots_mission" => command_jbots_mission(host, args),
+        "jbots_team" => command_jbots_team(host, args),
         "jbots_usage_list" => command_jbots_usage_list(host, args),
         "jbots_usage_settings" => command_jbots_usage_settings(host, args),
         "launch_review" => command_launch_review(host, args),
@@ -5321,6 +5325,29 @@ fn command_interrupt_dialog_turn(host: &Arc<NativeHost>, args: Value) -> Dispatc
         let result = crate::api::agentic_api::interrupt_dialog_turn(
             host.command_state("interrupt_dialog_turn")?,
             arg(&args, "request", "interrupt_dialog_turn")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_jbots_mission(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::agentic_api::jbots_mission(
+            host.command_state("jbots_mission")?,
+            arg(&args, "request", "jbots_mission")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_jbots_team(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::agentic_api::jbots_team(
+            host.command_state("jbots_team")?,
+            host.command_state("jbots_team")?,
+            arg(&args, "request", "jbots_team")?,
         ).await;
         CommandResponse(result).finish()
     })

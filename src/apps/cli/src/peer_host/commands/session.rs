@@ -755,6 +755,9 @@ pub(crate) async fn get_session_transcript_view(
     if let Some(snapshot) = running_turn {
         response["runningTurn"] = snapshot;
     }
+    if let Some(generation) = page.handoff_generation {
+        response["handoffGeneration"] = Value::String(generation);
+    }
     Ok(response)
 }
 

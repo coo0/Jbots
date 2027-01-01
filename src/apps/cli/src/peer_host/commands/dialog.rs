@@ -1291,14 +1291,27 @@ pub(crate) async fn list_session_commands(
     state: &PeerHostState,
     args: &Value,
 ) -> Result<Value, String> {
-    let request = request_value(args);
-    let running = optional_string(request, "sessionId").is_some_and(|session_id| {
-        state
-            .compatibility
-            .dialog_scheduler()
-            .is_session_busy_or_queued(&session_id)
-    });
-    let commands = openbitfun_core::agentic::session_policy::session_commands(running);
+    use openbitfun_core::agentic::session_policy::{session_commands, SessionCommandId};
+
+    let session_id = optional_string(request_value(args), "sessionId");
+    let scheduler = state.compatibility.dialog_scheduler();
+    let running = session_id
+        .as_deref()
+        .is_some_and(|session_id| scheduler.is_session_busy_or_queued(session_id));
+    let mut commands = session_commands(running);
+    if let (Some(session_id), Some(handoff)) = (
+        session_id.as_deref(),
+        commands
+            .iter_mut()
+            .find(|command| command.id == SessionCommandId::Handoff),
+    ) {
+        handoff.handoff_generation = Some(
+            scheduler
+                .handoff_generation(session_id)
+                .await
+                .map_err(|error| error.to_string())?,
+        );
+    }
     serde_json::to_value(commands).map_err(|error| error.to_string())
 }
 
@@ -1320,17 +1333,30 @@ pub(crate) async fn execute_session_command(
     {
         super::session::ensure_coordinator_session(state, args).await?;
     }
-    let outcome = state
-        .compatibility
-        .dialog_scheduler()
-        .execute_session_command(
-            &session_id,
-            id,
-            arg.as_deref(),
-            DialogTriggerSource::DesktopUi,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+    let scheduler = state.compatibility.dialog_scheduler();
+    let outcome = if id == SessionCommandId::Handoff {
+        // Protocol tokens are opaque; leave validation to the scheduler, as on desktop.
+        let request_id = get_string(request, "requestId").ok();
+        let expected_generation = get_string(request, "expectedGeneration").ok();
+        scheduler
+            .execute_handoff_command(
+                &session_id,
+                arg.as_deref(),
+                request_id.as_deref(),
+                expected_generation.as_deref(),
+            )
+            .await
+    } else {
+        scheduler
+            .execute_session_command(
+                &session_id,
+                id,
+                arg.as_deref(),
+                DialogTriggerSource::DesktopUi,
+            )
+            .await
+    }
+    .map_err(|error| error.to_string())?;
     let mut payload = serde_json::to_value(outcome).map_err(|error| error.to_string())?;
     payload["id"] = json!(id);
     Ok(payload)

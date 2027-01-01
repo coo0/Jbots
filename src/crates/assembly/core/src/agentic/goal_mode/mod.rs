@@ -103,16 +103,19 @@ impl<'a> ThreadGoalStore<'a> {
     pub(crate) async fn persist_thread_goal(
         &self,
         session_id: &str,
-        _workspace_path: &Path,
+        workspace_path: &Path,
         goal: Option<ThreadGoal>,
     ) -> OpenBitFunResult<()> {
-        let patch = match goal {
-            Some(goal) => thread_goal_patch(&goal),
-            None => clear_thread_goal_patch(),
-        };
-        self.session_manager
-            .merge_session_custom_metadata(session_id, patch)
-            .await
+        if !self.session_manager.should_persist_session_id(session_id) {
+            return Ok(());
+        }
+        self.session_manager.update_mission_metadata(workspace_path, session_id, |metadata| {
+            crate::agentic::mission_mode::guard_goal_write(metadata, session_id, goal.as_ref())?;
+            Ok(match &goal {
+                Some(goal) => thread_goal_patch(goal),
+                None => clear_thread_goal_patch(),
+            })
+        }).await
     }
 
     pub async fn clear_thread_goal(

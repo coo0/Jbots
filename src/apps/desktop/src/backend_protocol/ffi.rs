@@ -338,7 +338,18 @@ impl FfiBackend {
                 let started = Instant::now();
                 use crate::api::jbots_usage_api::{LIST_COMMAND, SETTINGS_COMMAND};
 
-                let local_provenance = if crate::jbots::enabled() {
+                // Inline Fleet calls keep the FFI scope; forwarded calls enter
+                // their owner through OBP and cannot inherit it.
+                let shell_command = if command == "fleet_call" {
+                    args.pointer("/request/command").and_then(Value::as_str)
+                } else {
+                    Some(command.as_str())
+                };
+                let local_provenance = if let Some(name @ (
+                    "jbots_team" | "jbots_mission" | "respond_permission" | "respond_permission_batch"
+                )) = shell_command {
+                    Some(name.to_owned())
+                } else if crate::jbots::enabled() {
                     match command.as_str() {
                         "download_update"
                         | "install_pending_update"

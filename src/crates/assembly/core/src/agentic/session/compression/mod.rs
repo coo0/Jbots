@@ -14,4 +14,5 @@ pub mod compressor;
 
 pub use compressor::*;
 
+pub(crate) mod handoff;
 pub(crate) mod prune;

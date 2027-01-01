@@ -1,7 +1,7 @@
 export const capsuleMessages = {
   "jbots.capsules.title": "輸入框用量",
   "jbots.capsules.inlineUsageEnabled": "內嵌用量指示器",
-  "jbots.capsules.usageMotionEnabled": "Token 和餘額消耗動畫",
+  "jbots.capsules.usageMotionEnabled": "Token 消耗動畫",
   "jbots.capsules.providerUsageEnabled": "供應商額度或餘額",
   "jbots.capsules.saveFailed": "無法儲存偏好，本次執行仍會套用變更。",
   "jbots.capsules.initialContext": "新工作階段預估剩餘 100%，首次請求後顯示實測值。",

@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const GiB = 1024 ** 3;
-export const memory = { MemoryHigh: 7, MemoryMax: 8 };
-export const cpuCount = 2;
+export const memory = { MemoryHigh: 15, MemoryMax: 16 };
+export const cpuCount = 12;
 
 export function verifyScope(read = readFileSync) {
   const group = /^0::(\/.*\.scope)$/m.exec(read('/proc/self/cgroup', 'utf8'))?.[1];
@@ -32,8 +32,8 @@ export function buildEnvironment(base, limited) {
     // Do not inherit a jobserver slot count from a caller such as make.
     for (const key of ['CARGO_MAKEFLAGS', 'MAKEFLAGS', 'MFLAGS']) delete env[key];
     Object.assign(env, {
-      CARGO_BUILD_JOBS: '1',
-      CMAKE_BUILD_PARALLEL_LEVEL: '1',
+      CARGO_BUILD_JOBS: '8',
+      CMAKE_BUILD_PARALLEL_LEVEL: '8',
       OPENBITFUN_PARALLEL_CARGO: '0',
       DPKG_DEB_THREADS_MAX: String(cpuCount),
       UV_THREADPOOL_SIZE: String(cpuCount),

@@ -4442,6 +4442,10 @@ impl RemoteInteractionRuntimeHost for CoreRemoteInteractionRuntimeHost {
     }
 
     fn answer_question(&self, tool_id: &str, answers: serde_json::Value) -> Result<(), String> {
+        crate::agentic::tools::implementations::ask_user_question_tool::validate_answer_note(
+            tool_id,
+            &answers,
+        )?;
         crate::agentic::tools::user_input_manager::get_user_input_manager()
             .send_answer(tool_id, answers)
             .map_err(|error| error.to_string())

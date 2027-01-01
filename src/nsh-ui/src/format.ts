@@ -2,6 +2,7 @@
 
 import type { TranscriptItemView, TranscriptToolView, TranscriptTurnView } from "./api";
 import { currentLocale, tr, type AppLocale, type MessageKey } from "./i18n";
+import { isTeamWakeTurn } from "./jbots/shared/team/wake";
 import { effectiveToolInvocation, normalizeToolName } from "./toolPresentation";
 
 /**
@@ -44,7 +45,7 @@ export function turnParts(turn: unknown): TurnPart[] {
   const view = viewOf(turn);
   if (!view) return [];
   const parts: TurnPart[] = [];
-  if (view.user.text.trim()) parts.push({ role: "user", text: view.user.text });
+  if (!isTeamWakeTurn(view.turnId) && view.user.text.trim()) parts.push({ role: "user", text: view.user.text });
   for (const item of view.items) {
     if (item.kind === "thinking" && item.text.trim()) {
       parts.push({ role: "thinking", text: item.text, ...(item.reasoningKind ? { reasoningKind: item.reasoningKind } : {}) });

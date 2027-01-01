@@ -66,6 +66,10 @@ Collaborate in durable project sessions across four core modes (Minimal, Standar
   - Set a persistent multi-turn session goal with /goal so the agent keeps driving until completion
   - 说明：适合「全量测试修绿」「逐模块迁移接口」等长线任务：智能体会围绕目标自动衔接后续轮次，直到验证达标标记完成，或遇到真实外部阻碍时清晰汇报。
   - Why & how: Great for long-running work like fixing a full test suite or migrating modules: the Agent continues across turns until the goal is verified complete or surfaces a concrete blocker.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在 JBots 管理项目团队与多阶段任务
+  - Manage project teams and phased missions in JBots
+  - 说明：支持该能力的 JBots 执行端提供成员会话和阶段进度。
+  - Why & how: Supported JBots runtimes expose member conversations and phase progress.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在会话顶部目标条随时修改目标描述或清除当前目标
   - Edit the active goal objective or clear the session goal from the goal banner
   - 说明：中途需求调整时，可直接在会话顶部的目标状态条修改目标说明，或一键结束目标模式回到普通一问一答。

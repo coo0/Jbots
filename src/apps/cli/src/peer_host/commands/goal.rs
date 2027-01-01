@@ -111,6 +111,56 @@ pub(crate) async fn activate_session_goal(
     Ok(json!({ "success": true, "goal": goal }))
 }
 
+async fn prepare_jbots_mission_request(
+    state: &PeerHostState,
+    args: &Value,
+) -> Result<(String, Value), String> {
+    if openbitfun_core_types::product_identity::product_id() != "jbots" {
+        return Err("unsupported_in_native_host: jbots_mission requires JBots".into());
+    }
+    let request = request_value(args);
+    if request.get("command").and_then(Value::as_str) != Some("get") {
+        return Err("unsupported_in_native_host: remote Mission mutations are disabled".into());
+    }
+    let session_id = request
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or("Missing or invalid 'sessionId' field")?;
+    openbitfun_core_types::validate_session_id(session_id)?;
+    let coordinator = coordinator()?;
+    if coordinator.get_session_manager().get_session(session_id).is_none() {
+        let workspace_id = request
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or("workspace_id is required when the session is not loaded")?;
+        ensure_session_loaded(
+            state,
+            &coordinator,
+            &json!({ "workspaceId": workspace_id }),
+            session_id,
+            "jbots_mission",
+        )
+        .await?;
+    }
+    Ok((session_id.to_owned(), request.clone()))
+}
+
+pub(crate) async fn jbots_team(_state: &PeerHostState, _args: &Value) -> Result<Value, String> {
+    Err("unsupported_in_native_host: Team requires the local CLI TUI; remote Team is disabled".into())
+}
+
+pub(crate) async fn jbots_mission(state: &PeerHostState, args: &Value) -> Result<Value, String> {
+    let (session_id, mut request) = prepare_jbots_mission_request(state, args).await?;
+    if let Some(fields) = request.as_object_mut() {
+        fields.remove("workspaceId");
+    }
+    // This entry is only reached by OBP controllers, not by the local TUI.
+    openbitfun_core::agentic::mission_mode::mission_command_with_origin(&session_id, request, true)
+        .await
+}
+
 pub(crate) async fn set_session_thread_goal_status(
     state: &PeerHostState,
     args: &Value,

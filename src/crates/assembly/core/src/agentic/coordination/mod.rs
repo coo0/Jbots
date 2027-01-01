@@ -26,6 +26,7 @@ pub(crate) use background_outcomes::{
     BackgroundSubagentWaitResult, BackgroundSubagentWaitStatus,
 };
 pub(crate) use coordination_store::{validate_agent_id, DirectChildAgentRecord};
+pub(crate) use turn_settlement::{team_turn_scope, TeamTurnScope, TEAM_TURN_PREFIX, TEAM_TURN_RECEIPT};
 
 pub use coordinator::get_global_coordinator;
 pub use scheduler::get_global_scheduler;

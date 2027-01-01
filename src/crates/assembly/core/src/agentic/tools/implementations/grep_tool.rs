@@ -125,10 +125,11 @@ impl GrepTool {
             .map(|workspace| workspace.root_path_string())
     }
 
-    async fn call_workspace_io(
+    pub(crate) async fn call_workspace_io(
         &self,
         input: &Value,
         context: &ToolUseContext,
+        shell: Option<&dyn crate::agentic::workspace::WorkspaceShell>,
     ) -> OpenBitFunResult<Vec<ToolResult>> {
         let resolved =
             context.resolve_tool_path(input.get("path").and_then(Value::as_str).unwrap_or("."))?;
@@ -138,7 +139,7 @@ impl GrepTool {
         let output_mode = options.output_mode.to_string();
         let search = tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            grep_search_workspace(options, fs.as_ref(), context.ws_shell()),
+            grep_search_workspace(options, fs.as_ref(), shell),
         )
         .await
         .map_err(|_| {
@@ -769,7 +770,7 @@ impl Tool for GrepTool {
                     }
                 }
             }
-            return self.call_workspace_io(input, context).await;
+            return self.call_workspace_io(input, context, context.ws_shell()).await;
         }
 
         let local_within_workspace = context.workspace_root().is_some_and(|workspace_root| {

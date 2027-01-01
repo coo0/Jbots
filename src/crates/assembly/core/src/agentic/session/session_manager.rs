@@ -20,11 +20,13 @@ use crate::agentic::core::{
 };
 use crate::agentic::execution::TurnPermissionContext;
 use crate::agentic::image_analysis::ImageContextData;
+use crate::agentic::jbots_team::guard as team_session_guard;
 use crate::agentic::keyed_lock::{KeyedAsyncLock, KeyedAsyncLockGuard};
 use crate::agentic::memories::db::{MemoryDatabase, MEMORY_PHASE2_GLOBAL_JOB_KEY};
 use crate::agentic::persistence::session_branch::TransientSessionBranchSource;
 use crate::agentic::persistence::SessionRecords;
 use crate::agentic::persistence::{MaterializedSessionReferenceTranscript, PersistenceManager};
+use crate::agentic::session::compression::handoff;
 use crate::agentic::session::revert::SessionRevertPhase;
 use crate::agentic::session::session_store_port::CoreSessionStorePort;
 use crate::agentic::session::{
@@ -1184,7 +1186,7 @@ impl SessionManager {
             && Self::same_session_version(session, candidate.updated_at, candidate.last_activity_at)
     }
 
-    fn has_pending_session_tools(&self, id: &str) -> bool {
+    pub(in crate::agentic) fn has_pending_session_tools(&self, id: &str) -> bool {
         self.active_turn_permission_modes.contains_key(id)
             || self
                 .tool_state_manager
@@ -1745,6 +1747,120 @@ impl SessionManager {
             .map(|resolution| resolution.effective_storage_path)
     }
 
+    /// Never replay the pre-handoff transcript if the latest snapshot is missing or stale.
+    pub(crate) fn restore_segment(
+        turns: &[DialogTurnData],
+        snapshot: Option<(usize, Vec<Message>)>,
+    ) -> OpenBitFunResult<Vec<Message>> {
+        if let Some(turn) = turns
+            .iter()
+            .rev()
+            .find(|turn| handoff::is_handoff_turn(turn) && turn.status == TurnStatus::Completed)
+        {
+            if snapshot.as_ref().is_some_and(|(index, messages)| {
+                *index > turn.turn_index
+                    || (*index == turn.turn_index
+                        && handoff::committed_summary(messages, &turn.turn_id).is_some())
+            }) {
+                return Ok(openbitfun_agent::records::restore_history(turns, snapshot));
+            }
+            let text = turn
+                .model_rounds
+                .iter()
+                .flat_map(|round| &round.tool_items)
+                .filter_map(|tool| tool.tool_result.as_ref())
+                .find_map(|result| result.result["handoffSummary"].as_str())
+                .ok_or_else(|| OpenBitFunError::validation("Missing persisted handoff summary"))?;
+            let seed = handoff::summary_result(text)?.messages;
+            return Ok(openbitfun_agent::records::restore_history(
+                turns,
+                Some((turn.turn_index, seed)),
+            ));
+        }
+        Ok(openbitfun_agent::records::restore_history(turns, snapshot))
+    }
+
+    /// A handoff can outlive the process between the snapshot and turn writes.
+    /// History readers project the same repair without taking runtime ownership.
+    async fn reconcile_handoff_turns(
+        &self,
+        storage: &Path,
+        session_id: &str,
+        turns: &mut [DialogTurnData],
+        persist: bool,
+    ) -> OpenBitFunResult<()> {
+        for turn in turns
+            .iter_mut()
+            .filter(|turn| handoff::is_handoff_turn(turn) && turn.status != TurnStatus::Completed)
+        {
+            let snapshot = self
+                .persistence_manager
+                .load_turn_context_snapshot(storage, session_id, turn.turn_index)
+                .await?;
+            if let Some(seed) = snapshot
+                .as_deref()
+                .and_then(|messages| handoff::committed_summary(messages, &turn.turn_id))
+            {
+                handoff::recover_turn(turn, seed)?;
+            } else if persist && turn.status == TurnStatus::InProgress {
+                turn.mark_completed();
+                turn.status = TurnStatus::Error;
+                turn.finish_reason = Some("interrupted".into());
+                turn.error =
+                    Some("Handoff was interrupted without a committed context snapshot".into());
+            } else {
+                continue;
+            }
+            if persist {
+                self.records.save_dialog_turn(storage, turn).await.map_err(|error| {
+                    OpenBitFunError::Session(format!(
+                        "Could not persist handoff recovery: session_id={session_id}, turn_id={}: {error}",
+                        turn.turn_id
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An uncommitted handoff's same-index checkpoint is not authoritative:
+    /// older builds could leave an unmarked post-handoff seed at that index.
+    async fn load_context_snapshot_for_restore(
+        &self,
+        storage: &Path,
+        session_id: &str,
+        turns: &[DialogTurnData],
+        mut before: usize,
+    ) -> OpenBitFunResult<Option<(usize, Vec<Message>)>> {
+        loop {
+            let snapshot = self
+                .persistence_manager
+                .load_latest_turn_context_snapshot_before(storage, session_id, before)
+                .await?;
+            let Some((index, messages)) = snapshot else {
+                return Ok(None);
+            };
+            if turns.iter().any(|turn| {
+                handoff::is_handoff_turn(turn)
+                    && turn.status != TurnStatus::Completed
+                    && handoff::committed_summary(&messages, &turn.turn_id).is_some()
+            }) {
+                return Err(OpenBitFunError::validation(
+                    "Handoff context references an unsettled turn without its commit snapshot",
+                ));
+            }
+            if turns.iter().any(|turn| {
+                turn.turn_index == index
+                    && handoff::is_handoff_turn(turn)
+                    && turn.status != TurnStatus::Completed
+            }) {
+                before = index;
+                continue;
+            }
+            return Ok(Some((index, messages)));
+        }
+    }
+
     fn build_messages_from_turns(turns: &[DialogTurnData]) -> Vec<Message> {
         openbitfun_agent::records::build_messages_from_turns(turns)
     }
@@ -1754,11 +1870,13 @@ impl SessionManager {
         workspace_path: &Path,
         session_id: &str,
     ) -> OpenBitFunResult<Vec<Message>> {
-        let turns = self
+        let mut turns = self
             .persistence_manager
             .load_visible_session_turns(workspace_path, session_id)
             .await?;
-        Ok(Self::build_messages_from_turns(&turns))
+        self.reconcile_handoff_turns(workspace_path, session_id, &mut turns, false)
+            .await?;
+        Self::restore_segment(&turns, None)
     }
 
     /// Persist the current runtime context by overwriting `snapshots/context-{turn_index}.json`.
@@ -4346,6 +4464,7 @@ impl SessionManager {
             return Ok(());
         }
 
+        self.check_team_session_mutation(session_id)?;
         let mut updated_session = original_session.clone();
         let now = SystemTime::now();
         updated_session.agent_type = agent_type.to_string();
@@ -5377,6 +5496,32 @@ impl SessionManager {
         fallback.to_path_buf()
     }
 
+    /// Ordinary archive and delete callers check the same owning-runtime role.
+    /// Call under the session mutation lock before any destructive side effect.
+    pub(crate) fn check_team_session_mutation(&self, session_id: &str) -> OpenBitFunResult<()> {
+        team_session_guard::check_session_mutation(&self.persistence_manager, session_id)
+    }
+
+    pub(crate) async fn set_persisted_session_archived(
+        &self,
+        storage_path: &Path,
+        session_id: &str,
+        archived: bool,
+    ) -> OpenBitFunResult<()> {
+        let _mutation = self.acquire_session_mutation(session_id).await?;
+        self.validate_session_storage_path_binding(session_id, storage_path)?;
+        self.check_team_session_mutation(session_id)?;
+        self.persistence_manager
+            .update_session_metadata(storage_path, session_id, |metadata| {
+                metadata.status = if archived {
+                    SessionStatus::Archived
+                } else {
+                    SessionStatus::Active
+                };
+            })
+            .await
+    }
+
     /// Delete session (cascade delete all resources)
     pub async fn delete_session(
         &self,
@@ -5394,6 +5539,7 @@ impl SessionManager {
         workspace_path: &Path,
         session_id: &str,
     ) -> OpenBitFunResult<()> {
+        self.check_team_session_mutation(session_id)?;
         #[cfg(feature = "ptc-runtime")]
         openbitfun_services_integrations::ptc_runtime::NodePtcRuntime::shared()
             .close_session(session_id)
@@ -5418,9 +5564,8 @@ impl SessionManager {
     }
 
     pub(crate) async fn delete_session_by_id(&self, session_id: &str) -> OpenBitFunResult<()> {
-        openbitfun_core_types::validate_session_id(session_id)
-            .map_err(OpenBitFunError::Validation)?;
-        let _mutation_guard = self.lock_session_mutation(session_id).await;
+        let _mutation_guard = self.acquire_session_mutation(session_id).await?;
+        self.check_team_session_mutation(session_id)?;
         #[cfg(feature = "ptc-runtime")]
         openbitfun_services_integrations::ptc_runtime::NodePtcRuntime::shared()
             .close_session(session_id)
@@ -6269,6 +6414,13 @@ impl SessionManager {
                 total_turn_count = persisted_turns.len();
             }
         }
+        self.reconcile_handoff_turns(
+            session_storage_path,
+            session_id,
+            &mut persisted_turns,
+            false,
+        )
+        .await?;
         let load_session_with_turns_duration_ms = elapsed_ms_u64(session_started_at);
         debug!(
             "Session view restore phase completed: session_id={}, phase=load_session_with_turns, turn_count={}, total_turn_count={}, tail_turn_count={:?}, duration_ms={}",
@@ -6742,22 +6894,18 @@ impl SessionManager {
         );
         let mut latest_turn_index: Option<usize> = None;
         let context_snapshot_started_at = Instant::now();
-        let latest_context_snapshot = match staged_revert.as_ref() {
-            Some(revert) => {
-                self.persistence_manager
-                    .load_latest_turn_context_snapshot_before(
-                        session_storage_path,
-                        session_id,
-                        revert.boundary_turn,
-                    )
-                    .await?
-            }
-            None => {
-                self.persistence_manager
-                    .load_latest_turn_context_snapshot(session_storage_path, session_id)
-                    .await?
-            }
-        };
+        self.reconcile_handoff_turns(session_storage_path, session_id, &mut persisted_turns, true)
+            .await?;
+        let latest_context_snapshot = self
+            .load_context_snapshot_for_restore(
+                session_storage_path,
+                session_id,
+                &persisted_turns,
+                staged_revert
+                    .as_ref()
+                    .map_or(usize::MAX, |revert| revert.boundary_turn),
+            )
+            .await?;
         let snapshot = match latest_context_snapshot {
             Some((turn_index, messages)) => {
                 latest_turn_index = Some(turn_index);
@@ -6775,7 +6923,7 @@ impl SessionManager {
             }
             None => None,
         };
-        let mut messages = openbitfun_agent::records::restore_history(&persisted_turns, snapshot);
+        let mut messages = Self::restore_segment(&persisted_turns, snapshot)?;
         debug!(
             "Session restore phase completed: session_id={}, phase=load_context_snapshot, snapshot_turn_index={:?}, message_count={}, duration_ms={}",
             session_id, latest_turn_index, messages.len(), elapsed_ms_u64(context_snapshot_started_at)
@@ -7011,11 +7159,12 @@ impl SessionManager {
             .persistence_manager
             .load_session_turns(session_storage_path, session_id)
             .await?;
-        let visible_turns = turns
-            .iter()
+        let mut visible_turns = turns
+            .into_iter()
             .filter(|turn| turn.turn_index < boundary_turn)
-            .cloned()
             .collect::<Vec<_>>();
+        self.reconcile_handoff_turns(session_storage_path, session_id, &mut visible_turns, false)
+            .await?;
         let listing_baseline_rebuild_turn_index = self
             .persistence_manager
             .load_session_metadata(session_storage_path, session_id)
@@ -7028,15 +7177,15 @@ impl SessionManager {
         let messages = if boundary_turn == 0 {
             Vec::new()
         } else if let Some((snapshot_turn_index, snapshot_messages)) = self
-            .persistence_manager
-            .load_latest_turn_context_snapshot_before(
+            .load_context_snapshot_for_restore(
                 session_storage_path,
                 session_id,
+                &visible_turns,
                 boundary_turn,
             )
             .await?
         {
-            let mut messages = self
+            let messages = self
                 .sanitize_listing_diff_context_snapshot_if_needed(
                     session_storage_path,
                     session_id,
@@ -7046,15 +7195,9 @@ impl SessionManager {
                     "staged_revert_context_snapshot",
                 )
                 .await;
-            let delta = visible_turns
-                .iter()
-                .filter(|turn| turn.turn_index > snapshot_turn_index)
-                .cloned()
-                .collect::<Vec<_>>();
-            messages.extend(Self::build_messages_from_turns(&delta));
-            messages
+            Self::restore_segment(&visible_turns, Some((snapshot_turn_index, messages)))?
         } else {
-            Self::build_messages_from_turns(&visible_turns)
+            Self::restore_segment(&visible_turns, None)?
         };
 
         self.context_store.replace_context(session_id, messages);
@@ -7356,7 +7499,16 @@ impl SessionManager {
         workspace_path: &Path,
     ) -> OpenBitFunResult<Vec<SessionSummary>> {
         if self.config.enable_persistence {
-            self.persistence_manager.list_sessions(workspace_path).await
+            let internal = team_session_guard::internal_session_ids(&self.persistence_manager)?;
+            let mut sessions = self.persistence_manager.list_sessions(workspace_path).await?;
+            sessions.retain(|row| {
+                !internal.contains(&row.session_id)
+                    && !team_session_guard::provisioned_member(
+                        &row.session_id,
+                        row.created_by.as_deref(),
+                    )
+            });
+            Ok(sessions)
         } else {
             let summaries: Vec<_> = self
                 .sessions
@@ -7580,6 +7732,25 @@ impl SessionManager {
         let workspace_path = self.metadata_workspace_path_for_update(session_id).await?;
         self.update_session_metadata_at_workspace(&workspace_path, session_id, update)
             .await
+    }
+
+    /// Compare and merge one coherent metadata patch under the persistence writer.
+    pub(crate) async fn update_mission_metadata(
+        &self,
+        workspace: &Path,
+        session_id: &str,
+        prepare: impl FnOnce(Option<&serde_json::Value>) -> OpenBitFunResult<serde_json::Value>,
+    ) -> OpenBitFunResult<()> {
+        self.ensure_session_metadata_persisted(workspace, session_id).await?;
+        let saved = self.persistence_manager.update_session_metadata_if_present(workspace, session_id, |metadata| {
+            let patch = prepare(metadata.custom_metadata.as_ref())?;
+            merge_session_custom_metadata_value(metadata, patch);
+            Ok(())
+        }).await?;
+        if !saved {
+            return Err(OpenBitFunError::NotFound(format!("Session metadata not found: {session_id}")));
+        }
+        Ok(())
     }
 
     pub async fn merge_session_custom_metadata(
@@ -8189,8 +8360,18 @@ impl SessionManager {
         session_id: &str,
         display_message: String,
         turn_id: Option<String>,
-        user_message_metadata: Option<serde_json::Value>,
+        mut user_message_metadata: Option<serde_json::Value>,
     ) -> OpenBitFunResult<String> {
+        if let Some(metadata) = user_message_metadata
+            .as_mut()
+            .filter(|meta| meta["command"] == "/handoff")
+        {
+            team_session_guard::stamp_handoff_role(
+                &self.persistence_manager,
+                session_id,
+                metadata,
+            )?;
+        }
         let turn_id = self
             .start_persisted_turn_locked(
                 session_id,
@@ -10235,12 +10416,16 @@ impl SessionManager {
         turn.duration_ms = Some(duration_ms);
         turn.end_time = Some(completion_timestamp);
 
-        self.persist_context_snapshot_for_turn_best_effort(
-            session_id,
-            turn.turn_index,
-            snapshot_reason,
-        )
-        .await;
+        // Handoff has its own strict commit snapshot. Settlement must not
+        // overwrite that evidence, even when persisting the turn fails.
+        if !handoff::is_handoff_turn(&turn) {
+            self.persist_context_snapshot_for_turn_best_effort(
+                session_id,
+                turn.turn_index,
+                snapshot_reason,
+            )
+            .await;
+        }
 
         self.save_runtime_dialog_turn(&workspace_path, &turn)
             .await?;
@@ -10339,12 +10524,16 @@ impl SessionManager {
         turn.duration_ms = Some(completion_timestamp.saturating_sub(turn.start_time));
         turn.end_time = Some(completion_timestamp);
 
-        self.persist_context_snapshot_for_turn_best_effort(
-            session_id,
-            turn.turn_index,
-            snapshot_reason,
-        )
-        .await;
+        // Handoff has its own strict commit snapshot. Settlement must not
+        // overwrite that evidence, even when persisting the turn fails.
+        if !handoff::is_handoff_turn(&turn) {
+            self.persist_context_snapshot_for_turn_best_effort(
+                session_id,
+                turn.turn_index,
+                snapshot_reason,
+            )
+            .await;
+        }
 
         self.save_runtime_dialog_turn(&workspace_path, &turn)
             .await?;
@@ -10404,6 +10593,8 @@ impl SessionManager {
         {
             turns.retain(|turn| turn.turn_index < revert.boundary_turn);
         }
+        self.reconcile_handoff_turns(&workspace_path, session_id, &mut turns, false)
+            .await?;
         Ok(Some(turns))
     }
 
@@ -10511,6 +10702,61 @@ impl SessionManager {
             .await;
         self.persist_current_turn_context_snapshot_best_effort(session_id, "context_replaced")
             .await;
+    }
+
+    /// Rotate the provider conversation only after the new segment is durable.
+    pub(crate) async fn commit_handoff_context(
+        &self,
+        id: &str,
+        turn_id: &str,
+        source: &[Message],
+        messages: &[Message],
+    ) -> OpenBitFunResult<()> {
+        let _guard = self.acquire_session_mutation(id).await?;
+        let session = self
+            .get_session(id)
+            .ok_or_else(|| OpenBitFunError::NotFound(id.into()))?;
+        if !matches!(&session.state, SessionState::Processing { current_turn_id, .. } if current_turn_id == turn_id)
+            || session.dialog_turn_ids.last().map(String::as_str) != Some(turn_id)
+            || !self
+                .context_store
+                .get_context_messages(id)
+                .iter()
+                .map(|m| &m.id)
+                .eq(source.iter().map(|m| &m.id))
+        {
+            return Err(OpenBitFunError::validation(
+                "Session changed during handoff; retry on the latest context",
+            ));
+        }
+        let path = self.metadata_workspace_path_for_update(id).await?;
+        let turn_index = session.dialog_turn_ids.len() - 1;
+        let turn = self.records.load_dialog_turn(&path, id, turn_index).await?;
+        let turn = turn
+            .filter(|turn| {
+                turn.turn_id == turn_id
+                    && turn.status == TurnStatus::InProgress
+                    && handoff::is_handoff_turn(turn)
+            })
+            .ok_or_else(|| OpenBitFunError::validation("Missing active persisted handoff turn"))?;
+        team_session_guard::check_handoff_role(
+            &self.persistence_manager,
+            id,
+            turn.user_message.metadata.as_ref(),
+        )?;
+        let seed = [handoff::committed_seed(messages, turn_id)?];
+        self.persistence_manager
+            .save_turn_context_snapshot(&path, id, turn_index, &seed)
+            .await?;
+        self.context_store.replace_context(id, seed.to_vec());
+        if let Some(mut session) = self.sessions.get_mut(id) {
+            session.model_conversation_scope = Arc::new(uuid::Uuid::new_v4().to_string());
+        }
+        self.review_read_receipt_store.clear_session(id);
+        self.prune_token_anchors_to_messages(id, messages).await;
+        self.invalidate_prompt_cache(id, PromptCacheScope::All, "handoff")
+            .await;
+        Ok(())
     }
 
     pub(crate) async fn prune_model_window(session: &Session) -> usize {

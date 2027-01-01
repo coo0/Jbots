@@ -4,8 +4,9 @@
 //! [`crate::agentic::session_policy::session_commands`] and run them here, so a
 //! command means the same thing whichever client typed it.
 use super::*;
+use crate::agentic::session::compression::handoff::is_handoff_turn;
 use crate::agentic::session::PromptCacheScope;
-use crate::agentic::session_policy::SessionCommandId;
+use crate::agentic::session_policy::{SessionCommandId, INITIAL_HANDOFF_GENERATION};
 use crate::agentic::tools::implementations::skills::SkillRegistry;
 use openbitfun_product_domains::context_prune::ContextPruneResult;
 use openbitfun_runtime_ports::AgentContextReloadTarget;
@@ -21,7 +22,7 @@ pub const SESSION_COMMAND_BUSY_CODE: &str = "session_busy";
     rename_all_fields = "camelCase"
 )]
 pub enum SessionCommandOutcome {
-    /// Manual compaction was accepted and runs as `turn_id`.
+    /// Manual compaction or a JBots handoff was accepted and runs as `turn_id`.
     CompactionStarted {
         turn_id: String,
     },
@@ -85,6 +86,121 @@ pub(crate) async fn reload_loaded_session_context(
 }
 
 impl DialogScheduler {
+    /// Stable turn ids are also the segment cursor. Read only candidate receipts,
+    /// never the entire transcript (the common pre-handoff path needs no disk IO).
+    async fn handoff_receipt(
+        &self,
+        session_id: &str,
+        index: usize,
+        id: &str,
+    ) -> OpenBitFunResult<crate::service::session::DialogTurnData> {
+        let path = self
+            .session_manager
+            .effective_session_storage_path(session_id)
+            .await
+            .ok_or_else(|| OpenBitFunError::validation("Missing handoff storage"))?;
+        self.session_manager
+            .persistence_manager()
+            .load_dialog_turn(&path, session_id, index)
+            .await?
+            .filter(|turn| turn.turn_id == id)
+            .ok_or_else(|| OpenBitFunError::validation("Missing handoff receipt; refresh session"))
+    }
+
+    pub async fn handoff_generation(&self, session_id: &str) -> OpenBitFunResult<String> {
+        use crate::service::session::TurnStatus;
+        self.coordinator
+            .restore_unloaded_session_for_admission(session_id)
+            .await?;
+        let session = self
+            .session_manager
+            .get_session(session_id)
+            .ok_or_else(|| OpenBitFunError::NotFound("Missing session".into()))?;
+        for (index, id) in session.dialog_turn_ids.iter().enumerate().rev() {
+            if !id.starts_with("jbots_handoff_") {
+                continue;
+            }
+            let turn = self.handoff_receipt(session_id, index, id).await?;
+            if is_handoff_turn(&turn) && turn.status == TurnStatus::Completed {
+                return Ok(id.clone());
+            }
+        }
+        Ok(INITIAL_HANDOFF_GENERATION.into())
+    }
+
+    pub async fn execute_handoff_command(
+        &self,
+        session_id: &str,
+        arg: Option<&str>,
+        request_id: Option<&str>,
+        expected_generation: Option<&str>,
+    ) -> OpenBitFunResult<SessionCommandOutcome> {
+        use crate::service::session::TurnStatus;
+        if !SessionCommandId::Handoff.is_enabled() {
+            return Err(OpenBitFunError::validation(
+                "unknown_session_command: handoff",
+            ));
+        }
+        openbitfun_core_types::validate_session_id(session_id)
+            .map_err(OpenBitFunError::Validation)?;
+        let request_id = request_id
+            .filter(|id| {
+                (1..=80).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            })
+            .ok_or_else(|| OpenBitFunError::validation("Invalid handoff request id"))?;
+        let focus = arg.unwrap_or_default().trim();
+        let turn_id = format!("jbots_handoff_{request_id}");
+        let operation = self.lock_session_operation(session_id).await;
+        let generation = self.handoff_generation(session_id).await?;
+        let session = self
+            .session_manager
+            .get_session(session_id)
+            .ok_or_else(|| OpenBitFunError::NotFound("Missing session".into()))?;
+        // A lost response may be retried even after a later segment has started.
+        if let Some(index) = session.dialog_turn_ids.iter().position(|id| id == &turn_id) {
+            let turn = self.handoff_receipt(session_id, index, &turn_id).await?;
+            if !is_handoff_turn(&turn)
+                || turn.user_message.content != format!("/handoff {focus}").trim_end()
+            {
+                return Err(OpenBitFunError::validation(
+                    "Handoff request id already used",
+                ));
+            }
+            if !matches!(turn.status, TurnStatus::Completed | TurnStatus::InProgress) {
+                return Err(OpenBitFunError::validation(
+                    "handoff_failed: previous attempt failed or was cancelled",
+                ));
+            }
+            return Ok(SessionCommandOutcome::CompactionStarted { turn_id });
+        }
+        if expected_generation != Some(generation.as_str()) {
+            return Err(OpenBitFunError::validation(
+                "handoff_generation_changed: refresh session before retrying",
+            ));
+        }
+        if self.is_session_busy_or_queued(session_id) {
+            return Err(OpenBitFunError::validation(
+                "session_busy: /handoff requires an idle session",
+            ));
+        }
+        // Do not drop the admitted operation on a transport disconnect.
+        let coordinator = self.coordinator.clone();
+        let session_id = session_id.to_owned();
+        let focus = focus.to_owned();
+        let turn_id = tokio::spawn(async move {
+            let _operation = operation;
+            coordinator
+                .start_handoff_detached(session_id, focus, turn_id)
+                .await
+        })
+        .await
+        .map_err(|error| OpenBitFunError::Service(error.to_string()))??;
+        Ok(SessionCommandOutcome::CompactionStarted { turn_id })
+    }
+
     pub async fn prune_session(
         &self,
         session_id: &str,
@@ -120,6 +236,12 @@ impl DialogScheduler {
         arg: Option<&str>,
         source: DialogTriggerSource,
     ) -> OpenBitFunResult<SessionCommandOutcome> {
+        if !command.is_enabled() {
+            return Err(OpenBitFunError::validation(format!(
+                "unknown_session_command: {}",
+                command.as_str()
+            )));
+        }
         let session_id = session_id.trim();
         openbitfun_core_types::validate_session_id(session_id)
             .map_err(|message| OpenBitFunError::Validation(message.to_string()))?;
@@ -139,6 +261,18 @@ impl DialogScheduler {
                     .start_manual_compaction_detached(session_id.to_string(), None)
                     .await?;
                 Ok(SessionCommandOutcome::CompactionStarted { turn_id })
+            }
+            SessionCommandId::Handoff => {
+                // Legacy callers have no observed generation. They may only
+                // start the first handoff, not silently adopt a newer segment.
+                let request_id = uuid::Uuid::new_v4().to_string();
+                self.execute_handoff_command(
+                    session_id,
+                    arg,
+                    Some(&request_id),
+                    Some(INITIAL_HANDOFF_GENERATION),
+                )
+                .await
             }
             SessionCommandId::Prune => {
                 let keep = crate::agentic::session_policy::prune_turn_count(arg)
@@ -173,6 +307,10 @@ impl DialogScheduler {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/session_commands.rs"]
+mod handoff_tests;
 
 #[cfg(test)]
 mod tests {

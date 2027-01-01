@@ -165,6 +165,7 @@ fn manual_compaction_transcript_restores_user_and_tool_payload() {
         duration_ms: 42,
         has_summary: true,
         summary_source: "model".to_string(),
+        handoff_summary: None,
         applied: true,
     };
     let mut turn = DialogTurnData::new_with_kind(
@@ -308,6 +309,7 @@ async fn manual_compaction_cancelled_before_setup_preserves_context_and_settles_
         None,
         token,
         Arc::new(ManualCompactionCommitGate::planning()),
+        None,
     )
     .await;
     assert!(matches!(result, Err(OpenBitFunError::Cancelled(_))));
@@ -390,6 +392,7 @@ async fn applied_manual_compaction_emits_failed_terminal_when_turn_persistence_f
             duration_ms: 42,
             has_summary: true,
             summary_source: "model".to_string(),
+            handoff_summary: None,
             applied: true,
         },
         Some(128_000),
@@ -555,4 +558,205 @@ async fn assert_prune_recovery(config: SessionConfig) {
     assert!(next
         .iter()
         .all(|m| matches!(m.content, MessageContent::Text(_))));
+}
+
+#[tokio::test]
+async fn handoff_rotates_scope_and_restores_summary_without_replaying_history() {
+    let (coordinator, manager) = test_persistent_coordinator();
+    let workspace = tempfile::tempdir().unwrap();
+    crate::service::workspace::legacy_compat::register_local_fixture_blocking(workspace.path());
+    let session = manager
+        .create_session(
+            "Handoff".into(),
+            "Standard".into(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let id = &session.session_id;
+    assert!(coordinator
+        .start_handoff_detached(id.clone(), String::new(), "jbots_handoff_test".into())
+        .await
+        .is_err());
+    let old = manager
+        .start_dialog_turn(
+            id,
+            "Standard".into(),
+            "ONLY_IN_OLD_TURN".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(coordinator
+        .start_handoff_detached(id.clone(), String::new(), "jbots_handoff_test".into())
+        .await
+        .is_err());
+    manager
+        .complete_maintenance_turn(id, &old, vec![], 1)
+        .await
+        .unwrap();
+    manager
+        .update_session_state_for_turn_if_processing(id, &old, SessionState::Idle)
+        .await
+        .unwrap();
+    let source = manager.get_context_messages(id).await.unwrap();
+    assert!(!source.is_empty());
+    let turn = manager
+        .start_maintenance_turn(
+            id,
+            "/handoff".into(),
+            Some("jbots_handoff_fixture".into()),
+            Some(serde_json::json!({"kind":"manual_compaction", "command":"/handoff"})),
+        )
+        .await
+        .unwrap();
+    assert!(coordinator
+        .create_thread_goal(id, workspace.path(), "Concurrent goal".into(), None)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("handoff_in_progress"));
+    let seed = crate::agentic::session::compression::handoff::summary_result("Only verified facts")
+        .unwrap()
+        .messages;
+    assert!(manager
+        .commit_handoff_context(id, &turn, &[], &seed)
+        .await
+        .is_err());
+    manager
+        .commit_handoff_context(id, &turn, &source, &seed)
+        .await
+        .unwrap();
+    assert_ne!(
+        session.model_conversation_scope,
+        manager.get_session(id).unwrap().model_conversation_scope
+    );
+    ConversationCoordinator::finalize_manual_compaction_success(
+        &manager,
+        &coordinator.event_queue,
+        id,
+        &turn,
+        &ContextCompactionOutcome {
+            compression_id: "compression-test".into(),
+            compression_count: 1,
+            tokens_before: 100,
+            tokens_after: 20,
+            compression_ratio: 0.2,
+            duration_ms: 20,
+            has_summary: true,
+            summary_source: "model".into(),
+            applied: true,
+            handoff_summary: Some("Only verified facts".into()),
+        },
+        Some(128000),
+    )
+    .await
+    .unwrap();
+    let path = manager.effective_session_storage_path(id).await.unwrap();
+    let persistence = manager.persistence_manager();
+    let turns = persistence
+        .load_visible_session_turns(&path, id)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].user_message.content, "ONLY_IN_OLD_TURN");
+    let snapshot = persistence
+        .load_latest_turn_context_snapshot(&path, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.0, 1);
+    for restored in [
+        manager.get_context_messages(id).await.unwrap(),
+        SessionManager::restore_segment(&turns, None).unwrap(),
+        SessionManager::restore_segment(&turns, Some((0, source))).unwrap(),
+        SessionManager::restore_segment(&turns, Some(snapshot)).unwrap(),
+    ] {
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0]
+            .content
+            .to_string()
+            .contains("Only verified facts"));
+        assert!(!restored[0].content.to_string().contains("ONLY_IN_OLD_TURN"));
+    }
+}
+
+#[tokio::test]
+async fn handoff_receipt_survives_competing_windows_and_lost_ack() {
+    use crate::agentic::coordination::scheduler::DialogScheduler;
+    use crate::agentic::session_policy::SessionCommandId;
+    if !SessionCommandId::Handoff.is_enabled() {
+        return;
+    }
+    let (coordinator, manager) = test_persistent_coordinator();
+    let scheduler = DialogScheduler::new(Arc::new(coordinator), manager.clone());
+    let workspace = tempfile::tempdir().unwrap();
+    crate::service::workspace::legacy_compat::register_local_fixture_blocking(workspace.path());
+    let session = manager
+        .create_session(
+            "Concurrency".into(),
+            "Standard".into(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let id = &session.session_id;
+    assert_eq!(scheduler.handoff_generation(id).await.unwrap(), "initial");
+    let turn = manager
+        .start_maintenance_turn(
+            id,
+            "/handoff focus".into(),
+            Some("jbots_handoff_retry".into()),
+            Some(serde_json::json!({"kind":"manual_compaction", "command":"/handoff"})),
+        )
+        .await
+        .unwrap();
+    let retry =
+        || scheduler.execute_handoff_command(id, Some("focus"), Some("retry"), Some("initial"));
+    let other = || scheduler.execute_handoff_command(id, None, Some("different"), Some("initial"));
+    let (receipt, busy) = tokio::join!(retry(), other());
+    assert_eq!(receipt.unwrap().turn_id(), Some(turn.as_str()));
+    assert!(busy.unwrap_err().to_string().contains("session_busy"));
+    manager
+        .complete_maintenance_turn(id, &turn, vec![], 1)
+        .await
+        .unwrap();
+    manager
+        .update_session_state_for_turn_if_processing(id, &turn, SessionState::Idle)
+        .await
+        .unwrap();
+    assert_eq!(scheduler.handoff_generation(id).await.unwrap(), turn);
+    assert_eq!(retry().await.unwrap().turn_id(), Some(turn.as_str()));
+    assert!(other()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("handoff_generation_changed"));
+    assert!(scheduler
+        .execute_handoff_command(id, None, Some("retry"), Some("initial"))
+        .await
+        .is_err());
+    assert_eq!(manager.get_turn_count(id), 1);
+}
+
+#[tokio::test]
+async fn handoff_keeps_registered_children_and_refuses_unsettled_execution() {
+    let (coordinator, _manager) = test_persistent_coordinator();
+    coordinator.register_background_subagent_task_for_test(1, "parent", "child");
+    coordinator.check_handoff_work("parent").unwrap();
+    coordinator.check_handoff_work("parent").unwrap();
+    assert!(coordinator.check_handoff_work("child").is_err());
+    let lease = coordinator.register_session_execution("parent");
+    assert!(coordinator.check_handoff_work("parent").is_err());
+    drop(lease);
+    coordinator.check_handoff_work("parent").unwrap();
+    assert!(coordinator.background_subagent_tasks.contains_key(&1));
 }

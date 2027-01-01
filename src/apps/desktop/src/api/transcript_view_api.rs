@@ -41,6 +41,8 @@ pub struct DesktopSessionTranscriptView {
     pub view: SessionTranscriptView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running_turn: Option<FrontendSessionEventProjectionSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_generation: Option<String>,
 }
 
 /// Field names follow `load_session_turns` (`session_id`, `workspace_id`), the
@@ -145,6 +147,7 @@ pub async fn get_session_transcript_view(
         return Ok(DesktopSessionTranscriptView {
             view,
             running_turn: None,
+            handoff_generation: None,
         });
     }
     let running_turn = if is_before_page {
@@ -222,7 +225,11 @@ pub async fn get_session_transcript_view(
     if request.tool_detail.as_deref() == Some(TRANSCRIPT_TOOL_DETAIL_SUMMARY) {
         view.summarize_tool_results();
     }
-    Ok(DesktopSessionTranscriptView { view, running_turn })
+    Ok(DesktopSessionTranscriptView {
+        view,
+        running_turn,
+        handoff_generation: page.handoff_generation,
+    })
 }
 
 #[cfg(test)]

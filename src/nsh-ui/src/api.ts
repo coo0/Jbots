@@ -1352,6 +1352,8 @@ export interface SessionCommandDescriptor {
   available: boolean;
   args?: string[];
   argHint?: string;
+  /** Session-scoped handoff token; absent on hosts without idempotent handoff. */
+  handoffGeneration?: string;
 }
 
 export const listSessionCommands = (sessionId: string | null, route?: InvokeCommandOptions) =>
@@ -1362,6 +1364,8 @@ export const executeSessionCommand = (request: {
   id: string;
   arg?: string;
   workspaceId?: string;
+  requestId?: string;
+  expectedGeneration?: string;
 }, route?: InvokeCommandOptions) => invokeCommand<{ id: string; outcome: string; turnId?: string; prune?: { recentTurns: number; earlierUserMessages: number; imagesReplaced: number; exceedsWindow: boolean } }>("execute_session_command", request, route);
 
 export const stopDialogTurn = (sessionId: string, dialogTurnId?: string, route?: InvokeCommandOptions) =>

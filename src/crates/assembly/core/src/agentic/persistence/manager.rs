@@ -518,6 +518,8 @@ pub struct MaterializedSessionReferenceTranscript {
 pub struct PersistedSessionTurnPage {
     pub turns: Vec<DialogTurnData>,
     pub has_earlier: bool,
+    /// Effective handoff generation of a native JBots transcript tail.
+    pub handoff_generation: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1277,6 +1279,8 @@ impl PersistenceManager {
         .into_iter()
         .filter(|metadata| !metadata.should_hide_from_user_lists())
         .collect();
+        let mut metadata = metadata;
+        self.retain_team_catalog_sessions(&mut metadata)?;
         Ok(metadata)
     }
 
@@ -1481,6 +1485,18 @@ impl PersistenceManager {
                     cursor,
                     limit,
                     query,
+                    enabled_sources,
+                )
+                .await;
+        }
+
+        if openbitfun_core_types::product_identity::product_id() == "jbots" {
+            return self
+                .list_team_aware_uncached_catalog_page(
+                    workspace_path,
+                    cursor,
+                    limit,
+                    None,
                     enabled_sources,
                 )
                 .await;
@@ -4408,8 +4424,52 @@ impl PersistenceManager {
             .await
     }
 
+    async fn transcript_handoff_generation(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        turns: &[DialogTurnData],
+        has_earlier: bool,
+    ) -> OpenBitFunResult<String> {
+        use crate::agentic::session::compression::handoff::is_handoff_turn;
+
+        let completed_handoff =
+            |turn: &DialogTurnData| turn.status == TurnStatus::Completed && is_handoff_turn(turn);
+        if let Some(turn) = turns.iter().rev().find(|turn| completed_handoff(turn)) {
+            return Ok(turn.turn_id.clone());
+        }
+        if let Some(first) = turns.first().filter(|_| has_earlier) {
+            // The page already supplies every newer receipt. Probe only older
+            // candidates from the existing catalog (including unindexed legacy
+            // turns), never a newer generation than this page could observe.
+            let (index, _) = self
+                .load_turn_window_index(workspace_path, session_id)
+                .await?;
+            for entry in index.catalog.entries.iter().rev().filter(|entry| {
+                entry.storage_turn_index < first.turn_index
+                    && entry
+                        .turn_id
+                        .as_deref()
+                        .is_none_or(|id| id.starts_with("jbots_handoff_"))
+            }) {
+                let turn = self
+                    .read_json_optional::<StoredDialogTurnFile>(&self.turn_path(
+                        workspace_path,
+                        session_id,
+                        entry.storage_turn_index,
+                    ))
+                    .await?;
+                if let Some(file) = turn.filter(|file| completed_handoff(&file.turn)) {
+                    return Ok(file.turn.turn_id);
+                }
+            }
+        }
+        Ok("initial".into())
+    }
+
     /// Load a bounded chronological page of persisted turns without parsing
-    /// unrelated turn files outside the requested slice.
+    /// unrelated turn files outside the requested slice, except for legacy
+    /// handoff receipt lookup on a JBots transcript tail.
     ///
     /// Both `visible_turn_end` (the staged-revert boundary) and
     /// `before_turn_index` (backward pagination cursor) act as exclusive upper
@@ -4463,12 +4523,17 @@ impl PersistenceManager {
             return Ok(PersistedSessionTurnPage {
                 turns: filtered,
                 has_earlier,
+                handoff_generation: None,
             });
         }
         #[cfg(feature = "external-sources")]
         self.ensure_external_session_materialized(workspace_path, session_id)
             .await?;
 
+        let project_handoff = for_display
+            && transcript_visible_only
+            && before_turn_index.is_none()
+            && crate::agentic::session_policy::SessionCommandId::Handoff.is_enabled();
         let mut indexed_paths = self
             .list_indexed_turn_paths(workspace_path, session_id)
             .await?;
@@ -4485,9 +4550,17 @@ impl PersistenceManager {
             if transcript_visible_only {
                 turns.retain(|turn| turn.kind.is_transcript_visible());
             }
+            let handoff_generation = if project_handoff {
+                self.transcript_handoff_generation(workspace_path, session_id, &turns, false)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
             return Ok(PersistedSessionTurnPage {
                 turns,
                 has_earlier: false,
+                handoff_generation,
             });
         };
 
@@ -4495,6 +4568,7 @@ impl PersistenceManager {
             return Ok(PersistedSessionTurnPage {
                 turns: Vec::new(),
                 has_earlier: !indexed_paths.is_empty(),
+                handoff_generation: None,
             });
         }
 
@@ -4503,7 +4577,11 @@ impl PersistenceManager {
             let has_earlier = start > 0;
             let selected = indexed_paths.split_off(start);
             let turns = self.read_turn_paths(selected, for_display).await?.turns;
-            return Ok(PersistedSessionTurnPage { turns, has_earlier });
+            return Ok(PersistedSessionTurnPage {
+                turns,
+                has_earlier,
+                handoff_generation: None,
+            });
         }
 
         let mut cursor = indexed_paths.len();
@@ -4545,7 +4623,18 @@ impl PersistenceManager {
             dropped_visible = true;
         }
         let has_earlier = dropped_visible || cursor > 0;
-        Ok(PersistedSessionTurnPage { turns, has_earlier })
+        let handoff_generation = if project_handoff {
+            self.transcript_handoff_generation(workspace_path, session_id, &turns, has_earlier)
+                .await
+                .ok()
+        } else {
+            None
+        };
+        Ok(PersistedSessionTurnPage {
+            turns,
+            has_earlier,
+            handoff_generation,
+        })
     }
 
     async fn read_session_turns(
@@ -6703,6 +6792,80 @@ mod tests {
             vec![3, 4]
         );
         assert!(reverted.has_earlier);
+    }
+
+    #[tokio::test]
+    async fn transcript_tail_projects_successful_handoff_outside_the_page() {
+        use crate::service::session::{DialogTurnKind, TurnStatus};
+        let workspace = TestWorkspace::new();
+        let manager = PersistenceManager::new(workspace.path_manager()).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let session = Session::new_with_id(
+            id.clone(),
+            "Handoff page".into(),
+            "Standard".into(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().into()),
+                ..Default::default()
+            },
+        );
+        manager
+            .save_session(workspace.path(), &session)
+            .await
+            .unwrap();
+        for (index, turn_id) in [
+            "old",
+            "jbots_handoff_success",
+            "jbots_handoff_failed",
+            "latest",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut turn = DialogTurnData::new(
+                turn_id.to_owned(),
+                index,
+                id.clone(),
+                user_message("fixture"),
+            );
+            if turn_id.starts_with("jbots_handoff_") {
+                turn.kind = DialogTurnKind::ManualCompaction;
+                turn.status = if index == 1 {
+                    TurnStatus::Completed
+                } else {
+                    TurnStatus::Error
+                };
+                turn.user_message.metadata = Some(serde_json::json!({ "command": "/handoff" }));
+            }
+            manager
+                .save_dialog_turn(workspace.path(), &turn)
+                .await
+                .unwrap();
+        }
+
+        let tail = manager
+            .load_session_turns_page(workspace.path(), &id, None, None, Some(1), true, true)
+            .await
+            .unwrap();
+        assert_eq!(tail.turns[0].turn_id, "latest");
+        assert_eq!(
+            manager
+                .transcript_handoff_generation(workspace.path(), &id, &tail.turns, tail.has_earlier)
+                .await
+                .unwrap(),
+            "jbots_handoff_success"
+        );
+        if crate::agentic::session_policy::SessionCommandId::Handoff.is_enabled() {
+            assert_eq!(
+                tail.handoff_generation.as_deref(),
+                Some("jbots_handoff_success")
+            );
+        }
+        let older = manager
+            .load_session_turns_page(workspace.path(), &id, None, Some(3), Some(2), true, true)
+            .await
+            .unwrap();
+        assert!(older.handoff_generation.is_none());
     }
 
     #[tokio::test]

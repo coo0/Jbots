@@ -643,9 +643,25 @@ pub async fn list_session_commands(
     scheduler: State<'_, Arc<DialogScheduler>>,
     request: ListSessionCommandsRequest,
 ) -> Result<Vec<SessionCommandDescriptor>, String> {
-    let running = trimmed(request.session_id)
-        .is_some_and(|session_id| scheduler.is_session_busy_or_queued(&session_id));
-    Ok(session_commands(running))
+    let session_id = trimmed(request.session_id);
+    let running = session_id
+        .as_deref()
+        .is_some_and(|session_id| scheduler.is_session_busy_or_queued(session_id));
+    let mut commands = session_commands(running);
+    if let (Some(session_id), Some(handoff)) = (
+        session_id.as_deref(),
+        commands
+            .iter_mut()
+            .find(|command| command.id == SessionCommandId::Handoff),
+    ) {
+        handoff.handoff_generation = Some(
+            scheduler
+                .handoff_generation(session_id)
+                .await
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(commands)
 }
 
 #[derive(Debug, Deserialize)]
@@ -655,6 +671,10 @@ pub struct ExecuteSessionCommandRequest {
     pub id: String,
     #[serde(default)]
     pub arg: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub expected_generation: Option<String>,
     #[serde(default)]
     pub workspace_id: Option<String>,
     #[serde(default)]
@@ -700,15 +720,26 @@ pub async fn execute_session_command(
             .await
             .map_err(|error| error.to_string())?;
     }
-    let outcome = scheduler
-        .execute_session_command(
-            &session_id,
-            id,
-            request.arg.as_deref(),
-            DialogTriggerSource::DesktopUi,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+    let outcome = if id == SessionCommandId::Handoff {
+        scheduler
+            .execute_handoff_command(
+                &session_id,
+                request.arg.as_deref(),
+                request.request_id.as_deref(),
+                request.expected_generation.as_deref(),
+            )
+            .await
+    } else {
+        scheduler
+            .execute_session_command(
+                &session_id,
+                id,
+                request.arg.as_deref(),
+                DialogTriggerSource::DesktopUi,
+            )
+            .await
+    }
+    .map_err(|error| error.to_string())?;
     Ok(ExecuteSessionCommandResponse { id, outcome })
 }
 

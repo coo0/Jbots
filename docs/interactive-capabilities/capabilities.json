@@ -4,7 +4,7 @@
   "title": "OpenBitFun Playbook",
   "origin": "https://playbook.openbitfun.com",
   "source": "src/shared/interactive-capabilities/catalog.json",
-  "digest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
+  "digest": "74a6e0ba60f01ff542bb5e8827ff08b4f6eefacbb46343f3d001c00d61236f5a",
   "ownerDigest": "2c547764c5110158e5ab39f8363e8c241eead6eea4988f9db9a84ee0c1a617fc",
   "searchAcceptance": [
     {
@@ -178,11 +178,11 @@
     "features": 24,
     "settings": 24,
     "userFacing": 48,
-    "documentedItems": 359,
+    "documentedItems": 360,
     "controlCoverage": {
       "direct": 138,
       "delegated": 69,
-      "interactive": 152,
+      "interactive": 153,
       "unsupported": 0
     }
   },
@@ -506,6 +506,7 @@
         "permission-mailbox",
         "conversation-whiteboard",
         "goals",
+        "jbots-session-controls",
         "goal-maintenance",
         "working-plan",
         "btw-editor-ai",
@@ -1040,6 +1041,52 @@
         "create_goal",
         "update_goal"
       ],
+      "presentationTarget": {
+        "kind": "scene",
+        "sceneId": "session"
+      }
+    },
+    {
+      "id": "feature.ai-assistant:open:jbots-session-controls",
+      "capabilityId": "feature.ai-assistant",
+      "itemIds": [
+        "jbots-session-controls"
+      ],
+      "kind": "open",
+      "risk": "ui",
+      "executionHost": "presentationSurface",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_presentation_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "openReason": "visualSelection",
       "presentationTarget": {
         "kind": "scene",
         "sceneId": "session"
@@ -27202,6 +27249,19 @@
           }
         },
         {
+          "id": "jbots-session-controls",
+          "titleZh": "在 JBots 管理项目团队与多阶段任务",
+          "titleEn": "Manage project teams and phased missions in JBots",
+          "descriptionZh": "支持该能力的 JBots 执行端提供成员会话和阶段进度。",
+          "descriptionEn": "Supported JBots runtimes expose member conversations and phase progress.",
+          "control": {
+            "kind": "open",
+            "reasonCode": "visualSelection",
+            "reasonZh": "在会话中查看团队成员或通过 /mission 查看计划并确认验收。",
+            "reasonEn": "Inspect team members in the conversation or use /mission to review and accept the plan."
+          }
+        },
+        {
           "id": "goal-maintenance",
           "titleZh": "在会话顶部目标条随时修改目标描述或清除当前目标",
           "titleEn": "Edit the active goal objective or clear the session goal from the goal banner",
@@ -27524,6 +27584,8 @@
         "Sketch on the Excalidraw Whiteboard, convert Mermaid diagrams, and preview/apply AI board patches",
         "用 /goal 创建跨轮次持久会话目标，让智能体自主推进直到真正达成",
         "Set a persistent multi-turn session goal with /goal so the agent keeps driving until completion",
+        "在 JBots 管理项目团队与多阶段任务",
+        "Manage project teams and phased missions in JBots",
         "在会话顶部目标条随时修改目标描述或清除当前目标",
         "Edit the active goal objective or clear the session goal from the goal banner",
         "让智能体编写 .openbitfun/plans 实施计划，并在关键分岔点向你提问确认",

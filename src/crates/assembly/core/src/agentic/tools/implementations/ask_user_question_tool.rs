@@ -20,6 +20,84 @@ use crate::agentic::tools::user_input_manager::get_user_input_manager;
 use crate::infrastructure::events::event_system::{get_global_event_system, BackendEvent};
 use crate::util::errors::OpenBitFunResult;
 
+const NOTE_KEY: &str = "__jbotsNote";
+
+fn is_jbots() -> bool {
+    openbitfun_core_types::product_identity::product_id() == "jbots"
+}
+
+// Validate before send_answer consumes the one-shot channel, including remote submissions.
+pub(crate) fn validate_answer_note(tool_id: &str, answers: &Value) -> Result<(), &'static str> {
+    if answer_note(answers)?.is_none() {
+        return Ok(());
+    }
+    // The submission port carries only a tool ID. Use the SDK's active snapshots,
+    // not a second registry that could outlive cancellation or replay.
+    let manager = get_user_input_manager();
+    let pending = manager
+        .pending_question_counts()
+        .into_keys()
+        .find_map(|session_id| {
+            manager
+                .pending_question_snapshot(&session_id)
+                .questions
+                .into_iter()
+                .find(|question| question.tool_id == tool_id)
+        })
+        .ok_or("Question is no longer pending")?;
+    if pending.questions["jbotsAnswerNote"] != true {
+        return Err("This question does not support supplementary notes");
+    }
+    let questions = pending.questions["questions"]
+        .as_array()
+        .ok_or("Missing pending questions")?;
+    for (index, question) in questions.iter().enumerate() {
+        let answer = &answers[index.to_string()];
+        let valid = if question["multiSelect"] == true {
+            answer.as_array().is_some_and(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.as_str().is_some_and(|s| !s.trim().is_empty()))
+            })
+        } else {
+            answer.as_str().is_some_and(|s| !s.trim().is_empty())
+        };
+        if !valid {
+            return Err("A supplementary note cannot replace a question answer");
+        }
+    }
+    Ok(())
+}
+
+fn answer_note(answers: &Value) -> Result<Option<&str>, &'static str> {
+    let Some(value) = answers.get(NOTE_KEY) else {
+        return Ok(None);
+    };
+    let note = value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("__jbotsNote must be a non-empty string")?;
+    Ok(Some(note))
+}
+
+fn answered_result(input: &AskUserQuestionInput, answers: Value) -> OpenBitFunResult<ToolResult> {
+    let mut result = build_answered_user_question_result(input, answers);
+    if let Some(note) = answer_note(&result.data["answers"])
+        .map_err(|message| crate::util::errors::OpenBitFunError::Validation(message.to_owned()))?
+    {
+        result
+            .result_for_assistant
+            .push_str("\n\nAdditional user note for this answer:\n");
+        result.result_for_assistant.push_str(note);
+    }
+    Ok(ToolResult::Result {
+        data: result.data,
+        result_for_assistant: Some(result.result_for_assistant),
+        image_attachments: None,
+    })
+}
+
 /// AskUserQuestion tool
 pub struct AskUserQuestionTool;
 
@@ -118,6 +196,12 @@ impl Tool for AskUserQuestionTool {
     }
 
     async fn description(&self) -> OpenBitFunResult<String> {
+        if is_jbots() {
+            return Ok(r#"Ask 1-4 structured questions together only when a material choice changes the outcome and the user must decide what happens next. Do not ask for comparison alone, an explicit choice, an approved plan, or minor details you can decide yourself. Without interactive input, state the unresolved decision instead of waiting.
+- First explain the differences, trade-offs and recommendation in the conversation. Then use matching option labels; never renumber A/B/C to favor a recommendation. Mark the recommended label with `(Recommended)`.
+- Offer 2-4 distinct options when possible (up to 10; Other is automatic). Use `multiSelect: true` for independent choices.
+- Read any supplementary note alongside the selected answers, not as an alternative choice. Neither the selection nor the note grants extra permission to edit code, commit, push or publish."#.to_owned());
+        }
         Ok(r#"Ask the user 1-4 structured questions during execution when requirements are genuinely ambiguous or a non-trivial design/trade-off decision needs user input. Do not use for clear requests, approved plans, or trivial choices.
 - Batch all needed questions into one call. Put your recommended option first with `(Recommended)` at the end of its label.
 - Provide 2-4 distinct options per question when possible (up to 10 supported; an "Other" free-text option is added automatically); set `multiSelect: true` when choices are not mutually exclusive."#
@@ -326,6 +410,9 @@ impl AskUserQuestionTool {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        if is_jbots() {
+            questions["jbotsAnswerNote"] = json!(true);
+        }
         questions["responseHostNowMs"] = json!(registered_at);
         questions["responseDeadlineMs"] = timeout
             .map(|duration| json!(registered_at.saturating_add(duration.as_millis() as u64)))
@@ -374,13 +461,7 @@ impl AskUserQuestionTool {
                     "AskUserQuestion tool received user response, tool_id: {}",
                     tool_id
                 );
-                let result = build_answered_user_question_result(&tool_input, response.answers);
-
-                Ok(vec![ToolResult::Result {
-                    data: result.data,
-                    result_for_assistant: Some(result.result_for_assistant),
-                    image_attachments: None,
-                }])
+                Ok(vec![answered_result(&tool_input, response.answers)?])
             }
             UserQuestionWaitOutcome::TimedOut => {
                 debug!("AskUserQuestion timed out, tool_id: {}", tool_id);
@@ -427,6 +508,94 @@ mod tests {
             runtime_tool_restrictions: Default::default(),
             runtime_handles: openbitfun_runtime_ports::ToolRuntimeHandles::default(),
         }
+    }
+
+    #[test]
+    fn jbots_note_preserves_history_and_sdk_choices() {
+        use serde_json::json;
+        let input = serde_json::from_value(json!({"questions": [{
+            "header": "Layout", "question": "Which layout?",
+            "options": [{"label":"A","description":"One"},{"label":"B","description":"Two"}]
+        }]}))
+        .unwrap();
+        let legacy = super::build_answered_user_question_result(&input, json!({"0":"B"}));
+        for note in [None, Some("保留标题栏\n不要提交")] {
+            let mut answers = json!({"0":"B"});
+            if let Some(note) = note {
+                answers["__jbotsNote"] = json!(note);
+            }
+            let super::ToolResult::Result {
+                data,
+                result_for_assistant,
+                ..
+            } = super::answered_result(&input, answers.clone()).unwrap()
+            else {
+                panic!("expected result")
+            };
+            assert_eq!(data["answers"], answers);
+            let text = result_for_assistant.unwrap();
+            if let Some(note) = note {
+                assert!(text.starts_with(&legacy.result_for_assistant));
+                assert!(text.ends_with(note));
+                assert_eq!(text.matches(note).count(), 1);
+            } else {
+                assert_eq!(data, legacy.data);
+                assert_eq!(text, legacy.result_for_assistant);
+            }
+        }
+    }
+
+    #[test]
+    fn jbots_note_requires_text_and_a_separate_answer() {
+        use serde_json::json;
+        for invalid in [json!(null), json!(42), json!(["B"]), json!("  ")] {
+            assert!(super::answer_note(&json!({"0":"B","__jbotsNote":invalid})).is_err());
+        }
+        assert!(super::validate_answer_note("missing", &json!({"0":"A"})).is_ok());
+    }
+
+    #[test]
+    fn jbots_note_requires_matching_pending_capability_before_consuming_channel() {
+        use serde_json::json;
+        let manager = get_user_input_manager();
+        let tool_id = uuid::Uuid::new_v4().to_string();
+        let valid = json!({"0":"A", "1":["B","C"], "__jbotsNote":"note"});
+        assert!(super::validate_answer_note(&tool_id, &valid).is_err());
+        for capability in [
+            None,
+            Some(json!(false)),
+            Some(json!("true")),
+            Some(json!(true)),
+        ] {
+            let mut payload = json!({"questions":[{}, {"multiSelect":true}]});
+            if let Some(value) = capability {
+                payload["jbotsAnswerNote"] = value;
+            }
+            let supported = payload["jbotsAnswerNote"] == true;
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            let _guard = manager.register_question(
+                super::PendingUserQuestion::new(
+                    tool_id.clone(),
+                    tool_id.clone(),
+                    None,
+                    None,
+                    payload,
+                ),
+                tx,
+            );
+            assert_eq!(
+                super::validate_answer_note(&tool_id, &valid).is_ok(),
+                supported
+            );
+            assert!(super::validate_answer_note(&tool_id, &json!({"__jbotsNote":"note"})).is_err());
+            assert!(super::validate_answer_note(
+                &tool_id,
+                &json!({"0":"A","1":[],"__jbotsNote":"note"})
+            )
+            .is_err());
+            assert!(manager.has_pending(&tool_id));
+        }
+        assert!(super::validate_answer_note(&tool_id, &valid).is_err());
     }
 
     #[tokio::test]
@@ -545,6 +714,10 @@ mod tests {
                     assert_eq!(
                         {
                             let mut payload = question.questions.clone();
+                            assert_eq!(
+                                payload.as_object_mut().unwrap().remove("jbotsAnswerNote"),
+                                super::is_jbots().then_some(serde_json::Value::Bool(true))
+                            );
                             payload.as_object_mut().unwrap().remove("responseHostNowMs");
                             assert!(payload["responseDeadlineMs"].is_u64());
                             payload

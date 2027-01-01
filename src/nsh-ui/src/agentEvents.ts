@@ -1646,7 +1646,7 @@ function applyToolEventToSlot(slot: LivePaneSlot, sessionId: string, payload: To
       rawEventType === "timedout" ||
       rawEventType === "timed_out")
   ) {
-    dropQuestionByToolId(rawToolId, eventOrigin);
+    dropQuestionByToolId(rawToolId, eventOrigin, sessionId, rawEventType, toolRec.result);
   }
   flushSlotStreams(slot);
   const turnId = turnOf(payload) ?? slot.getRunningTurnId(keyOf(sessionId));

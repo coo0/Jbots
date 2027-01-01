@@ -1,5 +1,5 @@
 import { FloatingNotice } from "./overlays";
-import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, untracked, View, type JSX } from "nsh";
 import { createWorkspaceDirectory } from "../api";
 import { invokeCommand } from "../bridge";
 import { LARGE_FILE_BYTES, loadRoot, openFile } from "../fileStore";
@@ -33,6 +33,15 @@ export interface PlanArtifactOwner {
 
 const inset = { paddingHorizontal: metrics.prominentPaddingInline, paddingVertical: metrics.prominentPaddingBlock };
 const runtimeUri = (path: string) => path.startsWith("openbitfun://runtime/");
+
+/** Visual shell only; Mission must not inherit ordinary plan file or Build actions. */
+export function PlanCardSurface(props: { accessibilityLabel: string; children: JSX.Element }) {
+  return <View accessibilityLabel={props.accessibilityLabel} style={{ width: "100%", minWidth: 0,
+    borderRadius: metrics.prominentRadius, borderCurve: "continuous", borderWidth: metrics.borderWidth,
+    borderColor: palette().border, backgroundColor: designControlColors()?.toolCardSurface ?? palette().panelRaised }}>
+    {props.children}
+  </View>;
+}
 
 function artifactPath(path: string, owner: PlanArtifactOwner) {
   if (runtimeUri(path)) {
@@ -196,9 +205,7 @@ export function PlanArtifactCard(props: {
     }
   }
 
-  return <View accessibilityLabel="transcript-plan" style={{ width: "100%", minWidth: 0,
-    borderRadius: metrics.prominentRadius, borderCurve: "continuous", borderWidth: metrics.borderWidth,
-    borderColor: palette().border, backgroundColor: designControlColors()?.toolCardSurface ?? palette().panelRaised }}>
+  return <PlanCardSurface accessibilityLabel="transcript-plan"><>
     <View style={{ ...inset, flexDirection: "row", alignItems: "center", gap: space.sm }}>
       <Icon name="file-text" size={metrics.iconSize} color={palette().textSecondary} />
       <View onContextMenu={event => showSessionFileMenu(event, planTarget())}
@@ -264,5 +271,5 @@ export function PlanArtifactCard(props: {
         </View>
       </If>
     </View>
-  </View>;
+  </></PlanCardSurface>;
 }

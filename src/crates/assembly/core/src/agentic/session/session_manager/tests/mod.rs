@@ -5,6 +5,7 @@ mod edit_constraints;
 mod evidence_ledger;
 mod evidence_revert;
 mod execution_binding;
+mod handoff_recovery;
 mod interrupted_turn_recovery;
 mod lineage;
 mod listing_baselines;

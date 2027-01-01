@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
-  "commandCount": 759,
+  "catalogDigest": "74a6e0ba60f01ff542bb5e8827ff08b4f6eefacbb46343f3d001c00d61236f5a",
+  "commandCount": 761,
   "coverage": {
-    "commandCount": 759,
-    "documentedCommandCount": 664,
+    "commandCount": 761,
+    "documentedCommandCount": 666,
     "implementationCommandCount": 95,
     "implementationDigest": "298ff97393760cfc4804040fb814b52e55df73729c97fd47a3a039ef6b531c84"
   },
@@ -5865,6 +5865,38 @@
       "sourceFile": "src/apps/desktop/src/api/agentic_api.rs",
       "signature": "fn interrupt_dialog_turn( runtime: State<'_, DesktopRuntimeContext>, request: CancelDialogTurnRequest, ) -> Result<(), String>",
       "remoteWorkspacePolicy": "LocalOnly"
+    },
+    {
+      "id": "jbots_mission",
+      "moduleId": "agentic",
+      "capabilityId": "feature.ai-assistant",
+      "capabilityIds": [
+        "feature.ai-assistant"
+      ],
+      "documentedItemIds": [
+        "feature.ai-assistant:jbots-session-controls"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::agentic_api::jbots_mission",
+      "sourceFile": "src/apps/desktop/src/api/agentic_api.rs",
+      "signature": "fn jbots_mission( coordinator: State<'_, Arc<ConversationCoordinator>>, request: JBotsSessionRequest, ) -> Result<serde_json::Value, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "jbots_team",
+      "moduleId": "agentic",
+      "capabilityId": "feature.ai-assistant",
+      "capabilityIds": [
+        "feature.ai-assistant"
+      ],
+      "documentedItemIds": [
+        "feature.ai-assistant:jbots-session-controls"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::agentic_api::jbots_team",
+      "sourceFile": "src/apps/desktop/src/api/agentic_api.rs",
+      "signature": "fn jbots_team( coordinator: State<'_, Arc<ConversationCoordinator>>, scheduler: State<'_, Arc<DialogScheduler>>, request: JBotsSessionRequest, ) -> Result<serde_json::Value, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "jbots_usage_list",

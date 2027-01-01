@@ -1450,6 +1450,13 @@ pub async fn respond_permission(
 ) -> Result<(), String> {
     let request_id = request.request_id.clone();
     let reply = permission_reply(request)?;
+    if openbitfun_core::agentic::jbots_team::reply_local_team_member_permission(
+        &request_id,
+        &reply,
+        crate::backend_protocol::ffi::local_shell_command("respond_permission"),
+    ).await? {
+        return Ok(());
+    }
     runtime
         .agent_runtime()
         .respond_permission(&request_id, reply)
@@ -1464,6 +1471,13 @@ pub async fn respond_permission_batch(
 ) -> Result<Vec<String>, String> {
     let request_id = request.request_id.clone();
     let reply = permission_reply(request)?;
+    if openbitfun_core::agentic::jbots_team::reply_local_team_member_permission(
+        &request_id,
+        &reply,
+        crate::backend_protocol::ffi::local_shell_command("respond_permission_batch"),
+    ).await? {
+        return Ok(vec![request_id]);
+    }
     runtime
         .agent_runtime()
         .respond_permission_batch(&request_id, reply)
@@ -2814,6 +2828,111 @@ pub async fn activate_session_goal(
         success: true,
         goal: activation,
     })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JBotsSessionRequest {
+    // Only the read-only Team picker is available before a session exists.
+    #[serde(default)]
+    session_id: String,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+async fn prepare_jbots_session_request(
+    coordinator: &ConversationCoordinator,
+    command: &str,
+    mut request: JBotsSessionRequest,
+) -> Result<(String, serde_json::Value), String> {
+    if openbitfun_core_types::product_identity::product_id() != "jbots" {
+        return Err(format!("unsupported_in_native_host: {command} requires JBots"));
+    }
+    let session_id = request.session_id;
+    openbitfun_core_types::validate_session_id(&session_id)?;
+    if coordinator
+        .get_session_manager()
+        .get_session(&session_id)
+        .is_none()
+    {
+        let workspace_id = request
+            .fields
+            .get("workspaceId")
+            .and_then(serde_json::Value::as_str);
+        let storage =
+            desktop_session_storage_root(coordinator, workspace_id, None, None, None).await?;
+        coordinator
+            .restore_session_from_storage_path(&storage, &session_id)
+            .await
+            .map_err(|error| format!("Failed to restore session before {command}: {error}"))?;
+    }
+    request.fields.insert(
+        "sessionId".into(),
+        serde_json::Value::String(session_id.clone()),
+    );
+    Ok((session_id, serde_json::Value::Object(request.fields)))
+}
+
+// @backend-command
+pub async fn jbots_team(
+    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    scheduler: State<'_, Arc<DialogScheduler>>,
+    request: JBotsSessionRequest,
+) -> Result<serde_json::Value, String> {
+    if !crate::backend_protocol::ffi::local_shell_command("jbots_team") {
+        return Err("unsupported_in_native_host: Team requires the local desktop shell; remote Team is disabled".into());
+    }
+    if request.session_id.is_empty() {
+        let workspace_id = request
+            .fields
+            .get("workspaceId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.trim().is_empty() && request.fields.len() == 1)
+            .ok_or("Team availability requires only a workspace ID")?;
+        let team = openbitfun_core::agentic::jbots_team::local_team_project_lookup_on(
+            coordinator.inner(),
+            scheduler.inner(),
+            workspace_id,
+        )
+        .await?;
+        return Ok(serde_json::json!({
+            "canCreateTeam": team.is_none(),
+            "leadSessionId": team.as_ref().map(|team| &team.lead_session_id),
+            "memberSessions": team.map(|team| team.member_sessions).unwrap_or_default(),
+        }));
+    }
+    let (session_id, request) =
+        prepare_jbots_session_request(&coordinator, "jbots_team", request).await?;
+    openbitfun_core::agentic::jbots_team::local_team_command_on(
+        coordinator.inner(),
+        scheduler.inner(),
+        &session_id,
+        request,
+    )
+    .await
+}
+
+// @backend-command
+pub async fn jbots_mission(
+    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    request: JBotsSessionRequest,
+) -> Result<serde_json::Value, String> {
+    let peer_device_control = !crate::backend_protocol::ffi::local_shell_command("jbots_mission");
+    let command = request.fields.get("command").and_then(serde_json::Value::as_str);
+    if peer_device_control && command != Some("get") {
+        return Err("unsupported_in_native_host: remote Mission mutations are disabled".into());
+    }
+    let (session_id, mut request) =
+        prepare_jbots_session_request(&coordinator, "jbots_mission", request).await?;
+    if let Some(fields) = request.as_object_mut() {
+        fields.remove("workspaceId");
+    }
+    openbitfun_core::agentic::mission_mode::mission_command_with_origin(
+        &session_id,
+        request,
+        peer_device_control,
+    )
+    .await
 }
 
 async fn ensure_session_for_thread_goal(

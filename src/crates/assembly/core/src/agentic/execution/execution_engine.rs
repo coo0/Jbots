@@ -255,6 +255,7 @@ impl ExecutionEngineConfig {
 
 #[derive(Debug, Clone)]
 pub struct ContextCompactionOutcome {
+    pub handoff_summary: Option<String>,
     pub compression_id: String,
     pub compression_count: usize,
     pub tokens_before: usize,
@@ -1098,6 +1099,28 @@ impl ExecutionEngine {
             .iter()
             .map(|tool| tool.name.clone())
             .collect()
+    }
+
+    // Request construction and compression must see the same Mission manifest.
+    fn apply_mission_tool_policy(
+        vars: &HashMap<String, String>,
+        restrictions: &ToolRuntimeRestrictions,
+        allowed: &mut Vec<String>,
+    ) {
+        use crate::agentic::mission_mode::{tools, GET_TOOL, UPDATE_TOOL};
+        if !vars.contains_key(tools::SCOPE_CONTEXT) {
+            return;
+        }
+        let planning = tools::read_only_scope(vars);
+        allowed.retain(|name| {
+            restrictions.is_tool_allowed(name)
+                && (!planning || tools::PLANNING_TOOLS.contains(&name.as_str()))
+        });
+        for name in [GET_TOOL, UPDATE_TOOL] {
+            if restrictions.is_tool_allowed(name) && !allowed.iter().any(|item| item == name) {
+                allowed.push(name.into());
+            }
+        }
     }
 
     fn finalize_runtime_tool_restrictions(
@@ -2854,14 +2877,20 @@ impl ExecutionEngine {
                     .and_then(|workspace| workspace.workspace_id.as_deref()),
             )
             .await;
-        let allowed_tools = tool_policy.allowed_tools.clone();
+        let mut allowed_tools = tool_policy.allowed_tools.clone();
+        Self::apply_mission_tool_policy(
+            &context.context,
+            &context.runtime_tool_restrictions,
+            &mut allowed_tools,
+        );
         let enable_tools = context
             .context
             .get("enable_tools")
             .and_then(|value| value.parse::<bool>().ok())
             .unwrap_or(true);
         let deferred_tool_loading_enabled =
-            tool_context_runtime::deferred_tool_loading_enabled().await;
+            !crate::agentic::mission_mode::tools::read_only_scope(&context.context)
+                && tool_context_runtime::deferred_tool_loading_enabled().await;
         let tool_manifest_context_vars = Self::build_compression_manifest_context_vars(
             &context.context,
             session.config.tool_presentation_mode.unwrap_or_default(),
@@ -2976,7 +3005,10 @@ impl ExecutionEngine {
         allowed_tools: &[String],
     ) -> HashMap<String, String> {
         let mut vars = base_context.clone();
-        if !vars.contains_key(openbitfun_agent_tools::PTC_TOOL_PRESENTATION_CONTEXT_KEY) {
+        if crate::agentic::mission_mode::tools::read_only_scope(&vars) {
+            tool_context_runtime::set_tool_presentation_context(&mut vars, Default::default());
+            vars.insert("enable_deferred_tool_loading".into(), "false".into());
+        } else if !vars.contains_key(openbitfun_agent_tools::PTC_TOOL_PRESENTATION_CONTEXT_KEY) {
             tool_context_runtime::set_tool_presentation_context(&mut vars, tool_presentation_mode);
         }
         vars.entry("max_context_tokens".into())
@@ -3045,6 +3077,7 @@ impl ExecutionEngine {
         cancellation_token: CancellationToken,
         commit_gate: Arc<ManualCompactionCommitGate>,
         resolved_context_window: &mut Option<usize>,
+        handoff_focus: Option<&str>,
     ) -> OpenBitFunResult<ContextCompactionOutcome> {
         let mut session = self
             .session_manager
@@ -3147,9 +3180,10 @@ impl ExecutionEngine {
                     context.workspace.as_ref(),
                     context.workspace_services.as_ref(),
                     trace_config,
+                    handoff_focus,
                 )
                 .await?;
-            if let Some(compression_result) = planned_result.as_mut() {
+            if let Some(compression_result) = planned_result.as_mut().filter(|_| handoff_focus.is_none()) {
                 let boundary_turn_index = self
                     .session_manager
                     .get_turn_count(&session_id)
@@ -3210,10 +3244,32 @@ impl ExecutionEngine {
         };
         match planned_result {
             Ok(Some(compression_result)) => {
+                let summary = compression_result
+                    .summary_text()
+                    .filter(|_| handoff_focus.is_some())
+                    .map(str::to_owned);
                 let compressed_messages = compression_result.messages;
-                self.session_manager
-                    .replace_context_messages(&session_id, compressed_messages.clone())
-                    .await;
+                let handoff_summary = if handoff_focus.is_some() {
+                    let summary = summary
+                        .ok_or_else(|| OpenBitFunError::validation("Missing handoff summary"))?;
+                    crate::agentic::session::compression::handoff::check_pending_decisions(
+                        &session_id,
+                    )?;
+                    self.session_manager
+                        .commit_handoff_context(
+                            &session_id,
+                            &dialog_turn_id,
+                            &messages,
+                            &compressed_messages,
+                        )
+                        .await?;
+                    Some(summary)
+                } else {
+                    self.session_manager
+                        .replace_context_messages(&session_id, compressed_messages.clone())
+                        .await;
+                    None
+                };
                 if self
                     .session_manager
                     .rebuild_skill_agent_listing_baseline_to_latest(&session_id)
@@ -3310,6 +3366,7 @@ impl ExecutionEngine {
                 .await;
 
                 Ok(ContextCompactionOutcome {
+                    handoff_summary,
                     compression_id,
                     compression_count,
                     tokens_before: before_pressure.total_tokens,
@@ -3351,6 +3408,7 @@ impl ExecutionEngine {
                 )
                 .await;
                 Ok(ContextCompactionOutcome {
+                    handoff_summary: None,
                     compression_id,
                     compression_count: session.compression_state.compression_count,
                     tokens_before: before_pressure.total_tokens,
@@ -3821,9 +3879,31 @@ impl ExecutionEngine {
                     .and_then(|workspace| workspace.workspace_id.as_deref()),
             )
             .await;
-        let allowed_tools = tool_policy.allowed_tools.clone();
+        let mut allowed_tools = tool_policy.allowed_tools.clone();
+        Self::apply_mission_tool_policy(
+            &context.context,
+            &context.runtime_tool_restrictions,
+            &mut allowed_tools,
+        );
+        let mission_scope = context
+            .context
+            .contains_key(crate::agentic::mission_mode::tools::SCOPE_CONTEXT);
+        let team_tools = if enable_tools && !mission_scope {
+            crate::agentic::jbots_team::tools::allowed_model_tools(&context.session_id, &dialog_turn_id)
+        } else {
+            &[]
+        };
+        for tool in team_tools {
+            let name = tool.tool_name();
+            if context.runtime_tool_restrictions.is_tool_allowed(name)
+                && !allowed_tools.iter().any(|allowed| allowed == name)
+            {
+                allowed_tools.push(name.to_owned());
+            }
+        }
         let deferred_tool_loading_enabled =
-            tool_context_runtime::deferred_tool_loading_enabled().await;
+            !crate::agentic::mission_mode::tools::read_only_scope(&context.context)
+                && tool_context_runtime::deferred_tool_loading_enabled().await;
         let mut execution_context_vars = context.context.clone();
         execution_context_vars.insert(
             "max_context_tokens".into(),
@@ -3849,7 +3929,7 @@ impl ExecutionEngine {
             );
         }
 
-        let tool_description_context = tool_context_runtime::build_tool_description_context(
+        let mut tool_description_context = tool_context_runtime::build_tool_description_context(
             &agent_type,
             context.workspace.as_ref(),
             context.workspace_services.as_ref(),
@@ -3860,6 +3940,9 @@ impl ExecutionEngine {
             &execution_context_vars,
             &context.runtime_tool_restrictions,
         );
+        if !team_tools.is_empty() {
+            tool_description_context.dialog_turn_id = Some(dialog_turn_id.clone());
+        }
 
         let tool_manifest = if enable_tools {
             debug!(
@@ -4519,7 +4602,7 @@ impl ExecutionEngine {
                         .await;
                         primary_supports_image_understanding =
                             primary_model_facts.supports_image_inputs;
-                        let description_context =
+                        let mut description_context =
                             tool_context_runtime::build_tool_description_context(
                                 &agent_type,
                                 context.workspace.as_ref(),
@@ -4531,6 +4614,9 @@ impl ExecutionEngine {
                                 &execution_context_vars,
                                 &context.runtime_tool_restrictions,
                             );
+                        if !team_tools.is_empty() {
+                            description_context.dialog_turn_id = Some(dialog_turn_id.clone());
+                        }
                         if enable_tools {
                             let manifest = self
                                 .round_executor
@@ -8156,6 +8242,33 @@ mod tests {
             "coordinator".to_string(),
         );
         assert!(!super::execution_engine_owns_cancel_lifecycle(&context));
+    }
+
+    #[test]
+    fn mission_manifest_preserves_goal_tools_and_runtime_denials() {
+        use crate::agentic::mission_mode::{tools, GET_TOOL, UPDATE_TOOL};
+        let mut vars = std::collections::HashMap::new();
+        let mut policy = ToolRuntimeRestrictions::default();
+        let mut names = vec!["Read".into(), "AgentSpawn".into(), "ExecCommand".into()];
+        ExecutionEngine::apply_mission_tool_policy(&vars, &policy, &mut names);
+        assert_eq!(names.len(), 3);
+        vars.insert(tools::SCOPE_CONTEXT.into(), "execution".into());
+        ExecutionEngine::apply_mission_tool_policy(&vars, &policy, &mut names);
+        assert_eq!(names, ["Read", "AgentSpawn", "ExecCommand", GET_TOOL, UPDATE_TOOL]);
+        policy.denied_tool_names.insert("ExecCommand".into());
+        policy.denied_tool_names.insert(UPDATE_TOOL.into());
+        ExecutionEngine::apply_mission_tool_policy(&vars, &policy, &mut names);
+        assert_eq!(names, ["Read", "AgentSpawn", GET_TOOL]);
+        vars.insert(tools::SCOPE_CONTEXT.into(), "planning".into());
+        ExecutionEngine::apply_mission_tool_policy(&vars, &policy, &mut names);
+        assert_eq!(names, ["Read", GET_TOOL]);
+        policy.allowed_tool_names.insert("Read".into());
+        ExecutionEngine::apply_mission_tool_policy(&vars, &policy, &mut names);
+        assert_eq!(names, ["Read"]);
+        let compressed = ExecutionEngine::build_compression_manifest_context_vars(
+            &vars, Default::default(), 4096, true, 1, &names,
+        );
+        assert_eq!(compressed["enable_deferred_tool_loading"], "false");
     }
 
     #[test]

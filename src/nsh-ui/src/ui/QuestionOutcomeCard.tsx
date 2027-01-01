@@ -160,7 +160,10 @@ export function QuestionOutcomeCard(props: {
     if (detail() !== "whole" || persistedToolState(call()) !== "completed" ||
       ["timeout", "cancelled"].includes(String(result().status))) return [];
     const resultQuestions = readQuestions(result());
-    return questionReplies(resultQuestions.length ? resultQuestions : questions(), result().answers);
+    const rows = questionReplies(resultQuestions.length ? resultQuestions : questions(), result().answers);
+    const note = readQuestionResult(result().answers).__jbotsNote;
+    if (typeof note === "string" && note.trim()) rows.push({ question: tr("jbots.question.note"), values: [note] });
+    return rows;
   });
   const timedOut = () => result().status === "timeout";
   const cancelled = () => result().status === "cancelled" || persistedToolState(call()) === "cancelled";

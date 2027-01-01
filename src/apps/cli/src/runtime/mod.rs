@@ -82,6 +82,7 @@ pub(crate) struct CliRuntimeContext {
     account_routing: Arc<CliAccountRoutingHost>,
     token_usage_service: Arc<TokenUsageService>,
     _agent_event_queue_owner: CoreProductEventQueueOwner,
+    _team_host: Option<Arc<openbitfun_core::agentic::jbots_team::TeamHost>>,
     services: RuntimeServices,
     product: CliProductRuntimeState,
     approval_policy: CliApprovalPolicy,
@@ -92,6 +93,7 @@ impl CliRuntimeContext {
         agentic_system: AgenticSystem,
         workspace: openbitfun_core::service::workspace::WorkspaceInfo,
         approval_policy: CliApprovalPolicy,
+        mount_team: bool,
     ) -> Result<Self> {
         let scheduler = ensure_product_dialog_scheduler(&agentic_system);
         let (workspace_root, services) =
@@ -116,6 +118,28 @@ impl CliRuntimeContext {
         )
         .map_err(anyhow::Error::msg)
         .context("Failed to build CLI Agent Runtime SDK")?;
+        let team_host = if mount_team && openbitfun_core_types::product_identity::product_id() == "jbots" {
+            let result = openbitfun_core::infrastructure::try_get_path_manager_arc()
+                .map_err(|error| error.to_string())
+                .and_then(|paths| {
+                    openbitfun_core::agentic::jbots_team::mount_local_team(
+                        agentic_system.coordinator.clone(),
+                        scheduler.clone(),
+                        &paths.user_data_dir(),
+                        Arc::new(crate::peer_host::PeerControllerEventEmitter),
+                    )
+                    .map_err(|error| error.to_string())
+                });
+            match result {
+                Ok(team) => Some(team),
+                Err(error) => {
+                    tracing::warn!("JBots Team runtime unavailable: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let compatibility =
             CoreAgentRuntimeCompatibility::build(agentic_system.coordinator.clone(), scheduler);
         let account = build_account_runtime();
@@ -127,6 +151,7 @@ impl CliRuntimeContext {
             workspace,
             workspace_root,
             _agent_event_queue_owner: agent_event_queue_owner,
+            _team_host: team_host,
             agent_runtime,
             local_workspace_snapshot,
             compatibility,

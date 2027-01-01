@@ -1,10 +1,37 @@
+import { teamMessages } from "../team/messages";
+import { missionMessages } from "../mission/messages";
 import { editorMessages } from "../../desktop/usage/editor.en-US";
 import { capsuleMessages } from "../../desktop/usage/capsule.en-US";
 import { subscriptionMessages } from "../usage/subscriptions.en-US";
 export const jbotsMessages = {
+  ...teamMessages["en-US"],
+  ...missionMessages["en-US"],
   ...editorMessages,
   ...capsuleMessages,
   ...subscriptionMessages,
+  "jbots.question.collapse": "Collapse question",
+  "jbots.question.expand": "Expand pending question",
+  "jbots.question.notePlaceholder": "Add a note to this answer (optional)",
+  "jbots.question.note": "Additional instructions",
+  "jbots.question.closed": "This question has closed. Check the conversation for details.",
+  "jbots.question.required": "Answer this question first.",
+  "jbots.question.unsupported": "Update the device to submit the note with your answer.",
+  "chat.slash.handoff": "Summarize this conversation and continue with a fresh context",
+  "jbots.handoff.focusHint": "[focus]",
+  "jbots.handoff.unsupported": "This session or its device does not support /handoff.",
+  "jbots.handoff.unavailable": "Handoff is not available right now. Wait until the session is idle and try again.",
+  "jbots.handoff.activeGoal": "Pause the active goal before handoff. Progress and budget will be preserved.",
+  "jbots.handoff.pendingDecision": "Resolve pending approvals or questions before handoff.",
+  "jbots.handoff.activeWork": "Wait for active tools or foreground tasks to finish before handoff.",
+  "jbots.handoff.attachments": "Remove attachments and references before running /handoff.",
+  "jbots.handoff.started": "Handoff started",
+  "jbots.handoff.completed": "Conversation handed off",
+  "jbots.handoff.showSummary": "Show handoff summary",
+  "jbots.handoff.hideSummary": "Hide handoff summary",
+  "jbots.handoff.summaryUnavailable": "Could not load the handoff summary.",
+  "jbots.handoff.quoteSource": "Source: session {{session}} · turn {{turn}}",
+  "jbots.handoff.readOnly": "Turns before the handoff are read-only.",
+  "jbots.handoff.searchUnavailable": "Could not locate the message in this conversation.",
   "jbots.usage.unsupported": "This computer does not support subscription queries.",
   "jbots.usage.unavailable": "Subscription data unavailable. Check the connection and permissions.",
   "devices.phoneKind": "phone",

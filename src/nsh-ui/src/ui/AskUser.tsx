@@ -25,6 +25,9 @@ interface AskUserProps {
   error?: string;
   title?: string;
   submitLabel?: string;
+  page?: number;
+  onPageChange?: (index: number) => void;
+  onAdvance?: () => void;
   onChange: (update: (draft: QuestionDraft) => QuestionDraft) => void;
   onSubmit: (answers: QuestionAnswers) => void;
 }
@@ -100,7 +103,9 @@ function AskUserOption(props: {
 
 /** NSH rendition of the design system's AskUser form. The caller owns delivery and draft lifetime. */
 export function AskUser(props: AskUserProps) {
-  const page = signal(0);
+  const localPage = signal(0);
+  const page = () => props.page ?? localPage();
+  const setPage = (index: number) => props.onPageChange ? props.onPageChange(index) : localPage.set(index);
   const total = () => props.questions.length;
   const index = () => Math.max(0, Math.min(page(), total() - 1));
   const active = () => props.questions[index()];
@@ -128,8 +133,9 @@ export function AskUser(props: AskUserProps) {
   };
   const advance = () => {
     if (props.busy) return;
+    if (props.onAdvance) return props.onAdvance();
     if (hasNext()) {
-      if (canAdvance()) page.set(index() + 1);
+      if (canAdvance()) setPage(index() + 1);
       return;
     }
     const payload = answers();
@@ -177,7 +183,7 @@ export function AskUser(props: AskUserProps) {
         <If when={index() > 0}>
           <Button label={tr("common.back")} leadingIcon="arrow-left" size="sm" variant="secondary"
             accessibilityLabel={tr("chat.question.previous")} testID={`question-prev-${props.id}`}
-            disabled={props.busy} onPress={() => page.set(index() - 1)}
+            disabled={props.busy} onPress={() => setPage(index() - 1)}
             style={compactLayout() ? { minHeight: layout.touchTarget } : undefined} />
         </If>
       </View>

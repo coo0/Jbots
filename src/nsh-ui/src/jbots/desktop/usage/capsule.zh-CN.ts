@@ -1,7 +1,7 @@
 export const capsuleMessages = {
   "jbots.capsules.title": "输入框用量",
   "jbots.capsules.inlineUsageEnabled": "内联用量指示器",
-  "jbots.capsules.usageMotionEnabled": "Token 和余额消耗动效",
+  "jbots.capsules.usageMotionEnabled": "Token 消耗动效",
   "jbots.capsules.providerUsageEnabled": "供应商额度或余额",
   "jbots.capsules.saveFailed": "无法保存偏好，本次运行仍会应用改动。",
   "jbots.capsules.initialContext": "新会话预计剩余 100%，首次请求后显示实测值。",

@@ -50,6 +50,7 @@ export interface TranscriptWindowCursor {
 }
 
 export interface TranscriptWindowSnapshot {
+  handoffGeneration?: string;
   turns: TranscriptTurnView[];
   turnsLoading: boolean;
   cursor: TranscriptWindowCursor | null;
@@ -338,6 +339,7 @@ export interface TranscriptWindow {
   readonly notice: Signal<string>;
   hasEarlier(): boolean;
   getCursor(): TranscriptWindowCursor | null;
+  getHandoffGeneration(): string | undefined;
   setAutoBackfillGuard(guard: (() => boolean) | null): void;
   reset(options?: {
     turns?: TranscriptTurnView[];
@@ -362,6 +364,36 @@ export interface TranscriptWindow {
   dispose(): void;
 }
 
+/** Use committed tail metadata, or a successful maintenance turn in that tail
+ * from a host that has not yet projected the generation separately. */
+function observedHandoffGeneration(view: SessionTranscriptView): string | undefined {
+  const generation = (view as SessionTranscriptView & { handoffGeneration?: unknown }).handoffGeneration;
+  if (typeof generation === "string" && (generation === "initial" || generation.startsWith("jbots_handoff_"))) {
+    return generation;
+  }
+  for (let i = view.turns.length - 1; i >= 0; --i) {
+    const turn = view.turns[i]!;
+    if (turn.kind !== "manual_compaction" || !turn.turnId.startsWith("jbots_handoff_")
+      || !turn.settled || turn.status !== "done" || turn.error) continue;
+    for (const item of turn.items) {
+      if (item.kind !== "tool" || item.tool.name !== "ContextCompression") continue;
+      const tool = item.tool;
+      if (tool.status !== "completed" || tool.success !== true || tool.error) continue;
+      let result = tool.result;
+      if (typeof result === "string") {
+        try { result = JSON.parse(result); } catch { result = undefined; }
+      }
+      const payload = result && typeof result === "object"
+        ? result as { applied?: boolean; handoffSummary?: unknown }
+        : undefined;
+      if (payload?.applied === false) continue;
+      const summary = payload?.handoffSummary;
+      if (tool.detailOmitted || (typeof summary === "string" && summary.trim())) return turn.turnId;
+    }
+  }
+  return view.mode === "full" && !view.hasEarlier ? "initial" : undefined;
+}
+
 export function createTranscriptWindow(config: TranscriptWindowConfig): TranscriptWindow {
   const turns = signal<TranscriptTurnView[]>([]);
   const loading = signal<boolean>(false);
@@ -377,6 +409,7 @@ export function createTranscriptWindow(config: TranscriptWindowConfig): Transcri
   let tailSeq = 0;
   let earlierSeq = 0;
   let cursor: TranscriptWindowCursor | null = null;
+  let handoffGeneration: string | undefined;
   let earlierInFlight = false;
   let earlierInFlightEpoch = -1;
   let inFlightEarlierPromise: Promise<void> | null = null;
@@ -414,6 +447,7 @@ export function createTranscriptWindow(config: TranscriptWindowConfig): Transcri
   }) => {
     bumpEpoch();
     cursor = null;
+    handoffGeneration = undefined;
     batch(() => {
       hasEarlierRaw.set(options?.hasEarlier ?? false);
       loadingEarlier.set(false);
@@ -425,6 +459,7 @@ export function createTranscriptWindow(config: TranscriptWindowConfig): Transcri
 
   const snapshot = (): TranscriptWindowSnapshot => ({
     turns: untracked(turns),
+    handoffGeneration,
     turnsLoading: untracked(loading),
     cursor,
     hasEarlier: untracked(hasEarlierRaw),
@@ -434,6 +469,7 @@ export function createTranscriptWindow(config: TranscriptWindowConfig): Transcri
   const restore = (incoming: TranscriptWindowSnapshot) => {
     bumpEpoch();
     cursor = incoming.cursor;
+    handoffGeneration = incoming.handoffGeneration;
     batch(() => {
       hasEarlierRaw.set(incoming.hasEarlier);
       loadingEarlier.set(false);
@@ -735,6 +771,9 @@ export function createTranscriptWindow(config: TranscriptWindowConfig): Transcri
             turns.set(reconciled.turns);
           }
           currentMetadata = commitMetadata?.(view!) ?? true;
+          if (currentMetadata && !reconciled.missingAnchor && view!.mode !== "before") {
+            handoffGeneration = observedHandoffGeneration(view!) ?? handoffGeneration;
+          }
           config.onTailCommit?.({
             sessionId,
             key: currentKey,
@@ -779,6 +818,7 @@ export function createTranscriptWindow(config: TranscriptWindowConfig): Transcri
     notice,
     hasEarlier: () => Boolean(config.getSessionId()) && hasEarlierRaw(),
     getCursor: () => cursor,
+    getHandoffGeneration: () => handoffGeneration,
     setAutoBackfillGuard: guard => {
       autoBackfillGuard = guard;
     },

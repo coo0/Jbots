@@ -448,6 +448,9 @@ impl DialogScheduler {
         session: &str,
         message: DialogQueueMessage,
     ) -> PortResult<DialogQueueSnapshot> {
+        if super::reserved_team_turn_id(&message.turn_id) || super::team_turn_scope(session).is_some() {
+            return Err(error("Team turn requires dedicated scheduler admission"));
+        }
         if message.turn_id.trim().is_empty()
             || message.turn_id.len() > 200
             || (message.content.trim().is_empty() && message.attachments.is_empty())
@@ -568,6 +571,9 @@ impl DialogScheduler {
         // Keep the accepted receipt and its target consistent through the reply,
         // even if the executor reaches the handoff while this submission runs.
         let _guard = self.lock_session_operation(&session).await;
+        if super::reserved_team_turn_id(&turn_id) || super::team_turn_scope(&session).is_some() {
+            return Err(error("Team turn requires dedicated scheduler admission"));
+        }
         // Initializes the session's queue record before the receipt is reserved.
         let _ = self.queue_snapshot(&session, None);
         let message = DialogQueueMessage {
@@ -924,6 +930,19 @@ impl DialogScheduler {
                 expected_active_turn_id: Some(target),
                 ..
             } => {
+                if turn.requires_handoff_generation() {
+                    if let Err(failure) = self
+                        .check_user_handoff_generation_locked(
+                            session,
+                            turn.observed_handoff_generation(),
+                        )
+                        .await
+                    {
+                        self.queue_state()
+                            .hold(session, &turn, &failure.to_string());
+                        return Err(SchedulerSubmitError::from(failure).into_port_error());
+                    }
+                }
                 self.hold_for_steering(session, &id, target, turn)?;
             }
             DialogQueueAction::Promote {

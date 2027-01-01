@@ -2,6 +2,8 @@
 // turn state into flat virtualized `<List>` rows with stable cell keys across
 // live streaming -> persisted settle handoff.
 
+import { assignmentOf, recordReport, type Assignment } from "../jbots/shared/team/TaskBubble";
+import { isTeamWakeTurn } from "../jbots/shared/team/wake";
 import type { SteeringBubble } from "../steeringBubbles";
 import type { TranscriptTurnView } from "../api";
 import {
@@ -24,6 +26,7 @@ import {
 } from "../agentEvents";
 import {
   foldNonTextRuns,
+  toolCallOf,
   turnFailureOf,
   turnItems,
   turnParts,
@@ -111,11 +114,13 @@ export interface ResolvedLiveUserPrompt {
 export type TranscriptBlockRow =
   | {
       kind: "user";
+      assignment?: Assignment;
       agentType?: string;
       key: string;
       turnKey: string;
       turnId: string;
       partKey: string;
+      sessionKey?: string | null;
       text: string;
       timestamp?: number;
       images: UserImage[];
@@ -182,6 +187,15 @@ export type TranscriptBlockRow =
       transcriptTurn?: TranscriptTurnView;
       figures: InlineFigureDirective[];
       live?: boolean;
+      topGap: number;
+    }
+  | {
+      kind: "handoff";
+      key: string;
+      turnKey: string;
+      turnId: string;
+      timestamp: number;
+      call: ToolCallView;
       topGap: number;
     }
   | {
@@ -395,6 +409,51 @@ export function publishedFiguresOf(turn: unknown): InlineFigureDirective[] {
   return figures;
 }
 
+const HANDOFF_TURN_PREFIX = "jbots_handoff_";
+const HANDOFF_TOOL_NAME = "ContextCompression";
+
+function handoffResult(result: unknown): { applied?: boolean; handoffSummary?: unknown } | undefined {
+  if (typeof result === "string") {
+    try { result = JSON.parse(result); } catch { return undefined; }
+  }
+  return result && typeof result === "object" && !Array.isArray(result)
+    ? result as { applied?: boolean; handoffSummary?: unknown }
+    : undefined;
+}
+
+export function handoffSummaryOf(result: unknown): string {
+  const payload = handoffResult(result);
+  return payload?.applied !== false && typeof payload?.handoffSummary === "string" ? payload.handoffSummary.trim() : "";
+}
+
+function successfulHandoffTool(turn: TranscriptTurnView) {
+  if (!turn.turnId.startsWith(HANDOFF_TURN_PREFIX) || !turn.settled || turn.status !== "done" || turn.error) return;
+  for (const item of turn.items) {
+    if (item.kind !== "tool" || item.tool.name !== HANDOFF_TOOL_NAME) continue;
+    const tool = item.tool;
+    if (tool.status !== "completed" || tool.success !== true || tool.error || handoffResult(tool.result)?.applied === false) continue;
+    if (!tool.detailOmitted && !handoffSummaryOf(tool.result)) continue;
+    return tool;
+  }
+}
+
+function handoffDivider(turn: TranscriptTurnView, turnKey: string): TranscriptBlockRow | undefined {
+  const tool = successfulHandoffTool(turn);
+  if (!tool) return;
+  return {
+    kind: "handoff", key: `${turnKey}|handoff`, turnKey, turnId: turn.turnId,
+    timestamp: turn.assistantTimestampMs, call: toolCallOf(tool, turn), topGap: TRANSCRIPT_TURN_GAP,
+  };
+}
+
+/** Presentation guard only: the owner still validates writes against its persisted boundary. */
+export function turnsBeforeLatestHandoff(turns: readonly TranscriptTurnView[]): ReadonlySet<string> {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (successfulHandoffTool(turns[i]!)) return new Set(turns.slice(0, i).map(turn => turn.turnId));
+  }
+  return new Set();
+}
+
 /** O(items) structural fingerprint so unchanged turns keep referential identity across reloads. */
 export function turnSignature(turn: unknown): string {
   if (!turn || typeof turn !== "object") return String(turn ?? "");
@@ -441,6 +500,9 @@ export function turnSignature(turn: unknown): string {
       parts.push(
         `T:${tool.id ?? i}:${tool.name}:${tool.status ?? ""}:${tool.success ?? ""}:${tool.durationMs ?? ""}:${tool.error?.length ?? 0}:${tool.subagentSessionId ?? ""}:${tool.subagentModelId ?? ""}:${tool.subagentItems?.length ?? 0}:${resultTag}`,
       );
+      if (view.turnId?.startsWith(HANDOFF_TURN_PREFIX) && tool.name === HANDOFF_TOOL_NAME) {
+        parts.push(`${tool.detailOmitted ?? false}:${handoffResult(tool.result)?.applied ?? ""}:${handoffSummaryOf(tool.result)}`);
+      }
     }
   }
   return parts.join("|");
@@ -501,6 +563,7 @@ export function resolveLiveUserPrompt(args: {
   const pending = args.pendingMatches ? args.pending : null;
   const live = args.liveMatches ? args.live : null;
   const targetTurnId = live?.turnId || pending?.turnId || "";
+  if (isTeamWakeTurn(targetTurnId)) return { text: "", images: [] };
   const persistedMatch =
     targetTurnId ? args.persistedTurns.find(turn => turnKeyOf(turn) === targetTurnId) : undefined;
 
@@ -694,6 +757,14 @@ export function blocksForSingleTurn(
   }
 
   const turnKey = turnRow.key;
+  if (!ephemeral && turnId.startsWith(HANDOFF_TURN_PREFIX)) {
+    const divider = handoffDivider(turn as TranscriptTurnView, turnKey);
+    if (divider) {
+      const blocks = [divider];
+      cache.set(turn as TranscriptTurnView, { turnKey, openGroups, preserveFullReply, blocks });
+      return blocks;
+    }
+  }
   const transcriptTurn =
     turn && typeof turn === "object" && Array.isArray((turn as TranscriptTurnView).publishedFigures)
       ? (turn as TranscriptTurnView)
@@ -710,6 +781,12 @@ export function blocksForSingleTurn(
     ? { sessionKey: turnRow.sessionKey, turnIndex }
     : undefined;
 
+  const assignment = !ephemeral && !images.length && userParts.length
+    ? assignmentOf(turnRow.sessionKey, turnId, userParts[0].text, (view?.user as { metadata?: unknown } | undefined)?.metadata)
+    : undefined;
+  if (assignment) for (const item of view?.items ?? []) {
+    if (item.kind === "tool") recordReport(assignment, item.tool);
+  }
   userParts.forEach((part, index) => {
     blocks.push({
       kind: "user",
@@ -717,7 +794,9 @@ export function blocksForSingleTurn(
       turnKey,
       turnId,
       partKey: `${prefix}${turnPartKey(turn, part)}`,
+      sessionKey: turnRow.sessionKey,
       text: part.text,
+      ...(index === 0 && assignment ? { assignment } : {}),
       ...(index === 0 && view?.agentType ? { agentType: view.agentType } : {}),
       timestamp,
       images,
@@ -869,21 +948,26 @@ export function blocksForSingleTurn(
 export function blocksForLiveTurn(
   input: LiveTurnProjectionInput,
 ): { turnRow: TurnRow; blocks: TranscriptBlockRow[] } | null {
+  const turnId = input.liveTurnId || input.pendingTurnId || "";
+  const wake = isTeamWakeTurn(turnId);
   const { text: userText, images: userImages, referenceDraft, createdAt } = input.userPrompt;
-  const hasUser = Boolean(userText) || userImages.length > 0 || Boolean(referenceDraft?.references.length);
+  const hasUser = !wake && (Boolean(userText) || userImages.length > 0 || Boolean(referenceDraft?.references.length));
   const steered = input.steeredMessages ?? [];
   const hasDisplay = input.liveDisplayBlocks.length > 0;
   if (!hasUser && steered.length === 0 && !hasDisplay && !input.awaitingResponse && !input.reserveFooterSpace) {
     return null;
   }
 
-  const turnId = input.liveTurnId || input.pendingTurnId || "";
   const sessionKeyId = input.sessionKeyId ?? "";
   const turnKey = turnId ? `${sessionKeyId}|turn:${turnId}` : `${sessionKeyId}|pending`;
   const prefix = input.cardPrefix;
   const blocks: TranscriptBlockRow[] = [];
 
   if (hasUser) {
+    const assignment = !input.ephemeral && !userImages.length ? assignmentOf(sessionKeyId, turnId, userText) : undefined;
+    if (assignment) for (const block of input.liveDisplayBlocks) {
+      if (block.kind === "explore") for (const call of block.calls) recordReport(assignment, call, true);
+    }
     blocks.push({
       kind: "user",
       key: `${turnKey}|u:0`,
@@ -891,6 +975,7 @@ export function blocksForLiveTurn(
       turnId,
       partKey: `${prefix}pending-${turnId || userText || userImages.length}`,
       text: userText,
+      ...(assignment ? { assignment } : {}),
       ...(input.userPrompt.agentType ? { agentType: input.userPrompt.agentType } : {}),
       timestamp: createdAt,
       images: userImages,
@@ -1040,7 +1125,7 @@ export function blocksForLiveTurn(
     sessionKey: input.sessionKeyId,
     turn: {
       turnId,
-      user: userText ? { text: userText } : undefined,
+      user: !wake && userText ? { text: userText } : undefined,
       ...(createdAt ? { timestamp: createdAt } : {}),
       items: [],
     },

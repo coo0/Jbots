@@ -471,6 +471,9 @@ pub async fn dispatch_session_start(facts: NativeHookSessionFacts<'_>, source: &
 
 /// Drain SessionStart context buffered for this session.
 pub fn take_pending_session_context(session_id: &str) -> Vec<String> {
+    if team_hooks_suppressed(Some(session_id), None) {
+        return Vec::new();
+    }
     pending_session_context()
         .remove(session_id)
         .map(|(_, context)| context)
@@ -961,6 +964,9 @@ struct PreparedDispatch<'a> {
 
 impl PreparedDispatch<'_> {
     async fn run(&self, event: AgentHookEventPayload) -> AgentHookOutcome {
+        if team_hooks_suppressed(Some(self.facts.session_id), self.facts.turn_id) {
+            return AgentHookOutcome::default();
+        }
         let payload = AgentHookPayload {
             common: AgentHookPayloadCommon {
                 session_id: self.facts.session_id.to_string(),
@@ -991,12 +997,27 @@ impl PreparedDispatch<'_> {
     }
 }
 
+/// A Team fence still owns the session while its ticket is being cancelled
+/// or released. Do not use ticket authorization to decide whether hooks run.
+/// The reserved runtime turn ID also blocks late turn-scoped dispatches after
+/// the fence retires. Neither check authorizes any Team operation.
+pub(crate) fn team_hooks_suppressed(session_id: Option<&str>, turn_id: Option<&str>) -> bool {
+    use crate::agentic::coordination::{team_turn_scope, TEAM_TURN_PREFIX};
+    turn_id.is_some_and(|id| id.starts_with(TEAM_TURN_PREFIX))
+        || session_id.is_some_and(|id| team_turn_scope(id).is_some())
+}
+
 /// Resolve the hook engine for this event, or `None` when hooks are
 /// disabled, unavailable for this workspace, or have no matching rules.
 async fn prepare<'a>(
     facts: NativeHookSessionFacts<'a>,
     event: AgentHookEvent,
 ) -> Option<PreparedDispatch<'a>> {
+    if team_hooks_suppressed(Some(facts.session_id), facts.turn_id)
+        || crate::agentic::mission_mode::planning_turn(facts.turn_id)
+    {
+        return None;
+    }
     let config = hooks_config().await;
     if !config.enabled {
         return None;
@@ -1388,6 +1409,99 @@ mod cache_tests {
 
         assert!(reusable_cached_hook_source(&cached, &[], false, 7));
         assert!(!reusable_cached_hook_source(&cached, &[], false, 8));
+    }
+}
+
+#[cfg(test)]
+mod team_hook_tests {
+    use super::*;
+    use crate::agentic::coordination::TEAM_TURN_PREFIX;
+
+    #[test]
+    fn late_team_hook_is_suppressed_after_the_fence_retires() {
+        let turn = format!("{TEAM_TURN_PREFIX}hook_test_1");
+        assert!(team_hooks_suppressed(None, Some(&turn)));
+        assert!(!team_hooks_suppressed(None, Some("ordinary-turn")));
+        assert!(!team_hooks_suppressed(None, None));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn fenced_member_skips_lifecycle_hooks_even_without_a_live_ticket() {
+        use crate::agentic::{
+            coordination::TeamTurnScope,
+            jbots_team::{ProjectKey, RoleBinding, TaskExecution},
+            tools::workspace_paths::TeamWorkspace,
+        };
+        use std::sync::Weak;
+
+        let directory = tempfile::tempdir().unwrap();
+        let session_id = format!("team-hook-test-{}", uuid::Uuid::new_v4());
+        let turn = format!("{TEAM_TURN_PREFIX}hook_test_1");
+        let workspace_root = directory.path().canonicalize().unwrap();
+        let scope = Arc::new(TeamTurnScope {
+            host: Weak::new(),
+            execution: TaskExecution {
+                project: ProjectKey {
+                    owner_runtime_id: "runtime".into(),
+                    canonical_workspace_id: "workspace".into(),
+                    repo_identity: "repo".into(),
+                },
+                team_id: "team".into(),
+                lead: RoleBinding {
+                    session_id: "lead".into(),
+                    epoch: 1,
+                },
+                member: RoleBinding {
+                    session_id: session_id.clone(),
+                    epoch: 1,
+                },
+                task: serde_json::from_value(serde_json::json!({
+                    "id": "hook_test",
+                    "spec": {
+                        "memberId": "member", "requestRef": "request", "objective": "read",
+                        "dependencies": [], "scope": [], "checks": [], "kind": "analysis"
+                    },
+                    "state": "releasing", "attempt": 1, "turnId": turn,
+                    "deliveries": [], "changedAt": 1
+                }))
+                .unwrap(),
+            },
+            workspace: Arc::new(TeamWorkspace::open(workspace_root.clone(), Vec::new()).unwrap()),
+        });
+        scope.register().unwrap();
+        assert!(!scope.authorizes(&turn));
+        let facts = NativeHookSessionFacts {
+            workspace_id: None,
+            session_id: &session_id,
+            turn_id: None,
+            workspace_root: Some(&workspace_root),
+            is_remote_workspace: false,
+            model: "model",
+            bypass_permissions: false,
+            workspace_services: None,
+        };
+        // A session-scoped dispatch has no reserved turn ID to fall back on.
+        assert!(team_hooks_suppressed(Some(&session_id), None));
+        for event in [
+            AgentHookEvent::SessionStart,
+            AgentHookEvent::UserPromptSubmit,
+            AgentHookEvent::Stop,
+            AgentHookEvent::PreCompact,
+            AgentHookEvent::PostCompact,
+            AgentHookEvent::SessionEnd,
+        ] {
+            assert!(prepare(facts, event).await.is_none());
+        }
+        pending_session_context().insert(session_id.clone(), vec!["ordinary context".into()]);
+        assert!(take_pending_session_context(&session_id).is_empty());
+        scope.retire();
+        assert!(!team_hooks_suppressed(Some(&session_id), None));
+        assert!(team_hooks_suppressed(Some(&session_id), Some(&turn)));
+        assert_eq!(
+            take_pending_session_context(&session_id),
+            vec!["ordinary context".to_owned()]
+        );
     }
 }
 

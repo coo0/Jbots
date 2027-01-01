@@ -46,10 +46,11 @@ test("an answered live question replaces the pending editor with the host's repl
   await send("agentic://tool-event", {
     roundId: "r1",
     toolEvent: { event_type: "Completed", tool_id: "live-question", tool_name: "AskUserQuestion",
-      result: { status: "answered", questions: input.questions, answers: { "0": "live stable", "1": ["Types"] } } },
+      result: { status: "answered", questions: input.questions, answers: { "0": "live stable", "1": ["Types"], __jbotsNote: "Keep title bar" } } },
   });
   await app.press("label:explore-group-explore:tool:live-question");
   await app.waitFor("id:question-reply-live-question >> text:live stable");
+  await app.waitFor("id:question-reply-live-question >> text:Keep title bar");
   expect(app.shows("id:question-result-live-question >> text:Question answered")).toBe(true);
   expect(app.shows("id:question-card-live-question")).toBe(false);
 });
@@ -194,6 +195,7 @@ test("a timed-out split question retains its draft on failure and sends from the
   expect(turnId).toMatch(/^turn_.+/);
   expect(request).toEqual({
     sessionId: "s-b1", workspaceId: "ws-b", agentType: "Standard", sendDuringTurn: "immediate",
+    userMessageMetadata: { handoffGeneration: "initial" },
     text: "Reply to the assistant after the time limit\n\nQuestion 1\nowner stable\n\nQuestion 2\nSmoke\nVerify signatures",
   });
   expect(app.shows(`${primary} >> id:question-result-shared-question >> text:Late answer sent`)).toBe(true);

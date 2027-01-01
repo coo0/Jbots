@@ -1141,6 +1141,23 @@
           ]
         },
         {
+          "id": "jbots-session-controls",
+          "titleZh": "在 JBots 管理项目团队与多阶段任务",
+          "titleEn": "Manage project teams and phased missions in JBots",
+          "descriptionZh": "支持该能力的 JBots 执行端提供成员会话和阶段进度。",
+          "descriptionEn": "Supported JBots runtimes expose member conversations and phase progress.",
+          "control": {
+            "kind": "open",
+            "reasonCode": "visualSelection",
+            "reasonZh": "在会话中查看团队成员或通过 /mission 查看计划并确认验收。",
+            "reasonEn": "Inspect team members in the conversation or use /mission to review and accept the plan."
+          },
+          "evidence": [
+            "command:jbots_team",
+            "command:jbots_mission"
+          ]
+        },
+        {
           "id": "goal-maintenance",
           "titleZh": "在会话顶部目标条随时修改目标描述或清除当前目标",
           "titleEn": "Edit the active goal objective or clear the session goal from the goal banner",

@@ -5,7 +5,7 @@ import { expect, open, test } from "nsh/test";
 import { numberFormatterAtLocale } from "../../shared/i18n/formatNumber";
 import { liveRequest, percentLabel, primaryUsage, providerCapsuleLabel, remainingRatio } from "../src/jbots/desktop/usage/capsuleModel";
 import type { UsageRow } from "../src/jbots/shared/usage/types";
-import { createBackend, openSession, showAllSessions } from "./support";
+import { createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession, showAllSessions } from "./support";
 
 const format = numberFormatterAtLocale("en-US");
 
@@ -54,7 +54,9 @@ test("request animation accepts explicit per-attempt totals, not snapshots or re
     .toEqual({ id: "b", tokens: 240 });
   expect(liveRequest(payload, after + 1)).toBe(null);
   expect(liveRequest({ ...payload, tokenDetails: {} }, after)).toBe(null);
-  expect(liveRequest({ ...payload, isSubagent: true }, after)).toBe(null);
+  for (const attemptPatch of [{ outcome: "failed" }, { outcome: "cancelled" }, { usageKnown: false }]) {
+    expect(liveRequest({ ...payload, tokenDetails: { openbitfunModelRequest: { ...attempt, ...attemptPatch } } }, after)).toBe(null);
+  }
   expect(liveRequest({ ...payload, totalTokens: 0 }, after)).toBe(null);
 });
 
@@ -104,6 +106,53 @@ test("first empty session has an initial capsule before real usage arrives", asy
   expect(app.shows("text:100%")).toBe(false);
 });
 
+for (const [hasSession, width] of [[false, 1440], [true, 1440], [true, 450]] as const) {
+  test(`desktop Fleet ${width}px shows the balance ${hasSession ? "for a bound zero-message session" : "before a session is created"}`, async () => {
+    const owner = "dev-a";
+    const workspaceId = "workspace-1";
+    const sessionId = "session-empty";
+    const title = "Empty session";
+    const backend = createBackend({ sessions: hasSession ? [{
+      sessionId, sessionName: title, workspaceId, messageCount: 0, modelName: "cfg-fast", agentType: "Standard",
+    }] : [] });
+    const balance: UsageRow = {
+      sourceId: "supplier", name: "Workstation provider", modelIds: [hasSession ? "cfg-fast" : "cfg-primary"],
+      template: "custom", state: "ready", severity: "normal", interval: 0, primary: 0,
+      items: [{ remaining: 29.21, unit: "USD" }],
+    };
+    const invoke = backend.handlers["openbitfun.invoke"];
+    backend.handlers["openbitfun.invoke"] = data => {
+      switch ((data as { action: string }).action) {
+        case "jbots_team": return { ok: true, value: { canCreateTeam: true, leadSessionId: null } };
+        case "jbots_usage_list": return { ok: true, value: [balance] };
+        default: return invoke(data);
+      }
+    };
+    const host = fleetObpHost(backend, {
+      fleet: { protocol: 1, cursorState: {}, deviceId: owner },
+      navigator: {
+        revision: 1, full: true, removedDeviceIds: [], totals: { running: 0, waiting: 0, unread: 0 },
+        devices: [fleetDeviceRow(owner, "Workstation", [{
+          workspaceId, name: "OpenBitFun", rootPath: "/repo", isHostCurrent: true,
+          sessions: hasSession ? [{ ...fleetSessionRow(owner, workspaceId, sessionId, title), messageCount: 0 }] : [],
+        }], { isClientDevice: true })],
+      },
+    });
+    const app = await open("./fixtures/jbotsSidebarApp.tsx", {
+      width, height: 900, platform: "linux", host: { handlers: host.handlers },
+    });
+    if (hasSession) await openSession(app, title);
+    await app.waitFor("id:session-welcome");
+    await app.waitFor("id:jbots-provider-capsule");
+    const context = app.layout("id:jbots-context-capsule")!;
+    const provider = app.layout("id:jbots-provider-capsule")!;
+    expect(context.x + context.width <= provider.x && provider.x + provider.width <= width).toBe(true);
+    expect(app.shows("id:jbots-consumption-pop")).toBe(false);
+    expect([...new Set(host.fleetCalls.filter(call => call.command === "jbots_usage_list").map(call => call.target))]).toEqual([owner]);
+    expect(backend.calls.some(call => call.action === "create_session" || call.action === "submit_user_message")).toBe(false);
+  });
+}
+
 test("balance text follows the visible layer at every tier boundary", () => {
   const color = (remaining: number) => balanceColor({ unit: "USD", remaining });
   const bands = [29.21, 75, 150, 350, 750, 5000, 10000].map(color);
@@ -145,21 +194,37 @@ test("balance ring exposes the next layer without flashing empty at tier boundar
   expect(balanceLayers(15000)).toEqual(balanceLayers(10000));
 });
 
-for (const width of [760, 640, 600]) {
-  test(`desktop ${width}px column renders live token consumption`, async () => {
+for (const width of [760, 640, 600, 549, 450, 360]) {
+  const nested = width === 760;
+  const narrow = width < 600;
+  test(`desktop ${width}px ${narrow ? "window" : "column"} renders ${nested ? "nested subagent" : "main session"} token consumption`, async () => {
     const app = await open("./fixtures/jbotsToolbarApp.tsx", {
-      width: 1440, height: 900, platform: "linux", host: { handlers: createBackend().handlers },
-      storage: { "openbitfun:appearance:flowChatWidth": String(width) },
+      width: narrow ? width : 1440, height: 900, platform: "linux", host: { handlers: createBackend().handlers },
+      storage: narrow ? undefined : { "openbitfun:appearance:flowChatWidth": String(width) },
     });
     await openSession(app, "NSH skeleton");
     await app.waitFor("id:jbots-context-capsule");
     await app.wait(100);
-    const startedAt = new Date().toISOString().replace("Z", "123456Z");
-    await app.host.send("openbitfun.event", { seq: 1, event: "agentic://token-usage-updated", payload: {
-      sessionId: "session-1", turnId: "turn", inputTokens: 120, totalTokens: 234, isSubagent: false,
+    let seq = 0;
+    if (nested) {
+      for (const [sessionId, parentSessionId] of [["child", "session-1"], ["grandchild", "child"]]) {
+        await app.host.send("openbitfun.event", { seq: ++seq, event: "agentic://subagent-session-linked", payload: {
+          sessionId, parentSessionId, parentToolCallId: `spawn-${sessionId}`,
+        } });
+      }
+    }
+    const startedAt = new Date().toISOString();
+    await app.host.send("openbitfun.event", { seq: ++seq, event: "agentic://token-usage-updated", payload: {
+      sessionId: nested ? "grandchild" : "session-1", turnId: "turn", inputTokens: 120, totalTokens: 234, isSubagent: nested,
       tokenDetails: { openbitfunModelRequest: { attemptId: "one", version: 1, startedAt, outcome: "completed", usageKnown: true } },
     } });
     await app.wait(150);
     expect(app.shows("id:jbots-consumption-pop")).toBe(true);
+    if (narrow) {
+      const pop = app.layout("id:jbots-consumption-pop")!;
+      const card = app.layout("id:chat-composer-surface")!;
+      expect(pop.width > 0 && pop.height > 0 && pop.y >= 0).toBe(true);
+      expect(pop.x >= card.x && pop.x + pop.width <= card.x + card.width).toBe(true);
+    }
   });
 }

@@ -611,6 +611,8 @@ export interface MarkdownImageViewProps extends MarkdownMediaOptions {
 
   /** Reactive reading column width in points; defaults to `layout.conversationWidth`. */
   containerWidth?: () => number;
+  /** An attachment is an exact owner-side reference, not a Markdown URL. */
+  attachment?: boolean;
 }
 
 function ImageFallbackChip(props: { label: string; failed: boolean }) {
@@ -661,7 +663,16 @@ async function pressedMarkdownImage(src: string): Promise<ViewRef | null> {
 
 export function MarkdownImageView(props: MarkdownImageViewProps) {
   const remote = () => mediaIsRemote(props);
-  const target = () => resolveMarkdownMediaTarget(props.image.src, props);
+  const target = (): ResolvedMediaTarget => {
+    const src = props.image.src.trim();
+    if (!props.attachment) return resolveMarkdownMediaTarget(src, props);
+    if (/^data:image\//i.test(src)) return { kind: "direct", src };
+    if (!src || !props.owner) return { kind: "invalid" };
+    const path = /^openbitfun:\/\//i.test(src) ? resolveOpenBitFunFileUri(src, props.sessionContext)?.path
+      : /^file:\/\//i.test(src) ? fileUrlToPath(src)
+      : /^[\w+.-]+:\/\//.test(src) ? undefined : src;
+    return path ? { kind: "workspace", paths: [path] } : { kind: "invalid" };
+  };
 
   const natural = signal<MediaDimensions | null>(null);
   const loadFailed = signal(false);
@@ -786,8 +797,8 @@ export function MarkdownImageView(props: MarkdownImageViewProps) {
       when={!isFailed() ? source() || null : null}
       else={<ImageFallbackChip label={displayName()} failed={isFailed()} />}
     >
-      {src => (
-        <Image
+      {src => {
+        const image = () => <Image
           ref={node => view.set(node)}
           src={src()}
           accessibilityLabel={displayName()}
@@ -808,8 +819,14 @@ export function MarkdownImageView(props: MarkdownImageViewProps) {
             objectFit: "contain",
             borderRadius: radii.sm,
           }}
-        />
-      )}
+        />;
+        return props.attachment ? (
+          <View role="button" accessibilityLabel={`user-image-preview-${displayName()}`}
+            onPress={() => void openImageLightboxFromRef({ src: source, title: displayName(), sourceFit: "contain" }, view())}>
+            {image()}
+          </View>
+        ) : image();
+      }}
     </If>
   );
 }

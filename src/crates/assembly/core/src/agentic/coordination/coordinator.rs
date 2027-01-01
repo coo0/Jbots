@@ -4,6 +4,8 @@
 
 mod blank_session;
 mod external_delegation;
+#[path = "../mission_mode/coordinator.rs"]
+mod mission_coordinator;
 pub use external_delegation::{ExternalDelegationTurn, ExternalSubagentExecutor};
 pub(super) mod native_subagent_recovery;
 
@@ -5851,6 +5853,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         Ok(())
     }
 
+    fn ensure_goal_not_during_handoff(&self, session_id: &str) -> OpenBitFunResult<()> {
+        if matches!(self.session_manager.get_session_state(session_id),
+            Some(SessionState::Processing { current_turn_id, .. }) if current_turn_id.starts_with("jbots_handoff_"))
+        {
+            return Err(OpenBitFunError::validation(
+                "handoff_in_progress: wait for handoff before activating a goal",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn create_thread_goal(
         &self,
         session_id: &str,
@@ -5859,6 +5872,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         token_budget: Option<i64>,
     ) -> OpenBitFunResult<ThreadGoal> {
         let _goal_guard = self.lock_thread_goal_operation(session_id).await;
+        self.ensure_goal_not_during_handoff(session_id)?;
         let storage_path = self.require_main_session_storage_path(session_id).await?;
         let goal = self
             .thread_goal_store()
@@ -5877,6 +5891,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         objective: String,
     ) -> OpenBitFunResult<ThreadGoal> {
         let goal_guard = self.lock_thread_goal_operation(session_id).await;
+        self.ensure_goal_not_during_handoff(session_id)?;
         let storage_path = self.require_main_session_storage_path(session_id).await?;
         let existing = self
             .thread_goal_store()
@@ -5942,6 +5957,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         replace_existing: bool,
     ) -> OpenBitFunResult<ThreadGoal> {
         let goal_guard = self.lock_thread_goal_operation(session_id).await;
+        self.ensure_goal_not_during_handoff(session_id)?;
         let storage_path = self.require_main_session_storage_path(session_id).await?;
         let previous = self
             .thread_goal_store()
@@ -6084,7 +6100,13 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         status: ThreadGoalStatus,
     ) -> OpenBitFunResult<ThreadGoal> {
         let goal_guard = self.lock_thread_goal_operation(session_id).await;
+        if status == ThreadGoalStatus::Active {
+            self.ensure_goal_not_during_handoff(session_id)?;
+        }
         let storage_path = self.require_main_session_storage_path(session_id).await?;
+        if status == ThreadGoalStatus::Active {
+            self.require_unbound_goal(session_id, &storage_path).await?;
+        }
         let previous = self
             .settle_thread_goal_usage(session_id, storage_path.as_path())
             .await?;
@@ -6401,6 +6423,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         prompt: &str,
     ) -> OpenBitFunResult<Option<ThreadGoal>> {
         let _goal_guard = self.lock_thread_goal_operation(session_id).await;
+        self.ensure_goal_not_during_handoff(session_id)?;
         use openbitfun_agent_runtime::thread_goal::goal_objective_from_prompt;
         let Some(objective) = goal_objective_from_prompt(prompt) else {
             return Ok(None);
@@ -6413,6 +6436,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             ));
         }
         let storage_path = self.require_main_session_storage_path(session_id).await?;
+        self.require_unbound_goal(session_id, &storage_path).await?;
         let existing = self
             .thread_goal_store()
             .get_thread_goal(session_id, storage_path.as_path())
@@ -6451,6 +6475,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             )
         })?;
         let storage_path = self.require_main_session_storage_path(&session_id).await?;
+        self.require_unbound_goal(&session_id, &storage_path).await?;
         let existing = self
             .thread_goal_store()
             .get_thread_goal(&session_id, storage_path.as_path())
@@ -6481,12 +6506,55 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         session_id: &str,
         metadata: &serde_json::Value,
     ) -> OpenBitFunResult<bool> {
-        Ok(self
-            .load_active_thread_goal(session_id)
-            .await?
-            .is_some_and(|goal| {
-                openbitfun_agent_runtime::thread_goal::goal_continuation_matches(&goal, metadata)
-            }))
+        let storage = self.require_main_session_storage_path(session_id).await?;
+        let (mission, goal) = self.mission_snapshot(session_id, &storage).await?;
+        if !self.mission_allows_continuation(session_id, mission.as_ref(), goal.as_ref(), metadata) {
+            return Ok(false);
+        }
+        Ok(goal.filter(ThreadGoal::is_active).is_some_and(|goal| {
+            openbitfun_agent_runtime::thread_goal::goal_continuation_matches(&goal, metadata)
+        }))
+    }
+
+    fn mission_allows_continuation(
+        &self,
+        session_id: &str,
+        mission: Option<&crate::agentic::mission_mode::Mission>,
+        goal: Option<&ThreadGoal>,
+        metadata: &serde_json::Value,
+    ) -> bool {
+        use crate::agentic::mission_mode::{MissionStep, RUN_GENERATION_KEY};
+        match mission.filter(|record| record.step != MissionStep::Cleared) {
+            Some(record) => {
+                record.live()
+                    && !record.awaiting_user_verification()
+                    && self.mission_running(session_id, goal)
+                    && record.goal_id.as_ref() == goal.map(|goal| &goal.goal_id)
+                    && record.matches_run_generation(metadata)
+            }
+            None => metadata.get(RUN_GENERATION_KEY).is_none(),
+        }
+    }
+
+    /// Queue preflight only adds a Mission fence; ordinary Goal admission is unchanged.
+    pub(super) async fn mission_allows_queued_continuation(
+        &self,
+        session_id: &str,
+        metadata: &serde_json::Value,
+    ) -> OpenBitFunResult<bool> {
+        use crate::agentic::mission_mode::{mission_supported, RUN_GENERATION_KEY};
+        if !mission_supported() || self.session_manager.get_session(session_id).is_none() {
+            return Ok(metadata.get(RUN_GENERATION_KEY).is_none());
+        }
+        let Some(storage) = self
+            .session_manager
+            .effective_session_storage_path(session_id)
+            .await
+        else {
+            return Ok(metadata.get(RUN_GENERATION_KEY).is_none());
+        };
+        let (mission, goal) = self.mission_snapshot(session_id, &storage).await?;
+        Ok(self.mission_allows_continuation(session_id, mission.as_ref(), goal.as_ref(), metadata))
     }
 
     pub(super) async fn block_failed_goal_continuation(
@@ -6529,6 +6597,13 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         turn_completed: bool,
     ) -> OpenBitFunResult<Option<ThreadGoalContinuationPlan>> {
         let _goal_guard = self.lock_thread_goal_operation(session_id).await;
+        let mission_result = self
+            .mission_after_turn(session_id, source_turn_id, turn_completed)
+            .await;
+        crate::agentic::mission_mode::clear_turn_reads(session_id, source_turn_id);
+        if mission_result? {
+            return Ok(None);
+        }
         if should_skip_goal_continuation_after_turn(user_input, user_message_metadata) {
             return Ok(None);
         }
@@ -6542,10 +6617,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .thread_goal_runtime(session_id)
             .turn_cumulative_billable_tokens(source_turn_id);
 
-        let goal_before = self
-            .thread_goal_store()
-            .get_thread_goal(session_id, storage_path.as_path())
-            .await?;
+        use crate::agentic::mission_mode::mission_supported;
+        let (mission, goal_before) = if mission_supported() {
+            self.mission_snapshot(session_id, &storage_path).await?
+        } else {
+            let goal = self
+                .thread_goal_store()
+                .get_thread_goal(session_id, storage_path.as_path())
+                .await?;
+            (None, goal)
+        };
 
         let mut plan = maybe_build_continuation_after_turn(
             &self.thread_goal_store(),
@@ -6557,14 +6638,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             turn_completed,
         )
         .await?;
-        // An automatic continuation still belongs to the originating control
-        // surface, even after its controller disconnects.
+        // An automatic continuation still belongs to its original run and
+        // control surface, even after the controller disconnects.
         if let Some(plan) = plan.as_mut() {
             if let Some(peer) =
                 metadata_bool(user_message_metadata, TOOL_CONTEXT_PEER_DEVICE_CONTROL_KEY)
             {
                 plan.user_message_metadata[TOOL_CONTEXT_PEER_DEVICE_CONTROL_KEY] =
                     serde_json::json!(peer);
+            }
+            if let Some(record) = mission.filter(|record| record.live()) {
+                mission_coordinator::bind_mission_continuation(plan, &record);
             }
         }
 
@@ -6635,6 +6719,60 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         session_id: String,
         requested_turn_id: Option<String>,
     ) -> OpenBitFunResult<ManualCompactionTask> {
+        self.start_context_task(session_id, requested_turn_id, None)
+            .await
+    }
+
+    fn check_handoff_work(&self, session_id: &str) -> OpenBitFunResult<()> {
+        crate::agentic::session::compression::handoff::check_pending_decisions(session_id)?;
+        // AgentWait claims registered results once by stable parent session ID.
+        // Never transfer an active child itself or an unregistered execution.
+        let mut managed = std::collections::HashSet::new();
+        for task in self.background_subagent_tasks.iter() {
+            if task.subagent_session_id == session_id {
+                return Err(OpenBitFunError::validation(
+                    "session_busy: handoff_active_work: background child is running",
+                ));
+            }
+            if task.parent_session_id == session_id
+                && !task.suppress_delivery.load(Ordering::SeqCst)
+            {
+                managed.insert(task.subagent_session_id.clone());
+            }
+        }
+        if self.session_manager.has_pending_session_tools(session_id)
+            || self.session_executions.count(session_id) != 0
+            || self.active_subagent_executions.iter().any(|task| {
+                task.subagent_session_id == session_id
+                    || (task.parent_session_id == session_id
+                        && !managed.contains(&task.subagent_session_id))
+            })
+        {
+            return Err(OpenBitFunError::validation(
+                "session_busy: handoff_active_work: wait for active tools or foreground tasks",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn start_handoff_detached(
+        &self,
+        session_id: String,
+        focus: String,
+        turn_id: String,
+    ) -> OpenBitFunResult<String> {
+        let task = self
+            .start_context_task(session_id, Some(turn_id), Some(focus))
+            .await?;
+        Ok(task.turn_id)
+    }
+
+    async fn start_context_task(
+        &self,
+        session_id: String,
+        requested_turn_id: Option<String>,
+        handoff_focus: Option<String>,
+    ) -> OpenBitFunResult<ManualCompactionTask> {
         openbitfun_core_types::validate_session_id(&session_id)
             .map_err(OpenBitFunError::Validation)?;
         if requested_turn_id
@@ -6676,6 +6814,47 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             )));
         }
 
+        // Serialize admission with Goal activation only until Processing is visible.
+        let mut handoff_goal_guard = None;
+        if handoff_focus.is_some() {
+            if context_messages.is_empty()
+                || !matches!(initial_session.state, SessionState::Idle)
+                || !self.session_manager.should_persist_session_id(&session_id)
+                || initial_session.config.agent_route_owner != SessionAgentRouteOwner::Local
+                || initial_session.agent_type.starts_with("acp:")
+            {
+                return Err(OpenBitFunError::validation("/handoff requires an idle, persistent native session with conversation history"));
+            }
+            self.ensure_workspace_runtime_ownership_for_reference(
+                initial_session.config.workspace_id.as_deref(),
+                initial_session
+                    .config
+                    .workspace_path
+                    .as_deref()
+                    .unwrap_or_default(),
+                initial_session.config.remote_connection_id.as_deref(),
+                initial_session.config.remote_ssh_host.as_deref(),
+            )
+            .await?;
+            let path = self.require_main_session_storage_path(&session_id).await?;
+            handoff_goal_guard = Some(self.lock_thread_goal_operation(&session_id).await);
+            if self.load_active_thread_goal(&session_id).await?.is_some() {
+                return Err(OpenBitFunError::validation(
+                    "session_busy: handoff_active_goal: pause the goal before handoff",
+                ));
+            }
+            self.check_handoff_work(&session_id)?;
+            if self
+                .session_manager
+                .persistence_manager()
+                .load_session_revert_state(&path, &session_id)
+                .await?
+                .is_some()
+            {
+                return Err(OpenBitFunError::validation("session_busy: finish or pause active work and resolve pending reverts before /handoff"));
+            }
+        }
+
         let manual_workspace = self
             .session_manager
             .build_workspace_binding(&initial_session.config)
@@ -6691,16 +6870,25 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
 
         self.commit_session_revert_before_persisted_turn_locked(&session_id, "Manual compaction")
             .await?;
-        let user_message_metadata = Some(Self::manual_compaction_metadata());
+        let mut metadata = Self::manual_compaction_metadata();
+        let display_message = if let Some(focus) = &handoff_focus {
+            metadata["command"] = serde_json::json!("/handoff");
+            metadata["sourceTurnId"] = serde_json::json!(initial_session.dialog_turn_ids.last());
+            format!("/handoff {focus}").trim_end().to_owned()
+        } else {
+            MANUAL_COMPACTION_COMMAND.to_string()
+        };
+        let user_message_metadata = Some(metadata);
         let turn_id = self
             .session_manager
             .start_maintenance_turn_locked(
                 &session_id,
-                MANUAL_COMPACTION_COMMAND.to_string(),
+                display_message.clone(),
                 requested_turn_id,
                 user_message_metadata.clone(),
             )
             .await?;
+        drop(handoff_goal_guard);
         drop(mutation_guard);
         // Once the maintenance turn owns Processing, competing dialog turns
         // can no longer mutate context. Capture the authoritative context only
@@ -6766,7 +6954,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             session_id: session_id.clone(),
             turn_id: turn_id.clone(),
             turn_index,
-            user_input: MANUAL_COMPACTION_COMMAND.to_string(),
+            user_input: display_message,
             original_user_input: None,
             user_message_metadata: user_message_metadata.clone(),
             session_binding: self.session_manager.session_workspace_binding(&session_id),
@@ -6801,6 +6989,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 remote_exec_port,
                 cancellation_token,
                 commit_gate,
+                handoff_focus,
             )
             .await;
             let _ = completion_tx.send(result);
@@ -6821,8 +7010,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         outcome: &ContextCompactionOutcome,
         context_window: Option<usize>,
     ) -> OpenBitFunResult<()> {
-        let model_round =
+        let mut model_round =
             Self::build_manual_compaction_round_completed(turn_id, outcome, context_window);
+        if let Some(summary) = &outcome.handoff_summary {
+            if let Some(result) = model_round
+                .tool_items
+                .first_mut()
+                .and_then(|tool| tool.tool_result.as_mut())
+            {
+                result.result["handoffSummary"] = serde_json::json!(summary);
+            }
+        }
         let turn_persistence = session_manager
             .complete_maintenance_turn(
                 session_id,
@@ -6909,6 +7107,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         remote_exec_port: Option<Arc<dyn RemoteExecPort>>,
         cancellation_token: CancellationToken,
         commit_gate: Arc<ManualCompactionCommitGate>,
+        handoff_focus: Option<String>,
     ) -> OpenBitFunResult<()> {
         let compression_id = format!("compression_{}", uuid::Uuid::new_v4());
         let mut context_window = None;
@@ -6956,6 +7155,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     cancellation_token,
                     commit_gate,
                     &mut context_window,
+                    handoff_focus.as_deref(),
                 )
                 .await
         })
@@ -7244,7 +7444,36 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             extra_user_message_metadata,
             additional_prepended_messages,
             suppress_session_title_generation,
+            None,
         ))
+    }
+
+    pub(super) async fn start_team_wake_dialog_turn(
+        &self,
+        session_id: String,
+        ticket: &crate::agentic::jbots_team::turns::TeamWakeTicket,
+        agent_type: String,
+        user_input: String,
+        metadata: Option<serde_json::Value>,
+        reminders: Vec<Message>,
+    ) -> OpenBitFunResult<()> {
+        Box::pin(self.start_dialog_turn_internal_impl(
+            session_id,
+            user_input,
+            None,
+            None,
+            Some(ticket.turn_id()),
+            agent_type,
+            None,
+            None,
+            None,
+            DialogSubmissionPolicy::for_source(DialogTriggerSource::AgentSession),
+            metadata,
+            reminders,
+            true,
+            Some(ticket),
+        ))
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7263,7 +7492,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         extra_user_message_metadata: Option<serde_json::Value>,
         mut additional_prepended_messages: Vec<Message>,
         suppress_session_title_generation: bool,
+        team_wake_ticket: Option<&crate::agentic::jbots_team::turns::TeamWakeTicket>,
     ) -> OpenBitFunResult<()> {
+        let team_wake = team_wake_ticket.is_some();
+        if !team_wake
+            && turn_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with(super::scheduler::TEAM_WAKE_PREFIX))
+        {
+            return Err(OpenBitFunError::validation(
+                "Team wake requires dedicated scheduler admission",
+            ));
+        }
         let loaded_session = self.session_manager.get_session(&session_id);
         let storage_workspace_path = session_storage_workspace_locator(
             workspace_path.as_deref(),
@@ -7364,6 +7604,59 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         .await?;
         let runtime_agent_type = primary_agent_binding.runtime_agent_key.clone();
         let primary_route_key = primary_agent_binding.route_key.clone();
+        let mission_scope = self
+            .mission_turn_scope(
+                &session,
+                turn_id.as_deref(),
+                extra_user_message_metadata.as_ref(),
+                submission_policy.trigger_source,
+            )
+            .await?;
+        if let Some((_, reminder, _)) = &mission_scope {
+            if primary_agent_binding.route_owner != SessionAgentRouteOwner::Local
+                || !session.config.enable_tools
+            {
+                return Err(crate::agentic::mission_mode::invalid(
+                    "Mission requires the native Agent runtime with tools enabled",
+                ));
+            }
+            additional_prepended_messages.push(
+                crate::agentic::goal_mode::goal_internal_context_message(reminder.clone()),
+            );
+        }
+        let team_lead = if mission_scope.is_none()
+            && primary_agent_binding.route_owner == SessionAgentRouteOwner::Local
+        {
+            crate::agentic::jbots_team::guard::lead_turn(
+                &self.session_manager.persistence_manager(),
+                &session_id,
+            )?
+        } else {
+            None
+        };
+        if team_wake && team_lead.is_none() {
+            return Err(OpenBitFunError::validation("Team wake requires the native Team lead"));
+        }
+        // Research report post-processing writes through the workspace provider,
+        // outside the wake turn's read-only tool boundary.
+        #[cfg(feature = "deep-research")]
+        if team_wake
+            && openbitfun_agent_workflows::deep_research::should_post_process_research_report(
+                &runtime_agent_type,
+                true,
+            )
+        {
+            return Err(OpenBitFunError::validation(
+                "Team wake cannot run research report post-processing",
+            ));
+        }
+        if team_lead.is_some() && !team_wake {
+            additional_prepended_messages.push(
+                crate::agentic::goal_mode::goal_internal_context_message(
+                    crate::agentic::jbots_team::guard::LeadTurn::REMINDER.into(),
+                ),
+            );
+        }
         let external_agent_generation_lease = primary_agent_binding.lease;
 
         // Restore every Swarm child by lineage, including custom types. A root
@@ -7483,35 +7776,37 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         // blocking hook rejects the prompt without leaving a partial turn.
         // Their context (plus buffered SessionStart context) is prepended to
         // the turn as internal reminders.
-        let hook_prompt_decision = native_hooks::dispatch_user_prompt_submit(
-            NativeHookSessionFacts {
-                turn_id: turn_id.as_deref(),
-                ..Self::session_hook_facts(
-                    &session,
-                    session.config.workspace_path.as_deref().map(Path::new),
-                    self.session_hooks_are_remote(&session).await,
-                    workspace_services.as_ref(),
-                )
-            },
-            &user_input,
-        )
-        .await;
-        if let Some(reason) = hook_prompt_decision.block_reason {
-            info!(
-                "UserPromptSubmit hook blocked the prompt: session_id={}, reason={}",
-                session_id, reason
-            );
-            return Err(OpenBitFunError::Validation(format!(
-                "A UserPromptSubmit hook blocked this prompt: {reason}"
-            )));
-        }
-        let mut hook_context_sections = native_hooks::take_pending_session_context(&session_id);
-        hook_context_sections.extend(hook_prompt_decision.additional_context);
-        for section in hook_context_sections {
-            additional_prepended_messages.push(Message::internal_reminder(
-                InternalReminderKind::HookContext,
-                format!("<hook_context>\n{section}\n</hook_context>"),
-            ));
+        if !team_wake {
+            let hook_prompt_decision = native_hooks::dispatch_user_prompt_submit(
+                NativeHookSessionFacts {
+                    turn_id: turn_id.as_deref(),
+                    ..Self::session_hook_facts(
+                        &session,
+                        session.config.workspace_path.as_deref().map(Path::new),
+                        self.session_hooks_are_remote(&session).await,
+                        workspace_services.as_ref(),
+                    )
+                },
+                &user_input,
+            )
+            .await;
+            if let Some(reason) = hook_prompt_decision.block_reason {
+                info!(
+                    "UserPromptSubmit hook blocked the prompt: session_id={}, reason={}",
+                    session_id, reason
+                );
+                return Err(OpenBitFunError::Validation(format!(
+                    "A UserPromptSubmit hook blocked this prompt: {reason}"
+                )));
+            }
+            let mut hook_context_sections = native_hooks::take_pending_session_context(&session_id);
+            hook_context_sections.extend(hook_prompt_decision.additional_context);
+            for section in hook_context_sections {
+                additional_prepended_messages.push(Message::internal_reminder(
+                    InternalReminderKind::HookContext,
+                    format!("<hook_context>\n{section}\n</hook_context>"),
+                ));
+            }
         }
 
         // Ensure session history is loaded into memory
@@ -7587,6 +7882,12 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 .is_some_and(|images| !images.is_empty());
 
         let mut user_message_metadata = extra_user_message_metadata;
+        if matches!(mission_scope.as_ref(), Some((_, _, true))) {
+            let mut metadata =
+                Self::ensure_user_message_metadata_object(user_message_metadata.take());
+            metadata[TOOL_CONTEXT_PEER_DEVICE_CONTROL_KEY] = serde_json::Value::Bool(true);
+            user_message_metadata = Some(metadata);
+        }
 
         if let Some(images) = image_contexts.as_mut() {
             self.prepare_input_images(&session_id, images).await?;
@@ -7655,9 +7956,27 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             user_message_metadata.as_ref(),
             session.created_by.as_deref(),
         );
-        let runtime_tool_restrictions = runtime_tool_restrictions_for_session_lifetime(
+        let mut runtime_tool_restrictions = runtime_tool_restrictions_for_session_lifetime(
             runtime_tool_restrictions,
             self.session_manager.is_transient_session(&session_id),
+        );
+        if let Some((scope, _, _)) = &mission_scope {
+            crate::agentic::mission_mode::tools::restrict(
+                &mut runtime_tool_restrictions,
+                *scope != "execution",
+            );
+        }
+
+        if let Some(lead) = team_lead {
+            lead.restrict(&mut runtime_tool_restrictions);
+        }
+        if team_wake {
+            super::scheduler::restrict_wake_tools(&mut runtime_tool_restrictions);
+        }
+        crate::agentic::jbots_team::guard::restrict_member(
+            &session_id,
+            turn_id.as_deref(),
+            &mut runtime_tool_restrictions,
         );
 
         let mut turn_tool_context = build_turn_tool_context(
@@ -7855,12 +8174,10 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
 
         // All sending surfaces converge here after restore and prompt hooks,
         // including mobile/IM relay, peer hosts, CLI and detached dispatch.
-        if let Some(metadata) = user_message_metadata.as_ref().filter(|metadata| {
-            metadata
-                .get("threadGoalContinuation")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-        }) {
+        let continuation_metadata = user_message_metadata
+            .as_ref()
+            .filter(|metadata| crate::agentic::mission_mode::is_goal_continuation(metadata));
+        if let Some(metadata) = continuation_metadata {
             if !self
                 .thread_goal_continuation_is_current(&session_id, metadata)
                 .await?
@@ -7870,7 +8187,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 ));
             }
         }
-        if !should_skip_goal_for_turn(&original_user_input, user_message_metadata.as_ref()) {
+        if !team_wake && !should_skip_goal_for_turn(&original_user_input, user_message_metadata.as_ref()) {
             if let Some(goal_context) = self
                 .prepare_prompt_thread_goal(&session_id, &original_user_input)
                 .await?
@@ -7888,6 +8205,48 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             needs_computer_links_for_source(submission_policy.trigger_source),
         );
 
+        // Serialize the final Mission check and the transition to Processing
+        // against plan controls, termination and pause/resume.
+        let mission_admission_guard = if let Some((scope, _, _)) = mission_scope
+            .as_ref()
+            .filter(|(scope, _, _)| *scope != "execution")
+        {
+            let guard = self.lock_thread_goal_operation(&session_id).await;
+            let current = self
+                .mission_turn_scope(
+                    &session,
+                    turn_id.as_deref(),
+                    user_message_metadata.as_ref(),
+                    submission_policy.trigger_source,
+                )
+                .await?;
+            if current.as_ref().map(|(scope, _, _)| scope) != Some(scope) {
+                return Err(crate::agentic::mission_mode::invalid("Stale Mission draft turn"));
+            }
+            Some(guard)
+        } else if let Some(metadata) = continuation_metadata.filter(|metadata| {
+                metadata
+                    .get(crate::agentic::mission_mode::RUN_GENERATION_KEY)
+                    .is_some()
+            }) {
+            let guard = self.lock_thread_goal_operation(&session_id).await;
+            if !self
+                .thread_goal_continuation_is_current(&session_id, metadata)
+                .await?
+            {
+                return Err(crate::agentic::mission_mode::invalid(
+                    "Mission continuation is no longer current",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        if let Some(ticket) = team_wake_ticket {
+            ticket
+                .verify_lead()
+                .map_err(|error| OpenBitFunError::validation(error.to_string()))?;
+        }
         // Start new dialog turn (sets state to Processing internally)
         // Pass frontend turnId, generate if not provided
         let (turn_id, tool_presentation_mode) = self
@@ -7903,6 +8262,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 &admission_facts,
             )
             .await?;
+        drop(mission_admission_guard);
         session.config.tool_presentation_mode = Some(tool_presentation_mode);
         if let Some(turn_mode) = permission_mode_from_metadata(user_message_metadata.as_ref()) {
             // A one-off selection is mutable runtime state for this exact turn,
@@ -7937,7 +8297,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         })
         .await;
         if let Ok(Some(goal)) = self.load_active_thread_goal(&session_id).await {
-            if !should_skip_goal_for_turn(&original_user_input, user_message_metadata.as_ref()) {
+            if !team_wake && !should_skip_goal_for_turn(&original_user_input, user_message_metadata.as_ref()) {
                 self.thread_goal_runtime(&session_id)
                     .mark_turn_started(&turn_id, Some(&goal));
             }
@@ -8120,7 +8480,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
 
         // Pass turn_index (for operation history/rollback)
         context_vars.insert("turn_index".to_string(), turn_index.to_string());
-        set_tool_presentation_context(&mut context_vars, tool_presentation_mode);
+        if let Some((scope, _, _)) = &mission_scope {
+            let presentation = if *scope == "execution" {
+                tool_presentation_mode
+            } else {
+                Default::default()
+            };
+            set_tool_presentation_context(&mut context_vars, presentation);
+            context_vars.insert(crate::agentic::mission_mode::tools::SCOPE_CONTEXT.into(), (*scope).into());
+        } else {
+            set_tool_presentation_context(&mut context_vars, tool_presentation_mode);
+        }
         let review_agent = is_review_agent_type(&effective_agent_type);
         let turn_review_manifest =
             turn_review_manifest_for_agent(user_message_metadata.as_ref(), &effective_agent_type);
@@ -8436,6 +8806,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         &self,
         request: &openbitfun_runtime_ports::AgentDialogTurnRecoveryRequest,
     ) -> OpenBitFunResult<openbitfun_runtime_ports::AgentDialogTurnRecoveryOutcome> {
+        if request.turn_id.starts_with(super::scheduler::TEAM_WAKE_PREFIX) {
+            return Err(OpenBitFunError::validation(
+                "Interrupted Team notifications are not replayed; review the retained results in a new turn",
+            ));
+        }
         openbitfun_core_types::validate_session_id(&request.session_id)
             .map_err(OpenBitFunError::Validation)?;
         openbitfun_core_types::validate_session_id(&request.turn_id).map_err(|message| {
@@ -8454,6 +8829,10 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 "Interrupted turn recovery is supported only for standard user sessions"
                     .to_string(),
             ));
+        }
+        let storage = self.require_main_session_storage_path(&request.session_id).await?;
+        if self.mission_snapshot(&request.session_id, &storage).await?.0.is_some_and(|record| record.live()) {
+            return Err(crate::agentic::mission_mode::invalid("Interrupted Mission turns must be recovered using Mission controls"));
         }
         if session.config.is_remote_workspace() {
             return Err(OpenBitFunError::Validation(
@@ -8985,6 +9364,15 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         session_id: &str,
     ) -> Arc<SessionExecutionLease> {
         Arc::new(self.session_executions.register(session_id))
+    }
+
+    pub(crate) async fn observe_team_wake_settlement(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        timeout: Duration,
+    ) -> super::turn_settlement::TurnSettlementWait {
+        self.turn_settlements.wait(session_id, turn_id, timeout).await
     }
 
     pub(crate) async fn wait_for_turn_settlement(
@@ -9541,6 +9929,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 .session_manager
                 .is_session_loaded_from_storage_path(&session_storage_path, session_id)?
         {
+            self.session_manager.check_team_session_mutation(session_id)?;
             self.restore_internal_session_from_storage_path(&session_storage_path, session_id)
                 .await?;
         }
@@ -9550,6 +9939,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .await?;
         self.session_manager
             .validate_session_storage_path_binding(session_id, &session_storage_path)?;
+        self.session_manager.check_team_session_mutation(session_id)?;
         self.reconcile_session_revert_locked(&session_storage_path, session_id)
             .await?;
         // SessionEnd hooks observe the session before its state is gone.
@@ -9770,6 +10160,40 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         Ok(workspace)
     }
 
+    async fn ensure_revert_preserves_handoff(
+        &self,
+        session_storage_path: &Path,
+        session_id: &str,
+        turns: &[DialogTurnData],
+        boundary_turn: usize,
+    ) -> OpenBitFunResult<()> {
+        use crate::agentic::session::compression::handoff;
+
+        // The boundary is exclusive: everything at or after it is hidden.
+        // Use physical history and the same commit evidence as handoff recovery.
+        let persistence = self.session_manager.persistence_manager();
+        for turn in turns
+            .iter()
+            .rev()
+            .filter(|turn| turn.turn_index >= boundary_turn && handoff::is_handoff_turn(turn))
+        {
+            if turn.status == TurnStatus::Completed
+                || persistence
+                    .load_turn_context_snapshot(session_storage_path, session_id, turn.turn_index)
+                    .await?
+                    .as_deref()
+                    .is_some_and(|messages| {
+                        handoff::committed_summary(messages, &turn.turn_id).is_some()
+                    })
+            {
+                return Err(OpenBitFunError::validation(
+                    "Session rollback cannot cross a completed /handoff. Fork the conversation to continue from older history.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn apply_session_revert_locked(
         &self,
         session_storage_path: &Path,
@@ -9782,10 +10206,6 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .assert_native_history_mutation(session_storage_path, session_id)
             .await?;
         let workspace = self.local_revert_workspace(session_id).await?;
-        let snapshot_manager =
-            crate::service::snapshot::get_or_create_snapshot_manager(&workspace.id, None)
-                .await
-                .map_err(|error| OpenBitFunError::service(error.to_string()))?;
         let persistence = self.session_manager.persistence_manager();
         let mut current = persistence
             .load_session_revert_state(session_storage_path, session_id)
@@ -9816,7 +10236,22 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         let Some(transition) = transition else {
             return Ok((AgentSessionComposerUpdate::Preserve, false, 0));
         };
+        let boundary_turn = match &transition {
+            SessionRevertTransition::Stage { state, .. } => state.boundary_turn,
+            SessionRevertTransition::Clear { previous_state } => previous_state.original_turn_end,
+        };
+        self.ensure_revert_preserves_handoff(
+            session_storage_path,
+            session_id,
+            &turns,
+            boundary_turn,
+        )
+        .await?;
 
+        let snapshot_manager =
+            crate::service::snapshot::get_or_create_snapshot_manager(&workspace.id, None)
+                .await
+                .map_err(|error| OpenBitFunError::service(error.to_string()))?;
         match transition {
             SessionRevertTransition::Stage {
                 mut state,
@@ -9985,6 +10420,13 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             )));
         }
         let boundary_turn = target.turn_index;
+        self.ensure_revert_preserves_handoff(
+            session_storage_path,
+            session_id,
+            &turns,
+            boundary_turn,
+        )
+        .await?;
         let retired_turn_ids = turns
             .iter()
             .filter(|turn| turn.turn_index >= boundary_turn)
@@ -10458,6 +10900,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         state: crate::agentic::session::revert::SessionRevertState,
     ) -> OpenBitFunResult<()> {
         let persistence = self.session_manager.persistence_manager();
+        let turns = persistence
+            .load_session_turns(session_storage_path, session_id)
+            .await?;
+        self.ensure_revert_preserves_handoff(
+            session_storage_path,
+            session_id,
+            &turns,
+            state.boundary_turn,
+        )
+        .await?;
         let workspace = self.local_revert_workspace(session_id).await?;
         let snapshot_manager =
             crate::service::snapshot::get_or_create_snapshot_manager(&workspace.id, None)
@@ -10536,6 +10988,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             };
             state = reconciled;
         }
+        let turns = persistence
+            .load_session_turns(session_storage_path, session_id)
+            .await?;
+        self.ensure_revert_preserves_handoff(
+            session_storage_path,
+            session_id,
+            &turns,
+            state.boundary_turn,
+        )
+        .await?;
         let workspace = self.local_revert_workspace(session_id).await?;
         let workspace_path = workspace.root_path.clone();
         let snapshot_manager =
@@ -10548,9 +11010,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 .save_session_revert_state(session_storage_path, session_id, &state)
                 .await?;
         }
-        let discarded_parent_turn_ids = persistence
-            .load_session_turns(session_storage_path, session_id)
-            .await?
+        let discarded_parent_turn_ids = turns
             .into_iter()
             .filter(|turn| turn.turn_index >= state.boundary_turn)
             .map(|turn| turn.turn_id)
@@ -16086,23 +16546,12 @@ impl openbitfun_runtime_ports::AgentSessionManagementPort for ConversationCoordi
             .await
             .map_err(runtime_port_error_preserving_message)?;
 
-        let session_manager = self.get_session_manager();
-        let _mutation = session_manager
-            .acquire_session_mutation(&request.session_id)
-            .await
-            .map_err(runtime_port_error_preserving_message)?;
-        session_manager
-            .validate_session_storage_path_binding(&request.session_id, &effective_storage_path)
-            .map_err(runtime_port_error_preserving_message)?;
-        session_manager
-            .persistence_manager()
-            .update_session_metadata(&effective_storage_path, &request.session_id, |metadata| {
-                metadata.status = if request.archived {
-                    SessionStatus::Archived
-                } else {
-                    SessionStatus::Active
-                }
-            })
+        self.get_session_manager()
+            .set_persisted_session_archived(
+                &effective_storage_path,
+                &request.session_id,
+                request.archived,
+            )
             .await
             .map_err(runtime_port_error_preserving_message)
     }
@@ -16999,6 +17448,16 @@ impl openbitfun_agent_runtime::sdk::AgentInteractionResponsePort for Conversatio
         &self,
         request: openbitfun_agent_runtime::sdk::AgentUserAnswersRequest,
     ) -> openbitfun_runtime_ports::PortResult<()> {
+        crate::agentic::tools::implementations::ask_user_question_tool::validate_answer_note(
+            &request.tool_id,
+            &request.answers,
+        )
+        .map_err(|message| {
+            openbitfun_runtime_ports::PortError::new(
+                openbitfun_runtime_ports::PortErrorKind::InvalidRequest,
+                message,
+            )
+        })?;
         crate::agentic::tools::user_input_manager::get_user_input_manager()
             .send_answer(&request.tool_id, request.answers)
             .map_err(user_input_port_error)

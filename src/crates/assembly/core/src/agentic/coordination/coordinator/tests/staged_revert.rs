@@ -1,8 +1,12 @@
 use super::super::test_support::{test_coordinator, test_persistent_coordinator};
-use super::super::SessionRelationshipKind;
-use crate::agentic::core::{Message, SessionConfig, SessionKind, TurnStats};
+use super::super::{ContextCompactionOutcome, ConversationCoordinator, SessionRelationshipKind};
+use crate::agentic::core::{Message, SessionConfig, SessionKind, SessionState, TurnStats};
+use crate::agentic::session::revert::{
+    SessionRevertPhase, SessionRevertState, SESSION_REVERT_SCHEMA_VERSION,
+};
 use crate::agentic::session::SessionManager;
 use crate::service::session::{SessionMetadata, SessionRelationship};
+use crate::util::errors::OpenBitFunError;
 use openbitfun_runtime_ports::{AgentLocalCommandTurnPort, AgentLocalCommandTurnRecordRequest};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -141,6 +145,223 @@ async fn stale_targeted_revert_keeps_an_existing_staged_suffix() {
             .map(|turn| turn.turn_id.as_str())
             .collect::<Vec<_>>(),
         vec!["turn-0", "turn-1"]
+    );
+}
+
+#[tokio::test]
+async fn revert_preserves_completed_handoff_but_allows_current_segment_changes() {
+    let (coordinator, session_manager) = test_persistent_coordinator();
+    let workspace = tempfile::tempdir().expect("workspace");
+    crate::service::workspace::legacy_compat::register_local_fixture_blocking(workspace.path());
+    let session_id = format!("handoff-revert-{}", uuid::Uuid::new_v4());
+    let storage_path =
+        create_two_turn_session(&session_manager, workspace.path(), &session_id).await;
+    let handoff_metadata = serde_json::json!({"kind": "manual_compaction", "command": "/handoff"});
+    let handoff_id = session_manager
+        .start_maintenance_turn(
+            &session_id,
+            "/handoff".into(),
+            Some("jbots_handoff_completed".into()),
+            Some(handoff_metadata.clone()),
+        )
+        .await
+        .expect("start handoff");
+    let summary = "Only the handoff summary survives in the model context";
+    let source = session_manager
+        .get_context_messages(&session_id)
+        .await
+        .unwrap();
+    let mut seed = crate::agentic::session::compression::handoff::summary_result(summary)
+        .unwrap()
+        .messages;
+    seed[0].metadata.turn_id = Some(handoff_id.clone());
+    session_manager
+        .commit_handoff_context(&session_id, &handoff_id, &source, &seed)
+        .await
+        .expect("commit handoff context");
+    {
+        let _mutation = session_manager
+            .acquire_session_mutation(&session_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            coordinator.apply_session_revert_locked(&storage_path, &session_id, true).await,
+            Err(OpenBitFunError::Validation(message)) if message.contains("completed /handoff")
+        ));
+    }
+    ConversationCoordinator::finalize_manual_compaction_success(
+        &session_manager,
+        &coordinator.event_queue,
+        &session_id,
+        &handoff_id,
+        &ContextCompactionOutcome {
+            compression_id: "compression-fixture".into(),
+            compression_count: 1,
+            tokens_before: 100,
+            tokens_after: 20,
+            compression_ratio: 0.2,
+            duration_ms: 1,
+            has_summary: true,
+            summary_source: "model".into(),
+            applied: true,
+            handoff_summary: Some(summary.into()),
+        },
+        None,
+    )
+    .await
+    .expect("persist successful handoff");
+    session_manager
+        .start_dialog_turn(
+            &session_id,
+            "Standard".into(),
+            "current segment".into(),
+            Some("current-turn".into()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    session_manager
+        .complete_dialog_turn(
+            &session_id,
+            "current-turn",
+            "current reply".into(),
+            &[],
+            TurnStats::default(),
+            Some("complete".into()),
+            Some(true),
+        )
+        .await
+        .unwrap();
+    session_manager.reset_session_state_if_processing(&session_id, "current-turn");
+    let failed_handoff = session_manager
+        .start_maintenance_turn(
+            &session_id,
+            "/handoff".into(),
+            Some("jbots_handoff_failed".into()),
+            Some(handoff_metadata),
+        )
+        .await
+        .unwrap();
+    session_manager
+        .fail_maintenance_turn(
+            &session_id,
+            &failed_handoff,
+            "fixture failure".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    session_manager
+        .update_session_state_for_turn_if_processing(
+            &session_id,
+            &failed_handoff,
+            SessionState::Idle,
+        )
+        .await
+        .unwrap();
+
+    let _mutation = session_manager
+        .acquire_session_mutation(&session_id)
+        .await
+        .unwrap();
+    let persistence = session_manager.persistence_manager();
+    assert!(matches!(
+        coordinator
+            .apply_targeted_session_revert_locked(&storage_path, &session_id, "turn-1", Some(1), None)
+            .await,
+        Err(OpenBitFunError::Validation(message)) if message.contains("completed /handoff")
+    ));
+    assert!(persistence
+        .load_session_revert_state(&storage_path, &session_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    let (_, changed, hidden) = coordinator
+        .apply_session_revert_locked(&storage_path, &session_id, true)
+        .await
+        .expect("undo current turn and failed handoff");
+    assert!(changed);
+    assert_eq!(hidden, 2);
+    let marker = persistence
+        .load_session_revert_state(&storage_path, &session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.boundary_turn, 3);
+    assert!(matches!(
+        coordinator.apply_session_revert_locked(&storage_path, &session_id, true).await,
+        Err(OpenBitFunError::Validation(message)) if message.contains("completed /handoff")
+    ));
+    assert_eq!(
+        persistence
+            .load_session_revert_state(&storage_path, &session_id)
+            .await
+            .unwrap(),
+        Some(marker)
+    );
+    let visible = persistence
+        .load_visible_session_turns(&storage_path, &session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        visible
+            .iter()
+            .map(|turn| turn.turn_id.as_str())
+            .collect::<Vec<_>>(),
+        ["turn-0", "turn-1", handoff_id.as_str()]
+    );
+
+    let (_, changed, _) = coordinator
+        .apply_session_revert_locked(&storage_path, &session_id, false)
+        .await
+        .expect("redo current segment");
+    assert!(changed);
+    let (_, hidden, boundary, _, _) = coordinator
+        .apply_targeted_session_revert_locked(
+            &storage_path,
+            &session_id,
+            "current-turn",
+            Some(3),
+            None,
+        )
+        .await
+        .expect("rollback current segment");
+    assert_eq!((hidden, boundary), (2, 3));
+    let remaining = persistence
+        .load_session_turns(&storage_path, &session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining
+            .iter()
+            .map(|turn| turn.turn_id.as_str())
+            .collect::<Vec<_>>(),
+        ["turn-0", "turn-1", handoff_id.as_str()]
+    );
+
+    let unsafe_marker = SessionRevertState {
+        schema_version: SESSION_REVERT_SCHEMA_VERSION,
+        boundary_turn: 2,
+        original_turn_end: 3,
+        phase: SessionRevertPhase::Staged,
+        workspace_checkpoint: vec![],
+    };
+    persistence
+        .save_session_revert_state(&storage_path, &session_id, &unsafe_marker)
+        .await
+        .unwrap();
+    assert!(matches!(
+        coordinator.commit_session_revert_locked(&storage_path, &session_id).await,
+        Err(OpenBitFunError::Validation(message)) if message.contains("completed /handoff")
+    ));
+    assert_eq!(
+        persistence
+            .load_session_revert_state(&storage_path, &session_id)
+            .await
+            .unwrap(),
+        Some(unsafe_marker)
     );
 }
 

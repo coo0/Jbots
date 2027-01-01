@@ -739,6 +739,7 @@ async fn compression_overflow_replans_with_smaller_input() {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap()
@@ -777,11 +778,106 @@ async fn compression_overflow_exhausts_four_plans_without_local_summary() {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
     assert!(error.to_string().contains("plan 4"), "{error}");
     assert_eq!(server.requests.lock().unwrap().len(), 4);
+}
+
+async fn build_h1_handoff_result(
+    engine: &ExecutionEngine,
+    server: &RetryTestServer,
+    history: &[Message],
+    focus: &str,
+) -> OpenBitFunResult<Option<crate::agentic::session::CompressionResult>> {
+    engine
+        .build_planned_compression_result(
+            "session",
+            "turn",
+            history,
+            128_000,
+            None,
+            "test-model",
+            server.client(),
+            &ModelRequestContext::default(),
+            &None,
+            &PrependedPromptReminders::default(),
+            false,
+            false,
+            false,
+            None,
+            None,
+            None,
+            Some(focus),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn compression_h1_handoff_forwards_focus_and_returns_only_summary() {
+    let (_temp, engine) = engine();
+    let focus = "优先核对锁屏重连\n保留  双空格与「引号」";
+    let user_marker = "h1-original-user-marker";
+    let assistant_marker = "h1-original-assistant-marker";
+    let history = [
+        Message::system("system".into()),
+        Message::user(user_marker.into()),
+        Message::assistant(assistant_marker.into()),
+    ];
+
+    // Some("") still selects handoff rather than ordinary compaction.
+    for focus in [focus, ""] {
+        let server = RetryTestServer::new(vec![retry_test_success()]);
+        let result = build_h1_handoff_result(&engine, &server, &history, focus)
+            .await
+            .unwrap()
+            .expect("handoff must produce a model summary even with no focus");
+        assert_eq!(result.messages.len(), 1);
+        let summary = &result.messages[0];
+        assert_eq!(
+            summary.metadata.semantic_kind,
+            Some(MessageSemanticKind::CompressionSummary)
+        );
+        let text = summary.content.to_string();
+        assert!(text.contains("Recovered"));
+        assert!(!text.contains(user_marker));
+        assert!(!text.contains(assistant_marker));
+
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let messages = requests[0]["messages"].as_array().unwrap();
+        let wire = requests[0]["messages"].to_string();
+        assert!(wire.contains(user_marker));
+        assert!(wire.contains(assistant_marker));
+        if !focus.is_empty() {
+            assert!(
+                messages.iter().any(|message| message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(focus))),
+                "summary request must preserve the verbatim handoff focus"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn compression_h1_empty_focus_propagates_model_failure() {
+    let (_temp, engine) = engine();
+    let server = RetryTestServer::new(vec![(
+        401,
+        serde_json::json!({
+            "error": {"code": "invalid_api_key", "message": "invalid api key"}
+        })
+        .to_string(),
+    )]);
+    let history = [Message::user("Pending work for handoff".into())];
+    let error = build_h1_handoff_result(&engine, &server, &history, "")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid api key"), "{error}");
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

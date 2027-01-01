@@ -1094,6 +1094,7 @@ export interface PaneTranscriptSnapshot {
   turns: TranscriptTurnView[];
   turnsLoading: boolean;
   cursor: { sessionKey: string; cursor: string } | null;
+  handoffGeneration?: string;
   hasEarlier: boolean;
   transcriptNotice: string;
   turnError: string;
@@ -2103,6 +2104,7 @@ export function replacePrimaryPaneFromTransfer(
     turns: prevWindow.turns,
     turnsLoading: prevWindow.turnsLoading,
     cursor: prevWindow.cursor,
+    handoffGeneration: prevWindow.handoffGeneration,
     hasEarlier: prevWindow.hasEarlier,
     transcriptNotice: prevWindow.transcriptNotice,
     turnError: untracked(turnError),
@@ -2151,6 +2153,7 @@ export function replacePrimaryPaneFromTransfer(
       turns: incoming.turns,
       turnsLoading: incoming.turnsLoading,
       cursor: incoming.cursor,
+      handoffGeneration: incoming.handoffGeneration,
       hasEarlier: incoming.hasEarlier,
       transcriptNotice: incoming.transcriptNotice,
     });
@@ -2519,6 +2522,7 @@ export interface SessionTurnSlot {
   getFallbackWorkspaceId: () => string;
   getWorkspaceRecord: () => WorkspaceRecord | null;
   captureDraft: () => ComposerDraftTarget;
+  getHandoffGeneration: () => string | undefined;
   getExternalHistory: () => ExternalTranscriptHistory | null;
   getTurnsLoading: () => boolean;
   getPendingTurn: () => PendingTurnState | null;
@@ -2562,6 +2566,7 @@ export async function submitSessionTurn(
   const route = fleetActive() && device ? { target: device } : undefined;
   const target = slot.captureDraft();
   const draft = target.read();
+  const observedHandoffGeneration = slot.getHandoffGeneration();
   const usesExplicitAttachments = options?.attachments !== undefined;
   const usesExplicitFiles = options?.files !== undefined;
   const outgoingImages = options?.attachments ?? draft.images;
@@ -2696,7 +2701,9 @@ export async function submitSessionTurn(
         text: message.text,
         ...(clientTurnId ? { turnId: clientTurnId } : {}),
         ...(explicitDisplayText || external || metadata ? { displayText: effectiveDisplayText } : {}),
-        ...(metadata ? { userMessageMetadata: metadata } : {}),
+        ...(!source && observedHandoffGeneration !== undefined
+          ? { userMessageMetadata: { ...metadata, handoffGeneration: observedHandoffGeneration } }
+          : metadata ? { userMessageMetadata: metadata } : {}),
         agentType,
         ...(attachments.length ? { attachments } : {}),
         // The host materializes session transcripts at the start of a turn.
@@ -2767,7 +2774,10 @@ export async function submitSessionTurn(
       if (!running) slot.clearPendingTurn(sessionId, origin, clientTurnId);
       restoreDraft();
       if (target.isVisible()) {
-        slot.setTurnError(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        slot.setTurnError(message);
+        // Recover a missed history event without replaying the rejected send.
+        if (message.includes("handoff_generation_changed")) void slot.loadTurns(sessionId, { silent: true });
       }
     } finally {
       finishContinuation?.();
@@ -2852,6 +2862,7 @@ const primaryTurnSlot: SessionTurnSlot = {
   getFallbackWorkspaceId: () => activeWorkspaceId() ?? "",
   getWorkspaceRecord: activeWorkspace,
   captureDraft: () => primaryComposerDraft.capture(),
+  getHandoffGeneration: primaryTranscriptWindow.getHandoffGeneration,
   getExternalHistory: () => primaryExternalHistory.history(),
   getTurnsLoading: turnsLoading,
   getPendingTurn: pendingTurnState,

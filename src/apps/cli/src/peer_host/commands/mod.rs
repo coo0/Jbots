@@ -494,6 +494,8 @@ pub(crate) fn dispatch<'a>(
         "touch_session_activity" => Box::pin(session::touch_session_activity(state, args)),
         "get_session_thread_goal" => Box::pin(session::get_session_thread_goal(state, args)),
         "activate_session_goal" => Box::pin(goal::activate_session_goal(state, args)),
+        "jbots_team" => Box::pin(goal::jbots_team(state, args)),
+        "jbots_mission" => Box::pin(goal::jbots_mission(state, args)),
         "set_session_thread_goal_status" => {
             Box::pin(goal::set_session_thread_goal_status(state, args))
         }
@@ -865,6 +867,8 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "delete_persisted_session",
     "delete_all_archived_sessions",
     "activate_session_goal",
+    "jbots_team",
+    "jbots_mission",
     "set_session_thread_goal_status",
     "update_session_thread_goal_objective",
     "clear_session_thread_goal",

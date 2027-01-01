@@ -245,11 +245,11 @@ test('一个用户 scope 包含构建与打包，并验证内核实际应用的�
   const steps = [['scripts/desktop-nsh-package.mjs'], ['scripts/jbots/package-linux.sh', 'linux']];
   const args = scopeArgs(steps);
   assert.deepEqual(args.slice(0, -3), ['--user', '--scope', '--expand-environment=no',
-    '--property=MemoryHigh=7G', '--property=MemoryMax=8G', '--property=MemorySwapMax=0', '--property=CPUQuota=200%', '--']);
+    '--property=MemoryHigh=15G', '--property=MemoryMax=16G', '--property=MemorySwapMax=0', '--property=CPUQuota=1200%', '--']);
   assert.deepEqual(JSON.parse(args.at(-1)), steps);
 
   const group = '/user.slice/run-fixture.scope';
-  const limits = { 'memory.high': '7516192768', 'memory.max': '8589934592', 'memory.swap.max': '0', 'cpu.max': '200000 100000' };
+  const limits = { 'memory.high': '16106127360', 'memory.max': '17179869184', 'memory.swap.max': '0', 'cpu.max': '1200000 100000' };
   const read = (overrides = {}, membership = `0::${group}\n`) => path => {
     if (path === '/proc/self/cgroup') return membership;
     assert.equal(path, join('/sys/fs/cgroup', group, path.split(/[\\/]/).at(-1)));
@@ -266,16 +266,16 @@ test('一个用户 scope 包含构建与打包，并验证内核实际应用的�
 });
 
 test('受限构建覆盖并发变量，不继承调用者的 Cargo jobserver', () => {
-  const base = { CARGO_BUILD_JOBS: '8', OPENBITFUN_PARALLEL_CARGO: '1',
+  const base = { CARGO_BUILD_JOBS: '20', OPENBITFUN_PARALLEL_CARGO: '1',
     DPKG_DEB_THREADS_MAX: '16', MAKEFLAGS: '-j8', CARGO_MAKEFLAGS: '-j8', OPENBITFUN_PREBUILT_UI: '1', KEEP: 'value' };
-  assert.deepEqual(buildEnvironment(base, true), { CARGO_BUILD_JOBS: '1', OPENBITFUN_PARALLEL_CARGO: '0',
-    CMAKE_BUILD_PARALLEL_LEVEL: '1', DPKG_DEB_THREADS_MAX: '2', UV_THREADPOOL_SIZE: '2', RAYON_NUM_THREADS: '2', KEEP: 'value' });
+  assert.deepEqual(buildEnvironment(base, true), { CARGO_BUILD_JOBS: '8', OPENBITFUN_PARALLEL_CARGO: '0',
+    CMAKE_BUILD_PARALLEL_LEVEL: '8', DPKG_DEB_THREADS_MAX: '12', UV_THREADPOOL_SIZE: '12', RAYON_NUM_THREADS: '12', KEEP: 'value' });
   const expected = { ...base };
   delete expected.OPENBITFUN_PREBUILT_UI;
   assert.deepEqual(buildEnvironment(base, false), expected);
 });
 
-test('AppImage 的 mksquashfs 收到两线程上限并保留原参数', { skip: process.platform !== 'linux' }, t => {
+test('AppImage 的 mksquashfs 收到十二线程上限并保留原参数', { skip: process.platform !== 'linux' }, t => {
   const cwd = mkdtempSync(join(tmpdir(), 'jbots-package-test-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   mkdirSync(join(cwd, 'scripts/jbots/desktop/linux'), { recursive: true });
@@ -286,7 +286,7 @@ test('AppImage 的 mksquashfs 收到两线程上限并保留原参数', { skip: 
     const result = spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` } });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, 'App Dir\nout.squashfs\n-noappend\n-processors\n2\n', script);
+    assert.equal(result.stdout, 'App Dir\nout.squashfs\n-noappend\n-processors\n12\n', script);
   }
 });
 

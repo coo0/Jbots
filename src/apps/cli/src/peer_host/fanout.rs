@@ -47,6 +47,7 @@ fn settle_record_only_event(turns: &super::state::PeerTurnTracker, terminal: Opt
 /// Subscribe to the invocation-scoped event source and publish this host's turns.
 pub(crate) fn start_peer_event_fanout(state: PeerHostState, mut rx: AgentEventReceiver) {
     start_peer_permission_event_fanout(state.clone());
+    start_jbots_session_event_fanout();
     state.turns.mark_event_stream_ready();
     tokio::spawn(async move {
         loop {
@@ -67,6 +68,30 @@ pub(crate) fn start_peer_event_fanout(state: PeerHostState, mut rx: AgentEventRe
                     tracing::error!("CLI session event source closed");
                     break;
                 }
+            }
+        }
+    });
+}
+
+fn start_jbots_session_event_fanout() {
+    use openbitfun_core::agentic::mission_mode::{subscribe_mission_updates, MISSION_UPDATED_EVENT};
+
+    if openbitfun_services_core::product_identity::product_id() != "jbots" {
+        return;
+    }
+    let mut updates = subscribe_mission_updates();
+    tokio::spawn(async move {
+        loop {
+            match updates.recv().await {
+                Ok(update) => match serde_json::to_value(update) {
+                    Ok(payload) => publish_host_event(MISSION_UPDATED_EVENT, &payload),
+                    Err(error) => tracing::warn!("CLI Mission event serialization failed: {error}"),
+                },
+                Err(broadcast::error::RecvError::Lagged(skipped)) => publish_host_event(
+                    openbitfun_obp::EVENTS_DROPPED_EVENT,
+                    &serde_json::json!({ "source": MISSION_UPDATED_EVENT, "skipped": skipped }),
+                ),
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });

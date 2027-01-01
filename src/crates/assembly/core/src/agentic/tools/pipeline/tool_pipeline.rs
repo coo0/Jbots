@@ -7,6 +7,9 @@ use super::state_manager::{tool_task_state_kind, ToolStateManager};
 use super::types::*;
 use crate::agentic::core::{ToolCall, ToolExecutionState, ToolResult as ModelToolResult};
 use crate::agentic::events::types::ToolEventData;
+use crate::agentic::jbots_team::tools::{
+    request_local_member_approval, with_local_member_approval, ADD_MEMBER_TOOL,
+};
 use crate::agentic::tools::computer_use_host::ComputerUseHostRef;
 use crate::agentic::tools::framework::ToolResult as FrameworkToolResult;
 use crate::agentic::tools::implementations::agent_collaboration::with_collaboration_model_policy;
@@ -279,6 +282,176 @@ fn convert_tool_result_with_metadata(
 struct ExecutedToolResult {
     result: ModelToolResult,
     ptc_loaded_deferred_tool_specs: Vec<LoadedDeferredToolSpec>,
+}
+
+fn is_team_tool_turn(context: &ToolExecutionContext) -> bool {
+    context.dialog_turn_id.starts_with(crate::agentic::coordination::TEAM_TURN_PREFIX)
+}
+
+fn skip_turn_tool_hooks(context: &ToolExecutionContext) -> bool {
+    is_team_tool_turn(context)
+        || crate::agentic::mission_mode::tools::read_only_scope(&context.context_vars)
+}
+
+fn mission_mutation(name: &str, read_only: bool) -> bool {
+    use crate::agentic::mission_mode::{GET_TOOL, UPDATE_TOOL};
+    // The wrapper dispatches its nested tools through this same pipeline.
+    #[cfg(feature = "ptc-runtime")]
+    if name == openbitfun_agent_tools::PTC_RUN_CODE_TOOL_NAME {
+        return false;
+    }
+    !matches!(name, GET_TOOL | UPDATE_TOOL | "Read")
+        && (!read_only || matches!(name, "Write" | "Edit"))
+}
+
+fn bind_team_tool_context(context: &mut ToolExecutionContext) {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Some(scope) = crate::agentic::coordination::team_turn_scope(&context.session_id)
+        .filter(|scope| scope.authorizes(&context.dialog_turn_id))
+    {
+        // Preserve the project's permission identity without giving tools its
+        // real root or any unrestricted execution/transport handles.
+        if let Some(workspace) = context.workspace.as_mut() {
+            workspace.root_path = scope.workspace.root.clone();
+            workspace.project_root_path = scope.workspace.root.clone();
+        }
+        context.workspace_services = Some(crate::agentic::workspace::WorkspaceServices {
+            fs: scope.workspace.clone(),
+            shell: scope.workspace.clone(),
+        });
+    }
+    context.terminal_port = None;
+    context.remote_exec_port = None;
+}
+
+fn constrain_team_invocation(
+    invocation: &mut ResolvedToolInvocation,
+    context: &ToolExecutionContext,
+) -> Option<String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use crate::agentic::{coordination::team_turn_scope, jbots_team::TaskKind};
+        let check = || -> anyhow::Result<()> {
+            let scope = team_turn_scope(&context.session_id)
+                .filter(|scope| scope.authorizes(&context.dialog_turn_id))
+                .ok_or_else(|| anyhow::anyhow!("Team tool ticket is not active"))?;
+            let name = invocation.effective_tool_name.as_str();
+            let write = matches!(name, "Write" | "Edit");
+            anyhow::ensure!(context.workspace.as_ref().is_some_and(|workspace|
+                !workspace.is_remote() && workspace.root_path == scope.workspace.root),
+                "Team tool workspace binding is unavailable");
+            let pinned: Arc<dyn openbitfun_runtime_ports::WorkspaceFileSystem> = scope.workspace.clone();
+            anyhow::ensure!(context.workspace_services.as_ref().is_some_and(|services|
+                Arc::ptr_eq(&services.fs, &pinned)), "Team filesystem binding changed");
+            if name == crate::agentic::jbots_team::tools::REPORT_TOOL || name == "FindSkill" {
+                anyhow::ensure!(!invocation.is_deferred(), "Team tools require a direct native tool call");
+                return Ok(());
+            }
+            let search = matches!(name, "Glob" | "Grep" | "LS");
+            anyhow::ensure!(!invocation.is_deferred() && (name == "Read" || search
+                || (write && scope.execution.task.spec.kind == TaskKind::Code)),
+                "This tool is not allowed for the Team attempt");
+            let args = invocation.effective_arguments.as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("Team file arguments must be an object"))?;
+            // Write's ordinary fallback, artifact/figure modes and ambiguous
+            // argument variants must not select a different storage provider.
+            anyhow::ensure!(!args.contains_key("source_artifact"), "External artifacts are not supported in Team file calls");
+            if search {
+                if name == "Glob" {
+                    let pattern = args.get("pattern").and_then(|value| value.as_str())
+                        .ok_or_else(|| anyhow::anyhow!("Team Glob requires a pattern"))?;
+                    anyhow::ensure!(!pattern.starts_with('/') && !pattern.contains([':', '\\'])
+                        && !pattern.split('/').any(|part| part == ".."),
+                        "Team Glob requires a workspace-relative pattern");
+                }
+                let path = match args.get("path") {
+                    None => ".",
+                    Some(value) => value.as_str().ok_or_else(|| anyhow::anyhow!("Invalid Team search path"))?,
+                };
+                let absolute = scope.workspace.search_path(path)?;
+                args.insert("path".into(), serde_json::Value::String(absolute));
+            } else if name == "Write" {
+                anyhow::ensure!(args.len() == 1, "Team Write accepts only a path-first payload");
+                let payload = args.get_mut("payload").ok_or_else(|| anyhow::anyhow!("Team Write payload is required"))?;
+                let text = payload.as_str().ok_or_else(|| anyhow::anyhow!("Invalid Team Write payload"))?;
+                let (marker, content) = text.split_once('\n').unwrap_or((text, ""));
+                let target = marker.trim_end_matches('\r').strip_prefix("+++ ")
+                    .filter(|target| !target.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Team Write requires an explicit +++ destination"))?;
+                let absolute = scope.workspace.absolute_path(target, true)?;
+                *payload = serde_json::Value::String(format!("+++ {absolute}\n{content}"));
+            } else {
+                let path = args.get_mut("file_path").ok_or_else(|| anyhow::anyhow!("Team file_path is required"))?;
+                let absolute = scope.workspace.absolute_path(path.as_str().ok_or_else(|| anyhow::anyhow!("Invalid Team file_path"))?, write)?;
+                *path = serde_json::Value::String(absolute);
+                if name == "Read" {
+                    anyhow::ensure!(!args.contains_key("pages"), "Team Read does not use document converters");
+                    args.insert("render".into(), serde_json::Value::String("source".into()));
+                }
+            }
+            Ok(())
+        };
+        let mut check = check;
+        check().err().map(|error| error.to_string())
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (invocation, context);
+        Some("Isolated Team tool filesystem is unavailable".into())
+    }
+}
+
+// Team searches must never select the project index, a local OS walker or shell.
+async fn call_team_tool(
+    tool: &ToolRef,
+    input: &serde_json::Value,
+    context: &ToolUseContext,
+) -> OpenBitFunResult<Vec<FrameworkToolResult>> {
+    use crate::agentic::tools::{implementations::GrepTool, ToolPathOperation};
+    if tool.name() == "FindSkill" {
+        return crate::agentic::tools::implementations::FindSkillTool::call_for_team(input, context).await;
+    }
+    if !matches!(tool.name(), "Glob" | "Grep" | "LS") {
+        return tool.call_impl(input, context).await;
+    }
+    let path = input["path"].as_str().ok_or_else(|| OpenBitFunError::validation("Missing Team search path"))?;
+    let resolved = context.resolve_tool_path(path)?;
+    context.enforce_path_operation(ToolPathOperation::Read, &resolved)?;
+    let fs = context.ws_fs().ok_or_else(|| OpenBitFunError::validation("Missing Team filesystem"))?;
+    if resolved.is_runtime_artifact() || resolved.resolved_path != path || context.is_remote() {
+        return Err(OpenBitFunError::validation("Invalid Team filesystem binding"));
+    }
+    match tool.name() {
+        "Grep" => GrepTool::new().call_workspace_io(input, context, None).await,
+        "Glob" => {
+            let pattern = input["pattern"].as_str().ok_or_else(|| OpenBitFunError::validation("Missing Team pattern"))?;
+            let result = timeout(
+                Duration::from_secs(30),
+                tool_runtime::search::glob_search::collect_workspace_glob(fs, path, pattern, 100),
+            ).await.map_err(|_| OpenBitFunError::tool("Team Glob timed out; narrow the search path".to_string()))?
+                .map_err(OpenBitFunError::tool)?;
+            let matches: Vec<_> = result.matches.iter().map(|path| path.to_string_lossy()).collect();
+            let base = result.walk_root.to_string_lossy();
+            let mut text = format!("{} matches relative to {base}", matches.len());
+            if result.truncated {
+                text.push_str(" (truncated)");
+            }
+            for item in &matches {
+                text.push('\n');
+                text.push_str(item);
+            }
+            Ok(vec![FrameworkToolResult::Result {
+                data: serde_json::json!({
+                    "pattern": pattern, "path": path, "matches_relative_to": base,
+                    "matches": matches, "match_count": matches.len(),
+                    "total_matches": result.total_matches, "truncated": result.truncated,
+                }),
+                result_for_assistant: Some(text),
+                image_attachments: None,
+            }])
+        }
+        _ => tool.call_impl(input, context).await,
+    }
 }
 
 fn resolve_pipeline_invocation(
@@ -1433,13 +1606,16 @@ impl ToolPipeline {
 
         // PermissionRequest denials remain authoritative even when a skill
         // requires a fresh user reply. An allow cannot waive that explicit ask.
-        if let Some(hook_decision) = native_hooks::dispatch_permission_request(
-            native_hook_session_facts(&task.context, &task.options),
-            &tool_name,
-            &task.invocation.effective_arguments,
-        )
-        .await
-        {
+        let hook_decision = if is_team_tool_turn(&task.context) {
+            None
+        } else {
+            native_hooks::dispatch_permission_request(
+                native_hook_session_facts(&task.context, &task.options),
+                &tool_name,
+                &task.invocation.effective_arguments,
+            ).await
+        };
+        if let Some(hook_decision) = hook_decision {
             if hook_decision.allow {
                 if fresh_approval_reason.is_none() {
                     return Ok(PermissionPlanDraft::Allowed);
@@ -1452,6 +1628,11 @@ impl ToolPipeline {
             }
         }
 
+        if tool_name == ADD_MEMBER_TOOL {
+            // Explicit denials above still apply. The separate local card is
+            // mandatory in all modes and cannot be resolved by policy grants.
+            return Ok(PermissionPlanDraft::Allowed);
+        }
         if manager.is_none() {
             return Err(OpenBitFunError::service(
                 "Permission request manager is unavailable for a file tool request".to_string(),
@@ -1884,7 +2065,8 @@ impl ToolPipeline {
             let Some(mut task) = self.state_manager.get_task(task_id) else {
                 continue;
             };
-            if task.invocation_resolution_error.is_some()
+            if skip_turn_tool_hooks(&task.context)
+                || task.invocation_resolution_error.is_some()
                 || task.tool_call.tool_name.is_empty()
                 || task.tool_call.is_error
             {
@@ -2034,6 +2216,7 @@ impl ToolPipeline {
             .context
             .workspace
             .as_ref()
+            .filter(|_| !skip_turn_tool_hooks(&task.context))
             .and_then(local_plugin_workspace_scope)
         {
             let presentation = plugin_after_presentation(tool_name, tool_result);
@@ -2086,6 +2269,9 @@ impl ToolPipeline {
         tool_id: &str,
         tool_result: &mut ModelToolResult,
     ) {
+        if skip_turn_tool_hooks(&task.context) {
+            return;
+        }
         let tool_response = serde_json::json!({
             "result": match &tool_result.result_for_assistant {
                 Some(text) => serde_json::Value::String(text.clone()),
@@ -2137,6 +2323,26 @@ impl ToolPipeline {
                 registry.current_snapshot_generation(),
             )
         };
+        let tool = if is_team_tool_turn(&task.context) {
+            use crate::agentic::tools::implementations::{
+                FileEditTool, FileReadTool, FileWriteTool, FindSkillTool, GlobTool, GrepTool, LSTool,
+            };
+            tool.and_then(|_| -> Option<ToolRef> {
+                match name.as_str() {
+                    "Read" => Some(Arc::new(FileReadTool::new())),
+                    "Glob" => Some(Arc::new(GlobTool::new())),
+                    "Grep" => Some(Arc::new(GrepTool::new())),
+                    "LS" => Some(Arc::new(LSTool::new())),
+                    "FindSkill" => Some(Arc::new(FindSkillTool::new())),
+                    "Write" => Some(Arc::new(FileWriteTool::new())),
+                    "Edit" => Some(Arc::new(FileEditTool::new())),
+                    crate::agentic::jbots_team::tools::REPORT_TOOL => {
+                        Some(Arc::new(crate::agentic::jbots_team::tools::TeamTool::Report))
+                    }
+                    _ => None,
+                }
+            })
+        } else { tool };
         let get_tool_spec_tool_name = {
             #[cfg(feature = "ptc-runtime")]
             {
@@ -2703,9 +2909,13 @@ impl ToolPipeline {
     pub async fn execute_tools(
         &self,
         tool_calls: Vec<ToolCall>,
-        context: ToolExecutionContext,
+        mut context: ToolExecutionContext,
         options: ToolExecutionOptions,
     ) -> OpenBitFunResult<Vec<ToolExecutionResult>> {
+        let team_turn = is_team_tool_turn(&context);
+        if team_turn {
+            bind_team_tool_context(&mut context);
+        }
         if tool_calls.is_empty() {
             return Ok(vec![]);
         }
@@ -2714,8 +2924,11 @@ impl ToolPipeline {
         let resolved_tool_calls = tool_calls
             .iter()
             .map(|tool_call| {
-                let (invocation, resolution_error) =
+                let (mut invocation, mut resolution_error) =
                     resolve_pipeline_invocation(tool_call, &context);
+                if team_turn && resolution_error.is_none() {
+                    resolution_error = constrain_team_invocation(&mut invocation, &context);
+                }
                 (tool_call.clone(), invocation, resolution_error)
             })
             .collect::<Vec<_>>();
@@ -3424,6 +3637,56 @@ impl ToolPipeline {
         cancellation_token: CancellationToken,
         tool: Arc<dyn crate::agentic::tools::framework::Tool>,
     ) -> OpenBitFunResult<ExecutedToolResult> {
+        if task.effective_tool_name() == ADD_MEMBER_TOOL {
+            if !task.options.permission_user_input_available {
+                return Err(OpenBitFunError::validation(
+                    "Team member creation requires an interactive local desktop user",
+                ));
+            }
+            let manager = self.permission_request_manager.clone().ok_or_else(|| {
+                OpenBitFunError::service("Team member confirmation mailbox unavailable")
+            })?;
+            let context = self.build_tool_use_context(task, cancellation_token.clone());
+            let intent = PermissionIntent::new("custom_tool", vec![ADD_MEMBER_TOOL.to_owned()]);
+            let (project_id, project_path) = permission_scope(&context, &[intent])?;
+            let request = PermissionRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                round_id: task.context.round_id.clone(),
+                order: task.tool_call_order,
+                tool_call_id: Some(task.tool_call.tool_id.clone()),
+                project_path: Some(project_path),
+                project_id,
+                session_id: task.context.session_id.clone(),
+                agent_id: task.context.agent_type.clone(),
+                action: ADD_MEMBER_TOOL.into(),
+                resources: Vec::new(),
+                save_resources: Vec::new(),
+                source: PermissionRequestSource {
+                    kind: PermissionRequestSourceKind::ToolCall,
+                    identity: ADD_MEMBER_TOOL.into(),
+                },
+                delegation: None,
+                display_metadata: serde_json::Map::from_iter([(
+                    "requiresFreshApproval".to_string(),
+                    serde_json::Value::Bool(true),
+                )]),
+            };
+            // This prompt deliberately ignores Full Access, model approvals, and
+            // remembered grants. The exact approved mutation is never retried.
+            let approval = request_local_member_approval(
+                manager,
+                request,
+                task.effective_arguments(),
+                &context,
+                &cancellation_token,
+            )
+            .await?;
+            return with_local_member_approval(
+                approval,
+                self.execute_tool_impl(task, cancellation_token, tool),
+            )
+            .await;
+        }
         run_tool_attempts(
             task.options.max_retries + 1,
             &cancellation_token,
@@ -3448,9 +3711,33 @@ impl ToolPipeline {
             ));
         }
 
-        let tool_context = self.build_tool_use_context(task, cancellation_token);
-
+        let team_turn = is_team_tool_turn(&task.context);
+        let tool_context = self.build_tool_use_context(task, cancellation_token.clone());
+        use crate::agentic::mission_mode as mission;
+        let name = task.effective_tool_name();
+        let mission_call = tool_context
+            .custom_data
+            .contains_key(mission::tools::SCOPE_CONTEXT);
+        let file_call = matches!(name, "Read" | "Write" | "Edit");
         let execution_future = async {
+            // Invalidate before dispatch, including failed attempts with partial effects.
+            // Only file calls hold the Goal lock across I/O: delegated tools can
+            // re-enter the coordinator. Evidence is rehashed again at acceptance.
+            let needs_guard = mission_call && (file_call || mission_mutation(name, tool.is_readonly()));
+            let _mission_file_guard = if needs_guard {
+                let coordinator = crate::agentic::coordination::get_global_coordinator()
+                    .ok_or_else(|| mission::invalid("Mission runtime unavailable"))?;
+                let guard = coordinator
+                    .admit_mission_file_tool(
+                        &task.context.session_id,
+                        &task.context.dialog_turn_id,
+                        name != "Read",
+                    )
+                    .await?;
+                file_call.then_some(guard)
+            } else {
+                None
+            };
             if let Some(call) = &task.options.native_call {
                 if tool.journals_background_delivery() {
                     return super::types::NATIVE_WAIT_DELIVERY
@@ -3468,6 +3755,17 @@ impl ToolPipeline {
                     .dispatch(&task.tool_call.tool_id)
                     .await
                     .map_err(|e| OpenBitFunError::OutcomeUnknown(e.to_string()))?;
+            }
+            if team_turn {
+                let mut invocation = task.invocation.clone();
+                if let Some(error) = constrain_team_invocation(&mut invocation, &task.context) {
+                    return Err(OpenBitFunError::validation(error));
+                }
+                return tokio::select! {
+                    biased;
+                    _ = cancellation_token.cancelled() => Err(OpenBitFunError::Cancelled("Team tool cancelled".into())),
+                    result = call_team_tool(&tool, &invocation.effective_arguments, &tool_context) => result,
+                };
             }
             #[cfg(feature = "ptc-runtime")]
             if tool.name() == openbitfun_agent_tools::PTC_RUN_CODE_TOOL_NAME {
@@ -4984,6 +5282,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mission_mutations_cover_commands_and_delegation_without_erasing_review_reads() {
+        for name in ["ExecCommand", "AgentSpawn", "AgentWait", "WriteStdin", "Edit"] {
+            assert!(mission_mutation(name, false), "{name}");
+        }
+        for name in ["get_mission", "update_mission", "Read"] {
+            assert!(!mission_mutation(name, false), "{name}");
+        }
+        assert!(!mission_mutation("Grep", true));
+        #[cfg(feature = "ptc-runtime")]
+        assert!(!mission_mutation(openbitfun_agent_tools::PTC_RUN_CODE_TOOL_NAME, false));
+    }
+
+    #[test]
+    fn mission_hooks_follow_goal_execution_but_not_read_only_planning() {
+        use crate::agentic::mission_mode::tools::{DRAFT_ADJUSTMENT_SCOPE, SCOPE_CONTEXT};
+        let mut ctx = test_tool_execution_context();
+        assert!(!skip_turn_tool_hooks(&ctx));
+        for scope in ["planning", DRAFT_ADJUSTMENT_SCOPE] {
+            ctx.context_vars.insert(SCOPE_CONTEXT.into(), scope.into());
+            assert!(skip_turn_tool_hooks(&ctx));
+        }
+        ctx.context_vars.insert(SCOPE_CONTEXT.into(), "execution".into());
+        assert!(!skip_turn_tool_hooks(&ctx));
+    }
+
     fn test_tool_execution_context() -> ToolExecutionContext {
         ToolExecutionContext {
             session_id: "session_1".to_string(),
@@ -5745,6 +6069,99 @@ mod tests {
             sleep(Duration::from_millis(5)).await;
         }
         panic!("permission request was not registered");
+    }
+
+    #[tokio::test]
+    async fn team_member_mailbox_requires_a_single_local_reply() {
+        use crate::agentic::jbots_team::{
+            reply_local_team_member_permission, tools::await_local_member_reply,
+        };
+
+        for (generic_source, edit) in [
+            (Some(PermissionReplySource::User), false),
+            (Some(PermissionReplySource::ImmediateAllow), false),
+            (None, false),
+            (None, true),
+        ] {
+            let local = generic_source.is_none();
+            let manager = permission_test_manager(Arc::new(MemoryPermissionStore::default()));
+            let request = PermissionRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                round_id: "shared-round".into(),
+                order: 1,
+                tool_call_id: Some("add-member".into()),
+                project_path: None,
+                project_id: "project".into(),
+                session_id: "supervisor".into(),
+                agent_id: "agent".into(),
+                action: ADD_MEMBER_TOOL.into(),
+                resources: vec!["Analyst".into()],
+                save_resources: Vec::new(),
+                source: PermissionRequestSource {
+                    kind: PermissionRequestSourceKind::ToolCall,
+                    identity: ADD_MEMBER_TOOL.into(),
+                },
+                delegation: None,
+                display_metadata: Default::default(),
+            };
+            let cancellation = CancellationToken::new();
+            let wait = await_local_member_reply(manager.clone(), request, "turn", &cancellation);
+            let answer = async {
+                let request = wait_for_permission_request(&manager).await;
+                assert_ne!(request.round_id, "shared-round");
+                assert!(reply_local_team_member_permission(
+                    &request.request_id,
+                    &PermissionReply::Once,
+                    false,
+                )
+                .await
+                .is_err());
+                assert!(reply_local_team_member_permission(
+                    &request.request_id,
+                    &PermissionReply::Always,
+                    true,
+                )
+                .await
+                .is_err());
+                if let Some(source) = generic_source {
+                    // Even a generic "User" reply lacks local-shell provenance.
+                    manager
+                        .reply(&request.request_id, PermissionReply::Once, source)
+                        .await
+                        .unwrap();
+                } else if edit {
+                    let mut updated_input = serde_json::json!({
+                        "members": [{"name": "Edited", "responsibility": "Test"}],
+                        "teamId": "other"
+                    });
+                    assert!(reply_local_team_member_permission(
+                        &request.request_id,
+                        &PermissionReply::OnceWithInput { updated_input: updated_input.clone() },
+                        true,
+                    ).await.is_err());
+                    updated_input.as_object_mut().unwrap().remove("teamId");
+                    let reply = PermissionReply::OnceWithInput { updated_input };
+                    assert!(reply_local_team_member_permission(&request.request_id, &reply, false)
+                        .await.is_err());
+                    assert!(reply_local_team_member_permission(&request.request_id, &reply, true)
+                        .await.unwrap());
+                } else {
+                    assert!(reply_local_team_member_permission(
+                        &request.request_id,
+                        &PermissionReply::Once,
+                        true,
+                    )
+                    .await
+                    .unwrap());
+                }
+            };
+            let (result, ()) = tokio::join!(wait, answer);
+            assert_eq!(result.is_ok(), local);
+            if edit {
+                assert_eq!(result.unwrap().unwrap()[0].name, "Edited");
+            }
+            assert!(manager.pending_requests().is_empty());
+        }
     }
 
     async fn wait_for_permission_request_count(

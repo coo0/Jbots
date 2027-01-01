@@ -39,7 +39,7 @@ import { OverflowText } from "../../../../design-system/packages/nsh-ui/src/cont
 import { ConversationGreeting, WelcomeGreeting } from "../../../../design-system/packages/nsh-ui/src/welcome";
 import { bindShortcutById } from "../shortcutsStore";
 import { openToolSubagent } from "../subagentNavigation";
-import { captureSessionDraft, primaryComposerDraft, secondaryComposerDraft, stageComposerChange, type ComposerDraft, type ComposerDraftTarget } from "../composerDraftStore";
+import { captureSessionDraft, primaryComposerDraft, secondaryComposerDraft, stageComposerChange, transferComposerDraft, type ComposerDraft, type ComposerDraftTarget } from "../composerDraftStore";
 import {
   dismissExternalSlashDialog,
   externalSlashDialog,
@@ -76,6 +76,8 @@ import {
   buildLiveDisplayBlocks,
   buildTranscriptBlockProjection,
   figureSourceOf,
+  handoffSummaryOf,
+  turnsBeforeLatestHandoff,
   livePaneText,
   livePaneThinking,
   liveWaitingPlacement,
@@ -247,11 +249,15 @@ import { QuestionOutcomeCard } from "../ui/QuestionOutcomeCard";
 import { PromptAttention, ReviewNotesBar, type AttentionDevice } from "../ui/attention";
 import { DeviceBadge, deviceException, stateColor } from "../ui/fleet";
 import {
+  advanceQuestion,
   loadQuestionMailbox,
   pauseQuestionCountdown,
   type QuestionPrompt,
   questionPromptKey,
   questionsForSession,
+  setQuestionCollapsed,
+  setQuestionNote,
+  setQuestionPage,
   submitQuestion,
   updateQuestionDraft,
 } from "../userQuestionStore";
@@ -315,7 +321,7 @@ import {
 import { remoteWorkspaceAliasOf } from "../sshRemoteStore";
 import { steeringBubblesFor } from "../steeringBubbles";
 import { ensureSendPolicy, midTurnSendPolicy } from "../sendPolicyStore";
-import { runAfterInitialHydration } from "../startupScheduler";
+import { isInitialHydrationReady, runAfterInitialHydration } from "../startupScheduler";
 import {
   type AgentChoice,
   type AgentModeTarget,
@@ -430,6 +436,8 @@ import {
   agentTypeOf,
   composerText,
   copySessionForPane,
+  createSessionInWorkspace,
+  DEFAULT_AGENT_TYPE,
   deviceContext,
   focusPane,
   focusedPane,
@@ -440,6 +448,7 @@ import {
   loadEarlierTurns,
   loadingEarlierTurns,
   loadTurns,
+  onSessionCreated,
   onSplitPaneTransfer,
   openInAuxPane,
   pendingTurnState,
@@ -562,6 +571,15 @@ import { composerReferenceDisplayText, mergeSessionReferences, sessionReferenceK
 import { openImageLightboxFromRef } from "../ui/ImageLightbox";
 import { SubagentCardGrid } from "../ui/SubagentCard";
 import { PrimaryTranscript } from "../jbots/desktop/toolbar/PrimaryTranscript";
+import { TeamReturn, TeamRosterDialog, teamModeColor } from "../jbots/shared/team/TeamMenu";
+import { teamText } from "../jbots/shared/team/messages";
+import { TaskBubble } from "../jbots/shared/team/TaskBubble";
+import { createTeamController, TeamContext, type TeamDraftTarget, type TeamTarget } from "../jbots/shared/team/store";
+import { MissionSlot } from "../jbots/shared/mission/MissionSlot";
+import { missionProblemText, missionText } from "../jbots/shared/mission/messages";
+import { parseMissionSlash, type MissionTarget } from "../jbots/shared/mission/model";
+import { createMissionController } from "../jbots/shared/mission/store";
+import { hasProductPolicy } from "../productLinks";
 import { desktopArtwork } from "../productArtwork";
 import { AssistantAvatar } from "../ui/studio";
 import { boardOwnerForPane, requestedBoardReview, openSessionDiagram, openSessionReview, openSessionWhiteboard, chatBoardReview } from "../sessionWhiteboard";
@@ -625,10 +643,10 @@ import {
 } from "../ui/overlays";
 import {
   appendTranscriptQuote, TranscriptSelectionContext, TranscriptSelectionToolbar,
-  useTranscriptSelection, useTranscriptSelectionSource,
+  transcriptExcerptText, useTranscriptSelection, useTranscriptSelectionSource, type TranscriptQuoteOrigin,
 } from "../ui/TranscriptSelectionToolbar";
 import { InlineFigureCard } from "../ui/InlineFigureCard";
-import { publishedFigure, publishedFigureReaderKey, readPublishedFigureSource } from "../toolDetailStore";
+import { detailedToolCall, loadToolDetail, publishedFigure, publishedFigureReaderKey, readPublishedFigureSource, toolDetailState } from "../toolDetailStore";
 import {
   acceptSideQuestionClose,
   addSideQuestionFileAttachment,
@@ -714,6 +732,7 @@ import {
   watchPaneBackgroundCommands,
 } from "../ui/sessionExtras";
 import {
+  AgentAvatar,
   Badge,
   resolveTooltip,
   Button,
@@ -2117,6 +2136,8 @@ function SessionHeaderBar(props: {
   leadingNavigation?: boolean;
   testID?: string;
   titleTestID?: string;
+  teamMemberId?: string;
+  onReturnToLead?: () => void;
   title: () => string;
   subtitle?: () => string;
   focused?: () => boolean;
@@ -2221,7 +2242,14 @@ function SessionHeaderBar(props: {
             }}
           >
             <If when={Boolean(props.title())}>
-              <If when={Boolean(props.leadingIcon)}>
+              <If when={props.teamMemberId}>{id => <>
+                <If when={props.onReturnToLead}>
+                  <IconButton icon="arrow-left" size="xs" testID="jbots-team-focus-lead" tooltip={teamText("backToLead")}
+                    accessibilityLabel={teamText("backToLead")} onPress={() => props.onReturnToLead?.()} />
+                </If>
+                <AgentAvatar label={id()} size={22} />
+              </>}</If>
+              <If when={!props.teamMemberId && Boolean(props.leadingIcon)}>
                 <Icon
                   name={props.leadingIcon!}
                   size={isStacked() ? 12 : 14}
@@ -2447,12 +2475,21 @@ function sessionFileOwner(pane?: 0 | 1, key?: string | null) {
   return { workspaceId, deviceId, sessionId, workspace };
 }
 
-function UserImageStrip(props: { images: UserImage[]; pane?: 0 | 1; sessionKey?: string | null }) {
+function UserImageStrip(props: { images: UserImage[]; pane?: 0 | 1; sessionKey?: string | null; archived?: boolean }) {
   const previewOwner = () => sessionFileOwner(props.pane, props.sessionKey);
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 }}>
       <Each of={props.images} key={image => image.id}>
         {image => (
+          <If when={!props.archived} else={
+            <MarkdownImageView
+              image={{ src: image().dataUrl || image().imagePath || "", alt: image().name, width: 96, height: 96 }}
+              owner={sessionLinkContext(props.pane, props.sessionKey)}
+              sessionContext={sessionLinkContext(props.pane, props.sessionKey) ?? undefined}
+              containerWidth={() => 96}
+              attachment
+            />
+          }>
           <If
             when={attachmentPreviewSrc(image(), previewOwner())}
             else={
@@ -2507,6 +2544,7 @@ function UserImageStrip(props: { images: UserImage[]; pane?: 0 | 1; sessionKey?:
               );
             }}
           </If>
+          </If>
         )}
       </Each>
     </View>
@@ -2529,6 +2567,7 @@ function UserBubble(props: {
   timestamp?: number;
   showCopy?: boolean;
   turnId?: string;
+  sessionKey?: string | null;
   historyAction?: { sessionKey: string; turnIndex: number };
   images?: UserImage[];
   referenceDraft?: SessionReferenceDraft;
@@ -2537,7 +2576,10 @@ function UserBubble(props: {
   /** Find-in-conversation highlight (`transcriptSearchRowKey`), "" for none. */
   searchKey?: string;
 }) {
-  const selection = useTranscriptSelectionSource(() => props.partKey);
+  const pane = props.pane ?? 0;
+  const archived = () => isArchivedTurn(pane, props.turnId, props.sessionKey);
+  const selection = useTranscriptSelectionSource(() => props.partKey,
+    () => archivedQuoteOrigin(pane, props.sessionKey, props.turnId));
   const hovered = signal(false);
   const actionMenuOpen = signal(false);
   const actionAnchor = signal<ViewRef | null>(null);
@@ -2547,10 +2589,9 @@ function UserBubble(props: {
     hovered.set(false);
     actionMenuOpen.set(false);
   });
-  const pane = props.pane ?? 0;
   const edit = computed(() => {
     const current = messageEdit();
-    return current && current.target.sessionKey === props.historyAction?.sessionKey &&
+    return !archived() && current && current.target.sessionKey === props.historyAction?.sessionKey &&
       current.target.turnId === props.turnId ? current : null;
   });
   const begin = (kind: "edit" | "rollback") => {
@@ -2560,7 +2601,7 @@ function UserBubble(props: {
     }
   };
   const disabledReason = computed(() => props.historyAction
-    ? messageActionDisabledReason(pane, props.historyAction.sessionKey) : "");
+    ? messageActionDisabledReason(pane, props.historyAction.sessionKey, props.turnId) : "");
   const parsed = computed(() => extractUserMessageFileTags(props.referenceDraft?.text ?? props.text));
   const displayText = computed(() => parsed().text);
   const long = computed(
@@ -2595,7 +2636,7 @@ function UserBubble(props: {
       }}
     >
       <If when={(props.images?.length ?? 0) > 0}>
-        <UserImageStrip images={props.images ?? []} pane={pane} sessionKey={props.historyAction?.sessionKey} />
+        <UserImageStrip images={props.images ?? []} pane={pane} sessionKey={props.sessionKey} archived={archived()} />
       </If>
       <If when={edit()}>{current => <UserMessageEditComposer edit={current()} />}</If>
       <If when={!edit() && parsed().files.length > 0}>
@@ -2607,10 +2648,10 @@ function UserBubble(props: {
                 accessibilityLabel={`user-file-ref-${item().name}`}
                 tooltip={<TooltipBubble text={`${item().ref} · ${tr("sessions.fileChipOpenHint")}`} />}
                 onPress={() => {
-                  if (item().kind === "file") openSessionPath(item().ref, pane, props.historyAction?.sessionKey);
+                  if (item().kind === "file") openSessionPath(item().ref, pane, props.sessionKey);
                   else openInAuxPane("files", undefined, pane);
                 }}
-                onContextMenu={event => showSessionFileMenu(event, sessionPathTarget(item().ref, pane, props.historyAction?.sessionKey))}
+                onContextMenu={event => showSessionFileMenu(event, sessionPathTarget(item().ref, pane, props.sessionKey))}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
@@ -2729,7 +2770,7 @@ function UserBubble(props: {
           <If when={props.showCopy !== false}>
             <CopyChip partKey={props.partKey} text={composerReferenceDisplayText(props.referenceDraft, props.text)} />
           </If>
-          <If when={props.historyAction && !isSubagentSession(props.historyAction.sessionKey) ? props.turnId : ""}>
+          <If when={!archived() && props.historyAction && !isSubagentSession(props.historyAction.sessionKey) ? props.turnId : ""}>
             {turnId => (
               <>
                 <IconButton
@@ -2807,11 +2848,24 @@ function messagePaneHasWork(pane: 0 | 1): boolean {
   return Boolean(active || queueForSession(sessionId, deviceId).length);
 }
 
-function messageActionDisabledReason(pane: 0 | 1, sessionKey: string): string {
+const primaryArchivedTurns = computed(() => turnsBeforeLatestHandoff(sessionTurns()));
+const secondaryArchivedTurns = computed(() => turnsBeforeLatestHandoff(secondaryTurns()));
+
+function isArchivedTurn(pane: 0 | 1, turnId?: string, key?: string | null): boolean {
+  if (!turnId || (key && key !== (pane === 1 ? secondarySessionKey() : activeSessionKey()))) return false;
+  return (pane === 1 ? secondaryArchivedTurns : primaryArchivedTurns)().has(turnId);
+}
+
+function archivedQuoteOrigin(pane: 0 | 1, key?: string | null, turnId?: string): TranscriptQuoteOrigin | undefined {
+  if (key && turnId && isArchivedTurn(pane, turnId, key)) return { sessionKey: key, turnId };
+}
+
+function messageActionDisabledReason(pane: 0 | 1, sessionKey: string, turnId?: string): string {
   const secondary = pane === 1;
   if ((secondary ? secondarySessionKey() : activeSessionKey()) !== sessionKey || isSubagentSession(sessionKey)) {
     return tr("chat.historyActionNotReady");
   }
+  if (isArchivedTurn(pane, turnId, sessionKey)) return tr("jbots.handoff.readOnly");
   const history = (secondary ? secondaryExternalHistory : primaryExternalHistory).history();
   const summary = secondary ? secondarySessionSummary() : activeSession();
   if (history?.kind === "source" || (!history && summary?.customMetadata?.externalHistoryMode === "follow")) {
@@ -2831,7 +2885,7 @@ function beginMessageAction(
   images?: UserImage[],
   referenceDraft?: SessionReferenceDraft,
 ): void {
-  if (messageActionDisabledReason(pane, row.sessionKey)) return;
+  if (messageActionDisabledReason(pane, row.sessionKey, turnId)) return;
   const sessionId = pane === 1 ? secondarySessionId() : activeSessionId();
   const deviceId = pane === 1 ? secondarySessionDevice() : activeSessionDevice();
   const workspace = pane === 1 ? secondaryWorkspaceRecord() : activeWorkspace();
@@ -2858,7 +2912,7 @@ function beginMessageAction(
 
 function requestMessageEdit(edit: MessageEdit): void {
   const pane = messageActionPane(edit.target);
-  if (pane === null || messageActionDisabledReason(pane, edit.target.sessionKey)) return;
+  if (pane === null || messageActionDisabledReason(pane, edit.target.sessionKey, edit.target.turnId)) return;
   const text = edit.text().trim();
   if (!text) return;
   const references = edit.references();
@@ -2882,7 +2936,7 @@ async function confirmMessageAction(): Promise<void> {
   const { target } = action;
   const pane = messageActionPane(target);
   if (pane === null) return;
-  const disabledReason = messageActionDisabledReason(pane, target.sessionKey);
+  const disabledReason = messageActionDisabledReason(pane, target.sessionKey, target.turnId);
   if (disabledReason) {
     messageConfirmation.set(null);
     pushToast(disabledReason, "warning");
@@ -3015,7 +3069,8 @@ function UserMessageEditComposer(props: { edit: MessageEdit }) {
 function MessageHistoryDialog() {
   effect(() => {
     const target = messageConfirmation()?.target ?? messageEdit()?.target;
-    if (target && messageActionPane(target) === null && !messageActionBusy()) {
+    const pane = target ? messageActionPane(target) : null;
+    if (target && (pane === null || isArchivedTurn(pane, target.turnId, target.sessionKey)) && !messageActionBusy()) {
       messageConfirmation.set(null);
       messageEdit.set(null);
     }
@@ -3244,6 +3299,15 @@ function openSessionPath(path: string, pane?: 0 | 1, key?: string | null): void 
   else pushToast(tr("chat.historyActionNotReady"), "warning");
 }
 
+function regenerateSessionFigure(pane: 0 | 1, key: string | null | undefined, turnId: string | undefined,
+  reference: string, append: (message: string) => boolean): void {
+  if (isArchivedTurn(pane, turnId, key)) {
+    pushToast(tr("jbots.handoff.readOnly"), "warning");
+    return;
+  }
+  regenerateFigure(reference, append);
+}
+
 /** Read the sealed revision from the turn that published it. */
 function InlineFigure(props: {
   figure: InlineFigureDirective;
@@ -3252,6 +3316,7 @@ function InlineFigure(props: {
   sessionKey?: string | null;
   onOpenPath: (path: string) => void;
   captureSession: () => FigureSession | undefined;
+  pane: 0 | 1;
 }) {
   const source = signal("");
   const failed = signal(false);
@@ -3272,7 +3337,8 @@ function InlineFigure(props: {
     );
   });
   const append = (message: string) => props.captureSession()?.appendDraft(message) ?? false;
-  const regenerate = () => regenerateFigure([props.figure.title || props.figure.slug, props.figure.path, props.turnId].filter(Boolean).join(" · "), append);
+  const regenerate = () => regenerateSessionFigure(props.pane, props.sessionKey, props.turnId,
+    [props.figure.title || props.figure.slug, props.figure.path, props.turnId].filter(Boolean).join(" · "), append);
   const identity = () => JSON.stringify([props.sessionKey, props.turnId, props.figure.path]);
   return <If when={source()} else={<InlineFigureCard figure={props.figure} failed={failed()} onOpenPath={props.onOpenPath}
     onRetry={() => retry.update(n => n + 1)} onRegenerate={regenerate} /> }>
@@ -3344,7 +3410,8 @@ const EMPTY_FIGURES: InlineFigureDirective[] = [];
 
 function MarkdownBody(props: { text: string; live?: boolean; reveal?: AnswerReveal; itemKey?: string; turn?: TranscriptTurnView; fullText?: string; pane?: 0 | 1; sessionKey?: string | null; searchKey?: string }) {
   const contentWidth = SessionColumnWidth();
-  const selection = useTranscriptSelectionSource(() => props.itemKey);
+  const selection = useTranscriptSelectionSource(() => props.itemKey,
+    () => archivedQuoteOrigin(props.pane ?? 0, props.sessionKey, props.turn?.turnId ?? turnIdOfItemKey(props.itemKey)));
   const owner = computed(() => sessionLinkContext(props.pane, props.sessionKey));
   const parsed = computed(() =>
     hasVisualizeDirective(props.text)
@@ -3433,6 +3500,7 @@ function MarkdownBody(props: { text: string; live?: boolean; reveal?: AnswerReve
             {fig => (
               <InlineFigure
                 figure={fig()}
+                pane={props.pane ?? 0}
                 turn={props.turn}
                 sessionKey={props.sessionKey}
                 turnId={props.turn?.turnId ?? turnIdOfItemKey(props.itemKey)}
@@ -3500,7 +3568,7 @@ function SessionLiveVisualizePreview(props: {
     return route.kind === "reference-card" ? null : candidate;
   });
   const append = (message: string) => captureFigureSession(props.pane, props.sessionKey)?.appendDraft(message) ?? false;
-  const regenerate = () => regenerateFigure(
+  const regenerate = () => regenerateSessionFigure(props.pane, props.sessionKey, props.turnId,
     [props.turnId, props.call().id].filter(Boolean).join(" · "),
     append,
   );
@@ -3538,7 +3606,8 @@ function SessionGenUIToolCard(props: { pane: 0 | 1; call: ToolCallView; cardId: 
       status={state()}
       sessionKey={props.sessionKey}
       turnId={props.turnId}
-      onRegenerate={() => regenerateFigure([props.turnId, props.call.id || props.cardId].join(" · "),
+      onRegenerate={() => regenerateSessionFigure(props.pane, props.sessionKey, props.turnId,
+        [props.turnId, props.call.id || props.cardId].join(" · "),
         text => captureFigureSession(props.pane, props.sessionKey)?.appendDraft(text) ?? false)}
       onSubmit={sendSessionCardMessage}
       fallback={<ToolCard call={props.call} cardId={props.cardId} status={state()} />}
@@ -3557,6 +3626,12 @@ function SessionToolCard(props: {
 }) {
   const state = computed(() => persistedToolState(props.call));
   const fileContext = () => sessionLinkContext(props.pane, props.sessionKey);
+  const team = TeamContext();
+  const teamMemberName = (id: string) => {
+    const target = team?.target();
+    if (!target || props.sessionKey !== sessionKey(target.sessionId, target.deviceId)) return undefined;
+    return team?.lead()?.team?.members[id]?.name;
+  };
   if (props.ephemeral) return <ToolCard fileContext={fileContext} call={props.call} cardId={props.cardId} status={state()} live={props.live} />;
   const artifact = computed(() => state() === "failed" || state() === "cancelled"
     ? null : transcriptPlanArtifact(props.call, state() === "running"));
@@ -3581,7 +3656,7 @@ function SessionToolCard(props: {
     <If when={toolKindOf(props.call) === "question" && state() !== "running" && state() !== "confirmation"}
       else={<ToolCard call={props.call} cardId={props.cardId} status={state()} reviewTarget={reportTarget()} live={props.live} fileContext={fileContext}
         onOpenSubagent={() => void openToolSubagent(props.call, props.pane, props.sessionKey, toolWorkspaceId())}
-        sessionId={toolSessionId()} workspaceId={toolWorkspaceId()}
+        sessionId={toolSessionId()} workspaceId={toolWorkspaceId()} teamMemberName={teamMemberName}
         deviceId={props.sessionKey ? deviceIdOfKey(props.sessionKey) : owner()?.workspace.deviceId} />}>
       <QuestionOutcomeCard call={props.call} id={props.call.id ?? props.cardId} sessionKey={props.sessionKey}
         turnId={props.turnId} send={(origin, message) => sendSessionCardMessage(origin, message, "immediate")}
@@ -3627,7 +3702,8 @@ function SessionTranscriptTool(props: {
           <NativeUiToolItem
             stateKey={JSON.stringify([props.sessionKey, props.turnId, props.call.id || props.cardId])}
             appendDraft={text => captureFigureSession(props.pane, props.sessionKey)?.appendDraft(text) ?? false}
-            onRegenerate={() => regenerateFigure([props.turnId, props.call.id || props.cardId].join(" · "),
+            onRegenerate={() => regenerateSessionFigure(props.pane, props.sessionKey, props.turnId,
+        [props.turnId, props.call.id || props.cardId].join(" · "),
               text => captureFigureSession(props.pane, props.sessionKey)?.appendDraft(text) ?? false)}
             call={props.call}
             cardId={props.cardId}
@@ -4178,6 +4254,7 @@ async function resumeInterruptedTurn(turn: unknown, pane: 0 | 1): Promise<void> 
 /** Why a settled turn stopped and which recovery actions this session can offer. */
 function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 0 | 1; ephemeral?: boolean }) {
   const isSecondary = props.pane === 1;
+  const archived = () => !props.ephemeral && isArchivedTurn(props.pane ?? 0, turnKeyOf(props.turn));
   const reviewTarget = computed(() => {
     if (props.ephemeral) return null;
     const target = reviewParentTarget(props.pane ?? 0);
@@ -4204,10 +4281,10 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
   const hasModelAction = computed(() => Boolean(guidance()?.modelAction));
   const hasGuidanceDiagnostic = computed(() => Boolean(guidance()?.diagnostic));
   const canResume = computed(() =>
-    !props.ephemeral && Boolean(interruptedRecoveryOf(props.turn)) && Boolean(recoveryTarget(props.pane ?? 0)) && !isBusy(),
+    !props.ephemeral && !archived() && Boolean(interruptedRecoveryOf(props.turn)) && Boolean(recoveryTarget(props.pane ?? 0)) && !isBusy(),
   );
   const canRetry = computed(() =>
-    Boolean(prompt() || promptImages().length > 0 || referenceDraft()?.references.length) && !isBusy(),
+    !archived() && Boolean(prompt() || promptImages().length > 0 || referenceDraft()?.references.length) && !isBusy(),
   );
   const hasActions = computed(() =>
     hasModelAction() || hasGuidanceDiagnostic() || canResume() || canRetry(),
@@ -4273,7 +4350,7 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
               }}
               loading={resumingTurns().has(recoveryKey(recoveryTarget(props.pane ?? 0), props.turn))}
               accessibilityLabel={`${isSecondary ? "secondary-" : ""}resume-turn-${turnKeyOf(props.turn)}`}
-              onPress={() => void resumeInterruptedTurn(props.turn, props.pane ?? 0)}
+              onPress={() => { if (canResume()) void resumeInterruptedTurn(props.turn, props.pane ?? 0); }}
             />
           </If>
           <If when={canRetry()}>
@@ -4290,6 +4367,7 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
               }}
               accessibilityLabel={`${props.ephemeral ? "btw-" : isSecondary ? "secondary-" : ""}retry-turn-${turnKeyOf(props.turn)}`}
               onPress={() => {
+                if (!canRetry()) return;
                 const preserved = userImagesToAttachments(promptImages());
                 const references = referenceDraft()?.references;
                 if (props.ephemeral) {
@@ -4637,6 +4715,53 @@ function TranscriptTextRow(props: {
   );
 }
 
+function HandoffDivider(props: { row: () => Extract<TranscriptBlockRow, { kind: "handoff" }> }) {
+  const expandedKey = signal("");
+  const expanded = () => expandedKey() === props.row().key;
+  const call = () => props.row().call;
+  const detailState = () => toolDetailState(call());
+  const summary = () => handoffSummaryOf(detailedToolCall(call()).result);
+  const toggle = () => {
+    const open = !expanded();
+    expandedKey.set(open ? props.row().key : "");
+    if (open) void loadToolDetail(call());
+  };
+  const rule = () => ({ flex: 1, height: space.hair, backgroundColor: palette().borderSubtle });
+  return (
+    <View testID={`handoff-divider-${props.row().turnId}`} style={{ gap: space.xs }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <View style={rule()} />
+        <View role="button" onPress={toggle}
+          testID={`handoff-summary-toggle-${props.row().turnId}`}
+          accessibilityLabel={tr(expanded() ? "jbots.handoff.hideSummary" : "jbots.handoff.showSummary")}
+          accessibilityState={{ expanded: expanded() }}
+          style={{ flexDirection: "row", gap: space.xs, alignItems: "center", justifyContent: "center", minHeight: compactLayout() ? layout.touchTarget : controlHeight.md, cursor: "pointer" }}>
+          <Text style={textStyle("caption", { color: palette().textSecondary })}>
+            {[tr("jbots.handoff.completed"), props.row().timestamp ? formatTime(props.row().timestamp) : ""].filter(Boolean).join(" · ")}
+          </Text>
+          <Icon name={expanded() ? "chevron-up" : "chevron-down"} size={14} color={palette().textSecondary} />
+        </View>
+        <View style={rule()} />
+      </View>
+      <If when={expanded()}>
+        <View selectable={true} style={{ gap: space.xs, paddingHorizontal: space.md }}>
+          <TextView
+            testID={`handoff-summary-${props.row().turnId}`}
+            markdown={detailState() === "loading" ? tr("common.loading") : detailState() === "whole" && summary() || tr("jbots.handoff.summaryUnavailable")}
+            selectable
+            links="report"
+            options={STATIC_MARKDOWN_OPTIONS}
+            styles={createMarkdownStyles({ compact: true, baseFontSize: 13 })}
+          />
+          <If when={detailState() === "failed"}>
+            <Button label={tr("common.retry")} size="sm" variant="ghost" onPress={() => void loadToolDetail(call())} />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 /**
  * One recycled virtualized cell inside `<List>`. Every branch reads `props.row()`
  * reactively and keeps per-item state external, so cell recycling across turns
@@ -4680,6 +4805,10 @@ function TranscriptBlockCell(props: {
   const figuresRow = () => {
     const r = props.row();
     return r.kind === "figures" ? r : null;
+  };
+  const handoffRow = () => {
+    const r = props.row();
+    return r.kind === "handoff" ? r : null;
   };
   const failureRow = () => {
     const r = props.row();
@@ -4726,19 +4855,22 @@ function TranscriptBlockCell(props: {
       >
         <If when={userRow()}>
           {r => (
-            <UserBubble
-              partKey={r().partKey}
-              text={r().text}
-              timestamp={r().timestamp}
-              turnId={r().turnId}
-              historyAction={r().historyAction}
-              showCopy={r().showCopy}
-              images={r().images}
-              referenceDraft={r().referenceDraft}
-              pane={props.pane}
-              isScrolling={props.isScrolling}
-              searchKey={searchKey()}
-            />
+            <If when={r().assignment} else={
+              <UserBubble
+                partKey={r().partKey}
+                text={r().text}
+                timestamp={r().timestamp}
+                turnId={r().turnId}
+                sessionKey={r().sessionKey}
+                historyAction={r().historyAction}
+                showCopy={r().showCopy}
+                images={r().images}
+                referenceDraft={r().referenceDraft}
+                pane={props.pane}
+                isScrolling={props.isScrolling}
+                searchKey={searchKey()}
+              />
+            }>{task => <TaskBubble task={task()} />}</If>
           )}
         </If>
         <If when={isAcpAgentType(userRow()?.agentType)}>
@@ -4811,6 +4943,7 @@ function TranscriptBlockCell(props: {
                 {fig => (
                   <InlineFigure
                     figure={fig()}
+                    pane={props.pane ?? 0}
                     sessionKey={r().sessionKey}
                     turn={r().transcriptTurn}
                     turnId={r().turnId}
@@ -4821,6 +4954,10 @@ function TranscriptBlockCell(props: {
               </Each>
             </View>
           )}
+        </If>
+
+        <If when={handoffRow()}>
+          {r => <HandoffDivider row={r} />}
         </If>
 
         <If when={failureRow()}>
@@ -4996,12 +5133,16 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
     return selection.reposition();
   });
   const footerPreferences = useTurnFooterPreferences(composer.deviceId);
-  const quote = (text: string) => {
-    composer.draft.update(draft => appendTranscriptQuote(draft, text));
+  effect(() => { props.sessionKey(); selection.dismiss(); });
+  const quote = (text: string, origin?: TranscriptQuoteOrigin) => {
+    if (origin && origin.sessionKey !== props.sessionKey()) return;
+    composer.draft.update(draft => appendTranscriptQuote(draft, text, origin));
     focusPane(props.pane);
     composer.focus();
   };
-  const btw = (text: string) => {
+  const btw = (text: string, origin?: TranscriptQuoteOrigin) => {
+    if (origin && origin.sessionKey !== props.sessionKey()) return;
+    text = transcriptExcerptText(text, origin);
     if (props.isBtw) {
       quoteInSideQuestion(text);
       return;
@@ -5511,6 +5652,7 @@ interface ComposerSlashPane {
   deviceId: () => string;
   workspaceId: () => string | null;
   workspace: () => WorkspaceRecord | null;
+  workspaceRoot: () => string;
   draft: Signal<string>;
   images: () => ImageAttachment[];
   files: () => FileAttachment[];
@@ -5518,6 +5660,8 @@ interface ComposerSlashPane {
   running: () => string | null;
   pending: () => unknown;
   handoff?: () => unknown;
+  followed?: () => boolean;
+  allowBlankSend?: () => boolean;
   anchor: () => ViewRef | null;
   getInputRef: () => ComposerInputHandle | undefined;
   focus: () => void;
@@ -5635,7 +5779,7 @@ function slashPickerRowContent(row: SlashPickerRow): { id: string; icon: IconNam
       return {
         id: "slash-command-" + row.item.id,
         icon: slashCommandIcon(row.item.id),
-        title: [row.item.command, row.item.argHint].filter(Boolean).join(" "),
+        title: [row.item.command, row.item.id === "handoff" ? tr("jbots.handoff.focusHint") : row.item.argHint].filter(Boolean).join(" "),
         subtitle: slashCommandLabel(row.item),
       };
     case "acp":
@@ -5668,6 +5812,15 @@ function createComposerSlash(pane: ComposerSlashPane) {
   const mcp = createMcpPromptCatalog();
   const scope = computed(() => composerSlashScope(pane));
   const handoff = () => Boolean(!pane.isBtw && pane.handoff?.());
+  const isAcp = () => isAcpAgentType(agentTypeOf(pane.sessionId(), pane.deviceId()));
+  const supportsHandoffComposer = () => !pane.isBtw && !pane.followed?.() && !handoff() && !isAcp();
+  const missionTarget = computed<MissionTarget | null>(() => {
+    const sessionId = pane.sessionId();
+    const deviceId = pane.deviceId();
+    return sessionId && pane.sessionKey() && supportsHandoffComposer() && (!fleetActive() || deviceId)
+      ? { sessionId, deviceId, workspaceId: pane.workspaceId() } : null;
+  });
+  const mission = hasProductPolicy() && !pane.isBtw ? createMissionController(missionTarget) : null;
   const placement = signal<Placement>("top");
   const selectedIndex = signal(0);
   const dismissed = signal(false);
@@ -5697,7 +5850,15 @@ function createComposerSlash(pane: ComposerSlashPane) {
   const unsupported = () => !inlineToken() && catalog.unsupported();
   const scopeKey = computed(() => scope()?.key);
   const matches = {
-    commands: computed(() => inlineToken() ? [] : slashCommandsFor(pane.draft(), Boolean(pane.running()), catalog.commands())),
+    commands: computed(() => {
+      if (inlineToken()) return [];
+      const commands = catalog.commands().filter(command => command.id !== "handoff" || supportsHandoffComposer());
+      if (mission?.target() && mission.readStatus() === "idle") {
+        commands.push({ id: "mission", command: "/mission", labelKey: "", description: missionText("slash"),
+          idleOnly: false, available: true, args: [], local: true });
+      }
+      return slashCommandsFor(pane.draft(), Boolean(pane.running()), commands);
+    }),
     acp: computed(() => {
       if (inlineToken() || !isAcpAgentType(agentTypeOf(pane.sessionId(), pane.deviceId()))) return [];
       const draft = pane.draft().trim();
@@ -5820,13 +5981,15 @@ function createComposerSlash(pane: ComposerSlashPane) {
       pushToast(tr("sessions.steeringRunning"), "info");
       return;
     }
-    pane.draft.set("");
+    const preserveDraft = command.id === "handoff" ? currentDraft() : undefined;
+    if (!preserveDraft) pane.draft.set("");
     const result = await runSlashCommand(sessionId, command, args, invoking.workspaceId ?? null, invoking.deviceId);
     if (pane.sessionKey() !== key) return;
     if (!result.ok) {
       pane.error(result.message);
       return;
     }
+    if (preserveDraft?.()) pane.draft.set("");
     pushToast(result.message, "success");
     if (result.outcome === "compaction_started") pane.reloadTurns(sessionId);
     if (result.outcome === "reloaded") {
@@ -5941,6 +6104,12 @@ function createComposerSlash(pane: ComposerSlashPane) {
   }
 
   function stage(row: SlashPickerRow): void {
+    if (row.kind === "command" && row.item.id === "mission") {
+      picked.set(null);
+      pane.draft.set("/mission ");
+      pane.focus();
+      return;
+    }
     if (insertInlineSkill(row)) return;
     if (row.kind === "acp") {
       pane.draft.set("/" + row.item.name + " ");
@@ -5970,8 +6139,8 @@ function createComposerSlash(pane: ComposerSlashPane) {
 
   function select(row: SlashPickerRow): void {
     if (insertInlineSkill(row)) return;
-    if (row.kind === "acp" || row.kind === "external") stage(row);
-    else if (!scope()) void nativeRow(row).run();
+    if (row.kind === "acp" || row.kind === "external" || (row.kind === "command" && row.item.id === "mission")) stage(row);
+    else if (!scope() && !(row.kind === "command" && row.item.id === "handoff")) void nativeRow(row).run();
     else {
       pane.focus();
       void submit(undefined, nativeRow(row).descriptor);
@@ -6000,8 +6169,48 @@ function createComposerSlash(pane: ComposerSlashPane) {
 
   async function submit(policy?: "immediate" | "queue", choice?: NativeSlashItem["descriptor"]): Promise<void> {
     if (insertSelectedMention(pane.id)) return;
-    if (!pane.sessionId() || externalSlashDialog()?.current()) return;
+    if ((!pane.sessionId() && !pane.allowBlankSend?.()) || externalSlashDialog()?.current()) return;
     if (externalSlashDialog()) dismissExternalSlashDialog();
+    const draft = choice ? "/" + choice.commandName : pane.draft();
+    const line = externalSlashInvocation(draft);
+    // ACP and handoff recipients keep their own slash namespace. In native JBots
+    // sessions, a reserved Mission command must never fall through as a prompt.
+    const missionIntent = mission && !choice && !handoff() && !isAcp() ? parseMissionSlash(draft) : null;
+    if (mission && missionIntent) {
+      const key = pane.sessionKey();
+      const target = mission.target();
+      const composer = key ? captureSessionDraft(key) : null;
+      const before = composer?.read();
+      const current = currentDraft();
+      const result = await mission.submitSlash(missionIntent, {
+        files: pane.files(), workspaceRoot: pane.workspaceRoot(),
+        hasOtherReferences: Boolean(pane.images().length || pane.references().length),
+        busy: Boolean(pane.running() || pane.pending()),
+      });
+      if (!current() || mission.target() !== target || composer?.connection !== backendConnection()) return;
+      if (!result.ok) notice(missionProblemText(result));
+      else composer?.update(value => value === before ? { ...value, text: "", files: [] } : value);
+      return;
+    }
+    // This control command is reserved even when an older target does not advertise it.
+    if (line?.name === "handoff") {
+      if (!supportsHandoffComposer()) {
+        notice(tr("jbots.handoff.unsupported"));
+        return;
+      }
+      if (pane.images().length || pane.files().length || pane.references().length) {
+        notice(tr("jbots.handoff.attachments"));
+        return;
+      }
+      const current = currentDraft();
+      await catalog.loadCommands(pane.sessionId(), pane.deviceId(), true);
+      if (!current()) return;
+      const command = catalog.commands().find(item => item.id === "handoff");
+      if (!command) notice(tr("jbots.handoff.unsupported"));
+      else if (!command.available || pane.running() || pane.pending()) notice(tr("jbots.handoff.unavailable"));
+      else await execute(command, line.args);
+      return;
+    }
     if (!choice && visible() && inlineToken()) {
       const row = rows()[Math.min(selectedIndex(), rows().length - 1)];
       if (row && insertInlineSkill(row)) return;
@@ -6026,9 +6235,7 @@ function createComposerSlash(pane: ComposerSlashPane) {
       }
     }
     // Resolve a chosen native row without inserting an intermediate slash command into the undo history.
-    const draft = choice ? "/" + choice.commandName : pane.draft();
     const owner = scope();
-    const line = externalSlashInvocation(draft);
     const current = currentDraft();
     if (owner && line) {
       const selected = picked();
@@ -6146,7 +6353,7 @@ function createComposerSlash(pane: ComposerSlashPane) {
     });
   }
 
-  return { pane, sections, rows, visible, dismiss, cancel, unsupported, selectedIndex, placement, handleKey, select, submit, mount, setCaret };
+  return { pane, mission, sections, rows, visible, dismiss, cancel, unsupported, selectedIndex, placement, handleKey, select, submit, mount, setCaret };
 }
 
 function submitSideQuestionPrompt(rawText?: string): void {
@@ -8094,6 +8301,7 @@ function ComposerSubmitAction(props: {
 
 /** Shared file-URI drop handler for the secondary and side-question composers. */
 interface SessionComposerProps {
+  question: () => QuestionPrompt | undefined;
   pane: 0 | 1 | "btw";
   paneId: SessionPaneId;
   slash: ComposerSlash;
@@ -8173,10 +8381,18 @@ interface SessionComposerProps {
  */
 function SessionComposer(props: SessionComposerProps) {
   const handoff = props.handoff;
+  const question = computed(props.question);
+  effect(() => {
+    if (!question()) return;
+    props.slash.dismiss();
+    if (mentionOpen() && mentionPane() === props.paneId) closeMentionPopover();
+    props.plusOpen?.set(false);
+  });
   const handoffBusy = () => props.pane !== "btw" && messagePaneHasWork(props.pane);
   const showInlineAgent = () => props.pane !== "btw" && isAcpAgentType(agentTypeOf(props.sessionId(), props.deviceId?.()));
   const acpRunning = () => showInlineAgent() && props.running() && Boolean(props.onSteer);
   const submit = () => {
+    if (question()) return;
     if (acpRunning()) props.onSteer?.();
     else props.onSubmit();
   };
@@ -8196,8 +8412,9 @@ function SessionComposer(props: SessionComposerProps) {
   const collapseInline = () =>
     compactLayout() || (paneWidth() > 0 && paneWidth() <= 490);
   const composerInset = () => props.padX?.() ?? sessionsPadX();
-  const columnWidth = SessionColumnWidth();
-  const capsuleRoom = () => Math.min(columnWidth(), paneWidth() - 2 * composerInset());
+  const startWidth = signal(0);
+  const endWidth = signal(0);
+  const cardWidth = signal(0);
   const mobile = windowShellId() === "mobile";
   const composerWindow = !mobile && desktopWindowsAvailable ? currentWindow() : null;
   watchCapsulePreferences();
@@ -8213,19 +8430,17 @@ function SessionComposer(props: SessionComposerProps) {
   ]));
   const boundProviderModel = computed(() => {
     if (props.showModelPicker === false) return null;
-    const parent = isBtw ? btwParentSession() : { sessionId: props.sessionId(), deviceId: capsuleDevice() };
+    const sessionId = props.sessionId();
+    const parent = isBtw ? btwParentSession() : { sessionId, deviceId: sessionId ? capsuleDevice() : deviceContext() };
     if ((!isBtw || !sideQuestionModelOverride()) &&
       (sessionUsesModelPool(parent.sessionId, parent.deviceId) || isAcpAgentType(agentTypeOf(parent.sessionId, parent.deviceId)))) return null;
     const ref = isBtw ? btwEffectiveModelId() : modelIdForSession(parent.sessionId, parent.deviceId);
     if (!ref) return null;
     return modelCatalogTarget(ref, parent.deviceId);
   });
-  // Portrait tablets can use the compact composer. Keep its touch controls
-  // while fitting the same two rings alongside them when the pane has room.
-  const providerInline = () => inlineCapsules() && (mobile || !collapseInline()) && capsuleRoom() >= 550;
-  const showUsageRing = () => inlineCapsules() && (!collapseInline() || providerInline()) && Boolean(props.showContextRing);
-  const provider = useProviderCapsule(boundProviderModel,
-    () => `${capsuleOwner()}:${providerInline()}`,
+  // Device eligibility lives in inlineCapsules; resizing must not unmount either ring.
+  const showUsageRing = () => inlineCapsules() && Boolean(props.showContextRing);
+  const provider = useProviderCapsule(boundProviderModel, capsuleOwner,
     () => capsuleVisible() && capsulePreference("providerUsageEnabled"));
   const paneContextUsage = computed(() => contextUsageFor(props.sessionId(), capsuleDevice(), isBtw));
   effect(() => {
@@ -8310,7 +8525,7 @@ function SessionComposer(props: SessionComposerProps) {
     else props.draft.set(next);
   };
   const insertTextAtSelection = (rawText: string) => {
-    if (isDisabled()) return;
+    if (question() || isDisabled()) return;
     const text = rawText.replace(/\r\n?/g, "\n");
     if (!text) return;
     const input = inputHandle();
@@ -8335,19 +8550,6 @@ function SessionComposer(props: SessionComposerProps) {
   const plusMenuItems = () => {
     const collapsed = collapseInline();
     const items = props.plusItems(collapsed, closePlus);
-    const selected = provider.usage();
-    if (selected && !providerInline()) items.push({
-      id: "jbots-provider-usage",
-      icon: "activity",
-      label: selected.row.name,
-      trailingHint: provider.label(),
-      accessibilityLabel: tr("jbots.capsules.providerValue", { name: selected.row.name, value: provider.label() }),
-      onSelect: () => {
-        closePlus();
-        props.onFocusPane?.();
-        provider.open(localPlusAnchor());
-      },
-    });
     if (!collapsed || !props.showContextRing || showUsageRing()) return items;
     const btw = props.pane === "btw";
     const usage = contextUsageFor(props.sessionId(), props.deviceId?.(), btw);
@@ -8421,9 +8623,12 @@ function SessionComposer(props: SessionComposerProps) {
   );
   const UsageMotion = () => {
     const render = useTokenConsumption({
-      provider: () => providerInline() ? provider.usage() : null,
+      room: cardWidth,
+      startWidth, endWidth,
+      compact: shortTypingViewport,
+      bottom: () => (isTouch() ? space.xs : space.sm) + (COMPOSER_GROUP_HEIGHT - 24) / 2,
       sessionKey: () => motionSessionKey(props.sessionId(), capsuleDevice()),
-      visible: () => capsuleVisible() && capsulePreference("usageMotionEnabled") && capsuleRoom() >= (mobile ? 550 : 600),
+      visible: () => capsuleVisible() && capsulePreference("usageMotionEnabled"),
     });
     return render();
   };
@@ -8467,10 +8672,10 @@ function SessionComposer(props: SessionComposerProps) {
         onLayoutWidth={w => {
           if (Math.abs(w - paneWidth()) > 1) paneWidth.set(w);
         }}
-        onFileDragEnter={props.onFileDrop ? () => localDrag.set(true) : undefined}
+        onFileDragEnter={!question() && props.onFileDrop ? () => localDrag.set(true) : undefined}
         onFileDragLeave={props.onFileDrop ? () => localDrag.set(false) : undefined}
         onFileDrop={
-          props.onFileDrop
+          !question() && props.onFileDrop
             ? event => {
                 localDrag.set(false);
                 props.onFocusPane?.();
@@ -8480,12 +8685,69 @@ function SessionComposer(props: SessionComposerProps) {
         }
         aboveCard={<>
           {props.aboveCard}
-          <If when={props.pane !== "btw" && Boolean(handoff?.())}>
+          <If when={!question() && props.pane !== "btw" && Boolean(handoff?.())}>
             <AcpHandoffPreview draft={handoff!} message={props.draft} busy={handoffBusy} />
           </If>
         </>}
         belowCard={props.belowCard}
       >
+        <If when={!question()} else={
+          <Each of={question() ? [question()!] : []} key={questionInstanceKey}>
+            {prompt => {
+              // Never register this editor with chat's paste, mention or slash-command paths.
+              const current = () => question()?.seenAt === prompt().seenAt;
+              const disabled = () => !current() || prompt().submitting || isDisabled();
+              const title = () => prompt().questions[prompt().page ?? 0];
+              let handle: ComposerInputHandle | undefined;
+              return (
+                <ChatComposer
+                  compact={shortTypingViewport()}
+                  editor={
+                    <View testID={props.inputAccessibilityLabel + "-draft"}
+                      accessibilityLabel={tr("jbots.question.notePlaceholder")}
+                      accessibilityState={{ disabled: disabled() }}
+                      accessibilityValue={{ text: prompt().note ?? "" }}
+                      style={{ flexDirection: "row", alignItems: "flex-start" }}>
+                      <PromptReferenceEditor
+                        inputLabel={props.inputAccessibilityLabel}
+                        draft={() => prompt().note ?? ""}
+                        placeholder={tr("jbots.question.notePlaceholder")}
+                        disabled={disabled()}
+                        fontSize={editorFontSize()} lineHeight={editorLineHeight()}
+                        minHeight={lineBoxHeight(editorLineHeight())} maxHeight={editorMaxHeight()}
+                        onMount={input => {
+                          if (input) {
+                            handle = input;
+                            inputHandle.set(input);
+                          } else if (handle && inputHandle() === handle) {
+                            inputHandle.set(undefined);
+                            localComposing.set(false);
+                          }
+                        }}
+                        onFocus={props.onFocusPane}
+                        onComposition={value => { if (current()) localComposing.set(value); }}
+                        onChange={text => { if (!disabled()) setQuestionNote(prompt(), text); }}
+                        onSubmit={() => { if (!disabled() && !localComposing()) advanceQuestion(prompt()); }}
+                      />
+                    </View>
+                  }
+                  startActions={
+                    <Text style={{ ...textStyle("caption"), flexShrink: 1, numberOfLines: 1 }}>
+                      {`${tr("jbots.question.note")} · ${title()?.header || title()?.question || tr("sessions.questionTitle")}`}
+                    </Text>
+                  }
+                  endActions={
+                    <If when={props.running()}>
+                      <IconButton icon="stop" variant="primary" accessibilityLabel={props.stopAccessibilityLabel}
+                        tooltip={tr("sessions.stopTurn")} onPress={props.onStop} />
+                    </If>
+                  }
+                />
+              );
+            }}
+          </Each>
+        }>
+        <View style={{ position: "relative", minWidth: 0 }} onLayout={event => cardWidth.set(event.bounds.size.width)}>
         <ChatComposer
           cardRef={props.cardRef}
           dragging={localDrag()}
@@ -8594,6 +8856,7 @@ function SessionComposer(props: SessionComposerProps) {
               else={
                 <View
                   testID="composer-left-capsule"
+                  onLayout={event => startWidth.set(event.bounds.size.width)}
                   style={{
                     minHeight: COMPOSER_GROUP_HEIGHT,
                     width: showAgentTrigger() ? undefined : COMPOSER_GROUP_HEIGHT,
@@ -8670,7 +8933,8 @@ function SessionComposer(props: SessionComposerProps) {
                 </View>
               }
             >
-              <View style={{ flexDirection: "row", alignItems: "center", minWidth: 0, gap: space.xs }}>
+              <View onLayout={event => startWidth.set(event.bounds.size.width)}
+                style={{ flexDirection: "row", alignItems: "center", minWidth: 0, gap: space.xs }}>
                 <If when={shortTypingViewport()}>
                   <TouchTargetButton
                     icon="chevron-down"
@@ -8715,6 +8979,7 @@ function SessionComposer(props: SessionComposerProps) {
           }
           endActions={
             <View
+              onLayout={event => endWidth.set(event.bounds.size.width)}
               style={{
                 flexDirection: "row",
                 alignItems: "center",
@@ -8725,10 +8990,9 @@ function SessionComposer(props: SessionComposerProps) {
               }}
             >
               <If when={showUsageRing()}>
-                <View style={{ position: "relative", width: 0, height: 24 }}><UsageMotion /></View>
                 <ContextRingTrigger />
               </If>
-              <If when={providerInline()}>{provider.trigger()}</If>
+              <If when={inlineCapsules()}>{provider.trigger()}</If>
               <If
                 when={isTouch()}
                 else={
@@ -8842,6 +9106,10 @@ function SessionComposer(props: SessionComposerProps) {
             </View>
           }
         />
+        {/* Keep the live subscription outside the toolbar branches and its clipped card. */}
+        <If when={showUsageRing()}><UsageMotion /></If>
+        </View>
+        </If>
       </ComposerDockLayout>
 
       <DropdownMenu
@@ -9130,6 +9398,9 @@ function AgentPickerTrigger(props: {
   const locked = props.locked ?? (() => false);
   const modeType = () => props.pane === "btw" ? agentTypeOf(sessionId(), props.deviceId?.())
     : composerAgentType(sessionId(), props.deviceId?.());
+  const team = TeamContext();
+  const teamMode = () => props.pane === 0 && (team?.draftSelected() ||
+    (sessionId() === team?.target()?.sessionId && Boolean(team?.lead())));
   const label = props.accessibilityLabel ?? "agent-picker";
   const openHere = () => agentPickerOpen() && (agentPickerTarget()?.pane ?? 0) === props.pane;
   return (
@@ -9183,7 +9454,7 @@ function AgentPickerTrigger(props: {
       activeStyle={tactileActiveStyle(0.96)}
       focusVisibleStyle={focusRingStyle(-1)}
     >
-      <Icon name={agentModeIcon(modeType())} size={COMPOSER_CONTROL_ICON_SIZE} color={openHere() ? palette().accent : palette().textMuted} />
+      <Icon name={teamMode() ? "users" : agentModeIcon(modeType())} size={COMPOSER_CONTROL_ICON_SIZE} color={teamMode() ? teamModeColor() : openHere() ? palette().accent : palette().textMuted} />
       <Text
         style={{
           flexShrink: 1,
@@ -9196,7 +9467,7 @@ function AgentPickerTrigger(props: {
           textOverflow: "ellipsis",
         }}
       >
-        {agentLabel(modeType())}
+        {teamMode() ? teamText("mode") : agentLabel(modeType())}
       </Text>
     </View>
   );
@@ -10739,7 +11010,14 @@ function AgentPickerSurface(props: { placement: Placement }) {
   const profiles = () => partitioned().profiles;
   const builtinAgents = () => partitioned().builtinAgents;
   const externalAgents = () => partitioned().external;
-  const pickerLocked = () => target()?.locked() ?? true;
+  const team = TeamContext();
+  const teamTarget = () => target()?.pane === 0 && target()?.sessionId() === team?.target()?.sessionId;
+  const teamLead = () => teamTarget() && Boolean(team?.lead());
+  const teamSelected = () => target()?.pane === 0 && Boolean(team?.draftSelected());
+  const teamCanPick = () => target()?.pane === 0 && !pickerLocked() && Boolean(team?.canSelect());
+  const teamChoice = () => teamLead() || teamCanPick() || (teamSelected() && Boolean(team?.canSelect()));
+  const rosterFromPicker = () => isCompact() || windowShellId() !== "nsh-desktop";
+  const pickerLocked = () => teamLead() || (target()?.pane === 0 && Boolean(team?.starting())) || (target()?.locked() ?? true);
   const settingsDeviceId = () => target()?.deviceId?.() || activeSessionDevice() || deviceContext();
   const catalogNotice = () => {
     const cat = targetCatalog();
@@ -10749,6 +11027,7 @@ function AgentPickerSurface(props: { placement: Placement }) {
   const actionNotice = () => (useAlternateCatalog() ? "" : agentNotice());
   const chooseForTarget = (modeId: string) => {
     const currentTarget = target();
+    if (currentTarget?.pane === 0) team?.clearDraft();
     if (!currentTarget || currentTarget.pane === "btw") {
       void chooseAgentMode(modeId);
       return;
@@ -10768,10 +11047,11 @@ function AgentPickerSurface(props: { placement: Placement }) {
   const hasOtherBuiltin = () => !isAssistantOnly() && builtinAgents().length > 0;
   const showExternalSubmenu = () => !isAssistantOnly();
   const hasSubmenus = () => hasOtherBuiltin() || showExternalSubmenu();
-  const hasContent = () => hasProfiles() || hasSubmenus();
+  const hasContent = () => hasProfiles() || hasSubmenus() || teamChoice();
   const hasNotices = () => catalogNotice().length > 0 || actionNotice().length > 0;
 
   const currentModeId = () => {
+    if (teamLead() || teamSelected()) return "";
     const currentTarget = target();
     return currentTarget
       ? agentTypeOf(currentTarget.sessionId(), currentTarget.deviceId?.())
@@ -10880,7 +11160,26 @@ function AgentPickerSurface(props: { placement: Placement }) {
                     )}
                   </Each>
                 </If>
-                <If when={hasProfiles() && hasSubmenus()}>
+                <If when={teamChoice()}>
+                  <View role="button" testID="jbots-team-mode" accessibilityLabel={teamText("mode")}
+                    accessibilityState={{ selected: teamLead() || teamSelected() }}
+                    disabled={teamLead() ? !rosterFromPicker() : !teamCanPick()}
+                    style={singleLinePopoverRowStyle(teamLead() || teamSelected())} hoverStyle={popoverRowHoverStyle()}
+                    focusVisibleStyle={focusRingStyle(-1)} onPress={() => {
+                      if (teamLead()) {
+                        if (!rosterFromPicker()) return;
+                        team?.rosterOpen.set(true);
+                      } else {
+                        if (!teamCanPick()) return;
+                        team?.selectDraft();
+                      }
+                      closePickers();
+                    }}>
+                    <ListRowContent leading={<Icon name="users" size={POPOVER_ICON_SIZE} color={teamModeColor()} />}
+                      title={teamText("mode")} trailing={<If when={teamLead() || teamSelected()}><PopoverCheck /></If>} />
+                  </View>
+                </If>
+                <If when={(hasProfiles() || teamChoice()) && hasSubmenus()}>
                   <View
                     style={{
                       height: 1,
@@ -12887,7 +13186,7 @@ async function sendSessionPermission(prompt: FleetPrompt, answer: PromptAnswer):
  * placement). The reason field and "Allow all" stay for this session's own
  * requests.
  */
-function PermissionCard(props: { requests: () => PermissionRequestView[] }) {
+function PermissionCard(props: { requests: () => PermissionRequestView[]; canBatch: () => boolean }) {
   const contentWidth = SessionColumnWidth();
   const motion = enterMotion("fadeInUp", MOTION_DURATION.slow);
   const items = props.requests;
@@ -12905,7 +13204,8 @@ function PermissionCard(props: { requests: () => PermissionRequestView[] }) {
             placement="composer"
             source={isAcpAgentType(request().agentId) ? agentLabel(request().agentId) : ""}
             device={sessionAttentionDevice(request().deviceId)}
-            send={sendSessionPermission}
+            send={(prompt, answer) => items().some(item => item.requestId === prompt.promptId && item.deviceId === prompt.deviceId)
+              ? sendSessionPermission(prompt, answer) : Promise.reject(new Error(tr("jbots.handoff.readOnly")))}
             testID={`session-prompt-${request().requestId}`}
             extraActions={
               <>
@@ -12919,7 +13219,7 @@ function PermissionCard(props: { requests: () => PermissionRequestView[] }) {
                     rejectingPermission.set(rejectingPermission() === request().requestId ? null : request().requestId);
                   }}
                 />
-                <If when={idx() === 0 && items().length > 1}>
+                <If when={idx() === 0 && items().length > 1 && props.canBatch()}>
                   <Button
                     label={tr("chat.permission.allowAll", { count: items().length })}
                     variant="ghost"
@@ -12927,7 +13227,11 @@ function PermissionCard(props: { requests: () => PermissionRequestView[] }) {
                     accessibilityLabel="allow-all-permissions"
                     loading={answeringPermission()?.reply === "batch-once"}
                     disabled={Boolean(answeringPermission())}
-                    onPress={() => void answerPermissionBatch(request().requestId, "once")}
+                    onPress={() => {
+                      if (props.canBatch() && items().some(item => item.deviceId === request().deviceId && item.requestId === request().requestId)) {
+                        void answerPermissionBatch(request().requestId, "once");
+                      }
+                    }}
                   />
                 </If>
               </>
@@ -13002,25 +13306,43 @@ function SessionReviewNotes(props: {
   );
 }
 
-function PermissionPrompts(props: { sessionId: () => string | null; deviceId?: () => string; padX: () => number }) {
-  const items = () => permissionsForSession(props.sessionId(), props.deviceId?.());
+function PermissionPrompts(props: { pane: 0 | 1; sessionId: () => string | null; deviceId?: () => string; padX: () => number }) {
+  const permissions = () => permissionsForSession(props.sessionId(), props.deviceId?.());
+  const items = () => permissions().filter(request => !isArchivedTurn(props.pane, request.acpTurnId));
   return (
     <If when={items().length > 0}>
       <View style={{ paddingHorizontal: props.padX(), paddingTop: space.sm }}>
-        <PermissionCard requests={items} />
+        <PermissionCard requests={items} canBatch={() => items().length === permissions().length} />
       </View>
     </If>
   );
 }
 
-function QuestionPrompts(props: { items: () => QuestionPrompt[]; device: () => AttentionDevice | null; padX: () => number }) {
+function questionInstanceKey(prompt: QuestionPrompt) {
+  return JSON.stringify([questionPromptKey(prompt), prompt.seenAt]);
+}
+
+function expandedQuestion(items: QuestionPrompt[]) {
+  return items.find(item => item.supportsNote && !item.collapsed);
+}
+
+function QuestionPrompts(props: { paneId: SessionPaneId; items: () => QuestionPrompt[]; device: () => AttentionDevice | null; padX: () => number }) {
   const contentWidth = SessionColumnWidth();
+  const expanded = computed(() => expandedQuestion(props.items()));
+  const expand = (prompt: QuestionPrompt) => {
+    batch(() => {
+      for (const item of props.items()) {
+        if (item.supportsNote) setQuestionCollapsed(item, item.seenAt !== prompt.seenAt);
+      }
+    });
+  };
   return (
     <If when={props.items().length > 0}>
       <View style={{ paddingHorizontal: props.padX(), paddingTop: space.chip }}>
         <View style={{ width: "100%", maxWidth: contentWidth(), alignSelf: "center", gap: space.sm }}>
-          <Each of={props.items()} key={prompt => JSON.stringify([questionPromptKey(prompt), prompt.seenAt])}>
-            {prompt => <SessionQuestionCard prompt={prompt} device={props.device} />}
+          <Each of={props.items()} key={questionInstanceKey}>
+            {prompt => <SessionQuestionCard prompt={prompt} device={props.device}
+              paneId={props.paneId} expanded={expanded} onExpand={() => expand(prompt())} />}
           </Each>
         </View>
       </View>
@@ -13028,7 +13350,14 @@ function QuestionPrompts(props: { items: () => QuestionPrompt[]; device: () => A
   );
 }
 
-function SessionQuestionCard(props: { prompt: () => QuestionPrompt; device: () => AttentionDevice | null }) {
+function SessionQuestionCard(props: {
+  paneId: SessionPaneId;
+  prompt: () => QuestionPrompt;
+  device: () => AttentionDevice | null;
+  expanded: () => QuestionPrompt | undefined;
+  onExpand: () => void;
+}) {
+  const typingTarget = SessionTypingTarget();
   const prompt = props.prompt;
   const nowMs = signal(Date.now());
   let expiredTriggered = false;
@@ -13061,10 +13390,24 @@ function SessionQuestionCard(props: { prompt: () => QuestionPrompt; device: () =
   };
 
   return (
+    <If when={!prompt().supportsNote || props.expanded()?.seenAt === prompt().seenAt} else={
+      <Button label={tr("jbots.question.expand")} leadingIcon="chevron-up" size="sm" variant="secondary"
+        testID={`question-expand-${prompt().toolId}`} disabled={props.expanded()?.submitting} onPress={props.onExpand} />
+    }>
     <AskUser id={prompt().toolId} questions={prompt().questions} draft={prompt().draft}
+      page={prompt().supportsNote ? prompt().page ?? 0 : undefined}
+      onPageChange={prompt().supportsNote ? page => setQuestionPage(prompt(), page) : undefined}
+      onAdvance={prompt().supportsNote ? () => advanceQuestion(prompt()) : undefined}
       busy={prompt().submitting} submitting={prompt().submitting}
       error={prompt().error ? localizeHostError(prompt().error) : undefined}
-      onChange={update => updateQuestionDraft(prompt(), update)}
+      onChange={update => {
+        updateQuestionDraft(prompt(), update);
+        const item = props.expanded();
+        if (item && item.seenAt === prompt().seenAt && focusedSessionPaneId() === props.paneId
+          && !compactLayout() && !item.draft[item.page ?? 0]?.custom) {
+          typingTarget?.()?.focus();
+        }
+      }}
       onSubmit={() => void submitQuestion(prompt())}
       leading={
         <If when={props.device()}>
@@ -13072,7 +13415,13 @@ function SessionQuestionCard(props: { prompt: () => QuestionPrompt; device: () =
             onPress={compactLayout() ? undefined : device().onPress} />}
         </If>
       }
-      trailing={
+      trailing={<>
+        <If when={prompt().supportsNote}>
+          <IconButton icon="chevron-down" size="xs" disabled={prompt().submitting}
+            testID={`question-collapse-${prompt().toolId}`}
+            accessibilityLabel={tr("jbots.question.collapse")} tooltip={tr("jbots.question.collapse")}
+            onPress={() => setQuestionCollapsed(prompt(), true)} />
+        </If>
         <If when={remaining() !== null} else={
           <If when={prompt().unboundedWait && !prompt().interactionStarted}>
             <Text style={{ ...textStyle("caption"), flexShrink: 1, numberOfLines: 1 }}>
@@ -13089,8 +13438,9 @@ function SessionQuestionCard(props: { prompt: () => QuestionPrompt; device: () =
               backgroundColor: urgent() ? palette().warningSoft : undefined }}
             onPress={() => pauseQuestionCountdown(prompt())} />
         </If>
-      }
+      </>}
     />
+    </If>
   );
 }
 
@@ -13392,38 +13742,48 @@ function SessionQueuedPanel(props: { model: SessionPaneModel; runtime: SessionPa
 
 /**
  * Global search publishes the turn a message hit belongs to; once that session
- * is open in any mounted pane and the turn is rendered, scroll it into view.
+ * and the primary list is mounted, load earlier pages as needed and reveal it.
  */
 function followSearchRevealRequests(): void {
-  let revealTimer: ReturnType<typeof setTimeout> | null = null;
-  cleanup(() => {
-    if (revealTimer) {
-      clearTimeout(revealTimer);
-      revealTimer = null;
-    }
-  });
   effect(() => {
     const request = searchRevealTurn();
-    if (!request) return;
-    let targetRuntime: SessionPaneRuntime | undefined;
-    for (const rt of paneRuntimes.values()) {
-      if (
-        rt.model.ownSessionId() === request.sessionId &&
-        rt.model.turns().some(turn => turnKeyOf(turn) === request.turnId)
-      ) {
-        targetRuntime = rt;
-        break;
-      }
-    }
-    if (!targetRuntime) return;
-    const runtime = targetRuntime;
-    if (revealTimer) clearTimeout(revealTimer);
-    revealTimer = setTimeout(() => {
-      revealTimer = null;
-      if (runtime.revealTurnId(request.turnId)) {
+    // Global search opens its result in the primary pane. Do not pick a split
+    // pane that happens to have the same session ID on a different device.
+    const runtime = paneRuntimes.get("primary");
+    if (!request || !runtime) return;
+    const { model } = runtime;
+    const key = model.ownSessionKey();
+    if (!key || model.ownSessionId() !== request.sessionId || model.turnsLoading() || !runtime.listRef()) return;
+    let active = true;
+    const current = () => active && searchRevealTurn() === request && model.ownSessionKey() === key;
+    const timer = setTimeout(() => {
+      const reveal = async () => {
+        while (current()) {
+          if (runtime.revealTurnId(request.turnId)) {
+            searchRevealTurn.set(null);
+            return;
+          }
+          if (!model.canLoadEarlierNow({ force: true })) break;
+          const first = model.turns()[0]?.turnId;
+          runtime.scroll.detachForEarlierHistory();
+          await model.loadEarlier({ force: true });
+          if (model.turns()[0]?.turnId === first) break;
+        }
+        if (current()) {
+          searchRevealTurn.set(null);
+          pushToast(tr("jbots.handoff.searchUnavailable"), "warning");
+        }
+      };
+      void reveal().catch(error => {
+        if (!current()) return;
         searchRevealTurn.set(null);
-      }
+        model.setTurnError(localizeHostError(errorMessageOf(error)));
+      });
     }, 0);
+    cleanup(() => {
+      active = false;
+      clearTimeout(timer);
+    });
   });
 }
 
@@ -13511,6 +13871,7 @@ interface SessionPaneModel {
   workspaceLabel: () => string;
   deviceLabel: () => AttentionDevice | null;
   sessionSummary: () => SessionSummary | null;
+  teamMemberId?: () => string | undefined;
   title: () => string;
   subtitle?: () => string;
   leadingIcon?: IconName;
@@ -13786,7 +14147,11 @@ function createRegularTranscriptProjection(slot: RegularSessionSlot): PaneTransc
   };
 }
 
-function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneModel {
+function createRegularSessionPaneModel(slot: RegularSessionSlot, retireTeamDraft?: (key: string | null) => void): SessionPaneModel {
+  const roster = TeamContext();
+  const team = slot.paneIndex === 0 ? roster : null;
+  const member = () => roster?.memberFor(slot.sessionId(), slot.deviceId(), slot.workspaceId());
+  const blankComposer = () => !slot.sessionId() && Boolean(team?.canSelect() || team?.draftSelected() || team?.starting());
   const deviceLabel = computed(() => sessionAttentionDevice(slot.deviceId()));
   const workspaceLabel = () =>
     sessionWorkspaceNameFor(slot.sessionId(), slot.deviceId(), slot.workspace(), slot.workspaceFallbackName());
@@ -13794,6 +14159,8 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
   const importedSource = computed(() => sessionImportedSourceFor(slot.sessionId(), slot.deviceId(), slot.sessionSummary()));
 
   const title = () => {
+    const label = member();
+    if (label) return label.name;
     const summary = slot.sessionSummary();
     if (summary) return sessionTitle(summary);
     const id = slot.sessionId();
@@ -13811,7 +14178,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
   const offline = () => deviceOfflineInfo(slot.deviceId()) !== null;
   const followed = () => slot.externalHistory.history()?.kind === "source";
   const creating = () => Boolean(slot.sessionKey() && slot.externalHistory.creating() === slot.sessionKey());
-  const composerDisabled = () => !slot.sessionId() || offline() || creating();
+  const composerDisabled = () => (!slot.sessionId() && !blankComposer()) || offline() || creating();
 
   const promptSuggestion = computed<string>(() => {
     const sid = slot.sessionId();
@@ -13950,10 +14317,11 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     workspaceLabel,
     deviceLabel,
     sessionSummary: slot.sessionSummary,
+    teamMemberId: () => member()?.id,
     title,
     origin,
     importedSource,
-    hasSession: () => Boolean(slot.sessionId()),
+    hasSession: () => Boolean(slot.sessionId()) || blankComposer(),
     allowPhoneHeader: slot.allowPhoneHeader,
     enableMiniAppClaim: slot.enableMiniAppClaim,
     stageKey: () => slot.sessionKey() || (slot.paneIndex === 0 ? "welcome" : "empty"),
@@ -14029,7 +14397,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     canSend: () => {
       const history = slot.externalHistory.history();
       if (history?.kind === "source" && (!history.viewedTurnId || creating())) return false;
-      return Boolean(slot.sessionId()) &&
+      return !team?.starting() && (Boolean(slot.sessionId()) || blankComposer()) &&
         (slot.draft().trim().length > 0 ||
           slot.images().length > 0 ||
           slot.files().length > 0 ||
@@ -14037,7 +14405,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     },
     composerDisabled,
     composerPlaceholder: projection => {
-      if (!slot.sessionId() || offline()) {
+      if ((!slot.sessionId() && !blankComposer()) || offline()) {
         return offlineNoticeTextFor(slot.deviceId()) || tr("sessions.noSessionSelected");
       }
       if (followed()) return tr("sessions.externalHistoryComposer");
@@ -14066,12 +14434,58 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
       const hasPayload = Boolean(
         text.trim() || slot.images().length || slot.files().length || slot.references().length,
       );
-      if (hasPayload && !slot.runningTurnId()) runtime?.jumpToEnd(false);
-      const outcome = await slot.sendTurn(text, policy, {
-        ...(externalCommand ? { externalCommand } : {}),
-        useAcpHandoff: true,
-      });
-      if (outcome === "steered" && hasPayload) runtime?.jumpToEnd(false);
+      if (team?.starting()) return;
+      const submit = async () => {
+        const key = slot.sessionKey();
+        if (hasPayload && !slot.runningTurnId()) runtime?.jumpToEnd(false);
+        const outcome = await slot.sendTurn(text, policy, {
+          ...(externalCommand ? { externalCommand } : {}),
+          useAcpHandoff: true,
+        });
+        if (outcome) retireTeamDraft?.(key);
+        if (outcome === "steered" && hasPayload) runtime?.jumpToEnd(false);
+      };
+      const activate = team?.draftSelected() === true;
+      if (!team || (!activate && !blankComposer())) return submit();
+      if (!hasPayload || composerDisabled()) return;
+      const source = slot.draftStore.capture();
+      const submitted = source.read();
+      let draft = source;
+      team.starting.set(true);
+      try {
+        if (!slot.sessionId()) {
+          const id = await createSessionInWorkspace(tr("nav.newSession"), activate ? DEFAULT_AGENT_TYPE : undefined);
+          const scope = team.target();
+          if (!id || scope?.sessionId !== id || source.connection !== backendConnection()) return;
+          const latest = source.read();
+          draft = slot.draftStore.capture();
+          transferComposerDraft(source, draft, latest);
+          if (activate) team.bindDraft(scope);
+          if (latest !== submitted || draft.read() !== submitted) return;
+        }
+        if (activate) {
+          const scope = team.target();
+          if (!scope) return;
+          if (!agentIdsMatch(agentTypeOf(scope.sessionId, scope.deviceId), DEFAULT_AGENT_TYPE)) {
+            await chooseAgentMode(DEFAULT_AGENT_TYPE, { ...scope, workspacePath: slot.workspaceRoot(), locked: agentLocked() });
+            if (team.target() !== scope) return;
+            if (!agentIdsMatch(agentTypeOf(scope.sessionId, scope.deviceId), DEFAULT_AGENT_TYPE)) {
+              slot.turnError.set(teamText("failed"));
+              return;
+            }
+          }
+          if (draft.connection !== backendConnection() || draft.read() !== submitted ||
+            submitted.text !== (externalCommand?.invocation ?? text)) return;
+          if (!await team.mutate({ type: "activate", sessionId: scope.sessionId }) || team.target() !== scope) return;
+          team.finishActivation();
+          retireTeamDraft?.(slot.sessionKey());
+          // An edit made while activation was in flight stays in the composer.
+          if (draft.read() !== submitted) return;
+        }
+        await submit();
+      } finally {
+        team.starting.set(false);
+      }
     },
     stopTurn: slot.stopTurn,
     stageQueuedEdit: (entry, runtime) => {
@@ -14225,7 +14639,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
           onSelect: () => swapSplitPanes(),
         });
       }
-      items.push(
+      if (!member()) items.push(
         {
           id: `${slot.id}-thread-rename`,
           icon: "edit",
@@ -14236,6 +14650,8 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
             runtime.renaming.set(true);
           },
         },
+      );
+      items.push(
         {
           id: `${slot.id}-thread-archive`,
           icon: target.archived ? "undo" : "layers",
@@ -15236,6 +15652,7 @@ function SessionPaneHeader(props: {
     return id ? { sessionId: id, deviceId: model.deviceId() } : null;
   };
 
+  const roster = TeamContext();
   const toggleSplit = () => {
     if (splitPaneOpen()) closeSplitPane(1);
     else openSplitPane();
@@ -15311,7 +15728,12 @@ function SessionPaneHeader(props: {
           else={
             <SessionHeaderBar
               testID={model.ids.headerTestID}
-              workbenchTabs={isPrimarySlot && !anyRightSplitOpen()}
+              workbenchTabs={isPrimarySlot && !anyRightSplitOpen() && !model.teamMemberId?.()}
+              teamMemberId={model.teamMemberId?.()}
+              onReturnToLead={!isPrimarySlot && roster?.lead() ? () => {
+                focusPane(0);
+                paneRuntimeFor("primary")?.focusInput();
+              } : undefined}
               paneToRight={props.paneToRight}
               leadingNavigation={isPrimarySlot}
               titleTestID={model.ids.titleTestID}
@@ -15808,6 +16230,11 @@ function SessionPaneComposer(props: {
   const { model, runtime, compact } = props;
   runtime.slash.mount();
   model.mountEffects(runtime);
+  const mission = runtime.slash.mission;
+  const ordinaryGoal = () => <GoalStrip prefix={model.ids.goalPrefix} embedded target={() => {
+    const id = model.ownSessionId();
+    return id ? { sessionId: id, deviceId: model.deviceId(), workspaceId: model.workspaceId() } : null;
+  }} />;
 
   const relevantMiniAppClaim = () => {
     if (!model.enableMiniAppClaim) return null;
@@ -15926,6 +16353,7 @@ function SessionPaneComposer(props: {
 
   return (
     <SessionComposer
+      question={() => expandedQuestion(questionsForSession(model.ownSessionId(), model.deviceId()))}
       pane={model.composerPane}
       paneId={model.id}
       slash={runtime.slash}
@@ -15951,7 +16379,7 @@ function SessionPaneComposer(props: {
       onRemoveImage={model.removeImage}
       onRemoveFile={model.removeFile}
       onSubmit={() => {
-        if (followed()) {
+        if (followed() && externalSlashInvocation(model.draft())?.name !== "handoff") {
           void model.sendMessage(model.draft(), undefined, undefined, runtime);
         } else {
           void runtime.slash.submit();
@@ -16014,14 +16442,7 @@ function SessionPaneComposer(props: {
         model.supportsGoal || model.supportsQueue ? (
           <>
             <If when={model.supportsGoal}>
-              <GoalStrip
-                prefix={model.ids.goalPrefix}
-                embedded
-                target={() => {
-                  const id = model.ownSessionId();
-                  return id ? { sessionId: id, deviceId: model.deviceId(), workspaceId: model.workspaceId() } : null;
-                }}
-              />
+              {mission ? <MissionSlot controller={mission} ordinaryGoal={ordinaryGoal} prefix={model.ids.goalPrefix} /> : ordinaryGoal()}
             </If>
             <If when={model.supportsQueue}>
               <SessionQueuedPanel model={model} runtime={runtime} />
@@ -16177,7 +16598,7 @@ function SessionPane(props: {
   const compact = Boolean(props.compact);
 
   let inputRef: ComposerInputHandle | undefined;
-  let listRef: ListRef | undefined;
+  const listRef = signal<ListRef | undefined>(undefined);
   let pendingTransferKey: string | null = null;
 
   const cardAnchor = signal<ViewRef | null>(null);
@@ -16215,7 +16636,7 @@ function SessionPane(props: {
   const search = createPaneTranscriptSearch({
     blocks: projection.blocks,
     scroll,
-    getListRef: () => listRef,
+    getListRef: listRef,
     focusComposer: () => inputRef?.focus(),
     canOpen: model.canSearch,
   });
@@ -16248,8 +16669,8 @@ function SessionPane(props: {
     hoveredTurnKey,
     activeRailKey,
     scroll,
-    listRef: () => listRef,
-    setListRef: ref => { listRef = ref; },
+    listRef,
+    setListRef: ref => listRef.set(ref),
     search,
     slash: null as unknown as ComposerSlash,
     travel: null as unknown as PaneTravel,
@@ -16258,9 +16679,12 @@ function SessionPane(props: {
     jumpToTurn: () => {},
     revealTurnId: turnId => {
       const index = projection.blocks().firstIndexByTurnId.get(turnId);
-      if (index === undefined) return false;
+      const list = listRef();
+      if (index === undefined || !list) return false;
+      const row = projection.blocks().rows[index];
+      if (row?.kind === "user") userMessageExpandedSignal(row.partKey).set(true);
       scroll.detachForNavigation(200);
-      listRef?.scrollToIndex({ index, viewPosition: 0, animated: false });
+      list.scrollToIndex({ index, viewPosition: 0, animated: false });
       return true;
     },
     transferSnapshot: () => ({
@@ -16303,6 +16727,7 @@ function SessionPane(props: {
     deviceId: model.deviceId,
     workspaceId: model.workspaceId,
     workspace: model.workspace,
+    workspaceRoot: model.workspaceRoot,
     draft: model.draft,
     images: model.images,
     files: model.files,
@@ -16310,6 +16735,8 @@ function SessionPane(props: {
     running: model.runningTurnId,
     pending: model.pendingTurnState,
     handoff: model.handoff ? () => model.handoff!() : undefined,
+    followed: () => model.externalHistory?.history()?.kind === "source",
+    allowBlankSend: () => model.id === "primary" && model.hasSession(),
     anchor: cardAnchor,
     getInputRef: () => inputRef,
     focus: () => inputRef?.focus(),
@@ -16331,7 +16758,7 @@ function SessionPane(props: {
     search.dispose();
     scroll.dispose();
     hoveredTurnKey.set("");
-    listRef = undefined;
+    listRef.set(undefined);
     inputRef = undefined;
   });
 
@@ -16380,7 +16807,10 @@ function SessionPane(props: {
             compact={compact}
           />
         }
-        banners={model.buildBanners(runtime, compact)}
+        banners={<>
+          <If when={props.isPrimarySlot}><TeamReturn navigate={selectSession} /></If>
+          {model.buildBanners(runtime, compact)}
+        </>}
         transcript={props.isPrimarySlot ? (
           <PrimaryTranscript split={props.paneToRight} inset={props.controlInsets} onContentInsets={transcriptInsets.set}>
             {transcript()}
@@ -16392,8 +16822,9 @@ function SessionPane(props: {
               <If when={!model.isBtw}>
                 <SessionOfflineNotice deviceId={model.deviceId} accessibilityLabel={model.ids.offlineNoticeLabel} />
               </If>
-              <PermissionPrompts sessionId={model.ownSessionId} deviceId={model.deviceId} padX={padX} />
+              <PermissionPrompts pane={model.paneIndex} sessionId={model.ownSessionId} deviceId={model.deviceId} padX={padX} />
               <QuestionPrompts
+                paneId={model.id}
                 items={() => questionsForSession(model.ownSessionId(), model.deviceId())}
                 device={model.deviceLabel}
                 padX={padX}
@@ -16428,13 +16859,47 @@ function SessionPane(props: {
 type SessionsSceneProps = { overlayInset?: () => { side: "left" | "right"; width: number } | null; auxPaneHosted?: boolean };
 
 export function SessionsScene(props: SessionsSceneProps = {}) {
+  // A historical zero-message session is not a newly created composer.
+  const fresh = signal<{ key: string; connection: ReturnType<typeof backendConnection> } | null>(null);
+  const freshKey = () => fresh()?.connection === backendConnection() ? fresh()?.key : undefined;
+  const retireTeamDraft = (key: string | null) => { if (freshKey() === key) fresh.set(null); };
+  const workspace = computed(() => {
+    const key = activeWorkspaceKey();
+    return activeScene() === "sessions" && windowShellId() === "nsh-desktop" && key &&
+      (!fleetActive() || key.deviceId === entryDeviceId()) ? key : null;
+  });
+  const target = computed<TeamTarget | null>(() => {
+    const owner = workspace();
+    const sessionId = activeSessionId();
+    return owner && sessionId && owner.deviceId === activeSessionDevice() ? { ...owner, sessionId } : null;
+  });
+  const draftTarget = computed<TeamDraftTarget | null>(() => {
+    const owner = workspace();
+    const sessionId = activeSessionId();
+    if (!owner || agentPickerHidden() || (!sessionId && !isInitialHydrationReady())) return null;
+    if (sessionId && (!target() || !freshKey() || freshKey() !== activeSessionKey() ||
+      activeSession()?.messageCount !== 0 || sessionTurns().length > 0 || pendingTurnState() || runningTurnId())) return null;
+    return { ...owner, sessionId };
+  });
+  const team = hasProductPolicy() ? createTeamController(workspace, target, draftTarget) : null;
+  if (team) cleanup(onSessionCreated(({ sessionId, deviceId }) => {
+    fresh.set({ key: sessionKey(sessionId, deviceId), connection: backendConnection() });
+  }));
   return <UiTheme.Provider value={componentAppearance()}>
-    <SessionWorkspace overlayInset={props.overlayInset} auxPaneHosted={props.auxPaneHosted} />
+    <TeamContext.Provider value={team}>
+      <SessionWorkspace overlayInset={props.overlayInset} auxPaneHosted={props.auxPaneHosted} retireTeamDraft={retireTeamDraft} />
+      <If when={team?.rosterOpen()}>
+        <TeamRosterDialog navigate={(id, device, workspace) => {
+          if (compactLayout()) selectSession(id, device, workspace);
+          else selectSecondarySession(id, device, workspace);
+        }} />
+      </If>
+    </TeamContext.Provider>
   </UiTheme.Provider>;
 }
 
-function SessionWorkspace(props: SessionsSceneProps) {
-  const primaryPane = createRegularSessionPaneModel(PRIMARY_SLOT);
+function SessionWorkspace(props: SessionsSceneProps & { retireTeamDraft: (key: string | null) => void }) {
+  const primaryPane = createRegularSessionPaneModel(PRIMARY_SLOT, props.retireTeamDraft);
   const secondaryPane = createRegularSessionPaneModel(SECONDARY_SLOT);
   const btwDesktopPane = createBtwSessionPaneModel(false);
   const btwCompactPane = createBtwSessionPaneModel(true);

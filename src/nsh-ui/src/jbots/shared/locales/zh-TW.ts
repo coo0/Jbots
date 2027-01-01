@@ -1,12 +1,39 @@
+import { teamMessages } from "../team/messages";
+import { missionMessages } from "../mission/messages";
 import { editorMessages } from "../../desktop/usage/editor.zh-TW";
 import { capsuleMessages } from "../../desktop/usage/capsule.zh-TW";
 import { subscriptionMessages } from "../usage/subscriptions.zh-TW";
 import type { jbotsMessages as english } from "./en-US";
 
 export const jbotsMessages: Record<keyof typeof english, string> = {
+  ...teamMessages["zh-TW"],
+  ...missionMessages["zh-TW"],
   ...editorMessages,
   ...capsuleMessages,
   ...subscriptionMessages,
+  "jbots.question.collapse": "收起問題",
+  "jbots.question.expand": "展開待回答問題",
+  "jbots.question.notePlaceholder": "補充本次回答（可選）",
+  "jbots.question.note": "補充說明",
+  "jbots.question.closed": "此問題已結束，請查看對話記錄。",
+  "jbots.question.required": "請先回答本題。",
+  "jbots.question.unsupported": "此裝置不支援補充說明，請更新後再提交。",
+  "chat.slash.handoff": "整理目前對話，在同一對話中以新上下文繼續",
+  "jbots.handoff.focusHint": "[交接重點]",
+  "jbots.handoff.unsupported": "目前會話或其所在裝置不支援 /handoff。",
+  "jbots.handoff.unavailable": "暫時無法交接。請等候會話閒置後重試。",
+  "jbots.handoff.activeGoal": "請先暫停目前目標再交接，進度和預算會保留。",
+  "jbots.handoff.pendingDecision": "請先處理待審批請求或回答問題，再交接。",
+  "jbots.handoff.activeWork": "請等待目前工具或前景任務結束後再交接。",
+  "jbots.handoff.attachments": "請移除附件和引用後再執行 /handoff。",
+  "jbots.handoff.started": "已開始交接",
+  "jbots.handoff.completed": "已完成交接",
+  "jbots.handoff.showSummary": "查看交接摘要",
+  "jbots.handoff.hideSummary": "收合交接摘要",
+  "jbots.handoff.summaryUnavailable": "無法載入交接摘要。",
+  "jbots.handoff.quoteSource": "來源：會話 {{session}} · 輪次 {{turn}}",
+  "jbots.handoff.readOnly": "交接前的輪次僅供查閱。",
+  "jbots.handoff.searchUnavailable": "無法在目前對話中定位該訊息。",
   "jbots.usage.unsupported": "目前電腦不支援訂閱查詢。",
   "jbots.usage.unavailable": "無法讀取訂閱，請檢查連線與檢視權限。",
   "devices.phoneKind": "手機",

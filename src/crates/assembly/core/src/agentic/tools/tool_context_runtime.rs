@@ -471,6 +471,10 @@ pub(crate) async fn deferred_tool_loading_enabled() -> bool {
 
 fn build_tool_context_custom_data(context: &ToolExecutionContext) -> HashMap<String, Value> {
     let mut extension_custom_data = HashMap::new();
+    let mission_scope = crate::agentic::mission_mode::tools::SCOPE_CONTEXT;
+    if let Some(scope) = context.context_vars.get(mission_scope) {
+        extension_custom_data.insert(mission_scope.into(), Value::String(scope.clone()));
+    }
     if let Some(enabled) = context.context_vars.get("enable_deferred_tool_loading") {
         extension_custom_data.insert(
             "enable_deferred_tool_loading".into(),

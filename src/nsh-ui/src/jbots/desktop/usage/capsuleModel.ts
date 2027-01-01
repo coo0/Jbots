@@ -31,7 +31,7 @@ export function liveRequest(payload: Record<string, unknown>, after: number) {
   const details = payload.tokenDetails as { openbitfunModelRequest?: Record<string, unknown> } | undefined;
   const attempt = details?.openbitfunModelRequest;
   const tokens = payload.totalTokens;
-  if (payload.isSubagent !== false || attempt?.version !== 1 || attempt.outcome !== "completed" || attempt.usageKnown !== true ||
+  if (attempt?.version !== 1 || attempt.outcome !== "completed" || attempt.usageKnown !== true ||
     typeof attempt.attemptId !== "string" || !attempt.attemptId.trim() || typeof attempt.startedAt !== "string" ||
     typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) return null;
   const startedAt = Date.parse(attempt.startedAt);

@@ -759,8 +759,9 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
                 resolved.logical_path
             )));
         }
+        let mission_read = context.custom_data.contains_key(crate::agentic::mission_mode::tools::SCOPE_CONTEXT);
         let revision_before_read =
-            if reads_document_representation || tail || !review_read_receipts_enabled(context) {
+            if reads_document_representation || tail || !(mission_read || review_read_receipts_enabled(context)) {
                 None
             } else {
                 file_revision(context, &resolved).await
@@ -847,6 +848,9 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
         if let Some(revision_before) = revision_before_read {
             if let Some(revision_after) = file_revision(context, &resolved).await {
                 if revision_before == revision_after {
+                    if mission_read && !read_file_result.content_truncated && !read_file_result.hit_total_char_limit {
+                        crate::agentic::mission_mode::record_read(context, resolved.logical_path.clone(), revision_after.content_sha256, read_file_result.start_line == 1 && read_file_result.end_line == read_file_result.total_lines);
+                    }
                     record_review_read_receipt(
                         context,
                         &resolved,

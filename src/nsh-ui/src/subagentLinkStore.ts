@@ -265,6 +265,25 @@ export function ensureSessionLineageLoaded(
     });
 }
 
+/** Resolve usage-animation ownership from known lineage, including settled children. */
+export function isLinkedSubagentDescendant(childKey: string, ancestorKey: string): boolean {
+  const device = deviceIdOfKey(childKey);
+  if (childKey === ancestorKey || device !== deviceIdOfKey(ancestorKey)) return false;
+  const links = linksByParentTool();
+  const entries = lineageByParentKey()[ancestorKey]?.bySessionId;
+  const visited = new Set<string>();
+  for (let key = childKey; !visited.has(key);) {
+    visited.add(key);
+    const id = sessionIdOfKey(key);
+    const live = links[parentToolByChild.get(key) ?? ""];
+    const parentId = live?.childSessionId === id ? live.parentSessionId : entries?.[id]?.parentSessionId;
+    if (!parentId) return false;
+    key = sessionKey(parentId, device);
+    if (key === ancestorKey) return true;
+  }
+  return false;
+}
+
 /** Include active descendants even after their parent turn has finished. */
 export function runningSubagents(target: { sessionId: string; deviceId: string } | null) {
   if (!target) return [];

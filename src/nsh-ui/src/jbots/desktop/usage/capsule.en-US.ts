@@ -1,7 +1,7 @@
 export const capsuleMessages = {
   "jbots.capsules.title": "Composer usage",
   "jbots.capsules.inlineUsageEnabled": "Inline usage indicators",
-  "jbots.capsules.usageMotionEnabled": "Token and balance usage animation",
+  "jbots.capsules.usageMotionEnabled": "Token usage animation",
   "jbots.capsules.providerUsageEnabled": "Provider quota or balance",
   "jbots.capsules.saveFailed": "Couldn't save the preference. The change applies to this run only.",
   "jbots.capsules.initialContext": "Estimated 100% remaining for a new session. Actual usage appears after the first request.",

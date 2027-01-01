@@ -38,6 +38,7 @@ import {
   type ToolCallView,
 } from "../format";
 import { tr, type MessageKey } from "../i18n";
+import { teamToolKind, teamToolSummary, teamToolTitle, type TeamMemberName } from "../jbots/shared/team/toolSummary";
 import { addReviewNote, editingReviewNote, patchLineNumber, removeReviewNote, reviewNotesFor, updateReviewNote, type ReviewNote } from "../reviewStore";
 import { openSessionFileLink } from "../fileOpenAction";
 import { activeSessionDevice, activeSessionId, activeSessionKey, activeWorkspace, deviceContext, selectSession, sessionKey } from "../state";
@@ -361,7 +362,9 @@ function writeContentOf(call: ToolCallView): string {
 }
 
 /** The one-line target beside the verb: a file, a command, a pattern, a query. */
-export function toolTargetOf(call: ToolCallView, kind: ToolKind = toolKindOf(call)): string {
+export function toolTargetOf(call: ToolCallView, kind: ToolKind = toolKindOf(call), memberName?: TeamMemberName): string {
+  const team = teamToolKind(call.name);
+  if (team) return teamToolSummary(call, team, memberName).target;
   const input = inputRecord(call);
   switch (kind) {
     case "exec":
@@ -420,6 +423,8 @@ export function toolTargetOf(call: ToolCallView, kind: ToolKind = toolKindOf(cal
 
 /** The localized title: a verb for a known tool, `server · tool` for MCP, the name otherwise. */
 export function toolTitleOf(call: ToolCallView, state: ToolRunState, kind: ToolKind = toolKindOf(call)): string {
+  const team = teamToolKind(call.name);
+  if (team) return teamToolTitle(team);
   if (kind === "mcp") {
     const parsed = parseMcpToolName(call.name);
     return parsed ? `${parsed.server} · ${parsed.tool}` : call.name;
@@ -1756,8 +1761,10 @@ export function ToolCard(props: {
   sessionId?: string | null;
   workspaceId?: string | null;
   deviceId?: string | null;
+  teamMemberName?: TeamMemberName;
 }) {
   const kind = computed(() => toolKindOf(props.call));
+  const team = computed(() => teamToolKind(props.call.name));
   const state = computed<ToolRunState>(() => props.status ?? persistedToolState(props.call));
   const expandable = computed(() => hasBody(props.call, kind()));
   const expanded = computed(() => isCardExpanded(props.cardId));
@@ -1809,6 +1816,7 @@ export function ToolCard(props: {
   const muted = computed(() => state() === "cancelled" && !rejected());
   const waiting = computed(() => ["queued", "waiting"].includes(props.call.status?.toLowerCase() ?? ""));
   const statusText = computed(() => {
+    if (team() && state() === "failed") return tr("state.failed");
     if (kind() === "computer" || kind() === "image") {
       if (kind() === "computer" && computerStopped(props.call)) return tr("state.stopped");
       if (state() === "failed") return tr("state.failed");
@@ -1835,7 +1843,7 @@ export function ToolCard(props: {
   const titleLabel = computed(() => toolTitleOf(props.call, state(), kind()));
   const targetLabel = computed(() => {
     if (kind() === "webfetch" && expanded() && expandable() && firstStringOf(inputRecord(props.call), ["url"])) return "";
-    return toolTargetOf(props.call, kind());
+    return toolTargetOf(props.call, kind(), props.teamMemberName);
   });
 
   return <ToolCardFrame
@@ -1964,9 +1972,15 @@ export function ToolCard(props: {
       </If>
     </>}
     body={() => <>
-      <ToolBody subagentHeaderAction={subagentHeaderAction()} call={detailedToolCall(props.call)} cardId={props.cardId} kind={kind()}
-        owner={{ sessionId: props.sessionId, workspaceId: props.workspaceId, deviceId: props.deviceId }}
-        reviewTarget={props.reviewTarget} openFile={openFile} />
+      <If when={team()} else={
+        <ToolBody subagentHeaderAction={subagentHeaderAction()} call={detailedToolCall(props.call)} cardId={props.cardId} kind={kind()}
+          owner={{ sessionId: props.sessionId, workspaceId: props.workspaceId, deviceId: props.deviceId }}
+          reviewTarget={props.reviewTarget} openFile={openFile} />
+      }>
+        {teamKind => <Text testID="jbots-team-tool-details" style={{ color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.5) }}>
+          {teamToolSummary(detailedToolCall(props.call), teamKind(), props.teamMemberName, true).lines.join("\n")}
+        </Text>}
+      </If>
       <ToolDetailNotice call={props.call} cardId={props.cardId} />
     </>}
   />;
@@ -1989,6 +2003,7 @@ function toolActivity(call: ToolCallView): string {
   const kind = toolKindOf(call);
   const input = inputRecord(call);
   const verb = toolTitleOf(call, "running", kind);
+  if (teamToolKind(call.name)) return verb;
   switch (kind) {
     case "exec":
       return activityLine(firstStringOf(input, ["description"])) ||
@@ -2039,14 +2054,14 @@ interface ExploreGroupProps {
 }
 
 export function ExploreGroupCard(props: ExploreGroupProps) {
-  // For a single window operation, the tool row already provides disclosure.
+  // A single window operation or Team call already provides disclosure.
   // Keep its normal step id when more tools arrive and the group grows.
   const only = computed(() => {
     if (!props.renderTool || props.items?.length !== 1 || isCardExpanded(props.cardId)) return null;
     const item = props.items[0];
     if (item?.kind !== "tool") return null;
     const name = normalizeToolName(item.call.name);
-    return name === "computeruse" || name === "analyzeimage" ? item : null;
+    return name === "computeruse" || name === "analyzeimage" || teamToolKind(item.call.name) ? item : null;
   });
   const previewItems = computed<FoldedProcessItem[]>(() => {
     const items = props.items ?? (props.calls ?? []).map((call, index) => ({
@@ -2152,8 +2167,13 @@ function FoldedActivityCard(props: ExploreGroupProps) {
   });
   // A reasoning block can share a group with a single action. Keep that
   // block accessible while naming the action in the collapsed header.
-  const singleAction = computed(() => computerGroup() && props.calls?.length === 1 ? props.calls[0] : null);
+  const singleAction = computed(() => {
+    const call = props.calls?.length === 1 ? props.calls[0] : undefined;
+    return call && (computerGroup() || teamToolKind(call.name)) ? call : null;
+  });
   const settledIcon = computed<IconName>(() => {
+    const action = singleAction();
+    if (action && teamToolKind(action.name)) return "users";
     if (computerGroup()) return "monitor";
     switch (groupKind()) {
       case "explore":
@@ -2170,7 +2190,7 @@ function FoldedActivityCard(props: ExploreGroupProps) {
   const headingLabel = computed(() => {
     if (waitingApproval()) return tr("chat.tool.awaitingApproval");
     const action = singleAction();
-    if (action) return computerActionLabel(inputRecord(action).action);
+    if (action) return toolTitleOf(action, props.stateOf(action));
     if (computerGroup()) return tr("computerUse.control");
     switch (groupKind()) {
       case "explore":
@@ -2188,6 +2208,7 @@ function FoldedActivityCard(props: ExploreGroupProps) {
     if (waitingApproval()) return "";
     const action = singleAction();
     if (action) {
+      if (teamToolKind(action.name)) return toolTargetOf(action) || stateLabel(props.stateOf(action), action);
       if (computerStopped(action)) return tr("state.stopped");
       if (props.stateOf(action) === "failed") return tr("state.failed");
       return computerActionTarget(inputRecord(action), action.result) || computerReceiptLabel(resultRecord(action.result) ?? {});

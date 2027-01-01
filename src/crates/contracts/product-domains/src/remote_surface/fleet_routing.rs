@@ -539,6 +539,8 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     target("install_acp_client_cli"),
     local("install_pending_update"),
     owner("interrupt_dialog_turn",                                     Session,   "request.sessionId"),
+    owner("jbots_mission",                                             Session,   "request.sessionId"),
+    owner("jbots_team",                                                Session,   "request.sessionId"),
     target("jbots_usage_list"),
     local("jbots_usage_settings"),
     owner("launch_review",                                             Session,   "request.parentSessionId"),

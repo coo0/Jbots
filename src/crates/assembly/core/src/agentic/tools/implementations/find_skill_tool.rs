@@ -172,17 +172,6 @@ impl Tool for FindSkillTool {
         input: &Value,
         context: &ToolUseContext,
     ) -> OpenBitFunResult<Vec<ToolResult>> {
-        let query = input
-            .get("query")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let limit = input
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map(|n| (n as usize).clamp(1, MAX_LIMIT))
-            .unwrap_or(DEFAULT_LIMIT);
-
         let registry = get_skill_registry();
         let remote_without_fs = context.is_remote() && context.ws_fs().is_none();
         let mut skills = if context.is_remote() {
@@ -221,6 +210,34 @@ impl Tool for FindSkillTool {
         {
             skills.retain(|skill| skill.key != WHITEBOARD_KEY);
         }
+        Self::results(input, skills, remote_without_fs)
+    }
+}
+
+impl FindSkillTool {
+    pub(crate) async fn call_for_team(
+        input: &Value,
+        context: &ToolUseContext,
+    ) -> OpenBitFunResult<Vec<ToolResult>> {
+        use crate::util::errors::OpenBitFunError;
+        let fs = context.ws_fs().ok_or_else(|| OpenBitFunError::validation("Missing Team filesystem"))?;
+        let root = context.workspace.as_ref().ok_or_else(|| OpenBitFunError::validation("Missing Team workspace"))?.root_path_string();
+        let skills = get_skill_registry().team_project_skills(fs, &root, context.agent_type.as_deref()).await;
+        Self::results(input, skills, false)
+    }
+
+    fn results(input: &Value, skills: Vec<SkillInfo>, remote_without_fs: bool) -> OpenBitFunResult<Vec<ToolResult>> {
+        let query = input
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(1, MAX_LIMIT))
+            .unwrap_or(DEFAULT_LIMIT);
+
         let total_available = skills.len();
         let matched = rank_skills(skills, query, limit);
         let returned = matched.len();

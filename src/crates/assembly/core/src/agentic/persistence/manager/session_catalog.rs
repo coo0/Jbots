@@ -2,9 +2,10 @@
 //! filesystem revisions remain authoritative, including writes by other hosts.
 
 use super::*;
+use crate::agentic::jbots_team::guard as team_session_guard;
 use openbitfun_services_core::json_store::JsonFileRevision;
 use openbitfun_services_core::session::page::{PreparedSessionCatalog, SessionCatalogQuery};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 const MAX_CATALOGS: usize = 8;
 const MAX_CATALOG_BYTES: u64 = 32 * 1024 * 1024;
@@ -19,13 +20,15 @@ pub(super) struct CatalogCache {
 #[derive(Debug, PartialEq, Eq)]
 struct CatalogRevision {
     native: Option<JsonFileRevision>,
+    internal_sessions: BTreeSet<String>,
     #[cfg(feature = "external-sources")]
     external: Option<JsonFileRevision>,
 }
 
 impl CatalogRevision {
-    async fn read(root: &Path) -> OpenBitFunResult<Self> {
+    async fn read(root: &Path, persistence: &PersistenceManager) -> OpenBitFunResult<Self> {
         Ok(Self {
+            internal_sessions: team_session_guard::internal_session_ids(persistence)?,
             native: JsonFileStore
                 .revision(&SessionStorageLayout::new(root).index_path())
                 .await
@@ -83,6 +86,86 @@ impl CachedCatalog {
 }
 
 impl PersistenceManager {
+    /// Used by legacy directory callers and by the cached path when an index
+    /// revision cannot be used. Filter before counting, grouping or paging.
+    pub(super) async fn list_team_aware_uncached_catalog_page(
+        &self,
+        workspace: &Path,
+        cursor: Option<&str>,
+        limit: usize,
+        query: Option<&SessionCatalogQuery>,
+        enabled_sources: Option<&[String]>,
+    ) -> OpenBitFunResult<SessionMetadataPage> {
+        let root = self.project_sessions_dir(workspace);
+        let store = self.session_metadata_store(workspace);
+        let layout = SessionStorageLayout::new(&root);
+        let mut rebuilt = false;
+        loop {
+            let native = store
+                .list_indexed_metadata()
+                .await
+                .map_err(Self::session_metadata_store_error)?;
+            let native_ids = native
+                .iter()
+                .map(|row| row.session_id.clone())
+                .collect::<HashSet<_>>();
+            let (mut metadata, warning) = self
+                .merge_catalog_metadata(&root, native, enabled_sources)
+                .await?;
+            self.retain_team_catalog_sessions(&mut metadata)?;
+            let mut page = PreparedSessionCatalog::new(metadata, query).page(cursor, limit);
+            if !rebuilt
+                && page.sessions.iter().any(|row| {
+                    native_ids.contains(&row.session_id)
+                        && !layout.metadata_path(&row.session_id).exists()
+                })
+            {
+                store
+                    .rebuild_index()
+                    .await
+                    .map_err(Self::session_metadata_store_error)?;
+                rebuilt = true;
+                continue;
+            }
+            page.discovery_warnings.extend(warning);
+            return Ok(page);
+        }
+    }
+
+    pub(crate) fn retain_team_catalog_sessions(
+        &self,
+        metadata: &mut Vec<SessionMetadata>,
+    ) -> OpenBitFunResult<()> {
+        let internal = team_session_guard::internal_session_ids(self)?;
+        retain_visible_sessions(metadata, &internal);
+        Ok(())
+    }
+
+    async fn merge_catalog_metadata(
+        &self,
+        _root: &Path,
+        native: Vec<SessionMetadata>,
+        _enabled_sources: Option<&[String]>,
+    ) -> OpenBitFunResult<(Vec<SessionMetadata>, Option<String>)> {
+        #[cfg(feature = "external-sources")]
+        {
+            use crate::external_session_import::deferred;
+            match deferred::has_references(_root).await {
+                Ok(true) => {
+                    let mut metadata = deferred::merge_metadata(_root, native).await?;
+                    deferred::tracking::retain_enabled_sources(&mut metadata, _enabled_sources);
+                    return Ok((metadata, None));
+                }
+                Ok(false) => (),
+                Err(error) => {
+                    warn!("External session references could not be paged: {error}");
+                    return Ok((native, Some("External session index could not be read; existing native sessions remain available".into())));
+                }
+            }
+        }
+        Ok((native, None))
+    }
+
     #[cfg(test)]
     pub(crate) async fn session_catalog_build_count_for_test(&self) -> usize {
         self.catalog_cache.lock().await.builds
@@ -100,13 +183,13 @@ impl PersistenceManager {
         // Serialize builds so simultaneous startup/expansion requests do not
         // parse and sort the same version twice.
         let mut cache = self.catalog_cache.lock().await;
-        let mut before = match CatalogRevision::read(&root).await {
+        let mut before = match CatalogRevision::read(&root, self).await {
             Ok(revision) => revision,
             Err(_) => {
                 // Withdraw the query acknowledgement so clients restart their
                 // legacy traversal instead of mixing an unversioned page in.
                 return self
-                    .list_uncached_session_metadata_page(
+                    .list_team_aware_uncached_catalog_page(
                         workspace,
                         cursor,
                         limit,
@@ -152,37 +235,10 @@ impl PersistenceManager {
             .iter()
             .map(|entry| entry.session_id.clone())
             .collect();
-        #[cfg(feature = "external-sources")]
-        let metadata = {
-            let mut metadata = match crate::external_session_import::deferred::has_references(&root)
-                .await
-            {
-                Ok(true) => {
-                    crate::external_session_import::deferred::merge_metadata(&root, native).await?
-                }
-                Ok(false) => native,
-                // Preserve the established warning and independently readable
-                // native rows instead of caching an incomplete merged catalog.
-                Err(_) => {
-                    return self
-                        .list_uncached_session_metadata_page(
-                            workspace,
-                            cursor,
-                            limit,
-                            None,
-                            enabled_sources,
-                        )
-                        .await
-                }
-            };
-            crate::external_session_import::deferred::tracking::retain_enabled_sources(
-                &mut metadata,
-                enabled_sources,
-            );
-            metadata
-        };
-        #[cfg(not(feature = "external-sources"))]
-        let metadata = native;
+        let (mut metadata, discovery_warning) = self
+            .merge_catalog_metadata(&root, native, enabled_sources)
+            .await?;
+        retain_visible_sessions(&mut metadata, &before.internal_sessions);
         // Account for owned metadata plus lookup tables; oversized projections
         // can still serve a page without occupying the persistent cache.
         let bytes = serde_json::to_vec(&metadata)
@@ -191,7 +247,10 @@ impl PersistenceManager {
             .saturating_add(
                 (metadata.len() * (std::mem::size_of::<SessionMetadata>() + 128)) as u64,
             );
-        let prepared = PreparedSessionCatalog::new(metadata, Some(query))
+        // Do not acknowledge query pagination when external discovery could
+        // not establish the complete catalog.
+        let cacheable = discovery_warning.is_none();
+        let prepared = PreparedSessionCatalog::new(metadata, cacheable.then_some(query))
             .with_revision(before.cursor_revision(&root, query, enabled_sources));
         #[cfg(test)]
         {
@@ -206,7 +265,8 @@ impl PersistenceManager {
             native_ids,
             bytes,
         };
-        let page = entry.prepared.page(cursor, limit);
+        let mut page = entry.prepared.page(cursor, limit);
+        page.discovery_warnings.extend(discovery_warning);
         if entry.has_missing_native_entry(&page) {
             // The index may have been stale before this cache existed. Repair
             // through its IO owner, then let the next request cache that version.
@@ -215,7 +275,7 @@ impl PersistenceManager {
                 .await
                 .map_err(Self::session_metadata_store_error)?;
             let mut repaired = self
-                .list_uncached_session_metadata_page(
+                .list_team_aware_uncached_catalog_page(
                     workspace,
                     None,
                     limit,
@@ -226,9 +286,10 @@ impl PersistenceManager {
             repaired.catalog_reset = cursor.is_some();
             return Ok(repaired);
         }
-        if page.catalog_query.is_some()
+        if cacheable
+            && page.catalog_query.is_some()
             && bytes <= MAX_CATALOG_BYTES
-            && CatalogRevision::read(&entry.root)
+            && CatalogRevision::read(&entry.root, self)
                 .await
                 .is_ok_and(|after| after == entry.revision)
         {
@@ -246,5 +307,32 @@ impl PersistenceManager {
             cache.entries.push_back(entry);
         }
         Ok(page)
+    }
+}
+
+fn retain_visible_sessions(metadata: &mut Vec<SessionMetadata>, internal: &BTreeSet<String>) {
+    metadata.retain(|row| {
+        !internal.contains(&row.session_id)
+            && !team_session_guard::provisioned_member(&row.session_id, row.created_by.as_deref())
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn team_member_is_excluded_before_pagination_and_counts() {
+        let mut rows = ["member-after-transfer", "lead", "ordinary"]
+            .into_iter()
+            .map(|id| SessionMetadata::new(id.into(), id.into(), "Standard".into(), "model".into()))
+            .collect();
+        retain_visible_sessions(&mut rows, &BTreeSet::from(["member-after-transfer".into()]));
+        let catalog = PreparedSessionCatalog::new(rows, None);
+        let first = catalog.page(None, 1);
+        assert_eq!(first.total_top_level_count, 2);
+        assert_eq!(first.sessions[0].session_id, "lead");
+        let second = catalog.page(first.next_cursor.as_deref(), 1);
+        assert_eq!(second.sessions[0].session_id, "ordinary");
     }
 }

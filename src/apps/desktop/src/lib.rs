@@ -604,6 +604,8 @@ backend_commands![
     api::agentic_api::start_dialog_turn,
     api::agentic_api::compact_session,
     api::agentic_api::activate_session_goal,
+    api::agentic_api::jbots_team,
+    api::agentic_api::jbots_mission,
     api::agentic_api::get_session_thread_goal,
     api::agentic_api::clear_session_thread_goal,
     api::agentic_api::set_session_thread_goal_status,
@@ -1370,6 +1372,7 @@ pub(crate) fn start_backend_services(
 
     let step_started = Instant::now();
     start_event_loop_with_transport(event_queue, event_router, transport, session_event_journal);
+    jbots::start_session_event_forwarding(&host);
     startup_trace.record_elapsed_step(
         "native_setup",
         "start_event_loop_with_transport",

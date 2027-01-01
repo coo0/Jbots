@@ -1275,6 +1275,7 @@ export interface SlashCommand {
   local?: boolean;
   /** Optional usage hint displayed right beside the command (e.g. `[question]`). */
   argHint?: string;
+  handoffGeneration?: string;
 }
 
 export interface SlashSkillItem {
@@ -1358,19 +1359,22 @@ export function createSlashCommandCatalog() {
     return [...host, ...LOCAL_SLASH_COMMANDS.filter(entry => !seen.has(entry.id))];
   }
 
-  function loadCommands(sessionId: string | null, device: string): Promise<void> {
+  function loadCommands(sessionId: string | null, device: string, refresh = false): Promise<void> {
     const key = JSON.stringify([device, sessionId]);
-    if (commandsRequest?.key === key) return commandsRequest.promise;
+    if (!refresh && commandsRequest?.key === key) return commandsRequest.promise;
     sessionCommands.set([]);
     unsupported.set(false);
     const route = fleetActive() && device ? { target: device } : undefined;
     const promise = listSessionCommands(sessionId, route).then(rows => {
       if (commandsRequest?.promise !== promise) return;
-      sessionCommands.set((rows ?? []).map(row => ({
-        id: String(row.id), command: row.command || `/${row.id}`, labelKey: row.labelKey ?? "",
-        description: row.description ?? "", idleOnly: row.idleOnly === true,
-        available: row.available !== false, argHint: row.argHint, args: Array.isArray(row.args) ? row.args : [],
-      })));
+      sessionCommands.set((rows ?? [])
+        .filter(row => row.id !== "handoff" || (typeof row.handoffGeneration === "string" && row.handoffGeneration.length > 0))
+        .map(row => ({
+          id: String(row.id), command: row.command || `/${row.id}`, labelKey: row.labelKey ?? "",
+          description: row.description ?? "", idleOnly: row.idleOnly === true,
+          available: row.available !== false, argHint: row.argHint, args: Array.isArray(row.args) ? row.args : [],
+          handoffGeneration: row.handoffGeneration,
+        })));
     }).catch(error => {
       if (commandsRequest?.promise === promise) unsupported.set(isMissingCommand(error, "list_session_commands"));
     });
@@ -1543,6 +1547,14 @@ const STARTED_MESSAGES: Record<string, MessageKey> = {
   reloaded: "chat.slash.reloaded",
 };
 
+// Keep uncertain handoff attempts across resubmits, even when a catalog read
+// now sees a newer generation. Only the owner can tell whether it accepted one.
+const handoffAttempts = new Map<string, {
+  requestId: string;
+  expectedGeneration: string;
+  route?: { target: string; requireFleet: true };
+}>();
+
 /** Runs a slash command for a session through the host and returns what to tell the user. */
 export async function runSlashCommand(
   sessionId: string,
@@ -1551,13 +1563,37 @@ export async function runSlashCommand(
   workspaceId: string | null,
   device: string,
 ): Promise<{ ok: boolean; message: string; outcome?: string }> {
+  const attemptKey = command.id === "handoff" ? JSON.stringify([device, sessionId, arg]) : undefined;
+  const route = fleetActive() && device ? { target: device } : undefined;
+  let attempt = attemptKey === undefined ? undefined : handoffAttempts.get(attemptKey);
+  const finishAttempt = () => {
+    if (attemptKey !== undefined && handoffAttempts.get(attemptKey) === attempt) handoffAttempts.delete(attemptKey);
+  };
   try {
+    if (attemptKey !== undefined) {
+      const generation = command.handoffGeneration;
+      if (typeof generation !== "string" || !generation) return { ok: false, message: tr("jbots.handoff.unsupported") };
+      if (!attempt) {
+        attempt = {
+          requestId: crypto.randomUUID(),
+          expectedGeneration: generation,
+          route: route && { ...route, requireFleet: true },
+        };
+        handoffAttempts.set(attemptKey, attempt);
+      }
+    }
     const result = await executeSessionCommand({
       sessionId,
       id: command.id,
       ...(arg ? { arg } : {}),
       ...(workspaceId ? { workspaceId } : {}),
-    }, fleetActive() && device ? { target: device } : undefined);
+      ...(attempt ? { requestId: attempt.requestId, expectedGeneration: attempt.expectedGeneration } : {}),
+    }, attempt ? attempt.route : route);
+    if (command.id === "handoff") {
+      if (result?.outcome !== "compaction_started") return { ok: false, message: tr("jbots.handoff.unsupported") };
+      finishAttempt();
+      return { ok: true, message: tr("jbots.handoff.started"), outcome: result.outcome };
+    }
     if (result.outcome === "pruned" && result.prune) {
       const stats = result.prune;
       const message = tr("chat.slash.pruned", { turns: formatCount(stats.recentTurns),
@@ -1567,9 +1603,23 @@ export async function runSlashCommand(
     const key = STARTED_MESSAGES[result?.outcome ?? ""];
     return { ok: true, message: key ? tr(key) : command.command, outcome: result?.outcome };
   } catch (error) {
-    if (isMissingCommand(error, "execute_session_command")) {
-      return { ok: false, message: tr("chat.slash.hostUpdateRequired") };
+    const message = error instanceof Error ? error.message : String(error);
+    const missing = isMissingCommand(error, "execute_session_command");
+    if (command.id === "handoff") {
+      if (missing || /unknown_session_command:\s*handoff\b/i.test(message)) {
+        finishAttempt();
+        return { ok: false, message: tr("jbots.handoff.unsupported") };
+      }
+      if (/\bsession_busy\s*:/.test(message)) {
+        finishAttempt();
+        if (message.includes("handoff_active_goal:")) return { ok: false, message: tr("jbots.handoff.activeGoal") };
+        if (message.includes("handoff_pending_decision:")) return { ok: false, message: tr("jbots.handoff.pendingDecision") };
+        if (message.includes("handoff_active_work:")) return { ok: false, message: tr("jbots.handoff.activeWork") };
+        return { ok: false, message: tr("jbots.handoff.unavailable") };
+      }
+      if (/\b(?:handoff_generation_changed|handoff_failed)\s*:/.test(message)) finishAttempt();
     }
-    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    if (missing) return { ok: false, message: tr("chat.slash.hostUpdateRequired") };
+    return { ok: false, message };
   }
 }

@@ -1191,6 +1191,7 @@ async fn initialize_core_services_for_deployment(
         agentic_system,
         workspace,
         approval_policy,
+        bootstrap_profile.starts_peer_host(deployment),
     )?);
     // Restore on the executing host for TUI, exec, Shared and detached jobs alike.
     runtime.account_runtime().try_restore_session().await;

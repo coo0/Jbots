@@ -31,6 +31,7 @@ import { compactLayout, controlHeight, fontMono, layout, palette, radii, space, 
 import { DeviceBadge, StateMark, deviceException, type DeviceException, type MarkState } from "./fleet";
 import { Icon } from "./icons";
 import { MOTION_DURATION, MOTION_LINEAR, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
+import { TeamMemberApproval } from "../jbots/shared/approval/TeamMemberApproval";
 import { AskUser } from "./AskUser";
 import { Button, focusRingStyle } from "./primitives";
 
@@ -489,6 +490,16 @@ function defaultDevice(prompt: FleetPrompt): AttentionDevice | null {
  * AskUser form as the session composer. The answer goes to the device that asked.
  */
 export function PromptAttention(props: PromptAttentionProps) {
+  return <If when={props.prompt.kind === "permission" && readPermission(props.prompt).action === "add_team_member"}
+    else={<StandardPromptAttention {...props} />}>
+    <Each of={[props.prompt]} key={p => JSON.stringify([p.deviceId, p.sessionId, p.promptId, p.revision, p.payload])}>
+      {prompt => <TeamMemberApproval prompt={prompt()} testID={props.testID} fromSession={!!props.send && props.placement === "composer"}
+        onAnswered={props.onAnswered} onSettled={props.onSettled} />}
+    </Each>
+  </If>;
+}
+
+function StandardPromptAttention(props: PromptAttentionProps) {
   const status = () => promptStatus(props.prompt);
   const phase = () => status()?.phase ?? null;
   const busy = () => phase() === "answering";

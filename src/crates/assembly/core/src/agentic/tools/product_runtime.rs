@@ -127,7 +127,18 @@ impl ProductToolRuntime {
             &self.requested_feature_groups,
             self.tool_decorator.clone(),
         )?;
-        Ok(ToolRegistry::from_inner(inner))
+        let mut registry = ToolRegistry::from_inner(inner);
+        if crate::agentic::mission_mode::mission_supported() {
+            use crate::agentic::mission_mode::tools::MissionTool;
+            registry.register_tool_without_external_source_notification(std::sync::Arc::new(MissionTool(false)));
+            registry.register_tool_without_external_source_notification(std::sync::Arc::new(MissionTool(true)));
+        }
+        if openbitfun_core_types::product_identity::product_id() == "jbots" {
+            for tool in crate::agentic::jbots_team::tools::TEAM_TOOLS {
+                registry.register_tool_without_external_source_notification(std::sync::Arc::new(tool));
+            }
+        }
+        Ok(registry)
     }
 }
 

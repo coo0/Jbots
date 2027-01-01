@@ -5,6 +5,7 @@
 // itself, fed by `permission://event`, instead of a native dialog only this window
 // can show.
 
+import { memberResources } from "./jbots/shared/approval/members";
 import { signal } from "nsh";
 import { fleetActive, invokeCommand, listenEvent } from "./bridge";
 import { activeSessionDevice, activeSessionId, agentTypeOf, deviceContext, reportError, runningTurns, sessionKey } from "./state";
@@ -38,7 +39,7 @@ function toView(raw: Record<string, unknown> | undefined, deviceId: string): Per
   return {
     requestId,
     action: typeof raw?.action === "string" ? raw.action : "ask",
-    resources: Array.isArray(raw?.resources) ? raw.resources.map(String) : [],
+    resources: raw?.action === "add_team_member" ? memberResources(raw) : Array.isArray(raw?.resources) ? raw.resources.map(String) : [],
     sessionId: typeof raw?.sessionId === "string" ? raw.sessionId : "",
     agentId: typeof raw?.agentId === "string" ? raw.agentId : "",
     ...(typeof metadata?.acpTurnId === "string" ? { acpTurnId: metadata.acpTurnId } : {}),
@@ -46,7 +47,7 @@ function toView(raw: Record<string, unknown> | undefined, deviceId: string): Per
   };
 }
 
-function drop(requestId: string, deviceId: string): void {
+export function dropPermission(requestId: string, deviceId: string): void {
   pendingPermissions.update(current =>
     current.filter(item => !(item.requestId === requestId && item.deviceId === deviceId)),
   );
@@ -105,7 +106,7 @@ export async function startPermissionPrompts(): Promise<void> {
       return;
     }
     const requestId = payload?.requestId;
-    if (requestId && (payload?.event === "replied" || payload?.event === "cancelled")) drop(requestId, meta.origin);
+    if (requestId && (payload?.event === "replied" || payload?.event === "cancelled")) dropPermission(requestId, meta.origin);
   });
   runAfterInitialHydration(() => {
     void (async () => {
@@ -177,7 +178,7 @@ export async function answerPermission(
       { requestId, reply, ...(feedback ? { feedback } : {}) },
       deviceId ? { target: deviceId } : undefined,
     );
-    drop(requestId, deviceId);
+    dropPermission(requestId, deviceId);
   } catch (error) {
     reportError(error instanceof Error ? error.message : String(error));
   } finally {
@@ -207,7 +208,7 @@ export async function answerPermissionBatch(
       deviceId ? { target: deviceId } : undefined,
     );
     const ids = Array.isArray(resolved) ? resolved.map(String) : [requestId];
-    for (const id of ids.length ? ids : [requestId]) drop(id, deviceId);
+    for (const id of ids.length ? ids : [requestId]) dropPermission(id, deviceId);
   } catch (error) {
     reportError(error instanceof Error ? error.message : String(error));
   } finally {

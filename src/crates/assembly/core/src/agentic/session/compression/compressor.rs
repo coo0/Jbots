@@ -21,6 +21,29 @@ pub struct CompressionResult {
     pub messages: Vec<Message>,
 }
 
+impl CompressionResult {
+    /// The model's summary, without prompt wrappers, evidence or retained history.
+    pub fn summary_text(&self) -> Option<&str> {
+        self.messages.iter().find_map(|message| {
+            if message.metadata.semantic_kind != Some(MessageSemanticKind::CompressionSummary) {
+                return None;
+            }
+            message
+                .metadata
+                .compression_payload
+                .as_ref()?
+                .entries
+                .iter()
+                .find_map(|entry| match entry {
+                    CompressionEntry::ModelSummary { text } if !text.trim().is_empty() => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompressionPlan {
     pub summary_request_messages: Vec<Message>,

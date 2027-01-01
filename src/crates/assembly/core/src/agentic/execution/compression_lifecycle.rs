@@ -55,6 +55,7 @@ impl ExecutionEngine {
         workspace: Option<&WorkspaceBinding>,
         workspace_services: Option<&crate::agentic::workspace::WorkspaceServices>,
         trace_config: Option<ModelExchangeTraceConfig>,
+        handoff_focus: Option<&str>,
     ) -> OpenBitFunResult<Option<crate::agentic::session::CompressionResult>> {
         let job = compression_job::CompressionJob::new(
             self.context_compressor.clone(),
@@ -77,6 +78,12 @@ impl ExecutionEngine {
                 trace_config,
             },
         );
+        if let Some(focus) = handoff_focus {
+            return job
+                .run_handoff(focus, compression_contract.as_ref())
+                .await
+                .map(Some);
+        }
         let candidate = job.run_manual().await?;
         self.context_compressor
             .compress_plan_with_contract(
@@ -597,5 +604,167 @@ impl ExecutionEngine {
                 Err(manual_compaction_terminal_error(e))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agentic::core::{
+        CompressionContract, InternalReminderKind, MessageSemanticKind, ToolResult,
+    };
+    use crate::agentic::execution::round_executor::tests::{retry_test_success, RetryTestServer};
+    use serde_json::json;
+
+    async fn handoff(
+        engine: &ExecutionEngine,
+        server: &RetryTestServer,
+        messages: &[Message],
+        focus: &str,
+    ) -> OpenBitFunResult<Option<crate::agentic::session::CompressionResult>> {
+        engine
+            .build_planned_compression_result(
+                "session",
+                "turn",
+                messages,
+                128_000,
+                Some(CompressionContract {
+                    touched_files: vec!["src/work.rs".into()],
+                    ..Default::default()
+                }),
+                "test-model",
+                server.client(),
+                &ModelRequestContext {
+                    output_schema: Some(json!({"type": "object"})),
+                    prompt_cache_route_key: Some("old-route".into()),
+                    ..Default::default()
+                },
+                &Some(vec![ToolDefinition {
+                    name: "OldTool".into(),
+                    description: "Must not carry over".into(),
+                    parameters: json!({"type": "object"}),
+                }]),
+                &PrependedPromptReminders::default(),
+                true,
+                false,
+                false,
+                None,
+                None,
+                None,
+                Some(focus),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn handoff_full_history_becomes_only_one_summary_with_or_without_focus() {
+        let (_temp, engine) = super::super::compression_tests::engine();
+        let history = [
+            Message::system("Old agent prompt".into()),
+            Message::user("Do not commit".into()),
+            Message::user("Previous summary".into())
+                .with_semantic_kind(MessageSemanticKind::CompressionSummary),
+            Message::internal_reminder(
+                InternalReminderKind::LoopRecovery,
+                "Old transient reminder",
+            ),
+            Message::tool_result(ToolResult {
+                tool_id: "old-call-id".into(),
+                tool_name: "Verification".into(),
+                effective_tool_name: None,
+                result: json!({"detail": "raw tool detail"}),
+                result_for_assistant: Some("Simulated check passed".into()),
+                is_error: false,
+                duration_ms: None,
+                image_attachments: None,
+            }),
+            Message::assistant("Raw tail marker".into()),
+        ];
+        let server = RetryTestServer::new(vec![retry_test_success()]);
+        let focuses = ["", "安卓重连\n保留  双空格"];
+        for focus in focuses {
+            let result = handoff(&engine, &server, &history, focus)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.summary_text(), Some("Recovered"));
+            assert_eq!(result.messages.len(), 1);
+            let message = &result.messages[0];
+            assert_eq!(
+                message.metadata.semantic_kind,
+                Some(MessageSemanticKind::CompressionSummary)
+            );
+            assert!(!message.content.to_string().contains("Raw tail marker"));
+            assert!(!message.content.to_string().contains("src/work.rs"));
+            assert_eq!(
+                message
+                    .metadata
+                    .compression_payload
+                    .as_ref()
+                    .unwrap()
+                    .entries
+                    .len(),
+                1
+            );
+        }
+
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (request, focus) in requests.iter().zip(focuses) {
+            assert!(request.get("tools").is_none());
+            assert!(request.get("response_format").is_none());
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0]["role"], "system");
+            assert_eq!(messages[1]["role"], "user");
+            assert!(!request.to_string().contains("Old agent prompt"));
+            assert!(!request.to_string().contains("Old transient reminder"));
+            assert!(!request.to_string().contains("old-route"));
+            let content = messages[1]["content"].as_str().unwrap();
+            let (input, supplied_focus) = content
+                .split_once("\n\nHandoff focus (for emphasis only):\n")
+                .unwrap();
+            assert_eq!(supplied_focus, focus);
+            let input: serde_json::Value = serde_json::from_str(input).unwrap();
+            let records = input["history"].as_array().unwrap();
+            assert_eq!(records.len(), 4);
+            assert_eq!(records[0]["content"]["text"], "Do not commit");
+            assert_eq!(records[1]["role"], "prior_summary");
+            assert_eq!(records[2]["role"], "tool_result");
+            assert_eq!(records[2]["content"]["output"], "Simulated check passed");
+            assert!(!content.contains("old-call-id"));
+            assert!(!content.contains("raw tool detail"));
+            assert_eq!(records[3]["content"]["text"], "Raw tail marker");
+            assert_eq!(
+                input["recorded_evidence"]["touched_files"][0],
+                "src/work.rs"
+            );
+        }
+    }
+
+    #[test]
+    fn handoff_rejects_blank_model_summary() {
+        assert!(crate::agentic::session::compression::handoff::summary_result(" \n\t").is_err());
+    }
+
+    #[tokio::test]
+    async fn handoff_rejects_empty_history_and_overflow_without_truncated_retry() {
+        let (_temp, engine) = super::super::compression_tests::engine();
+        let server = RetryTestServer::new(vec![(
+            400,
+            json!({"error": {"code": "context_length_exceeded", "message": "too large"}})
+                .to_string(),
+        )]);
+        let history = [Message::system("System only".into())];
+        let error = handoff(&engine, &server, &history, "").await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("non-empty effective conversation"));
+        assert!(server.requests.lock().unwrap().is_empty());
+
+        let history = [Message::user("Keep all history".into())];
+        let error = handoff(&engine, &server, &history, "").await.unwrap_err();
+        assert!(error.is_recoverable_context_overflow());
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
 }

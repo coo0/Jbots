@@ -12,6 +12,12 @@ pub(crate) async fn record_successful_tool_call(
     input: &Value,
     context: &ToolUseContext,
 ) {
+    if crate::native_hooks::team_hooks_suppressed(
+        context.session_id.as_deref(),
+        context.dialog_turn_id.as_deref(),
+    ) {
+        return;
+    }
     crate::native_hooks::dispatch_successful_tool_post_call(
         context.workspace_id(),
         context.workspace_root(),

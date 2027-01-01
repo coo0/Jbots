@@ -3213,6 +3213,7 @@ impl CoreAgentRuntimeCompatibility {
             PersistedSessionTurnPage {
                 turns: selected,
                 has_earlier,
+                handoff_generation: None,
             }
         }) {
             return Ok(page);

@@ -178,6 +178,46 @@ test("concurrent loadEarlier and loadTail never cancel or overwrite each other",
   win.dispose();
 });
 
+test("only a committed tail sets the handoff generation and transfers it with the pane", async () => {
+  const later = deferred<SessionTranscriptView>();
+  const initial = {
+    sessionId: "s1", mode: "full" as const, turns: [makeTurn(10)],
+    hasEarlier: true, cursor: "tv1:10:fp:turn-10", handoffGeneration: "jbots_handoff_seen",
+  };
+  let tailReads = 0;
+  const win = createTranscriptWindow({
+    getSessionKey: () => "/s1",
+    getSessionId: () => "s1",
+    getDeviceId: () => "",
+    resolveWorkspaceId: () => "ws1",
+    hasActiveTurn: () => true,
+    fetchView: async params => {
+      if (params.beforeTurnIndex !== undefined) {
+        return { ...initial, mode: "before", turns: [makeTurn(9)], handoffGeneration: "jbots_handoff_history" };
+      }
+      return tailReads++ === 0 ? initial : later.promise;
+    },
+    runTailStep: async step => { await step(); },
+    isMissingTranscriptCommand: () => false,
+    outdatedHostMessage: () => "outdated",
+    backfillDelayMs: 60_000,
+  });
+  await win.loadTail("s1", { silent: true });
+  expect(win.getHandoffGeneration()).toBe("jbots_handoff_seen");
+  await win.loadEarlier();
+  expect(win.getHandoffGeneration()).toBe("jbots_handoff_seen");
+
+  const previous = win.snapshot();
+  const stale = win.loadTail("s1", { silent: true });
+  win.reset();
+  later.resolve({ ...initial, handoffGeneration: "jbots_handoff_stale" } as typeof initial);
+  await stale;
+  expect(win.getHandoffGeneration()).toBe(undefined);
+  win.restore(previous);
+  expect(win.getHandoffGeneration()).toBe("jbots_handoff_seen");
+  win.dispose();
+});
+
 test("in-flight loadEarlier is NOT cancelled when a concurrent loadTail resolves first", async () => {
   const earlierDeferred = deferred<SessionTranscriptView>();
   const tailDeferred = deferred<SessionTranscriptView>();

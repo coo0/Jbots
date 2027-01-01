@@ -1793,6 +1793,21 @@ impl SkillRegistry {
         sort_skills(resolve_visible_skills(filtered))
     }
 
+    /// Only scan the assigned filesystem; never merge host skills into a member turn.
+    pub(crate) async fn team_project_skills(
+        &self,
+        fs: &dyn WorkspaceFileSystem,
+        root: &str,
+        agent_type: Option<&str>,
+    ) -> Vec<SkillInfo> {
+        let candidates = Self::scan_remote_project_skills(fs, root).await.into_candidates();
+        let filtered = self.apply_mode_filters_for_remote_workspace(candidates, fs, root, agent_type).await;
+        filter_implicitly_invocable_skills_for_agent(
+            sort_skills(resolve_visible_skills(filtered)),
+            agent_type,
+        )
+    }
+
     pub async fn get_resolved_skills_for_remote_workspace(
         &self,
         fs: &dyn WorkspaceFileSystem,

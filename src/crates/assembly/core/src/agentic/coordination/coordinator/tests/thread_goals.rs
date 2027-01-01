@@ -1,8 +1,5 @@
-use super::super::test_support::test_coordinator;
-#[cfg(feature = "remote-workspace")]
-use super::super::test_support::test_persistent_coordinator;
-#[cfg(feature = "remote-workspace")]
-use crate::agentic::core::SessionConfig;
+use super::super::test_support::{test_coordinator, test_persistent_coordinator};
+use crate::agentic::core::{Message, SessionConfig};
 #[cfg(feature = "remote-workspace")]
 use crate::agentic::goal_mode::thread_goal_patch;
 #[cfg(feature = "remote-workspace")]
@@ -10,6 +7,57 @@ use crate::service::session::SessionMetadata;
 use openbitfun_runtime_ports::{AgentThreadGoalGetRequest, AgentThreadGoalManagementPort};
 #[cfg(feature = "remote-workspace")]
 use openbitfun_runtime_ports::{ThreadGoal, ThreadGoalStatus};
+
+#[tokio::test]
+async fn handoff_refuses_active_thread_goal_without_consuming_or_restarting_it() {
+    let (coordinator, manager) = test_persistent_coordinator();
+    let workspace = tempfile::tempdir().unwrap();
+    crate::service::workspace::legacy_compat::register_local_fixture_blocking(workspace.path());
+    let session = manager
+        .create_session(
+            "Goal handoff".into(),
+            "Standard".into(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let id = &session.session_id;
+    manager
+        .add_message(id, Message::user("Previous work".into()))
+        .await
+        .unwrap();
+    let path = manager.effective_session_storage_path(id).await.unwrap();
+    let goal = coordinator
+        .create_thread_goal(id, &path, "Finish the work".into(), Some(1000))
+        .await
+        .unwrap();
+    // Between continuation turns the session may look idle while its goal still owns work.
+    for attempt in 1..=2 {
+        let error = coordinator
+            .start_handoff_detached(
+                id.clone(),
+                String::new(),
+                format!("jbots_handoff_{attempt}"),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("session_busy"), "{error}");
+    }
+    let after = coordinator
+        .get_thread_goal(id, &path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.is_active());
+    assert_eq!(after.goal_id, goal.goal_id);
+    assert_eq!(after.token_budget, goal.token_budget);
+    assert_eq!(after.tokens_used, goal.tokens_used);
+    assert_eq!(after.auto_continuation_count, goal.auto_continuation_count);
+    assert!(manager.get_session(id).unwrap().dialog_turn_ids.is_empty());
+}
 
 #[tokio::test]
 async fn thread_goal_management_preserves_validation_error_messages() {

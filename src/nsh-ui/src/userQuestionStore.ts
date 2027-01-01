@@ -13,7 +13,9 @@
 
 import { signal } from "nsh";
 import { fleetActive, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
-import { buildQuestionAnswers, readQuestions, type QuestionDraft, type QuestionView } from "./questionDraft";
+import { pushToast } from "./ui/overlays";
+import { tr } from "./i18n";
+import { hasQuestionAnswer, buildQuestionAnswers, readQuestionResult, readQuestions, type QuestionDraft, type QuestionView } from "./questionDraft";
 import { activeSessionDevice, activeSessionId, deviceOfSession, reportError } from "./state";
 
 export interface QuestionPrompt {
@@ -34,6 +36,10 @@ export interface QuestionPrompt {
   /** True once the user begins interacting with this prompt (pausing the host timeout). */
   interactionStarted: boolean;
   draft: QuestionDraft;
+  supportsNote?: boolean;
+  note?: string;
+  page?: number;
+  collapsed?: boolean;
   error: string;
   submitting: boolean;
   /** When this prompt entered the store, so a slow mailbox read cannot drop it. */
@@ -87,6 +93,7 @@ function toPrompt(
     sessionId,
     deviceId,
     questions: views,
+    supportsNote: asRecord(questions).jbotsAnswerNote === true,
     ...timing,
     interactionStarted: started,
     draft: {},
@@ -111,8 +118,12 @@ function upsert(prompt: QuestionPrompt): void {
     if (!existing) return [...current, prompt];
     // A republished question keeps its draft. A mailbox can acknowledge that a
     // different controller has already paused this same host deadline.
-    if (existing.questions.length !== prompt.questions.length) {
+    if (existing.questions.length !== prompt.questions.length || (existing.supportsNote && JSON.stringify(existing.questions) !== JSON.stringify(prompt.questions))) {
       return current.map(item => item === existing ? prompt : item);
+    }
+    if (existing.supportsNote !== prompt.supportsNote) {
+      return current.map(item => item === existing ? { ...item, supportsNote: prompt.supportsNote,
+        error: item.note && !prompt.supportsNote ? tr("jbots.question.unsupported") : item.error } : item);
     }
     if (prompt.interactionStarted && !existing.interactionStarted) {
       return current.map(item => item === existing ? { ...item, interactionStarted: true, localDeadlineMs: 0 } : item);
@@ -159,15 +170,19 @@ export function pauseQuestionCountdown(source: QuestionPrompt): void {
 }
 
 /** Drops a single pending question prompt when its tool finishes, times out, or is cancelled. */
-export function dropQuestionByToolId(toolId: string, deviceId?: string): void {
+export function dropQuestionByToolId(toolId: string, deviceId: string | undefined, sessionId: string, event: string, result: unknown): void {
   if (!toolId) return;
-  questionPrompts.update(current =>
-    current.filter(item => {
-      if (item.toolId !== toolId) return true;
-      if (deviceId !== undefined && item.deviceId !== deviceId) return true;
-      return false;
-    }),
-  );
+  const matches = (item: QuestionPrompt) => item.toolId === toolId && item.sessionId === sessionId &&
+    (deviceId === undefined || item.deviceId === deviceId);
+  const prompt = questionPrompts().find(matches);
+  if (!prompt) return;
+  questionPrompts.update(current => current.filter(item => !matches(item)));
+  if (!prompt.supportsNote || prompt.submitting) return;
+  const status = String(readQuestionResult(result).status ?? event).toLowerCase();
+  pushToast(status === "answered" ? tr("chat.question.answered")
+    : status === "timedout" || status === "timed_out" ? tr("chat.question.timedOut")
+    : status === "cancelled" || status === "canceled" ? tr("chat.tool.cancelled")
+    : tr("jbots.question.closed"), "info");
 }
 
 /** Drops every pending question prompt belonging to a session (e.g. when the turn stops or ends). */
@@ -214,12 +229,11 @@ export async function startQuestionPrompts(): Promise<void> {
  * Peer Device switch), or only one device's (`origin`, a gap in its events;
  * its mailbox is read again when its session opens or re-hydrates).
  */
-export function resetQuestionPrompts(origin?: string): void {
-  if (origin !== undefined && fleetActive()) {
-    questionPrompts.update(current => current.filter(item => item.deviceId !== origin));
-    return;
-  }
-  questionPrompts.set([]);
+export function resetQuestionPrompts(origin?: string, resync = false): void {
+  const scoped = origin !== undefined && fleetActive();
+  questionPrompts.update(current => current.filter(item =>
+    (scoped && item.deviceId !== origin) || (resync && item.supportsNote),
+  ));
 }
 
 /**
@@ -241,7 +255,8 @@ export async function loadQuestionMailbox(sessionId: string, deviceId?: string):
       ),
     );
     const mailbox = asRecord(snapshot.userQuestions ?? snapshot.user_questions);
-    const pending = Array.isArray(mailbox.questions) ? mailbox.questions : [];
+    if (!Array.isArray(mailbox.questions)) return;
+    const pending = mailbox.questions;
     const readToolId = (entry: unknown): string => {
       const rec = asRecord(entry);
       if (typeof rec.toolId === "string") return rec.toolId;
@@ -249,6 +264,10 @@ export async function loadQuestionMailbox(sessionId: string, deviceId?: string):
       return "";
     };
     const known = new Set(pending.map(readToolId));
+    if (questionPrompts().some(item => item.supportsNote && !item.submitting && item.sessionId === sessionId &&
+        item.deviceId === device && item.seenAt <= startedAt && !known.has(item.toolId))) {
+      pushToast(tr("jbots.question.closed"), "info");
+    }
     // Questions of other sessions are not this surface's to show, and one asked
     // while this read was in flight is kept: the snapshot simply cannot know it.
     questionPrompts.update(current =>
@@ -281,11 +300,45 @@ export function updateQuestionDraft(source: QuestionPrompt, update: (draft: Ques
   void startInteraction(prompt);
 }
 
+export function setQuestionCollapsed(prompt: QuestionPrompt, collapsed: boolean): void {
+  patch(prompt, item => item.submitting ? item : { ...item, collapsed });
+}
+
+export function setQuestionPage(prompt: QuestionPrompt, page: number): void {
+  patch(prompt, item => item.submitting || !item.questions[page] ? item : { ...item, page, error: "" });
+}
+
+export function setQuestionNote(source: QuestionPrompt, note: string): void {
+  const prompt = questionPrompts().find(item => isSamePrompt(item, source));
+  if (!prompt?.supportsNote || prompt.submitting || prompt.collapsed || note === prompt.note) return;
+  patch(prompt, item => ({ ...item, note, error: "" }));
+  void startInteraction(prompt);
+}
+
+export function advanceQuestion(source: QuestionPrompt): void {
+  const prompt = questionPrompts().find(item => isSamePrompt(item, source));
+  if (!prompt || prompt.submitting || prompt.collapsed) return;
+  const page = prompt.page ?? 0;
+  const question = prompt.questions[page];
+  if (!question || !hasQuestionAnswer(question, prompt.draft, page)) {
+    patch(prompt, item => ({ ...item, error: tr("jbots.question.required") }));
+    return;
+  }
+  if (page + 1 < prompt.questions.length) setQuestionPage(prompt, page + 1);
+  else void submitQuestion(prompt);
+}
+
 export async function submitQuestion(source: QuestionPrompt): Promise<void> {
   const prompt = questionPrompts().find(item => isSamePrompt(item, source));
   if (!prompt || prompt.submitting) return;
   const answers = buildQuestionAnswers(prompt.questions, prompt.draft);
   if (!answers) return;
+  const note = prompt.note?.trim();
+  if (note && !prompt.supportsNote) {
+    patch(prompt, item => ({ ...item, error: tr("jbots.question.unsupported") }));
+    return;
+  }
+  if (note) answers.__jbotsNote = note;
   patch(prompt, item => ({ ...item, submitting: true, error: "" }));
   try {
     // Positional: `tool_id` and `answers` are separate arguments on the host, not
@@ -301,6 +354,7 @@ export async function submitQuestion(source: QuestionPrompt): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     patch(prompt, item => ({ ...item, submitting: false, error: message }));
     reportError(message);
+    if (prompt.supportsNote) await loadQuestionMailbox(prompt.sessionId, prompt.deviceId);
   }
 }
 

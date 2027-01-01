@@ -804,6 +804,15 @@ mod tests {
 
     #[tokio::test]
     async fn restart_recovers_completed_result_from_child_turn_history() {
+        recover_child_result(0).await;
+    }
+
+    #[tokio::test]
+    async fn two_parent_handoffs_preserve_one_child_and_deliver_its_result_once() {
+        recover_child_result(2).await;
+    }
+
+    async fn recover_child_result(handoffs: usize) {
         let root = tempfile::tempdir().expect("background outcome temp directory");
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("create workspace");
@@ -856,19 +865,6 @@ mod tests {
             )
             .await
             .expect("start child turn");
-        session_manager
-            .complete_dialog_turn(
-                "child-session",
-                "child-turn",
-                "persisted child result".to_string(),
-                &[],
-                TurnStats::default(),
-                Some("complete".to_string()),
-                Some(true),
-            )
-            .await
-            .expect("complete child turn");
-
         let db_path = path_manager.agent_coordination_database_file();
         let previous_owner = CoordinationStore::new(db_path.clone());
         let registered = previous_owner
@@ -882,22 +878,72 @@ mod tests {
             })
             .await
             .expect("register task for previous owner");
-        let recovered = BackgroundSubagentOutcomeStore::new(
+        let parent = "parent-session";
+        for generation in 1..=handoffs {
+            let turn = session_manager
+                .start_maintenance_turn(
+                    parent,
+                    "/handoff".into(),
+                    Some(format!("jbots_handoff_{generation}")),
+                    Some(serde_json::json!({"command": "/handoff", "kind": "manual_compaction"})),
+                )
+                .await
+                .unwrap();
+            let source = session_manager.get_context_messages(parent).await.unwrap();
+            let seed =
+                crate::agentic::session::compression::handoff::summary_result("Child pending")
+                    .unwrap()
+                    .messages;
+            session_manager
+                .commit_handoff_context(parent, &turn, &source, &seed)
+                .await
+                .unwrap();
+            session_manager
+                .complete_maintenance_turn(parent, &turn, vec![], 1)
+                .await
+                .unwrap();
+            session_manager
+                .update_session_state(parent, SessionState::Idle)
+                .await
+                .unwrap();
+            let tasks = previous_owner
+                .wait_candidates(parent, &[], true)
+                .await
+                .unwrap();
+            assert_eq!(tasks.records.len(), 1);
+            assert_eq!(tasks.records[0].task_pk, registered.task_pk);
+            assert_eq!(tasks.records[0].status, BackgroundTaskStatus::Running);
+        }
+        session_manager
+            .complete_dialog_turn(
+                "child-session",
+                "child-turn",
+                "persisted child result".to_string(),
+                &[],
+                TurnStats::default(),
+                Some("complete".to_string()),
+                Some(true),
+            )
+            .await
+            .expect("complete child turn");
+        assert_eq!(session_manager.get_turn_count("child-session"), 1);
+        let store = BackgroundSubagentOutcomeStore::new(
             session_manager,
             Arc::new(CoordinationStore::new(db_path)),
-        )
-        .wait_for(
-            "parent-session",
-            &[],
-            true,
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(50),
-            "wait-turn",
-            None,
-            None,
-        )
-        .await
-        .expect("recover persisted background result");
+        );
+        let recovered = store
+            .wait_for(
+                parent,
+                &[],
+                true,
+                BackgroundSubagentWaitMode::All,
+                Duration::from_millis(50),
+                "wait-turn",
+                None,
+                None,
+            )
+            .await
+            .expect("recover persisted background result");
 
         assert_eq!(recovered.status, BackgroundSubagentWaitStatus::Completed);
         assert_eq!(recovered.outcomes.len(), 1);
@@ -905,6 +951,24 @@ mod tests {
         assert_eq!(
             recovered.outcomes[0].content.as_deref(),
             Some("persisted child result")
+        );
+        let repeated = store
+            .wait_for(
+                parent,
+                std::slice::from_ref(&registered.bg_task_id),
+                false,
+                BackgroundSubagentWaitMode::All,
+                Duration::from_millis(50),
+                "next-wait-turn",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(repeated.outcomes.is_empty());
+        assert_eq!(
+            repeated.already_delivered_bg_task_ids,
+            [registered.bg_task_id]
         );
     }
 }

@@ -75,11 +75,11 @@ async function rehydrateDroppedBatch(origins: ReadonlySet<string> | null): Promi
 
   clearReviewQueueOrigins(scoped ? origins : null);
 
-  // Clear stale question prompts before re-reading the mailbox so fresh answers are kept.
+  // Reconcile enhanced drafts with the authoritative mailbox instead of erasing user input.
   if (scoped) {
-    for (const origin of origins) resetQuestionPrompts(origin);
+    for (const origin of origins) resetQuestionPrompts(origin, true);
   } else {
-    resetQuestionPrompts();
+    resetQuestionPrompts(undefined, true);
   }
 
   const reads: Array<Promise<unknown>> = [];

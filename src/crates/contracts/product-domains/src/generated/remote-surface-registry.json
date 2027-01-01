@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:aff2f918e6debf60",
+  "digest": "fnv1a64:16835e1c55a75ce2",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -4736,6 +4736,28 @@
       "id": "interrupt_dialog_turn",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "jbots_mission",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "jbots_team",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -11857,6 +11879,22 @@
     },
     {
       "id": "interrupt_dialog_turn",
+      "route": {
+        "kind": "by_owner",
+        "entity": "session",
+        "path": "request.sessionId"
+      }
+    },
+    {
+      "id": "jbots_mission",
+      "route": {
+        "kind": "by_owner",
+        "entity": "session",
+        "path": "request.sessionId"
+      }
+    },
+    {
+      "id": "jbots_team",
       "route": {
         "kind": "by_owner",
         "entity": "session",
