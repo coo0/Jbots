@@ -1,0 +1,97 @@
+name: JBots Android 2.0.9 reissue
+on:
+  push:
+    branches: [develop]
+    paths: ['.github/workflows/jbots-android-26.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'coo0/Jbots' && github.ref == 'refs/heads/develop' && github.event.before == '2d62965f568d0aec9b2d9ddcb2622ea434b2571b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - &tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - name: Check source commit and build status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..60}; do
+            status=$(gh api repos/coo0/Jbots/actions/runs/53307479486 --jq .status)
+            if [[ "$status" == completed ]]; then break; fi
+            sleep 60
+          done
+          gh api repos/coo0/Jbots/actions/runs/53307479486 | jq -e '.head_sha == "2d62965f568d0aec9b2d9ddcb2622ea434b2571b" and .conclusion == "success" and .head_branch == "develop" and .event == "push" and .path == ".github/workflows/jbots-build-all.yml"'
+      - &package
+        uses: actions/download-artifact@v7
+        with:
+          run-id: 53307479486
+          github-token: ${{ github.token }}
+          name: JBots-Android-ARM64-signed-26-1
+          path: new
+      - name: Verify APK and back up original release
+        run: |
+          (cd new && sha256sum -c *.sha256)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          bash scripts/jbots/release/verify-apk.sh new/*.apk
+          mkdir backup
+          node scripts/jbots/release/android-26.mjs backup
+      - uses: actions/upload-artifact@v6
+        with:
+          name: original-25
+          path: backup/
+          if-no-files-found: error
+          retention-days: 30
+  sign:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: jbots-preview-signing
+    steps:
+      - *checkout
+      - *node
+      - *tools
+      - *package
+      - run: node scripts/jbots/release/android-26.mjs sign
+        env:
+          JBOTS_PREVIEW_SECRET_B64: ${{ secrets.JBOTS_PREVIEW_SECRET_B64 }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: signed-26
+          path: signed.json
+          if-no-files-found: error
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    environment: jbots-preview-channel
+    concurrency: jbots-preview-channel
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - *checkout
+      - *node
+      - *tools
+      - *package
+      - uses: actions/download-artifact@v7
+        with:
+          name: original-25
+          path: backup
+      - uses: actions/download-artifact@v7
+        with:
+          name: signed-26
+      - run: node scripts/jbots/release/android-26.mjs publish
+        env:
+          GH_TOKEN: ${{ github.token }}
