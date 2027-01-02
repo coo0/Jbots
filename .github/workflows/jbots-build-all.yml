@@ -129,6 +129,7 @@ jobs:
   release:
     needs: [check, desktop, android, fnos, sign]
     if: >-
+      needs.check.outputs.reuse != '53292036922@4037c4b64ed8432c42ac66d495c61b83de85f748' &&
       !cancelled() && needs.check.result == 'success' && needs.android.result == 'success' && needs.sign.result == 'success' &&
       ((needs.check.outputs.reuse == '' && needs.desktop.result == 'success' && needs.fnos.result == 'success') ||
       (needs.check.outputs.reuse != '' && needs.desktop.result == 'skipped' && needs.fnos.result == 'skipped'))

@@ -27,8 +27,9 @@ function fixture(t) {
 
 test('三端统一版本，安卓跨小版本和主版本递增，拒绝手动覆盖', t => {
   const { root, config, save } = fixture(t);
-  for (const [version, build] of [['2.0.1', 17], ['2.0.2', 18], ['2.0.999', 1015], ['2.1.0', 1016],
-    ['2.999.999', 1000015], ['3.0.0', 1000016]]) {
+  for (const [version, build] of [['2.0.1', 17], ['2.0.2', 18], ['2.0.8', 24], ['2.0.9', 26], ['2.0.10', 27],
+    ['2.0.999', 1016], ['2.1.0', 1017],
+    ['2.999.999', 1000016], ['3.0.0', 1000017]]) {
     save({ version });
     assert.deepEqual(readRelease(root), { ...config, version, desktop: version, android: version, fnos: version, build });
   }

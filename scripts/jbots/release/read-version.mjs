@@ -11,9 +11,10 @@ export function readRelease(root) {
       config.channel !== 'preview' || typeof config.notes !== 'string' || !config.notes.trim() || Object.keys(config).length !== 3) {
     throw new Error('Invalid JBots release.jsonc: expected preview, version and notes');
   }
-  // The published 2.0.1 APK is build 17. Keep that offset across minor and major releases.
+  // Android 2.0.9 was reissued as build 26. Reserve that extra revision going forward.
   const [major, minor, patch] = version.split('.').map(Number);
-  const build = (major - 2) * 1000000 + minor * 1000 + patch + 16;
+  const revision = (major - 2) * 1000000 + minor * 1000 + patch;
+  const build = revision + (revision >= 9 ? 17 : 16);
   if (build < 17 || build > 2100000000) throw new Error('Invalid JBots release.jsonc: Android build out of range');
   const mobile = JSON.parse(read('mobile/android.json'));
   if (mobile.id !== 'com.jbots.mobile' || 'version' in mobile || 'build' in mobile) {
