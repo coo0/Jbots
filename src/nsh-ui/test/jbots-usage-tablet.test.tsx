@@ -48,6 +48,7 @@ for (const [kind, width, height] of [
       expect(app.shows("id:jbots-consumption-pop")).toBe(false);
       expect(app.shows("id:jbots-context-capsule")).toBe(false);
       expect(app.shows("id:jbots-provider-capsule")).toBe(false);
+      expect(app.shows("id:jbots-toolbar")).toBe(false);
       expect(targets).toEqual([]);
       return;
     }
@@ -78,5 +79,16 @@ for (const [kind, width, height] of [
     await app.press("id:jbots-provider-capsule");
     await app.waitFor("id:jbots-provider-detail");
     await app.waitFor("text:$29.21");
+    await app.press("id:jbots-provider-capsule");
+    const grip = "id:jbots-toolbar-grip";
+    await app.waitFor(grip);
+    for (const tool of ["git", "files", "terminal", "browser", "whiteboard", "space"]) {
+      expect(app.shows(`id:jbots-toolbar-${tool}`)).toBe(true);
+    }
+    const y = app.layout(grip)!.y;
+    await app.drag(grip, { y: 36 });
+    await app.waitUntil(() => app.layout(grip)!.y > y);
+    await app.press("id:jbots-toolbar-files");
+    await app.waitFor("id:aux-pane-header");
   });
 }

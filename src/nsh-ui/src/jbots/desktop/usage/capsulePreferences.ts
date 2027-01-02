@@ -1,6 +1,5 @@
-import { Storage, effect, signal, windowSize } from "nsh";
-import { windowShellId } from "../../../bridge";
-import { nasInventory } from "../../../controller/controllerStore";
+import { Storage, effect, signal } from "nsh";
+import { desktopOrTablet } from "../../shared/desktopOrTablet";
 import { usageEnabled } from "../../shared/usage/store";
 
 export const capsulePreferenceKeys = ["inlineUsageEnabled", "usageMotionEnabled", "providerUsageEnabled"] as const;
@@ -14,14 +13,7 @@ const writes: Partial<Record<Preference, Promise<void>>> = {};
 const pendingWrites = new Set<Preference>();
 
 export function desktopCapsulesAvailable(): boolean {
-  if (!usageEnabled()) return false;
-  if (windowShellId() !== "mobile") return windowShellId() === "nsh-desktop";
-  const inventory = nasInventory();
-  const kind = inventory?.devices.find(row => row.deviceId === inventory.account.deviceId)?.formFactor;
-  if (kind) return kind === "tablet";
-  // The inventory may not yet be loaded. A landscape phone is still a phone.
-  const { width, height } = windowSize();
-  return Math.min(width, height) >= 600;
+  return usageEnabled() && desktopOrTablet();
 }
 export const capsulePreferencesReady = () => ready();
 export const capsulePreference = (key: Preference) => preferences()[key];

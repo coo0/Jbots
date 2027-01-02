@@ -1,5 +1,6 @@
 import { computed, effect, lifecycle, Overlay, windowSize, PanResponder, Scroll, signal, Text, View, type JSX, type ViewRef, type ViewStyle } from "nsh";
 import { windowShellId } from "../../../bridge";
+import { desktopOrTablet } from "../../shared/desktopOrTablet";
 import { contentWidth } from "../../../contentWidthStore";
 import { formatCount } from "../../../format";
 import { tr } from "../../../i18n";
@@ -22,7 +23,8 @@ export function PrimaryTranscript(props: {
   inset?: () => Pick<ViewStyle, "paddingRight" | "paddingLeft">;
   onContentInsets: (insets: { left: number; right: number }) => void;
 }) {
-  if (windowShellId() !== "nsh-desktop" || !hasProductPolicy()) return props.children;
+  const shell = windowShellId();
+  if (!hasProductPolicy() || (shell !== "nsh-desktop" && shell !== "mobile")) return props.children;
   const bounds = signal({ width: 0, height: 0 });
   const inset = computed(() => {
     const style = props.split() ? undefined : props.inset?.();
@@ -44,7 +46,8 @@ export function PrimaryTranscript(props: {
   const teamHeight = () => teamAvailable() ? buttonSize + 1 : 0;
   const fullHeight = signal(8 + 19 + toolbarTools.length * (buttonSize + 1));
   const geometry = computed(() => railGeometry(bounds().height, fullHeight() + teamHeight(), drag() ?? saved()));
-  const visible = computed(() => activeScene() === "sessions" && !!activeSessionKey() && !compactLayout() &&
+  const visible = computed(() => activeScene() === "sessions" && !!activeSessionKey() &&
+    desktopOrTablet() && (shell === "mobile" || !compactLayout()) &&
     !auxPaneMaximized() && width() >= 280 && geometry().visible);
   // Use the saved width, not the live resize preview, so the drag axis stays fixed.
   const contentInsets = computed(() => visible() ? {
