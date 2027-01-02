@@ -5,11 +5,23 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addAndroidInstaller, androidEnvironment, androidManifest, androidPackageCommand, runnerEnvironment } from './android.mjs';
+import { addAndroidInstaller, androidEnvironment, androidManifest, androidPackageCommand, runnerEnvironment, verifyAndroidScope } from './android.mjs';
 import { readServiceEnvironment } from '../services.mjs';
 import { plan } from '../build.mjs';
 import { release } from '../release/version.mjs';
 import { mobilePackageCommand } from '../../package-mobile-nsh.mjs';
+
+test('Android CI 按工作流限额验证，不混用本机配置或放过未限制的资源', () => {
+  const yaml = readFileSync(new URL('../../../.github/workflows/jbots-android.yml', import.meta.url), 'utf8');
+  assert.match(yaml, /CPUQuota=200% -p MemoryHigh=7G -p MemoryMax=8G -p MemorySwapMax=0/);
+  const limits = { 'memory.high': '7516192768', 'memory.max': '8589934592', 'memory.swap.max': '0', 'cpu.max': '200000 100000' };
+  const read = file => file === '/proc/self/cgroup' ? '0::/android.scope' : limits[file.split('/').pop()];
+  verifyAndroidScope(true, read);
+  assert.throws(() => verifyAndroidScope(false, read), /memory.high/);
+  for (const key of Object.keys(limits)) {
+    assert.throws(() => verifyAndroidScope(true, file => file.endsWith(key) ? 'max' : read(file)), /未生效/);
+  }
+});
 
 test('Android 只投影独立安装身份，保留上游能力和默认入口', () => {
   const { desktop } = plan(['check']);

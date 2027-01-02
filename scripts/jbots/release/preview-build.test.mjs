@@ -19,13 +19,13 @@ function assertOptIn(trigger) {
 
 test('总构建在受信 develop 固定开启三端预览，不提供选择开关', () => {
   assert.equal(all.name, 'JBots Build All');
-  assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
+  assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt', 'products/jbots/retry-android.txt'] });
   assert.equal(all.on.workflow_dispatch, null);
   const { check } = all.jobs;
   const [trust] = check.steps;
   assert.match(trust.run, /test "\$GITHUB_REPOSITORY" = coo0\/Jbots && test "\$GITHUB_REF" = refs\/heads\/develop \|\| exit 1/);
-  assert.equal(check.steps.length, 1);
-  assert.equal(check.outputs, undefined);
+  assert.equal(check.outputs.reuse, '${{ steps.mode.outputs.reuse }}');
+  assert.match(check.steps.at(-1).run, /test "\$\{pin#\*@\}" = "\$BEFORE"/);
   for (const name of Object.keys(builds)) {
     assert.equal(all.jobs[name].needs, 'check');
     assert.equal(all.jobs[name].with.preview_updates, true);

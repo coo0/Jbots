@@ -5,8 +5,9 @@ import { join } from 'node:path';
 const GiB = 1024 ** 3;
 export const memory = { MemoryHigh: 15, MemoryMax: 16 };
 export const cpuCount = 12;
+const localScope = { memory, cpuCount };
 
-export function verifyScope(read = readFileSync) {
+export function verifyScope(read = readFileSync, { memory, cpuCount } = localScope) {
   const group = /^0::(\/.*\.scope)$/m.exec(read('/proc/self/cgroup', 'utf8'))?.[1];
   if (!group) throw new Error('构建进程不在 cgroup v2 scope 中');
   const readLimit = name => read(join('/sys/fs/cgroup', group, name), 'utf8').trim();

@@ -31,10 +31,15 @@ test('总入口复用三个独立工作流，自动发布预览，所有构建�
     assert.equal(job.secrets, undefined);
     if (name !== 'release') assert.equal(job.needs, 'check');
   }
-  assert.deepEqual(all.jobs.release.needs, [...producers, 'sign']);
+  assert.deepEqual(all.jobs.release.needs, ['check', ...producers, 'sign']);
   assert.equal(all.on.workflow_dispatch, null);
-  assert.equal(all.jobs.release.with, undefined);
-  assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt'] });
+  assert.deepEqual(all.jobs.release.with, { reuse: '${{ needs.check.outputs.reuse }}' });
+  for (const key of ['desktop', 'fnos']) assert.equal(all.jobs[key].if, "needs.check.outputs.reuse == ''");
+  assert.equal(all.jobs.android.if, undefined);
+  assert.match(all.jobs.release.if, /needs.sign.result == 'success'/);
+  assert.match(all.jobs.release.if, /needs.desktop.result == 'skipped' && needs.fnos.result == 'skipped'/);
+  assert.match(release.jobs.verify.steps.find(s => s.env?.REUSE).run, /\{desktop:\$pin,fnos:\$pin\}/);
+  assert.deepEqual(all.on.push, { branches: ['develop'], paths: ['products/jbots/build-all.txt', 'products/jbots/retry-android.txt'] });
   assert.equal(all.permissions.contents, 'read');
 });
 
@@ -50,6 +55,7 @@ test('总入口仅把已验证归档编号交给预览目录工作流，不传�
   steps.find(step => step.env?.JBOTS_PREVIEW_SECRET_B64).run = 'node scripts/jbots/release/preview-catalog.mjs sign-candidate verified output';
   assert.deepEqual(direct.steps, steps);
   assert.deepEqual(all.jobs.catalog, {
+    if: "${{ !cancelled() && needs.release.result == 'success' && needs.sign-preview.result == 'success' }}",
     needs: ['release', 'sign-preview'],
     permissions: { contents: 'write', actions: 'read' },
     uses: './.github/workflows/jbots-preview.yml',

@@ -83,12 +83,16 @@ export function androidPackageCommand(app, base = process.env) {
     { ...base, ...readCatalogEnvironment(root) }, app);
 }
 
+export function verifyAndroidScope(stageOnly, read) {
+  verifyScope(read, stageOnly ? { memory: { MemoryHigh: 7, MemoryMax: 8 }, cpuCount: 2 } : undefined);
+}
+
 export function build() {
-  verifyScope();
+  const stageOnly = process.argv[2] === '--stage-ci';
+  verifyAndroidScope(stageOnly);
   const { desktop } = plan(['check']);
   const manifest = androidManifest(desktop);
   const home = join(homedir(), '.local/share/jbots-android');
-  const stageOnly = process.argv[2] === '--stage-ci';
   if (process.argv.length !== (stageOnly ? 3 : 2) || (process.env.GITHUB_ACTIONS === 'true' && !stageOnly)) {
     throw new Error('Unexpected Android packaging mode');
   }

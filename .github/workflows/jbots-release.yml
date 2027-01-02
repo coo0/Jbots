@@ -4,6 +4,10 @@ on:
     branches: [develop]
     paths: ['products/jbots/release-sources.json']
   workflow_call:
+    inputs:
+      reuse:
+        type: string
+        default: ''
     outputs:
       bundle:
         description: Artifact ID of the verified release bundle
@@ -44,10 +48,13 @@ jobs:
       - name: Verify Actions provenance and archives
         env:
           SOURCES: ${{ inputs.sources }}
+          REUSE_NON_ANDROID: ${{ inputs.reuse }}
           GH_TOKEN: ${{ github.token }}
           REUSE: ${{ github.event_name == 'push' && github.workflow == 'JBots Unified Release' }}
         run: |
-          if [[ "$REUSE" == true ]]; then
+          if [[ -n "$REUSE_NON_ANDROID" ]]; then
+            SOURCES=$(jq -cn --arg pin "$REUSE_NON_ANDROID" '{desktop:$pin,fnos:$pin}')
+          elif [[ "$REUSE" == true ]]; then
             SOURCES=$(cat products/jbots/release-sources.json)
             test -n "$SOURCES"
           fi

@@ -2,17 +2,40 @@ name: JBots Build All
 on:
   push:
     branches: [develop]
-    paths: ['products/jbots/build-all.txt']
+    paths: ['products/jbots/build-all.txt', 'products/jbots/retry-android.txt']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   check:
     runs-on: ubuntu-24.04
+    outputs:
+      reuse: ${{ steps.mode.outputs.reuse }}
     steps:
       - name: Require trusted develop branch
         run: test "$GITHUB_REPOSITORY" = coo0/Jbots && test "$GITHUB_REF" = refs/heads/develop || exit 1
+      - uses: actions/checkout@v5
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: mode
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          file=products/jbots/retry-android.txt
+          if ! git diff --quiet "$BEFORE" HEAD -- "$file"; then
+            test "$(git rev-parse HEAD^)" = "$BEFORE"
+            git diff --quiet HEAD^ HEAD -- products/jbots/build-all.txt
+            pin=$(cat "$file")
+            [[ "$pin" =~ ^[1-9][0-9]*@[0-9a-f]{40}$ ]]
+            test "${pin#*@}" = "$BEFORE"
+            echo "reuse=$pin" >> "$GITHUB_OUTPUT"
+          fi
   desktop:
+    if: needs.check.outputs.reuse == ''
     needs: check
     uses: ./.github/workflows/jbots-desktop.yml
     with:
@@ -98,18 +121,26 @@ jobs:
           retention-days: 14
           compression-level: 0
   fnos:
+    if: needs.check.outputs.reuse == ''
     needs: check
     uses: ./.github/workflows/jbots-fnos.yml
     with:
       preview_updates: true
   release:
-    needs: [desktop, android, fnos, sign]
+    needs: [check, desktop, android, fnos, sign]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.android.result == 'success' && needs.sign.result == 'success' &&
+      ((needs.check.outputs.reuse == '' && needs.desktop.result == 'success' && needs.fnos.result == 'success') ||
+      (needs.check.outputs.reuse != '' && needs.desktop.result == 'skipped' && needs.fnos.result == 'skipped'))
+    with:
+      reuse: ${{ needs.check.outputs.reuse }}
     permissions:
       actions: read
       contents: write
     uses: ./.github/workflows/jbots-release.yml
   # Bind the signing environment here, as for Android. Pass only artifact IDs downstream.
   sign-preview:
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     needs: release
     permissions:
       contents: read
@@ -155,6 +186,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   catalog:
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.sign-preview.result == 'success' }}
     needs: [release, sign-preview]
     permissions:
       contents: write
